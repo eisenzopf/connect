@@ -3136,6 +3136,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-native-successor-claim-wait.patch",
       "sha256": "015f508f4cefa8e727de2a4ee47225a2432bcc3b362055a6ee9a7756773aa79c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-typed-data-policy-outside-state.patch",
+      "sha256": "7e354c506f43655204c9d1bfc1b71e653f9bede1e16dff28d3f38d732cc1d104"
     }
   ]
 }
