@@ -18,6 +18,13 @@ mod terminal;
 mod timeline;
 mod video;
 
+#[derive(serde::Serialize)]
+struct ObservationReport<'a> {
+    #[serde(flatten)]
+    metadata: &'a Value,
+    received: &'a [media::PacketObservation],
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Source {
@@ -367,7 +374,7 @@ pub(super) async fn run(
         use std::os::unix::fs::OpenOptionsExt;
         file.mode(0o600);
     }
-    let mut file = tokio::fs::File::from_std(file.open(&output)?);
+    let file = tokio::fs::File::from_std(file.open(&output)?);
     let config = CanonicalClientConfig::load(&path)?;
     let device = config.device_id.clone();
     let mut client = CanonicalClient::open(config).await?;
@@ -570,11 +577,11 @@ pub(super) async fn run(
     } = media;
     // Epoch notices can arrive after datagrams. Preserve physical read order
     // in the evidence without renewing an arrival or RTP timestamp.
-    rows.sort_by_key(|row| row["elapsed_us"].as_u64().unwrap_or(u64::MAX));
+    rows.sort_by_key(|row| row.elapsed_us);
     let shutdown = client.shutdown().await;
     let result = json!({"format":"connect/native-replacement-peer-observation/1",
         "passed":work.is_ok() && shutdown.is_ok() && decoder_join.is_ok() && encoder_join.as_ref().is_ok_and(|joined| joined.as_ref().is_none_or(|joined| joined.joined && (joined.clean || joined.cancelled))),"encoder_process":encoder_join.as_ref().ok().and_then(|joined| joined.as_ref()),"sent_audio_packets":sent,"skipped_original_frames":skipped,
-        "captured_bytes":captured_bytes,"received":rows,"packet_events_during_control":control_packet_events,"video_feedback_requests":video_feedback_requests,"fresh_public_video_key":fresh_public_video_key,"original_client_joined":shutdown.is_ok(),
+        "captured_bytes":captured_bytes,"packet_events_during_control":control_packet_events,"video_feedback_requests":video_feedback_requests,"fresh_public_video_key":fresh_public_video_key,"original_client_joined":shutdown.is_ok(),
         "failure_stage":if work.is_err(){Some(phase)}else{None},
         "operation_completed_inferred":false,"decoded_media_verified":false,
         "video_enabled":source.video.is_some(),"original_root_completed_observed":root_observed,
@@ -588,8 +595,25 @@ pub(super) async fn run(
         "terminal_end_receipt":terminal_end_receipt,
         "data_exchange_receipt":data_exchange.as_ref().and_then(|data| data.receipt()),
         "negotiated_streams":negotiated});
-    file.write_all(&serde_json::to_vec(&result)?).await?;
-    file.sync_all().await?;
+    // Stream into the exact output file after the physical work has joined.
+    // The retiring peer no longer needs a second copy of the capture in memory.
+    let file = file.into_std().await;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::{BufWriter, Write};
+
+        let mut output = BufWriter::with_capacity(32 * 1024, file);
+        serde_json::to_writer(
+            &mut output,
+            &ObservationReport {
+                metadata: &result,
+                received: &rows,
+            },
+        )?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        Ok(())
+    })
+    .await??;
     shutdown?;
     diagnostic?;
     work?;
@@ -604,6 +628,34 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_peer_observation_preserves_original_wire_fields() {
+        let metadata =
+            json!({"format":"connect/native-replacement-peer-observation/1","passed":false});
+        let rows = [media::PacketObservation {
+            elapsed_us: 146,
+            datagram: vec![0, 1, 255],
+            video_epoch: None,
+            original_root_completed_observed: true,
+            decoder_audio_samples: None,
+        }];
+        let mut encoded = Vec::new();
+        serde_json::to_writer(
+            &mut encoded,
+            &ObservationReport {
+                metadata: &metadata,
+                received: &rows,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&encoded).unwrap(),
+            json!({"format":"connect/native-replacement-peer-observation/1","passed":false,
+                "received":[{"elapsed_us":146,"datagram":[0,1,255],"video_epoch":null,
+                    "original_root_completed_observed":true,"decoder_audio_samples":null}]}),
+        );
+    }
     #[test]
     fn final_end_is_only_for_the_full_original_live_av_owner() {
         let make = || Source {

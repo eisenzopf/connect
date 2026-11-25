@@ -61,9 +61,18 @@ impl Io {
     }
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct PacketObservation {
+    pub elapsed_us: u128,
+    pub datagram: Vec<u8>,
+    pub video_epoch: Option<connect_client::sdk::VideoReceiveEpoch>,
+    pub original_root_completed_observed: bool,
+    pub decoder_audio_samples: Option<u16>,
+}
+
 #[derive(Default)]
 pub(super) struct Observation {
-    pub rows: Vec<Value>,
+    pub rows: Vec<PacketObservation>,
     pub sent: u32,
     pub skipped: u32,
     pub captured_bytes: usize,
@@ -343,23 +352,26 @@ impl<'a> Pump<'a> {
                 .observation
                 .root_observed_programme_us
                 .is_some_and(|at| elapsed >= at);
-            self.observation.rows.push(
-                json!({"elapsed_us":elapsed,"datagram":packet.bytes,"video_epoch":packet.epoch,
-                "original_root_completed_observed":completed,"decoder_audio_samples":null}),
-            );
-            // Preserve the offending original bytes even when actual decode
-            // refuses; readiness evidence is added only after successful output.
-            let decoded = self.readiness.packet(
-                &packet.bytes,
-                packet.epoch.as_ref(),
+            // Preserve the original bytes before decode, including a refusal.
+            // Keep them in their compact wire representation until serialization.
+            self.observation.rows.push(PacketObservation {
+                elapsed_us: elapsed,
+                datagram: packet.bytes,
+                video_epoch: packet.epoch,
+                original_root_completed_observed: completed,
+                decoder_audio_samples: None,
+            });
+            let row = self
+                .observation
+                .rows
+                .last_mut()
+                .ok_or("original packet observation missing")?;
+            row.decoder_audio_samples = self.readiness.packet(
+                &row.datagram,
+                row.video_epoch.as_ref(),
                 packet.arrived,
                 self.until,
             )?;
-            self.observation
-                .rows
-                .last_mut()
-                .ok_or("original packet observation missing")?["decoder_audio_samples"] =
-                json!(decoded);
             return Ok(());
         }
         if tokio::time::Instant::now() >= self.until {
