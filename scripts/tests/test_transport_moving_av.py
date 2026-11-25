@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,28 @@ from lib.transport_av import opus_packets, ivf_frames, decode_completed, marker_
 from lib.transport_moving_av import audio_decode, video_decode, timeline, rows, summarize, marker_alignment, arrival_marker_edges, original_audio_quantum, native_cut_membership
 from lib.transport_movement_profile import MOVE_START_OFFSETS_MS, MOVES_PER_SESSION, TOTAL_MOVES, MOVEMENT_PROFILE, MOVEMENT_PROFILE_SHA256
 from lib.media_transition_coverage import transition_coverage, clean_bin_durations
+
+
+class MovingAudioIdentity(unittest.TestCase):
+    def test_authored_gain_drop_cannot_mask_an_actual_wrong_tone(self):
+        from lib.transport_moving_av import audio_identity_block, FREQUENCIES
+
+        def tone(hz, packet, peak):
+            return [peak * math.sin(2 * math.pi * hz * (packet*120 + i) / 6000)
+                    for i in range(120)]
+
+        for index, expected in enumerate(FREQUENCIES):
+            reference = [tone(expected, packet, .7 if packet < 2 else .05)
+                         for packet in range(5)]
+            self.assertTrue(audio_identity_block(reference, index))
+            self.assertFalse(audio_identity_block([[0]*120 for _ in range(5)], index))
+            for wrong in set(FREQUENCIES) - {expected}:
+                for packet in range(5):
+                    for peak in (.05, .7):
+                        with self.subTest(expected=expected, wrong=wrong, packet=packet, peak=peak):
+                            mixed = reference.copy()
+                            mixed[packet] = tone(wrong, packet, peak)
+                            self.assertFalse(audio_identity_block(mixed, index))
 
 
 class TransitionCoverage(unittest.TestCase):

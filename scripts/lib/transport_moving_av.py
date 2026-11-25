@@ -279,6 +279,39 @@ def timeline(directory, metadata):
     return bundle, result
 
 
+def identity_powers(values):
+    powers = []
+    for hz in FREQUENCIES:
+        coefficient = 2 * math.cos(2 * math.pi * hz / 6000)
+        a = b = 0
+        for sample in values:
+            a, b = sample + coefficient * a - b, a
+        powers.append((a*a + b*b - coefficient*a*b) / len(values)**2)
+    return powers
+
+
+def audio_identity_block(quantum_samples, desired):
+    """Check one original block without allowing a mismatched original quantum."""
+    energies = [sum(sample*sample for sample in quantum) for quantum in quantum_samples]
+    if sum(energies) / sum(map(len, quantum_samples)) <= 1e-6:
+        return False
+    normalized = []
+    for quantum, squares in zip(quantum_samples, energies):
+        powers = identity_powers(quantum)
+        alternate = max(power for index, power in enumerate(powers) if index != desired)
+        # A complete strong alternate tone in one actual packet must fail even
+        # if four former/next packets have the expected source. A codec tail
+        # where the expected tone still dominates is assessed by the block.
+        if alternate > 8 * max(1e-12, powers[desired]):
+            return False
+        energy = squares / len(quantum)
+        scale = math.sqrt(energy) if energy > 1e-6 else 1
+        normalized.extend(sample / scale for sample in quantum)
+    powers = identity_powers(normalized)
+    return powers[desired] > 8 * max(1e-12, max(
+        power for index, power in enumerate(powers) if index != desired))
+
+
 def audio_decode(directory, name, history, expected_hz):
     path = directory / (name + '.ogg'); group = history['rows']
     with path.open('xb') as stream:
@@ -297,17 +330,12 @@ def audio_decode(directory, name, history, expected_hz):
         measured.append(dict(row=group[index],level=math.sqrt(sum(v*v for v in samples)/960)))
     # The same identity thresholds cover every100ms block plus each actual
     # short boundary remainder; no boundary PCM is silently dropped or filled.
-    for offset in range(0,len(selected),5):
-        block=array.array('f')
-        for index in selected[offset:offset+5]: block.extend(values[index*960:(index+1)*960])
-        block=block[::8]; energy=sum(v*v for v in block)/len(block); powers=[]
-        for hz in FREQUENCIES:
-            coefficient=2*math.cos(2*math.pi*hz/6000);a=b=0
-            for sample in block: value=sample+coefficient*a-b;b,a=a,value
-            powers.append((a*a+b*b-coefficient*a*b)/len(block)**2)
-        desired=FREQUENCIES.index(expected_hz)
-        bad+=int(energy<=1e-6 or powers[desired]<=8*max(1e-12,max(p for i,p in enumerate(powers) if i!=desired)))
-        blocks.append(len(block)*8)
+    desired = FREQUENCIES.index(expected_hz)
+    for offset in range(0, len(selected), 5):
+        indices = selected[offset:offset+5]
+        quantum_samples = [values[index*960:(index+1)*960:8] for index in indices]
+        bad += not audio_identity_block(quantum_samples, desired)
+        blocks.append(len(indices)*960)
     return dict(measurements=measured,bad_identity_blocks=bad,identity_blocks=len(blocks),
         measured_samples=len(selected)*960,pcm_sha256=checksum(pcm),ogg_sha256=checksum(path))
 
