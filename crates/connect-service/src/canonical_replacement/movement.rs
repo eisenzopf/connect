@@ -343,11 +343,10 @@ impl Runtime {
         // A confirmation refusal is propagated only after this Known effect
         // has been recorded, just like a refused activation boundary.
         let video_cutover = root.public_video.required();
-        let preserve_successor_snapshot = if video_cutover {
-            true
-        } else {
-            captured_public_native && capture.value.supports_native_quic_successor_projection()
-        };
+        let prefer_pending_unary = !video_cutover
+            && captured_public_native
+            && capture.value.supports_native_quic_successor_projection();
+        let preserve_successor_snapshot = video_cutover || prefer_pending_unary;
         let recording = super::diagnostics::metadata(
             &self.stop,
             &capture.value,
@@ -398,7 +397,7 @@ impl Runtime {
             || async {
                 if let Some(projection) = &successor_projection {
                     adoption
-                        .capture_committed_projection(projection.clone())
+                        .capture_committed_projection(projection.clone(), prefer_pending_unary)
                         .map_err(|error| match error {
                             StreamControlError::MetadataBusy | StreamControlError::NotReady => {
                                 Error::new(

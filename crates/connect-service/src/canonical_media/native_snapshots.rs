@@ -739,14 +739,29 @@ impl Connection {
         Ok(())
     }
 
+    pub(super) fn withdraw_inactive_ordinary_unary_route(&self) -> connect_protocol::Result<()> {
+        self.withdraw_unary_route(None)
+    }
+
+    fn withdraw_unary_route(
+        &self,
+        phase: Option<&Arc<Continuation>>,
+    ) -> connect_protocol::Result<()> {
+        let withdrawn = self
+            .snapshots
+            .try_lock()
+            .map_err(|_| busy())?
+            .remove(&key(None, phase, None));
+        drop(withdrawn);
+        Ok(())
+    }
+
     #[cfg(feature = "test-support")]
     pub(super) fn withdraw_unary_route_for_test(
         &self,
         phase: Option<&Arc<Continuation>>,
     ) -> connect_protocol::Result<()> {
-        let mut routes = self.snapshots.try_lock().map_err(|_| busy())?;
-        routes.remove(&key(None, phase, None));
-        Ok(())
+        self.withdraw_unary_route(phase)
     }
 
     pub(super) fn snapshot_read_for(
