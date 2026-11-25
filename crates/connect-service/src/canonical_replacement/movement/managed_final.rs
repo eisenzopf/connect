@@ -205,9 +205,13 @@ impl Runtime {
                 let _cancel_wait = wait.cancel_on_drop();
                 let read = if let Some(original) = attempt.as_ref() {
                     let admission = original.admission();
+                    let native_audio_cut = !root.public_video.required();
                     let read = store_call(move || {
-                        store.try_native_replacement_commit_attempt_scene_write(
-                            &admission, &sources, &wait,
+                        store.try_native_replacement_commit_attempt_physical_cut(
+                            &admission,
+                            &sources,
+                            &wait,
+                            native_audio_cut,
                         )
                     })
                     .await?;

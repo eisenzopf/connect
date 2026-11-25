@@ -3141,6 +3141,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-typed-data-policy-outside-state.patch",
       "sha256": "7e354c506f43655204c9d1bfc1b71e653f9bede1e16dff28d3f38d732cc1d104"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-bridge-withdrawal-deferral.patch",
+      "sha256": "b551494366f5d936e9778e4c3c6734e8b41deac6aa8d32cc97ea7466bb8d5ccd"
     }
   ]
 }

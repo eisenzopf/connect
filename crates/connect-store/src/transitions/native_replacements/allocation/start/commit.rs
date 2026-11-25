@@ -511,6 +511,39 @@ impl NativeReplacementSceneRead {
         ]);
         AuthorityScope::merged(&scopes)
     }
+
+    fn supports_read_fenced_cut(&self, origin: &NativeReplacementMediaOrigin) -> bool {
+        self.supports_scoped_commit()
+            && self.media.target.offer["substrate"] == "quic"
+            && origin
+                .started
+                .attempt
+                .allocated
+                .attempt
+                .prepared
+                .selection
+                .source()
+                .is_quic()
+    }
+
+    fn physical_cut_scopes(&self, read_fenced: bool) -> Result<Vec<AuthorityScope>> {
+        if !read_fenced {
+            return self.scoped_commit_scopes();
+        }
+        // This turn consumes a same-attempt Core token, without connection
+        // DML. Keep the operation Writer and fence both connection identities
+        // as Readers until the synchronous physical cut returns.
+        let context = self.media.source.context();
+        let mut scopes = self.journal_begin_scopes()?;
+        scopes.extend([
+            AuthorityScope::connection(&context.source_connection_id, crate::AuthorityMode::Read)?,
+            AuthorityScope::connection(
+                &self.media.target.connection.connection_id,
+                crate::AuthorityMode::Read,
+            )?,
+        ]);
+        AuthorityScope::merged(&scopes)
+    }
 }
 
 impl Store {

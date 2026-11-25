@@ -255,28 +255,54 @@ impl Runtime {
             // Retention is metadata only: public Cut success is still below.
             p.own_original_freeze_plan(root, &plan)?;
             let (frontier, withdrawal) = if let Some(scope) = bridge_scope {
-                let (roles, i) = super::super::projection::read(
-                    &self.role_projection,
-                    &self.stop,
-                    until.min(scope.deadline()),
-                    || async {
-                        self.continuation_read_once(root, started, Phase::FreezeVideo(plan.clone()))
+                let until = until.min(scope.deadline());
+                let withdrawal = loop {
+                    if cancel.is_cancelled() {
+                        terminal(root, "bridge-freeze-root-cancelled", "cancelled");
+                        return Err(Error::forbidden());
+                    }
+                    let (roles, i) = super::super::projection::read(
+                        &self.role_projection,
+                        &self.stop,
+                        until,
+                        || async {
+                            self.continuation_read_once(
+                                root,
+                                started,
+                                Phase::FreezeVideo(plan.clone()),
+                            )
                             .await
-                    },
-                )
-                .await?;
-                drop(roles);
-                // Pre-cut readiness retains media through a fresh authorize
-                // step. Only this exact original withdrawal can establish F.
-                let withdrawal = self
-                    .core
-                    .withdraw_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                        },
+                    )
                     .await
                     .map_err(|error| {
-                        terminal(root, "bridge-withdrawal", participant_kind(&error));
-                        Error::forbidden()
+                        terminal(root, "bridge-freeze-projection", &error.code);
+                        error
                     })?;
-                drop(i);
+                    drop(roles);
+                    let attempt = self
+                        .core
+                        .try_withdraw_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                        .await;
+                    drop(i);
+                    match attempt {
+                        Ok(Some(withdrawal)) => break withdrawal,
+                        Ok(None) => {} // Same live bridge and exact Unstarted freeze slot.
+                        Err(error) => {
+                            terminal(root, "bridge-withdrawal", participant_kind(&error));
+                            return Err(Error::forbidden());
+                        }
+                    }
+                    tokio::select! {biased;
+                        _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                        _=cancel.cancelled()=>return Err(Error::forbidden()),
+                        _=tokio::time::sleep_until(until)=>{
+                            terminal(root, "bridge-freeze-cutoff", "authority-busy");
+                            return Err(Error::new("authority-busy", "Original bridge withdrawal admission cutoff elapsed"));
+                        },
+                        _=tokio::time::sleep(Duration::from_millis(20))=>{},
+                    }
+                };
                 (withdrawal.frontier_owner().clone(), Some(withdrawal))
             } else {
                 let frontier = loop {
