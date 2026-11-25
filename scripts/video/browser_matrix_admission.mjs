@@ -210,6 +210,19 @@ try{
             if(event.name)report.last_original_stage=event.name;
         });return serial;
     });
+    const retirementStages = new Set(['terminal-acknowledged','connection-ends-joined','session-ends-joined','clients-joined','admission-retired',
+        'render-starts-joined','render-retirements-joined','render-diagnostics-joined','renderer-closed',
+        'sources-closed','source-references-retired','diagnostics-retired','references-released','idle-acknowledged']);
+    const retirementMarks = new Set();
+    await page.exposeFunction('matrixRetirementPhase', async (index, phase) => {
+        assert.ok(Number.isInteger(index) && index >= 1 && index <= cycleCount);
+        assert.ok(retirementStages.has(phase));
+        const key = `${index}:${phase}`;
+        assert.ok(!retirementMarks.has(key));
+        retirementMarks.add(key);
+        await fs.appendFile(path.join(output,'retirement-phases.jsonl'),
+            JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
+    });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
     await page.evaluate(({spec,selected,cycleCount})=>{
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
@@ -333,16 +346,25 @@ try{
                 if(spec.stage==='quality'){
                     resourceTerminalRequested=true;
                     await resources('terminal',resourceClock.host+(programmeReport.terminal_ms-resourceClock.browser)/1000);
+                    await window.matrixRetirementPhase(cycle.index,'terminal-acknowledged');
                 }
                 return retireBrowserMatrixAdmission({state,actors,plan,journal:event=>journal(event),cleanupMoves,
                     closeOriginalClients:perform=>retiredReferences.closeClients(perform),
+                    ...(spec.stage==='quality'?{onRetirementPhase:phase=>window.matrixRetirementPhase(cycle.index,phase)}:{}),
                     ...(spec.stage!=='admission'?{terminalMs:programmeReport.terminal_ms,reason:'matrix-programme-complete'}:{})});
             }});
             let idleResources;
             if(spec.stage==='quality'){
-                const renderer=await observer.close();await sources.close();
+                await window.matrixRetirementPhase(cycle.index,'admission-retired');
+                const renderer=await observer.close(phase=>window.matrixRetirementPhase(cycle.index,phase),
+                    Math.min(cycleDeadline,performance.now()+5000));
+                await window.matrixRetirementPhase(cycle.index,'renderer-closed');
+                await sources.close();
+                await window.matrixRetirementPhase(cycle.index,'sources-closed');
                 const sourceReferences=await sources.retireReferences(),source=sources.observation();
+                await window.matrixRetirementPhase(cycle.index,'source-references-retired');
                 const diagnosticHooks=await retirementHooks.finish();diagnosticHooksReported=true;
+                await window.matrixRetirementPhase(cycle.index,'diagnostics-retired');
                 const peers=diagnosticHooks.peers,rtc=diagnosticHooks.rtc;
                 const transportOwnersJoined=diagnosticHooks.joined&&(selected==='webtransport'
                     ?peers.length>=4&&peers.every(p=>p.activeBindings===0&&p.queuedPackets===0&&p.queuedBytes===0)
@@ -357,11 +379,13 @@ try{
                     throw Error('Original movement cleanup references must be released before idle');
                 const fixtureReferences=retiredReferences.release({renderer,source:sourceReferences,transport:diagnosticHooks,keepalive:keepalive?.observation()});
                 const completedMs=performance.now()-programmeReport.terminal_ms;
+                await window.matrixRetirementPhase(cycle.index,'references-released');
                 retirement.passed&&=completedMs<=5000&&localOwnersJoined&&fixtureReferences.released;
                 retirement.allLocalOwnersElapsedMs=completedMs;
                 window.matrixPhase='ten-second-idle-observation';
                 resourceRetiredRequested=true;
                 const measured=await resources('retired');
+                await window.matrixRetirementPhase(cycle.index,'idle-acknowledged');
                 idleResources={passed:measured.passed&&localOwnersJoined&&fixtureReferences.released,localOwnersJoined,renderer,diagnostic_hooks:diagnosticHooks,fixture_reference_retirement:fixtureReferences,
                     ...(selected==='webtransport'?{media_peers:peers.length,active_bindings:peers.reduce((n,p)=>n+p.activeBindings,0),
                         queued_packets:peers.reduce((n,p)=>n+p.queuedPackets,0),queued_bytes:peers.reduce((n,p)=>n+p.queuedBytes,0)}:
@@ -408,7 +432,8 @@ try{
             const fixtureReferences=retiredReferences.release({renderer:local[1].status==='fulfilled'?local[1].value:undefined,
                 source:sourceReferences,transport:diagnosticHooks,keepalive:keepalive?.observation()});
             let failedIdle;
-            if(spec.stage==='quality'&&resourceClock&&resourceTerminalRequested&&!resourceRetiredRequested){
+            if(spec.stage==='quality'&&resourceClock&&resourceTerminalRequested&&!resourceRetiredRequested
+                &&error.name!=='OriginalRendererRetirementDeadline'){
                 resourceRetiredRequested=true;
                 try{
                     const measured=await resources('retired');
@@ -430,6 +455,7 @@ try{
                     &&programmeReport.finished_ms>=62000&&programmeReport.finished_ms<67000,cycle:{...cycle},passed:false,wrong_pin_refusal:pinRefusal,authenticated_owners:retiredReferences.counts().authenticated_owners,
                 admission:state.report,actual_connections:retiredReferences.counts().actual_connections,failure:{stage:window.matrixPhase,
                 name:error.name,kind:error.kind??null,certainty:error.certainty??null,
+                ...(error.retirementPhase?{retirement_phase:error.retirementPhase}:{}),
                 problem:typeof error.problem?.reason==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(error.problem.reason)
                     ?{code:error.problem.code,reason:error.problem.reason}:null},source_startup:sources?.observation(),
                 ...(completionGate?{original_completion_counter:completionGate.report(),counter_only:true}:{}),

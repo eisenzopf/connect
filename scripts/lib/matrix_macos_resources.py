@@ -1,5 +1,6 @@
 """Numeric libproc observations of explicitly owned macOS fixture trees."""
 import ctypes
+import errno
 import os
 import struct
 import subprocess
@@ -38,6 +39,28 @@ class MacProcessResources:
             raise ValueError("BSD process identity shape differs")
         return dict(parent=struct.unpack_from("=I", value, 16)[0], group=struct.unpack_from("=I", value, 100)[0],
                     start=struct.unpack_from("=QQ", value, 120))
+
+    def _original_retired(self, pid, start):
+        try:
+            identity = self.identity(pid)
+        except ProcessLookupError:
+            # An exited child can remain visible to kill(0) until its parent
+            # waits. Require kernel process-state evidence before counting it
+            # as retired. A reused live PID or an unreadable state stays unknown.
+            try:
+                state = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "state="],
+                    capture_output=True, text=True, timeout=2)
+                if state.returncode == 0 and state.stdout.strip().startswith("Z"):
+                    return True
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return False
+        except (OSError, ValueError):
+            return False
+        return identity["start"] != start
 
     def sample(self):
         if len(self.samples) >= self.limit:
@@ -89,12 +112,9 @@ class MacProcessResources:
                     self.known[child_key] = self.known[key]
                     pending.append(child_key)
             except OSError as error:
-                try:
-                    os.kill(pid, 0)
-                    missing.add(key)
-                except ProcessLookupError:
+                if error.errno == errno.ESRCH and self._original_retired(pid, start):
                     retired.add(key)
-                except PermissionError:
+                else:
                     missing.add(key)
                 if key in missing:
                     # Numeric, bounded attribution only. A live PID with an
@@ -119,7 +139,17 @@ class MacProcessResources:
 
     def summary(self):
         """Summarize retained original observations without sampling again."""
+        unavailable = []
+        omitted = 0
+        for sample in self.samples:
+            for role, group in sample["groups"].items():
+                for observation in group["unavailable_observations"]:
+                    if len(unavailable) < 16:
+                        unavailable.append(dict(role=role, elapsed_seconds=sample["elapsed_seconds"], **observation))
+                    else:
+                        omitted += 1
         return dict(
+            fd_observation_diagnostics=dict(reported=True, unavailable=unavailable, omitted=omitted),
             scope="Numeric libproc observations of the declared original macOS process trees. RSS sums may double-count shared pages; short-lived descendants between samples can be missed. No command lines, environment, names, keys, paths or media.",
             sample_count=len(self.samples),
             groups={role: dict(

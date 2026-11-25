@@ -1,0 +1,52 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4266,7 +4266,7 @@
+                     control.as_ref(),
+                     &bindings,
+                 ) {
+-                    Err(StreamControlError::Backpressure) => {
++                    Err(StreamControlError::Backpressure | StreamControlError::MetadataBusy) => {
+                         // All scene/state/source grants from this failed metadata
+                         // preparation are gone. Keep this original candidate's
+                         // ports and cutoff; adapter IO has not been polled yet.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
+@@ -448,20 +448,29 @@
+         let h = held(&f, &change, Some(selected.clone()), observer.clone()).await;
+         let original = f.b.active_bindings();
+         let calls = f.ba.prepare_calls.load(Ordering::Acquire);
+-        let staged =
+-            f.b.stage_selected_subscriptions_with_held(
++        let prepared = {
++            let replace = BTreeSet::new();
++            let staged = f.b.stage_selected_subscriptions_with_held(
+                 expected,
+                 &selected,
+-                &BTreeSet::new(),
++                &replace,
+                 scene.clone(),
+                 &change,
+                 deadline(),
+                 CancellationToken::new(),
+                 Arc::new(h),
+-            )
+-            .await
+-            .unwrap();
+-        let prepared = staged.prepare().await.unwrap();
++            );
++            let mut staged = std::pin::pin!(staged);
++            {
++                // The first poll encounters the actual scene membership lock.
++                // A busy scene must retain the original candidate without adapter IO.
++                let _members = scene.members.lock().unwrap();
++                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
++                assert!(std::future::Future::poll(staged.as_mut(), &mut cx).is_pending());
++                assert_eq!(f.ba.prepare_calls.load(Ordering::Acquire), calls);
++            }
++            staged.await.unwrap().prepare().await.unwrap()
++        };
+         assert!(observer.unchanged_av(expected, expected + 1).is_none());
+         let h = held(&f, &change, Some(selected), observer.clone()).await;
+         prepared.activate_with_held(Arc::new(h)).await.unwrap();

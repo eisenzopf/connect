@@ -37,11 +37,23 @@ impl Runtime {
         let mut phase = "stage-resources";
         let work = async {
             let native = self.native_adapter(physical.binding.transport())?;
+            // Core staging owns only an abortable local reservation. Keep the
+            // same signed operation and deadline across a short readiness race;
+            // adapter preparation below is a separate, once-only boundary.
+            let stage = || {
+                native.stage_native_subscription_resources(
+                    &self.core,
+                    &id,
+                    &a,
+                    invocation.clone(),
+                    plan.clone(),
+                    deadline,
+                )
+            };
             let staged = tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                result = native.stage_native_subscription_resources(
-                    &self.core, &id, &a, invocation.clone(), plan.clone(), deadline,
-                ) => result.map_err(resource_error)?,
+                _ = physical_cancel.cancelled() => return Err(Error::forbidden()),
+                result = stage_before_adapter(deadline, stage) => result.map_err(staging_error)?,
             };
             drop(invocation);
             let original = Arc::try_unwrap(a).map_err(|_| {
@@ -231,6 +243,11 @@ impl Runtime {
                     return;
                 }
             },
+            Err(error) if phase == "stage-resources" => (
+                CapturedStreamOutcome::NoEffect(lease.without_effect(error.clone())),
+                None,
+                Some(error),
+            ),
             Err(error) => {
                 tracing::debug!(target: "connect_service::canonical_replacement::subscription_resources", code=%error.code,
                     "Original resource subscription retained uncertain outcome");
@@ -287,4 +304,91 @@ fn resource_error(error: rvoip_uctp::v2::native_negotiation::NativeOfferError) -
         "reconciliation-required",
         "Original subscription resource outcome requires reconciliation",
     )
+}
+
+async fn stage_before_adapter<T, F, Fut>(
+    deadline: Instant,
+    mut stage: F,
+) -> std::result::Result<T, rvoip_uctp::v2::native_negotiation::NativeOfferError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<
+        Output = std::result::Result<T, rvoip_uctp::v2::native_negotiation::NativeOfferError>,
+    >,
+{
+    use rvoip_uctp::v2::native_negotiation::NativeOfferError;
+    let first = stage().await;
+    if matches!(first, Err(NativeOfferError::NotReady)) {
+        let retry = Instant::now() + Duration::from_millis(10);
+        if retry < deadline {
+            tokio::time::sleep_until(retry).await;
+            if Instant::now() < deadline {
+                return stage().await;
+            }
+        }
+    }
+    first
+}
+
+fn staging_error(error: rvoip_uctp::v2::native_negotiation::NativeOfferError) -> Error {
+    use rvoip_uctp::v2::native_negotiation::NativeOfferError;
+    tracing::debug!(target: "connect_service::canonical_replacement::subscription_resources", ?error,
+        "Original subscription stage refused before adapter preparation");
+    match error {
+        NativeOfferError::NotReady => Error::new(
+            "authority-busy",
+            "Original subscription resources are not ready",
+        ),
+        NativeOfferError::Conflict | NativeOfferError::RevisionConflict { .. } => {
+            Error::new("conflict", "Original subscription resources conflict")
+        }
+        NativeOfferError::Capacity => Error::new(
+            "capacity-exceeded",
+            "Original subscription capacity is exhausted",
+        ),
+        NativeOfferError::Deadline => {
+            Error::new("expired", "Original subscription staging deadline elapsed")
+        }
+        _ => Error::forbidden(),
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use rvoip_uctp::v2::native_negotiation::NativeOfferError;
+
+    #[tokio::test]
+    async fn stage_before_adapter_retries_readiness_once_under_original_deadline() {
+        let mut attempts = 0;
+        let result = stage_before_adapter(Instant::now() + Duration::from_secs(1), || {
+            attempts += 1;
+            std::future::ready(if attempts == 1 {
+                Err(NativeOfferError::NotReady)
+            } else {
+                Ok(())
+            })
+        })
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn stage_before_adapter_preserves_definitive_refusal_and_expired_budget() {
+        for (not_ready, budget) in [(true, Duration::ZERO), (false, Duration::from_secs(1))] {
+            let mut attempts = 0;
+            let result = stage_before_adapter(Instant::now() + budget, || {
+                attempts += 1;
+                std::future::ready(Err::<(), _>(if not_ready {
+                    NativeOfferError::NotReady
+                } else {
+                    NativeOfferError::Authority
+                }))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(attempts, 1);
+        }
+    }
 }

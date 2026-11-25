@@ -189,7 +189,7 @@ export async function browserMatrixAdmission({actors, plan, journal, selectedTra
 
 // The admission-only caller requests one terminal intent here. Future full media
 // callers retain these same owners until the unchanged programme terminal.
-export async function retireBrowserMatrixAdmission({state,actors,plan,journal,now=()=>performance.now(),terminalMs,reason='matrix-admission-complete',closeOriginalClients,cleanupMoves}) {
+export async function retireBrowserMatrixAdmission({state,actors,plan,journal,now=()=>performance.now(),terminalMs,reason='matrix-admission-complete',closeOriginalClients,cleanupMoves,onRetirementPhase}) {
     const terminal=terminalMs??now(),cutoff=terminal+5000;
     const left=()=>{const timeoutMs=Math.floor(cutoff-now());check(timeoutMs>0,"original browser teardown deadline");return {timeoutMs};};
     const endFacts=[];
@@ -218,6 +218,7 @@ export async function retireBrowserMatrixAdmission({state,actors,plan,journal,no
             throw error;
         }
     }));
+    if(onRetirementPhase)await onRetirementPhase("connection-ends-joined");
     const sessionEnds=await Promise.allSettled(state.sessions.map(async(session,index)=>{
         const original=plan.sessions[index].end;
         const snapshot=await session.refresh(left());
@@ -228,6 +229,7 @@ export async function retireBrowserMatrixAdmission({state,actors,plan,journal,no
         await journal({kind:"session-end-accepted",operationId:original,reference:operation.referenceJson()});
         const result=await operation.wait(left());check(result.snapshot.state==="completed","original Session end must complete");
     }));
+    if(onRetirementPhase)await onRetirementPhase("session-ends-joined");
     const closeClient=async client=>{
         try {await client.close({timeoutMs:Math.max(1,Math.floor(cutoff-now()))});return {deadlineMet:true};}
         catch(error){
@@ -238,6 +240,7 @@ export async function retireBrowserMatrixAdmission({state,actors,plan,journal,no
     };
     const closes=closeOriginalClients?await closeOriginalClients(closeClient):
         await Promise.allSettled(Object.values(actors).map(actor=>closeClient(actor.client)));
+    if(onRetirementPhase)await onRetirementPhase("clients-joined");
     const elapsedMs=now()-terminal;
     const passed=elapsedMs<=5000&&ends.every(value=>value.status==="fulfilled")&&sessionEnds.every(value=>value.status==="fulfilled")
         &&closes.every(value=>value.status==="fulfilled"&&value.value.deadlineMet);

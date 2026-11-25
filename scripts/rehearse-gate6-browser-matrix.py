@@ -189,6 +189,31 @@ def port(kind):
         return reservation.getsockname()[1]
 
 
+def local_linux_browser_command(root, browser_output, browser_input, cidfile, image,
+                                network_name, client_ip):
+    # Docker cannot create this nested mountpoint beneath the read-only checkout.
+    # The PulseAudio process keeps its socket separately under the container /tmp.
+    audio_mount = root / ".local/matrix-browser"
+    audio_mount.mkdir(mode=0o700, exist_ok=True)
+    assert not audio_mount.is_symlink() and not any(audio_mount.iterdir())
+    command = [
+        "docker", "run", "--rm", "--cidfile", str(cidfile), "--network", network_name or "host",
+        "--read-only", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--shm-size", "512m", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+        "--mount", f"type=bind,source={root},target={root},readonly",
+        "--mount", f"type=bind,source={browser_output},target={browser_output}",
+        "--mount", f"type=bind,source={browser_output},target={audio_mount}",
+        "--workdir", str(root), "--env", "HOME=/tmp", "--env", "CONNECT_GATE6_OWNED_BROWSER_CONTAINER=1",
+    ]
+    if network_name:
+        command.extend(["--ip", client_ip])
+    command.extend([
+        image, "python3", "scripts/video/owned_pulse_audio.py", "--output", str(audio_mount / "audio"),
+        "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input),
+    ])
+    return command
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("admission", "programme", "quality"), required=True)
@@ -480,12 +505,6 @@ def main():
             authority_actors.mkdir(mode=0o700, exist_ok=True)
             authorities.append(MatrixAuthority(folder, authority_actors, records, instance,
                 initial / "operator.application.toml", cli, args.signing))
-        # Docker cannot create a nested destination beneath the read-only
-        # workspace mount. This empty ignored host mountpoint supplies the
-        # short private alias required by the Unix audio socket path limit.
-        audio_mount = ROOT / ".local/matrix-browser"
-        audio_mount.mkdir(mode=0o700, exist_ok=True)
-        assert not audio_mount.is_symlink() and not any(audio_mount.iterdir())
         browser_input = browser_output / "input.json"
         client_runtime = runtime_spec(args, linux or remote is not None)
         if remote is not None:
@@ -501,17 +520,9 @@ def main():
             **client_runtime,
             tls=dict(certificatePem=str(tls / "leaf.pem"), privateKeyPem=str(tls / "leaf-key.pem"), rootDer=str(initial / "browser-root.der"),
                      leafSha256=digest(initial / "certificate.der"), webtransportTrust="certificate-sha256"))) + "\n").encode())
-        command_args = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--network", network_name or "host", "--read-only",
-            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--shm-size", "512m", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
-            "--mount", f"type=bind,source={ROOT},target={ROOT},readonly",
-            "--mount", f"type=bind,source={browser_output},target={browser_output}",
-            "--mount", f"type=bind,source={browser_output},target=/workspace/.local/matrix-browser",
-            "--workdir", str(ROOT), "--env", "HOME=/tmp", "--env", "CONNECT_GATE6_OWNED_BROWSER_CONTAINER=1",
-            args.image, "python3", "scripts/video/owned_pulse_audio.py", "--output", "/workspace/.local/matrix-browser/audio",
-            "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input)]
-        if network_name:
-            command_args[command_args.index(args.image):command_args.index(args.image)] = ["--ip", client_ip]
+        if linux:
+            command_args = local_linux_browser_command(ROOT, browser_output, browser_input, cidfile,
+                                                       args.image, network_name, client_ip)
         if remote is not None:
             remote.stage_paths([ROOT / "sdk/typescript/dist", tls / "leaf.pem", tls / "leaf-key.pem", initial / "browser-root.der"])
             remote.stage_json(browser_input, json.loads(browser_input.read_text()))

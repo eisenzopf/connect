@@ -118,6 +118,8 @@ class MatrixIdle:
         self.sampler = sampler or collector(dict(server=server_pid, browser=browser_pid),
             roles=("server", "browser"), open_resources=True, max_samples=300 * resource_cycles)
         self.samples, self.baselines = [], []
+        self.rejected_baselines = []
+        self.baseline_started = None
         self.terminal = None
         self.retired = False
         self.next_sample = 0
@@ -190,13 +192,32 @@ class MatrixIdle:
             raise ValueError("Original declared monotonic observation required")
         return when
 
+    def retiring_browser_baseline(self, sample):
+        return False
+
+    def sample_baseline(self, now):
+        sample = self.take("baseline")
+        # Retain rejected startup samples. The original baseline response
+        # deadline stays unchanged and any pair must be consecutive and whole.
+        if (len(self.rejected_baselines) < 2 and now - self.baseline_started < 5
+                and all(not self.restore(old, old) for old in self.baselines)
+                and self.retiring_browser_baseline(sample)):
+            self.rejected_baselines.append(sample)
+            self.baselines.clear()
+        else:
+            self.baselines.append(sample)
+
+    def baseline_rejections(self):
+        return (dict(rejected_baseline_samples=self.rejected_baselines)
+                if self.rejected_baselines else {})
+
     def reject_baseline(self, failure, failures):
         """Publish a failed observation so the original browser can unwind."""
         self.result = dict(format="connect/matrix-idle-observation/1", policy=self.policy,
             clock_basis=self.clock_basis, passed=False, failure=failure,
             failure_phase="baseline", final_failures=list(failures),
             baseline=self.baseline, baseline_samples=self.baselines, samples=self.samples,
-            cell_qualified=False)
+            **self.baseline_rejections(), cell_qualified=False)
         self.respond("baseline", dict(passed=False, failure=failure))
         self.done = True
 
@@ -209,10 +230,13 @@ class MatrixIdle:
                 requested = self.request("baseline")
                 if requested is None:
                     return
-                self.pending_baseline = now
-                self.baselines.append(self.take("baseline"))
+                self.baseline_started = self.pending_baseline = now
+                self.sample_baseline(now)
             elif now - self.pending_baseline >= 1:
-                self.baselines.append(self.take("baseline"))
+                self.pending_baseline = now
+                self.sample_baseline(now)
+                if len(self.baselines) < 2:
+                    return
                 first, last = self.baselines
                 failures = (["unavailable-observation"] if first.get("error") or last.get("error")
                     else self.restore(first, first) or self.restore(last, last))
@@ -265,6 +289,7 @@ class MatrixIdle:
                 observed_seconds=self.observation_monotonic() - self.terminal,
                 restored_within_seconds=restored, final_failures=failures,
                 baseline=self.baseline, baseline_samples=self.baselines, samples=self.samples,
+                **self.baseline_rejections(),
                 process_summary=json.loads(json.dumps(self.sampler.summary())) if self.policy == CYCLE_POLICY else self.sampler.summary(), native_helper="absent",
                 **(dict(persistent_owners=self.persistent_owners()) if self.policy == CYCLE_POLICY else {}),
                 scope="Same live server and original container browser tree (Chrome, Node driver and owned PulseAudio fixture); numeric RSS/CPU/descriptors/threads and public live owner/pool counts. No process restart or forced GC. CPU is descriptive; no capacity claim. Browser sources/renderers/client joins are separate required evidence.",

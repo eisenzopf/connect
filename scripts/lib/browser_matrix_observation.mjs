@@ -624,6 +624,22 @@ export class DecodedRoute {
 /** Fixture-owned observer of actual borrowed decoder outputs. The public render
  * owner still receives every frame normally. Copies contain only this run's
  * synthetic media; no borrowed frame is retained or closed by the observer. */
+export async function joinOriginalRendererRetirement(join, deadline, phase) {
+    let timer;
+    try {
+        return await Promise.race([join, new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new Error(`Original renderer cleanup remains pending at ${phase()}`);
+                error.name = 'OriginalRendererRetirementDeadline';
+                error.retirementPhase = phase();
+                reject(error);
+            }, Math.max(0, deadline - performance.now()));
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportStatistics=null,rtcVideoObserver='render-callback/1',rtcSourceFrameWitness=false}={}) {
     check(!Rtc||['native-decoded-frames/1','render-callback/1'].includes(rtcVideoObserver),'Declared RTC decoded video observer required');
     const nativeRtcVideo=Boolean(Rtc&&rtcVideoObserver==='native-decoded-frames/1');
@@ -902,7 +918,9 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
         // live. The same bounded receipt is reused by close; pending work never
         // becomes a synthetic join after peer retirement.
         stopStatistics(){return rtcStages?.close();},
-        close(){return closing??=(async()=>{closed=true;
+        close(onRetirementPhase,deadline){return closing??=(()=>{
+            let phase='render-starts';
+            const join=(async()=>{closed=true;
             // New borrowed-frame owners always start retirement, even if an
             // unrelated original renderer/audio cleanup fails. Their original
             // read/clone joins are awaited in finally, never abandoned.
@@ -913,6 +931,8 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             // render owners. A pending original getStats is never a fake join.
             const statisticsWork=rtcStages?.close(),webTransportStatisticsWork=webTransportStatistics?.close();
             await Promise.allSettled([...pendingRenders]);
+            if(onRetirementPhase)await onRetirementPhase("render-starts-joined");
+            phase='render-retirements';
             for(const {owner} of owners)owner.close();
             const finishedWork=Promise.allSettled(owners.map(entry=>entry.finished));
             // Retain each exact original promise at attach. A replacement
@@ -925,7 +945,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     &&['closed','not-created'].includes(receipt.audioGraph),'Original renderer retirement receipt differs');
                 return receipt;
             }));
+            if(onRetirementPhase)await onRetirementPhase("render-retirements-joined");
+            phase='render-diagnostics';
             const rtcClosure=await rtc?.close();const statistics=await statisticsWork,webTransportStatisticsClosure=await webTransportStatisticsWork;
+            if(onRetirementPhase)await onRetirementPhase("render-diagnostics-joined");
             const diagnosticOwnersJoined=(!rtcStages||statistics?.joined===true)
                 &&(!webTransportStatistics||webTransportStatisticsClosure?.joined===true)
                 &&(!nativeRtcVideo||rtcClosure?.decoded_video?.joined===true);
@@ -939,6 +962,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 binding.pendingConnection=undefined;
                 for(const canvas of binding.surfaces){canvas.width=0;canvas.height=0;surfaces.delete(canvas);}
             }
+            phase='render-finished';
             const outcomes=await finishedWork,bounded=value=>typeof value==='string'?value.slice(0,64):null;
             const details=(outcome,ordinal,stage)=>({owner_index:ordinal,route_index:owners[ordinal].index,
                 connection_id:owners[ordinal].connectionId,status:outcome.status,stage,
@@ -970,6 +994,8 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     scope:'Decoded-route working histories only. Captured report evidence remains unchanged. No garbage collection or RSS return claim.'},
                 owner_outcomes:ownerOutcomes,retirement_outcomes:retirementOutcomes,retained_surfaces:surfaces.size};
             }finally{await decodedVideoWork;}
+            })();
+            return deadline===undefined?join:joinOriginalRendererRetirement(join,deadline,()=>phase);
         })();},
     };
 }

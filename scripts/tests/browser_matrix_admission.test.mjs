@@ -176,7 +176,7 @@ test("browser terminal ends both original Sessions before client closure without
 
 test('reference ownership joins the original cleanup callback and preserves a missed teardown deadline',async()=>{
     const {browserMatrixRetiredReferences}=await import('../lib/browser_matrix_retired_references.mjs');
-    const plan=browserMatrixPlan(),options=[];let clock=0,finish;
+    const plan=browserMatrixPlan(),options=[],phases=[];let clock=0,finish;
     const pending=new Promise(resolve=>{finish=resolve;});
     const client={async close(value){options.push(value.timeoutMs);if(options.length===1)throw Error('Original deadline');await pending;}};
     const actors={owner:{client}},connection={id:plan.routes[0].connection,refresh:async()=>({streamRevision:1}),
@@ -185,11 +185,13 @@ test('reference ownership joins the original cleanup callback and preserves a mi
     const refs=browserMatrixRetiredReferences({actors,state,root}),proof={renderer:{joined:true},source:{joined:true,released:true},transport:{joined:true},
         keepalive:{stopped:true,original_batch_joined:true,retained_client_references:0}};
     const original=retireBrowserMatrixAdmission({state,actors,plan,journal:async()=>{},now:()=>clock,
-        closeOriginalClients:perform=>refs.closeClients(perform)});
+        closeOriginalClients:perform=>refs.closeClients(perform),onRetirementPhase:phase=>phases.push(phase)});
     for(let i=0;i<20;i++)await Promise.resolve();
     assert.deepEqual(options,[1,60000],'Preserve existing missed-deadline original cleanup waits exactly');
+    assert.deepEqual(phases,["connection-ends-joined","session-ends-joined"]);
     assert.equal(refs.release(proof).released,false);assert.equal(actors.owner.client,client);
     finish();const result=await original;
+    assert.deepEqual(phases,["connection-ends-joined","session-ends-joined","clients-joined"]);
     assert.equal(result.passed,false);assert.equal(result.originalClientsClosed,1);assert.equal(result.elapsedMs,6000);
     assert.equal(refs.release(proof).released,true,'Actual local cleanup can release refs without changing the failed deadline');
     assert.equal(result.passed,false);assert.deepEqual(refs.counts(),{authenticated_owners:1,actual_connections:1});

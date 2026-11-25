@@ -269,6 +269,12 @@ class ProcessResources:
                         sum(v["open_descriptors"] for k, v in values.items() if k in keys),
                     sampled_threads=None if keys & unavailable else
                         sum(v["threads"] for k, v in values.items() if k in keys))
+                current_unavailable = [
+                    event for event in self.fd_diagnostics["unavailable"]
+                    if event["sample_index"] == len(self.samples) and event["role"] == role
+                ]
+                if current_unavailable:
+                    groups[role]["unavailable_identity_observations"] = current_unavailable
         sample = dict(elapsed_seconds=round(time.monotonic() - self.started, 6), groups=groups)
         self.samples.append(sample)
         return sample

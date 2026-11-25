@@ -667,6 +667,45 @@ impl Runtime {
                 .and_then(|a| a.clone())
                 .and_then(|a| a.started.lock().ok().and_then(|s| s.clone()))
                 .and_then(|s| s.commit.lock().ok().and_then(|c| c.clone()));
+            let allocated = saved.allocated.lock().ok().and_then(|a| a.clone());
+            if let (Some(movement::Capture::Refused(captured)), Some(physical)) = (
+                &captured,
+                allocated
+                    .as_ref()
+                    .and_then(|a| a.webrtc.as_ref())
+                    .filter(|_| saved.public_video.required()),
+            ) {
+                let result: Result<()> = async {
+                    self.retire_refused_original_public_video(&saved, physical)
+                        .await?;
+                    let store = self.media.store.clone();
+                    let captured = captured.clone();
+                    self.owned_store_call(move || {
+                        store.native_replacement_commit_uncertain(&captured)
+                    })
+                    .await?;
+                    Ok(())
+                }
+                .await;
+                match result {
+                    Ok(()) => {
+                        self.replacements
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .remove(&record);
+                    }
+                    Err(error) => {
+                        tracing::debug!(target:"connect_service::canonical_replacement",record=%record,code=%error.code,
+                            "Refused cut original WebRTC retirement remains owned");
+                        if !self.stop.is_cancelled() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            continue;
+                        }
+                        self.retirement_failed.store(true, Ordering::Release);
+                    }
+                }
+                return;
+            }
             if let Some(captured) = captured {
                 match captured {
                     movement::Capture::Known(captured) => {
@@ -679,7 +718,7 @@ impl Runtime {
                             })
                             .await;
                     }
-                    movement::Capture::Unknown(captured) => {
+                    movement::Capture::Unknown(captured) | movement::Capture::Refused(captured) => {
                         let _ = retry_metadata(&self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
@@ -699,7 +738,6 @@ impl Runtime {
                     }
                 }
             }
-            let allocated = saved.allocated.lock().ok().and_then(|a| a.clone());
             let telephone = saved.telephone.lock().ok().and_then(|a| a.clone());
             let telephone_capture = telephone
                 .as_ref()

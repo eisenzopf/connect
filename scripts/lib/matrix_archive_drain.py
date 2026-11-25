@@ -21,8 +21,42 @@ RUN_PARENT = Path('/workspace/.local')
 MAX_PENDING_BYTES = 12 * 1024**3  # One original archive, no unbounded copy queue.
 
 
+def forced_browser_custody(report):
+    """Accept the physical join of a failed remote browser timeout only."""
+    if (report.get('format') != 'connect/browser-matrix-component/1'
+            or report.get('server_platform') != 'macos-arm64'
+            or report.get('network_profile') != 'remote-profile-fixture'
+            or report.get('passed') is not False
+            or report.get('browser_owner_started') is not True
+            or (report.get('failure') or {}).get('name') != 'TimeoutExpired'):
+        return False
+    receipt = report.get('remote_client_owner') or {}
+    guest = receipt.get('guest') or {}
+    return (receipt.get('format') == 'connect/mac-linux-owner/1'
+            and receipt.get('forced') is True
+            and receipt.get('passed') is False
+            and receipt.get('original_joined') is True
+            and receipt.get('all_guest_owners_joined') is True
+            and receipt.get('original_vm_lease_joined') is True
+            and receipt.get('client_inputs_unchanged') is True
+            and receipt.get('cleanup_failures') == []
+            and bool(receipt.get('run_id'))
+            and guest.get('format') == 'connect/mac-linux-original-job/1'
+            and guest.get('run_id') == receipt['run_id']
+            and guest.get('source_revision') == report.get('source_revision')
+            and guest.get('original_joined') is True
+            and guest.get('forced') is True
+            and type(guest.get('exit_code')) is int and guest['exit_code'] != 0
+            and type(guest.get('original_pid')) is int and guest['original_pid'] > 1
+            and type(guest.get('original_start_ticks')) is int and guest['original_start_ticks'] > 0
+            and guest.get('capture_owner_created') is True
+            and guest.get('capture_original_joined') is True)
+
+
 def original_owners_joined(report):
-    if cleanup_evidence(report)['confirmed'] is not True:
+    forced_custody = forced_browser_custody(report)
+    physical_report = dict(report, browser_owner_joined=True) if forced_custody else report
+    if cleanup_evidence(physical_report)['confirmed'] is not True:
         return False
     if not report.get('servers'):
         return False
@@ -349,7 +383,7 @@ def guest_validate(payload):
     receipt = payload['guest_receipt']
     if (receipt['run_id']!=root.name or receipt.get('original_joined') is not True
             or receipt.get('all_guest_owners_joined') is not True or receipt.get('original_vm_lease_joined') is not True
-            or receipt.get('forced') is not False or receipt.get('cleanup_failures')!=[]
+            or receipt.get('forced') is not payload.get('forced_browser_timeout', False) or receipt.get('cleanup_failures')!=[]
             or receipt.get('client_inputs_unchanged') is not True):
         raise ValueError('Original HOST guest custody receipt differs')
     if not (root/'job-intent.json').is_file():
@@ -361,7 +395,15 @@ def guest_validate(payload):
     if not output.resolve().is_relative_to(root) or output.is_symlink():
         raise ValueError('Original guest output escaped owner root')
     actual = json.loads((output/'guest-owner.json').read_text())
-    if (actual!=receipt['guest'] or actual.get('forced') is not False or actual.get('original_joined') is not True
+    forced = payload.get('forced_browser_timeout', False)
+    if forced and (forced is not True or job.get('role') != 'browser'
+                   or not job.get('container') or not job.get('capture')
+                   or actual.get('source_revision') != payload['source_revision']
+                   or actual.get('capture_owner_created') is not True
+                   or actual.get('capture_original_joined') is not True
+                   or type(actual.get('exit_code')) is not int or actual['exit_code'] == 0):
+        raise ValueError('Original forced browser container and capture closure required')
+    if (actual!=receipt['guest'] or actual.get('forced') is not forced or actual.get('original_joined') is not True
             or actual.get('format')!='connect/mac-linux-original-job/1'
             or type(actual.get('original_pid')) is not int or actual['original_pid']<=1
             or type(actual.get('original_start_ticks')) is not int or actual['original_start_ticks']<=0
@@ -494,7 +536,8 @@ class GuestDrain(ArchiveDrain):
             raise ValueError('All original component owners must join before guest payload retirement')
         receipt=report['remote_client_owner']
         from .mac_linux_fixture import remote_browser_owner_joined
-        if not remote_browser_owner_joined(receipt):
+        forced = cell['status'] == 'failed' and forced_browser_custody(report)
+        if not (forced or remote_browser_owner_joined(receipt)):
             raise ValueError('Original remote guest custody is incomplete')
         owner=directory/('private/media/remote-owner' if cell['transport']=='native-quic' else 'private/remote-owner')
         inputs=json.loads((owner/'client-inputs.json').read_text())
@@ -503,7 +546,7 @@ class GuestDrain(ArchiveDrain):
             binaries={'.local/bin/connect':report['client_binary_sha256'],
                       '.local/bin/connect-external-rust-journey':report['peer_binary_sha256']}
         return dict(guest_root=str(GUEST_PARENT/receipt['run_id']),source_revision=self.revision,
-                    guest_receipt=receipt,client_inputs=inputs,original_binary_hashes=binaries,
+                    guest_receipt=receipt,forced_browser_timeout=forced,client_inputs=inputs,original_binary_hashes=binaries,
                     original_capture_sha256=report.get('packet_capture',{}).get('pcap_sha256'))
 
     def drain(self,payload):

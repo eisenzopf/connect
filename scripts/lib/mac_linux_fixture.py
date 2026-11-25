@@ -22,6 +22,7 @@ import uuid
 
 from .matrix_macos_resources import MacProcessResources
 from .matrix_idle import MatrixIdle
+from .matrix_plateau import _valid_group, _valid_usage
 from .matrix_storage import (atomic_json, source_budget, StorageAdmissionError,
                              guest_budget, await_admission)
 from .transport_matrix_coordinator import VM_ENV, IMAGE
@@ -551,8 +552,11 @@ print(json.dumps(prepare(target)))"""
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         owned = self.launch(command, directory, log, timeout=budget, role="helper", capture=capture, resource_cycles=resource_cycles)
         sampler = MacLinuxSampler(self, server_pid, role="helper", resource_cycles=resource_cycles)
-        idle = (NativeMatrixPlateau(directory, sampler, health_reader(endpoint, credential), child_class=GuestIdle)
-                if resource_cycles == 3 else GuestIdle(directory, sampler, health_reader(endpoint, credential)))
+        # GuestIdle.request translates into the Mac clock used by host_time.
+        # Local native programmes instead use the continuous Python/Node clock.
+        health = health_reader(endpoint, credential)
+        idle = (NativeMatrixPlateau(directory, sampler, health, child_class=GuestIdle, clock=time.monotonic)
+                if resource_cycles == 3 else GuestIdle(directory, sampler, health, clock=time.monotonic))
         cutoff = time.monotonic() + budget + 10
         try:
             while owned.poll() is None:
@@ -848,7 +852,7 @@ class MacLinuxSampler:
             self.root = identity
         if identity != self.root or state["source_revision"] != self.remote.revision:
             raise ValueError("Guest process owner changed")
-        groups = self.server.sample()["groups"]
+        groups = dict(self.server.sample()["groups"])
         groups[self.role] = state["resources"]["groups"][self.role]
         value = dict(groups=groups, host_monotonic_seconds=time.monotonic(),
                      guest_monotonic_seconds=state["sampled_at_monotonic_seconds"], alignment=self.remote.alignments[-1])
@@ -884,6 +888,41 @@ class MacLinuxIdle(MatrixIdle):
         # remote.host_time retains the original bounded guest-to-host alignment
         # measured with this host clock. Never mix it with local Node RAW time.
         return time.monotonic()
+
+    def retiring_browser_baseline(self, sample):
+        # An original guest /proc identity in its terminal transition must
+        # never be accepted as a complete sample, nor can an unknown failure
+        # reopen the baseline window.
+        try:
+            usage, groups = sample["usage"], sample["groups"]
+            browser, server = groups["browser"], groups["server"]
+            if (not _valid_usage(usage) or usage["physical_owners"] or usage["owned_tasks"]
+                    or set(groups) != {"server", "browser"} or not _valid_group(server)
+                    or browser["root_state"] != "available"):
+                return False
+            events = browser["unavailable_identity_observations"]
+            if (not events or browser["unavailable_processes"] != len(events)
+                    or browser["open_resource_unavailable_processes"] != len(events)):
+                return False
+            seen = set()
+            for event in events:
+                pid, birth = event["pid"], event["original_start_ticks"]
+                if (type(pid) is not int or pid <= 0 or pid == self.sampler.root[1]
+                        or type(birth) is not int or birth <= 0 or (pid, birth) in seen
+                        or event["role"] != "browser" or event["disposition"] != "unavailable"
+                        or event["phase"] != "initial-terminal-identity"
+                        or event["error"] is not None or event["identity_error"] is not None
+                        or event["confirmation"] is not None
+                        or event["before"] != event["after"]):
+                    return False
+                identity = event["before"]
+                if (identity["start_ticks"] != birth or identity["state"] not in ("Z", "X")
+                        or type(identity["threads"]) is not int or identity["threads"] <= 1):
+                    return False
+                seen.add((pid, birth))
+            return True
+        except (AttributeError, KeyError, TypeError, IndexError, ValueError):
+            return False
 
     def request(self, phase):
         path = self.directory / ("resources-" + phase + ".json")

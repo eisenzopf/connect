@@ -31,7 +31,7 @@ export declare class BrowserOpusCodec {
     private readonly pendingDecode;
     constructor(callbacks: CodecCallbacks<AudioData>);
     encode(samples: Float32Array, timestampUs: number): boolean;
-    decode(bytes: Uint8Array, timestampUs: number, observe?: (frame: AudioData) => void): boolean;
+    decode(bytes: Uint8Array, timestampUs: number, observe?: (frame: AudioData) => void, sourceChanged?: boolean): boolean;
     private fail;
     close(): void;
 }

@@ -1,0 +1,97 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_egress_clock.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_egress_clock.rs
+@@ -117,6 +117,10 @@
+     }
+     pub fn enabled(&self) -> bool {
+         self.enabled
++    }
++    /// The queued packet is backed by the original mixed producer's samples.
++    pub fn is_mixed(&self) -> bool {
++        matches!(self.timing.producer, Producer::Mixed { .. })
+     }
+     #[cfg(any(test, feature = "test-support"))]
+     pub fn silence_for_test(owner: u128, samples: u32) -> Self {
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_audio.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_audio.rs
+@@ -397,7 +397,12 @@
+         return Err(StreamControlError::Authority);
+     }
+     let reservation = match audio_stamp {
+-        Some(stamp) if stamp.enabled() || state.state.audio_egress.active() => {
++        // Ordinary mixed routing can change producers on this same receiver
++        // SSRC without a private preroll owner. Its original producer epoch
++        // is the clock boundary; no authorization or delivery gate changes.
++        Some(stamp)
++            if stamp.is_mixed() || stamp.enabled() || state.state.audio_egress.active() =>
++        {
+             Some(state.state.audio_egress.prepare(
+                 stamp,
+                 frame.timestamp_rtp,
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_audio/clock_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_audio/clock_tests.rs
+@@ -203,6 +203,65 @@
+     ));
+ }
+ #[tokio::test]
++async fn ordinary_mixed_rtc_writer_preserves_wire_clock_across_actual_source_epochs() {
++    let (sender, receiver) = peers().await;
++    let writer = sender.outbound_audio_writer().unwrap();
++    let binding = writer.audio_bindings.reserve().unwrap();
++    let old = binding.mixed_for_test(2, Some((7, 1, 48000)), 960, false);
++    let successor = binding.mixed_for_test(2, Some((8, 1, 48000)), 960, false);
++    let returned = binding.mixed_for_test(2, Some((7, 2, 48000)), 960, false);
++    let unowned_silence = binding.silence_for_test(960, false);
++    let payload = bytes::Bytes::from_static(&[0xf8, 0xff, 0xfe]);
++    let result = async {
++        writer
++            .write_audio(111, 960, payload.clone())
++            .await
++            .map_err(|error| format!("legacy startup:{error:?}"))?;
++        for (source_timestamp, stamp) in [
++            (10_000, old),
++            (10_960, old),
++            (13_840, successor),
++            (15_760, successor), // Preserve an actual same-epoch missing quantum.
++            (15_760, returned), // Equal source timestamp in a distinct epoch.
++        ] {
++            submit(&writer, frame(source_timestamp), stamp, false)
++                .await
++                .map_err(|error| format!("original mixed {source_timestamp}:{error:?}"))?;
++        }
++        let before = *writer.state_for_test().lock().await;
++        if submit(&writer, frame(15_760), returned, false).await != Err(OwnedRtpError::Refused)
++            || submit(&writer, frame(16_720), unowned_silence, false).await
++                != Err(OwnedRtpError::Refused)
++            || writer.write_audio(111, 16_720, payload).await.is_ok()
++            || *writer.state_for_test().lock().await != before
++        {
++            return Err("repeated samples, stale silence or raw writer changed the clock".to_owned());
++        }
++        submit(&writer, frame(16_720), returned, false)
++            .await
++            .map_err(|error| format!("fresh mixed continuation:{error:?}"))?;
++        receive(&receiver, 7).await
++    }
++    .await;
++    let first = sender.close().await;
++    let second = receiver.close().await;
++    first.unwrap();
++    second.unwrap();
++    let packets = result.unwrap();
++    assert_eq!(
++        packets
++            .iter()
++            .map(|packet| packet.header.timestamp)
++            .collect::<Vec<_>>(),
++        vec![960, 1920, 2880, 3840, 5760, 6720, 7680]
++    );
++    assert!(packets.windows(2).all(|pair| {
++        pair[0].header.ssrc == pair[1].header.ssrc
++            && pair[1].header.sequence_number == pair[0].header.sequence_number.wrapping_add(1)
++    }));
++}
++
++#[tokio::test]
+ async fn actual_rtc_driver_before_begin_denial_restores_same_writer_and_keeps_original_neutral_usable()
+  {
+     let (sender, receiver) = peers().await;

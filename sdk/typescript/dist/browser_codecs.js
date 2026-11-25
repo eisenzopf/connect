@@ -245,7 +245,7 @@ export class BrowserOpusCodec {
             frame.close();
         }
     }
-    decode(bytes, timestampUs, observe) {
+    decode(bytes, timestampUs, observe, sourceChanged = false) {
         if (!this.stopped) {
             this.counts.decodeCalls++;
             this.counts.lastDecodeTimestampUs = timestampUs;
@@ -262,6 +262,11 @@ export class BrowserOpusCodec {
             bytes.length > 1160 ||
             !Number.isSafeInteger(timestampUs))
             throw new ConnectError("media", "Invalid Opus RTP payload or timestamp");
+        // A different RTP source has independent decoder state. Configuration
+        // is queued after accepted predecessor chunks and before the successor.
+        // reset() would cancel their pending outputs.
+        if (sourceChanged)
+            this.decoder.configure(OPUS_CONFIG);
         const original = { timestampUs, observe };
         this.pendingDecode.push(original);
         this.counts.maxPendingDecode = Math.max(this.counts.maxPendingDecode, this.pendingDecode.length);

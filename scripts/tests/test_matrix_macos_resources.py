@@ -4,6 +4,7 @@ import errno
 import select
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,6 +48,30 @@ class MacProcessSummary(unittest.TestCase):
         # Summarizing evidence must not resample a possibly reused process ID.
         self.assertEqual(len(self.sampler.samples), 2)
 
+    def test_exited_but_unreaped_original_owner_is_counted_as_retired(self):
+        self.owner.terminate()
+        deadline = time.monotonic() + 5
+        while True:
+            state = subprocess.check_output(["/bin/ps", "-p", str(self.owner.pid), "-o", "state="], text=True)
+            if state.strip().startswith("Z"):
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        group = self.sampler.sample()["groups"]["browser"]
+        self.assertEqual(group["root_state"], "retired")
+        self.assertEqual(group["unavailable_processes"], 0)
+        self.assertEqual(group["retired_processes"], 1)
+
+    def test_transient_identity_esrch_for_live_same_birth_stays_unavailable(self):
+        original_identity = self.sampler.identity
+        with patch.object(self.sampler, "identity", side_effect=[
+                ProcessLookupError(errno.ESRCH, "fixture transient identity loss"),
+                original_identity(self.owner.pid)]):
+            group = self.sampler.sample()["groups"]["browser"]
+        self.assertEqual(group["root_state"], "unavailable")
+        self.assertIsNone(group["sampled_open_descriptors"])
+        self.assertEqual(group["unavailable_observations"][0]["errno"], errno.ESRCH)
+
     def test_unavailable_original_observation_is_not_reported_as_zero_usage(self):
         with patch.object(self.sampler, "read", side_effect=PermissionError("fixture observation denied")):
             self.sampler.sample()
@@ -76,7 +101,11 @@ class MacProcessSummary(unittest.TestCase):
         # A later readable sample is independent; the original failed sample
         # and unavailable summary remain retained.
         self.assertEqual(self.sampler.sample()["groups"]["browser"]["unavailable_observations"], [])
-        self.assertEqual(self.sampler.summary()["groups"]["browser"]["unavailable_samples"], 1)
+        report = self.sampler.summary()
+        self.assertEqual(report["groups"]["browser"]["unavailable_samples"], 1)
+        self.assertEqual(report["fd_observation_diagnostics"]["unavailable"], [
+            dict(role="browser", elapsed_seconds=sample["elapsed_seconds"],
+                 **group["unavailable_observations"][0])])
 
 
 if __name__ == "__main__":

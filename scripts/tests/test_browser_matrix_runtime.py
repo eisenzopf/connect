@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 RUNNER = runpy.run_path(str(ROOT / 'scripts/rehearse-gate6-browser-matrix.py'))
 runtime_spec = RUNNER['runtime_spec']
 read_observation = RUNNER['read_browser_observation']
+local_linux_browser_command = RUNNER['local_linux_browser_command']
 
 
 class BrowserMatrixRuntime(unittest.TestCase):
@@ -49,6 +50,25 @@ class BrowserMatrixRuntime(unittest.TestCase):
             with patch.dict(runtime_spec.__globals__, ROOT=root):
                 self.assertEqual(runtime_spec(args, False)['expectedBrowserVersion'], 'Google Chrome 157.0.8103.40')
                 self.assertEqual(runtime_spec(args, True)['expectedBrowserVersion'], 'Google Chrome for Testing 156.0.8078.5')
+
+    def test_local_linux_pulse_output_is_inside_the_same_nested_checkout_as_the_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'workspace/.local/candidate/source'
+            output = root / '.local/run/private/browser'
+            output.mkdir(parents=True)
+            for network in [None, 'private-test-network']:
+                with self.subTest(network=network):
+                    command = local_linux_browser_command(root, output, output / 'input.json',
+                        output / 'container.cid', 'test-image', network, '192.0.2.1')
+                    alias = root / '.local/matrix-browser'
+                    self.assertTrue(alias.is_dir())
+                    self.assertIn(f'type=bind,source={output},target={alias}', command)
+                    self.assertEqual(Path(command[command.index('--output') + 1]), alias / 'audio')
+                    self.assertEqual(command[command.index('--network') + 1], network or 'host')
+                    if network is None:
+                        self.assertNotIn('--ip', command)
+                    else:
+                        self.assertEqual(command[command.index('--ip') + 1], '192.0.2.1')
 
     def test_missing_observation_preserves_original_nonzero_exit_and_private_error(self):
         with tempfile.TemporaryDirectory() as directory:

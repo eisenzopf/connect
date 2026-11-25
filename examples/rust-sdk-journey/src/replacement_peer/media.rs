@@ -14,6 +14,17 @@ struct Received {
     epoch: Option<connect_client::sdk::VideoReceiveEpoch>,
     arrived: tokio::time::Instant,
 }
+impl Received {
+    fn programme_arrival(
+        &self,
+        start: tokio::time::Instant,
+        until: tokio::time::Instant,
+    ) -> Option<u128> {
+        // A ready IO poll can beat the timer wake by part of a millisecond.
+        // Keep the original packet arrival clock and the half-open programme.
+        (self.arrived < until).then(|| self.arrived.saturating_duration_since(start).as_micros())
+    }
+}
 impl Io {
     fn send(&self, bytes: &[u8]) -> Result<()> {
         match self {
@@ -314,6 +325,9 @@ impl<'a> Pump<'a> {
         };
         if let Some(packet) = packet {
             let packet = packet?;
+            let Some(elapsed) = packet.programme_arrival(self.start, self.until) else {
+                return Ok(());
+            };
             self.observation.captured_bytes += packet.bytes.len();
             let maximum_rows = if self.source.video.is_some() {
                 16000
@@ -325,10 +339,6 @@ impl<'a> Pump<'a> {
             {
                 return Err("replacement receive observation bound exceeded".into());
             }
-            let elapsed = packet
-                .arrived
-                .saturating_duration_since(self.start)
-                .as_micros();
             let completed = self
                 .observation
                 .root_observed_programme_us
@@ -497,8 +507,24 @@ impl<'a> Pump<'a> {
 }
 
 #[cfg(test)]
-mod fresh_public_key_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn packet_poll_cannot_extend_original_programme() {
+        let start = tokio::time::Instant::now();
+        let until = start + Duration::from_secs(62);
+        let mut packet = Received {
+            bytes: Vec::new(),
+            epoch: None,
+            arrived: until - Duration::from_micros(1),
+        };
+        assert_eq!(packet.programme_arrival(start, until), Some(61_999_999));
+        packet.arrived = until;
+        assert_eq!(packet.programme_arrival(start, until), None);
+        packet.arrived = until + Duration::from_micros(13);
+        assert_eq!(packet.programme_arrival(start, until), None);
+    }
 
     #[test]
     fn fresh_public_key_floor_preserves_every_original_due_coordinate_and_submicro_boundary() {

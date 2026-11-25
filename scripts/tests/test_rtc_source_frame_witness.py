@@ -380,6 +380,37 @@ class SourceFrameWitness(unittest.TestCase):
         self.assertEqual(delta(20,0xfffffff0),36)
         with self.assertRaises(WitnessError):delta(0,0x80000000)
 
+    def test_wire_can_complete_exact_two_fragment_handoff_anchor(self):
+        *_, source, target, epoch, rows = facts()
+        epoch = {**epoch, 'ordinal': 2}
+        anchor = []
+        # The log paired the second input fragment with the first output.
+        # Shift the fixture's later sequences to keep them beyond the start.
+        rows = [{**row, 'seq': row['seq'] + 2} for row in rows]
+        for flow, ts, sequence, transit in ((source, 1000, 0, 0), (target, 2000, 101, 5000000)):
+            for offset, marker in ((0, False), (1, True)):
+                anchor.append(dict(flow=flow, ts=ts, seq=sequence + offset, marker=marker,
+                                   body_bytes=100 + offset, unix_ns=900000000 + transit + offset,
+                                   record=30 + len(anchor)))
+        for row in rows:
+            if row['flow'] == target:
+                row['seq'] += 1
+        args = (source, target, epoch, [199000,200530], [200000,201530])
+        proof = prove_headers(rows + anchor, *args)
+        self.assertEqual(proof['matched_packets'], 4)
+        self.assertEqual(proof['wire_sequence_anchor'],
+                         dict(input_sequence=0, sequence_offset=101, proof='closed-two-fragment-epoch-start'))
+        self.assertEqual(epoch['sequence_offset'], 100)
+        for broken in (anchor[:-1],
+                       [{**record, 'body_bytes': 203} if i == 2 else record for i, record in enumerate(anchor)],
+                       [{**record, 'unix_ns': 899999999} if i == 2 else record for i, record in enumerate(anchor)]):
+            with self.assertRaises(WitnessError):
+                prove_headers(rows + broken, *args)
+        with self.assertRaises(WitnessError):
+            prove_headers(rows + anchor, source, target, {**epoch, 'ordinal': 0}, *args[-2:])
+        with self.assertRaises(WitnessError):
+            prove_headers([*rows, *anchor, {**rows[1], 'record': 100}], *args)
+
     def test_original_closed_capture_hash_drops_and_regular_fd_are_mandatory(self):
         *_,sf,tf,e,rows=facts()
         with tempfile.TemporaryDirectory() as tmp:

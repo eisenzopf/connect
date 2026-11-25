@@ -1,0 +1,65 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -3362,18 +3362,24 @@
+         // Retained realtime media pins the original consumer and scene. Video
+         // (including screen media) must leave model metadata available while
+         // external policy is read, just as retained audio does.
++        let queued_forward = matches!(owner, AdmissionOwner::QueuedForward);
++        // Ordered typed Data can run a Store policy read while forwarding.
++        // Keep the original packet and reacquire model validation before enqueue,
++        // letting an unrelated audio admission read the same controller meanwhile.
++        let queued_data = queued_forward
++            && port.kind() == StreamKind::Data
++            && data.is_some()
++            && held.is_none();
+         let detached = fresh_publication
+             || fresh_forward
++            || queued_data
+             || (port.kind() != StreamKind::Data
+                 && data.is_none()
+                 && held.is_none()
+                 && matches!(&consumer, audio_consumer::ConsumerCheck::Retained(_))
+                 && scene.retains_target());
+         // Actual queued forwarding must not wait for source/target metadata.
+-        // The existing detached predicate stays unchanged: unmanaged Audio
+-        // target and Data keep the SAME State guard across their current policy
+-        // call and validation; no held/context grant or retry lifetime changes.
+-        let queued_forward = matches!(owner, AdmissionOwner::QueuedForward);
++        // Keep the original guard behavior for other Data admission paths.
+         let lock_state = || -> ControlResult<_> {
+             if detached || queued_forward {
+                 match self.state.try_lock() {
+@@ -3607,6 +3613,11 @@
+             // an exact still-eligible owned original or queued media copy may ask
+             // its owner for a fresh attempt after every reader drops.
+             if state.model.revision() != revision {
++                if queued_data {
++                    // No enqueue or send happened. The existing scene FIFO can
++                    // retry the original with fresh authority and exact tickets.
++                    return Err(StreamControlError::Backpressure);
++                }
+                 if original.is_some()
+                     && matches!(
+                         port.binding.negotiated.requested.medium,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
+@@ -949,7 +949,7 @@
+     }
+ }
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn scene_typed_data_post_lookup_metadata_races_refuse_without_detaching_current_policy_guard() {
++async fn scene_typed_data_policy_read_leaves_state_available_and_rechecks_actual_metadata() {
+     // Target State after early lookup; source/target PortState after the early
+     // messages_only probe. Each lock is actually acquired by a separate owner
+     // during the SAME source policy call, never a synthetic policy-Busy error.
+@@ -1009,7 +1009,7 @@
+         worker.join().unwrap();
+         assert!(holder_released, "actual metadata holder was not naturally released {kind}");
+         assert!(completed.is_ok(), "post-lookup Data metadata race blocked shared tick {kind}");
+-        assert_eq!(state_was_held.load(Ordering::Acquire), 1, "Data State guard detached across current_data");
++        assert_eq!(state_was_held.load(Ordering::Acquire), 0, "queued Data policy read excluded same-controller audio");
+         healthy.expect("independent video progressed while actual metadata held").deliver(|frame| async move {
+             assert_eq!(rvoip_rtp_core::RtpPacket::parse(&frame.payload).unwrap().header.timestamp, 29000);
+             Ok(())

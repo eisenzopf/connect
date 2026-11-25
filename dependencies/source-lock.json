@@ -3101,6 +3101,41 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-reject-stale-video-cut-before-metadata.patch",
       "sha256": "528e3efe13dc2ec19d48bb3c9a9a7b9432b6d609dc0a0cb2996f3e63c9fc0bd0"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-resource-scene-metadata-wait.patch",
+      "sha256": "2376d52e34649e9857ef0be379c7942464f2cfdc0c43d4ef7c0a916ce6520167"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-queued-data-policy-outside-model.patch",
+      "sha256": "94afd5860ca5c5facfd24080a4ba6d9b0e7cef9049354852be45cffa1edbc5a4"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-owned-reliable-data-scene-worker.patch",
+      "sha256": "fb0de25365bca8b5cf89ebd2cf2319e5c54c411eddf76b7e210b19011d25f3bc"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-bridge-warm-metadata-deferral.patch",
+      "sha256": "920dcfda8b3a42c8df8efbaefc0262fa46c01f9f48642d9d87c63d531a2dd511"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-video-handoff-pacing.patch",
+      "sha256": "64c27f92c4f7f6a82e6986ae17a52fb45dff53796f8cd11b848f4abb59fc0e57"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-ordinary-mixed-audio-egress-clock.patch",
+      "sha256": "7d55478ae38806abd8823d9c73e41e7898e96ce9a97c1bad397dc18317d74157"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-successor-claim-wait.patch",
+      "sha256": "015f508f4cefa8e727de2a4ee47225a2432bcc3b362055a6ee9a7756773aa79c"
     }
   ]
 }

@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from lib import matrix_archive_drain as drain
@@ -61,6 +62,58 @@ class OriginalGuestRetirement(unittest.TestCase):
             self.assertTrue(result['all_selected_absent']);self.assertEqual((root/'output/guest-owner.json').read_bytes(),report)
             for name,sha in payload['client_inputs'].items():self.assertEqual(drain.digest(root/name),sha)
             self.assertTrue((root/'closed-payload-custody-pre.json').exists());self.assertTrue((root/'closed-payload-custody-post.json').exists())
+
+    def test_forced_browser_timeout_can_round_trip_only_after_verified_physical_retirement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent, root, payload = self.fixture(temp)
+            job_path = root/'job.json'
+            job = json.loads(job_path.read_text())
+            job.update(role='browser', container='original-browser', capture={'kind':'browser'})
+            job_path.write_text(json.dumps(job))
+            payload['client_inputs']['job.json'] = drain.digest(job_path)
+            receipt = payload['guest_receipt']
+            receipt.update(format='connect/mac-linux-owner/1', forced=True, passed=False)
+            receipt['guest'].update(forced=True, exit_code=137, source_revision='a'*40,
+                                    capture_owner_created=True)
+            for path in [root/'job-state.json', root/'output/guest-owner.json']:
+                path.write_text(json.dumps(receipt['guest']))
+            payload['forced_browser_timeout'] = True
+            report = dict(format='connect/browser-matrix-component/1', server_platform='macos-arm64',
+                          network_profile='remote-profile-fixture', browser_owner_started=True,
+                          browser_owner_joined=False, passed=False, source_revision='a'*40,
+                          failure={'name':'TimeoutExpired'}, remote_client_owner=receipt,
+                          servers=[{'original_joined':True}])
+            self.assertTrue(drain.original_owners_joined(report))
+            self.assertFalse(drain.original_owners_joined(dict(report, passed=True)))
+            self.assertFalse(report['browser_owner_joined'])
+            for key in ('capture_owner_created', 'capture_original_joined'):
+                receipt['guest'][key] = False
+                self.assertFalse(drain.original_owners_joined(report))
+                receipt['guest'][key] = True
+            receipt['original_vm_lease_joined'] = False
+            self.assertFalse(drain.original_owners_joined(report))
+            receipt['original_vm_lease_joined'] = True
+            with patch.object(drain, 'GUEST_PARENT', parent), patch.object(guest, 'group_alive', return_value=False), \
+                    patch.object(guest, 'container_present', return_value=True) as live_container:
+                with self.assertRaises(ValueError):
+                    drain.guest_action('inspect', payload)
+                live_container.return_value = False
+                observed = drain.guest_action('inspect', payload)
+                self.assertEqual(len(observed['files']), 4)
+                stream = io.BytesIO()
+                with patch.object(drain.sys, 'stdout', SimpleNamespace(buffer=stream)):
+                    drain.guest_action('stream', dict(payload, files=observed['files']))
+                stream.seek(0)
+                with tarfile.open(fileobj=stream) as archive:
+                    self.assertEqual(set(archive.getnames()), set(observed['files']))
+                    for name, data in observed['files'].items():
+                        self.assertEqual(hashlib.sha256(archive.extractfile(name).read()).hexdigest(), data['sha256'])
+                ack = dict(files=observed['files'], all_original_files_verified=True,
+                           original_stream_joined=True, host_file_synchronized=True,
+                           host_directory_synchronized=True)
+                result = drain.guest_action('unlink', dict(payload, files=observed['files'], durable_ack=ack))
+                self.assertTrue(result['all_selected_absent'])
+            self.assertEqual(json.loads((root/'output/guest-owner.json').read_text())['exit_code'], 137)
 
     def test_unknown_lease_forced_job_or_helper_never_selects_original_payloads(self):
         for failure in ['lease','job','helper']:

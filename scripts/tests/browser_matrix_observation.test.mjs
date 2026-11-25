@@ -339,6 +339,36 @@ test('fixture render canvases retain backing stores until their original borrowe
 });
 
 
+test('renderer deadline retains original custody and cannot become a late pass',async()=>{
+    const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
+    const previous=globalThis.document;
+    const canvases=[],phases=[];
+    let finish,closeCalls=0;
+    class Renderer {audio(){}video(){}}
+    globalThis.document={createElement:()=>{
+        const canvas={getContext:()=>({})};canvases.push(canvas);return canvas;
+    }};
+    const finished=new Promise(resolve=>{finish=resolve;});
+    const connection={id:'stuck-graph',streams:{byId:id=>({id})},async render(){
+        return {close(){closeCalls++;},finished,retirement:finished.then(()=>Object.freeze({
+            connectionId:'stuck-graph',scope:'renderer-local',audioGraph:'closed',outputsDetached:true
+        }))};
+    }};
+    const observer=browserMatrixObservation(Renderer,browserMatrixPlan());
+    try{
+        await observer.attach(0,connection,{audio:'audio',video:'video'},{});
+        const closing=observer.close(phase=>phases.push(phase),performance.now()+50);
+        await assert.rejects(closing,{name:'OriginalRendererRetirementDeadline',retirementPhase:'render-retirements'});
+        assert.deepEqual(phases,['render-starts-joined']);
+        assert.equal(closeCalls,1);
+        assert.ok(canvases[0].width>0);
+        finish();
+        assert.equal(observer.close(),closing);
+        await assert.rejects(observer.close(),{name:'OriginalRendererRetirementDeadline'});
+        assert.equal(closeCalls,1);
+    }finally{finish();globalThis.document=previous;}
+});
+
 test('real original graph close refusal retains that borrower while other proven owners release backing',async()=>{
     const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
     const previous=globalThis.document,canvases=[],closed=[];

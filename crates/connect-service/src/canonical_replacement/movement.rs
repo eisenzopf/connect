@@ -19,6 +19,7 @@ use rvoip_core::{
 pub(super) enum Capture {
     Known(Arc<KnownCapture>),
     Unknown(Arc<NativeReplacementCommitUncertain>),
+    Refused(Arc<NativeReplacementCommitUncertain>),
     NotSubmitted(Arc<NativeReplacementCommitNotSubmitted>),
 }
 impl Runtime {
@@ -128,10 +129,19 @@ impl Runtime {
                     .await;
                 return Err(error);
             }
-            managed_final::Outcome::Uncertain { attempt, error } => {
+            outcome @ (managed_final::Outcome::Refused { .. }
+            | managed_final::Outcome::Uncertain { .. }) => {
+                let (attempt, error, refused) = match outcome {
+                    managed_final::Outcome::Refused { attempt, error } => (attempt, error, true),
+                    managed_final::Outcome::Uncertain { attempt, error } => (attempt, error, false),
+                    _ => unreachable!(),
+                };
                 let capture = Arc::new(attempt.uncertain());
-                *started.commit.lock().map_err(|_| Error::storage())? =
-                    Some(Capture::Unknown(capture.clone()));
+                *started.commit.lock().map_err(|_| Error::storage())? = Some(if refused {
+                    Capture::Refused(capture.clone())
+                } else {
+                    Capture::Unknown(capture.clone())
+                });
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();

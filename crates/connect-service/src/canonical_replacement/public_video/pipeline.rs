@@ -381,10 +381,9 @@ impl Runtime {
                     let warm = match &withdrawal {
                         Some(original) => self
                             .core
-                            .prepare_staged_withdrawn_public_video_bridge_warm_with_held(
+                            .try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(
                                 &plan, original, &i,
-                            )
-                            .map(Some),
+                            ),
                         None => self
                             .core
                             .try_prepare_staged_public_video_warm_with_held(&plan, &i),
