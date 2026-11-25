@@ -1052,13 +1052,14 @@ async fn exercise_replacement_with_av_transfer(
             let continuation_audit = if let ActivationAudit::Continuation(case) = activation_audit {
                 assert!(!deferred_projection && !candidate_target && !observer);
                 let record = status(&f, &key.id, &command.operation_id).await;
-                Some((
-                    case,
-                    f.server
-                        .service
-                        .pause_canonical_replacement_projection_for_test(&record.record_id)
-                        .unwrap(),
-                ))
+                let service = &f.server.service;
+                let pause = if matches!(case, activation::continuation::Case::OrdinaryAlias) {
+                    service
+                        .pause_canonical_replacement_ordinary_promotion_for_test(&record.record_id)
+                } else {
+                    service.pause_canonical_replacement_projection_for_test(&record.record_id)
+                };
+                Some((case, pause.unwrap()))
             } else {
                 None
             };

@@ -10,6 +10,15 @@ pub enum NativeReplacementSourceOrigin {
     Telephone(Arc<crate::TelephoneMediaOrigin>),
 }
 impl NativeReplacementSourceOrigin {
+    pub(crate) fn is_quic(&self) -> bool {
+        matches!(
+            self,
+            Self::Native(origin)
+                if origin.intent.endpoint_transport().ok()
+                    == Some(connect_protocol::provisioning::EndpointTransport::Quic)
+        )
+    }
+
     pub fn connection_id(&self) -> &str {
         match self {
             Self::Native(n) => n.connection_id(),

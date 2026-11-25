@@ -401,7 +401,35 @@ impl Service {
             .get()
             .ok_or_else(Error::forbidden)?
             .media
-            .pause_replacement_projection_for_test(record)
+            .pause_replacement_projection_for_test(record, false)
+    }
+
+    /// Pause after durable Capture and before the final ordinary projection.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_replacement_ordinary_promotion_for_test(
+        &self,
+        record: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(record, true)
+    }
+
+    /// Observe the actual unary Store slot without retaining its read or handle.
+    #[cfg(feature = "test-support")]
+    pub fn canonical_replacement_unary_snapshot_for_test(
+        &self,
+        record: &str,
+        runtime: &str,
+        ordinary: bool,
+    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
     }
 
     #[cfg(feature = "test-support")]

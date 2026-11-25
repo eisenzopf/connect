@@ -924,7 +924,35 @@ fn committed_successor_projection_excludes_only_old_connection_and_keeps_current
 #[test]
 fn committed_successor_same_handle_alias_keeps_epoch_through_ordinary_then_revokes_on_cleanup() {
     let m = fixture_scoped(true, &["stream.subscribe"]);
-    let capture = Arc::new(capture(&m));
+    use connect_protocol::replacement_activation::{NativeActivationAudience, NativeSequenceCut};
+
+    let mut capture = capture(&m);
+    let crate::PeerCommand::NativeConnectionOffer(offer) = &m.target_request.command else {
+        panic!("exact signed native replacement target offer required");
+    };
+    let streams = offer.offer["streams_offered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|stream| stream["kind"] == "audio" && stream["direction"] != "sendonly")
+        .enumerate()
+        .map(|(index, stream)| NativeSequenceCut {
+            stream_id: stream["id"].as_str().unwrap().into(),
+            stream_local_id: (index + 1).try_into().unwrap(),
+            stream_generation: 1,
+            physical_incarnation: "1234567890abcdef1234567890abcdef".into(),
+            sequence_space: "native-outer-u32".into(),
+            public_sequence_floor: 0,
+            cursor_ordinal: 0,
+            submission_observed: false,
+        })
+        .collect::<Vec<_>>();
+    assert!(!streams.is_empty());
+    capture
+        .capture_native_activation(NativeActivationAudience::Public { streams })
+        .unwrap();
+    assert!(capture.supports_native_quic_successor_projection());
+    let capture = Arc::new(capture);
     record_same_capture(&m.f.store, &capture, || true).unwrap();
     let projection =
         m.f.store

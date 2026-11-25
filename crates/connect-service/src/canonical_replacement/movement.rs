@@ -181,6 +181,7 @@ impl Runtime {
         self.media
             .await_replacement_projection_for_test(
                 root.origin.record_id(),
+                false,
                 root.deadline,
                 &self.stop,
             )
@@ -233,7 +234,7 @@ impl Runtime {
             .with_audience_revisions(revisions)?;
         // No new conversion failure may erase an actual moved effect. The
         // exact original capture remains intact until this attachment succeeds.
-        let activation_result = (|| -> Result<()> {
+        let activation_result = (|| -> Result<bool> {
             let boundary = outcome
                 .media
                 .replacement_activation
@@ -280,8 +281,10 @@ impl Runtime {
                     reason: "non-native-adapter".into(),
                 },
             };
-            committed.capture_native_activation(audience)
+            committed.capture_native_activation(audience)?;
+            Ok(matches!(boundary.scope(), CoreScope::PublicNative))
         })();
+        let captured_public_native = activation_result.as_ref().is_ok_and(|public| *public);
         let capture = Arc::new(KnownCapture::new(committed));
         *started.commit.lock().map_err(|_| Error::storage())? =
             Some(Capture::Known(capture.clone()));
@@ -339,13 +342,18 @@ impl Runtime {
         });
         // A confirmation refusal is propagated only after this Known effect
         // has been recorded, just like a refused activation boundary.
-        let preserve_successor_snapshot = root.public_video.required();
+        let video_cutover = root.public_video.required();
+        let preserve_successor_snapshot = if video_cutover {
+            true
+        } else {
+            captured_public_native && capture.value.supports_native_quic_successor_projection()
+        };
         let recording = super::diagnostics::metadata(
             &self.stop,
             &capture.value,
             super::diagnostics::Phase::Capture,
             Some(&capture.recording),
-            preserve_successor_snapshot,
+            video_cutover,
             || {
                 let store = self.media.store.clone();
                 let capture = capture.value.clone();
@@ -472,6 +480,15 @@ impl Runtime {
             started: started.clone(),
             adoption,
         });
+        #[cfg(feature = "test-support")]
+        self.media
+            .await_replacement_projection_for_test(
+                root.origin.record_id(),
+                true,
+                root.deadline,
+                &self.stop,
+            )
+            .await?;
         let projected = super::diagnostics::metadata(
             &self.stop,
             &capture.value,

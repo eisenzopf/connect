@@ -1715,6 +1715,25 @@ impl Store {
 }
 
 impl NativeReplacementCommitted {
+    /// Exact QUIC endpoints and the complete public audience required by the
+    /// existing successor projection. The service separately verifies the
+    /// actual Core public activation boundary before selecting this path.
+    pub fn supports_native_quic_successor_projection(&self) -> bool {
+        self.require_public_successor_capture().is_ok()
+            && self.attempt.target.offer["substrate"] == "quic"
+            && self
+                .attempt
+                .origin
+                .started
+                .attempt
+                .allocated
+                .attempt
+                .prepared
+                .selection
+                .source()
+                .is_quic()
+    }
+
     fn require_public_successor_capture(&self) -> Result<&NativeReplacementAudienceCapture> {
         let a = &self.attempt;
         let audience = self.audience.as_ref().ok_or_else(Error::forbidden)?;
