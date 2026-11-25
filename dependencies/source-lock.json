@@ -3146,6 +3146,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-webrtc-bridge-withdrawal-deferral.patch",
       "sha256": "b551494366f5d936e9778e4c3c6734e8b41deac6aa8d32cc97ea7466bb8d5ccd"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-successor-audio-fifo-followup.patch",
+      "sha256": "cc35d1b6eacb710bffa655e60073b628fe54aed57c1fa9de1861bfc0019a75da"
     }
   ]
 }

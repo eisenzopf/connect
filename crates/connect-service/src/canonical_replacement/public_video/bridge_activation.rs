@@ -14,8 +14,35 @@ use rvoip_core::{
     staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope,
 };
 use rvoip_webrtc::media::core_video::ReceiverReleaseFrame;
-use std::sync::Weak;
+use std::{sync::Weak, time::Duration};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+// libwebrtc's default minimum interval between accepted keyframe requests.
+// Wait while OLD still feeds. Waiting after Freeze leaves neither writer
+// with usable video if the encoder coalesces the post-cut request.
+const WEBRTC_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
+
+async fn wait_for_post_cut_picture_turn(
+    decoded_at: Instant,
+    until: Instant,
+    stop: &CancellationToken,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let ready_at = decoded_at + WEBRTC_KEYFRAME_REQUEST_INTERVAL;
+    if ready_at >= until {
+        return Err(Error::new(
+            "expired",
+            "Original bridge picture turn exceeds cutoff",
+        ));
+    }
+    tokio::select! {biased;
+        _ = stop.cancelled() => Err(Error::forbidden()),
+        _ = cancel.cancelled() => Err(Error::forbidden()),
+        _ = tokio::time::sleep_until(until) => Err(Error::new("expired", "Original bridge picture turn elapsed")),
+        _ = tokio::time::sleep_until(ready_at) => Ok(()),
+    }
+}
 
 struct BridgeObservation {
     root: Weak<PreparedReplacement>,
@@ -190,6 +217,59 @@ impl Runtime {
             boundary = "public-video-bridge", stage = "candidate-decoded-before-withdrawal",
             operation = %root.handle.intent().operation_id, source = %root.handle.intent().source,
             target = %root.handle.intent().replacement, "Original candidate video bridge boundary");
+        // Signed B decode follows the actual pre-cut picture and provides a
+        // conservative lower bound on when the preceding request was handled.
+        // Neither a Store reader nor a media permit spans this wait.
+        wait_for_post_cut_picture_turn(Instant::now(), until, &self.stop, &cancel).await?;
+        if !scope.is_current() {
+            return Err(Error::forbidden());
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn picture_turn_does_not_withdraw_before_the_encoder_interval() {
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let decoded_at = Instant::now() - Duration::from_millis(280);
+        wait_for_post_cut_picture_turn(
+            decoded_at,
+            Instant::now() + Duration::from_secs(1),
+            &stop,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(Instant::now() >= decoded_at + WEBRTC_KEYFRAME_REQUEST_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn picture_turn_rejects_expiry_and_a_cancelled_bridge() {
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let decoded_at = Instant::now();
+        let expired = wait_for_post_cut_picture_turn(
+            decoded_at,
+            decoded_at + Duration::from_millis(299),
+            &stop,
+            &cancel,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(expired.code, "expired");
+        cancel.cancel();
+        assert!(wait_for_post_cut_picture_turn(
+            decoded_at,
+            decoded_at + Duration::from_secs(1),
+            &stop,
+            &cancel
+        )
+        .await
+        .is_err());
     }
 }

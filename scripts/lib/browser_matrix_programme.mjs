@@ -221,14 +221,50 @@ export function browserMatrixRetirementStatistics(Client,drain){
     };
 }
 
+/** Readiness on the actual preprogramme graphs. These callbacks earn no
+ * qualification credit. Delayed sampling cannot manufacture a stable interval. */
+export async function firefoxProgrammeCadence(sources,observer,deadline,{now=()=>performance.now(),pause=sleep}={}) {
+    const windowMs=500;
+    const sample=()=>({source:sources.startupCadence(),receive:observer.startupCadence(),at:now()});
+    const rate=(delta,elapsed)=>delta*1000/elapsed;
+    const started=now();
+    let prior=sample(),stable=0,samples=0;
+    while(prior.at+windowMs<deadline){
+        await pause(windowMs);
+        const current=sample(),elapsed=current.at-prior.at;
+        if(current.at>=deadline)break;
+        samples++;
+        const rateReady=elapsed>=windowMs-25&&elapsed<=windowMs+50&&prior.source&&current.source
+            &&prior.receive&&current.receive
+            &&Math.abs((current.source.audioMs-prior.source.audioMs)/elapsed-1)<=.025
+            &&current.source.draws.every((count,i)=>rate(count-prior.source.draws[i],elapsed)>=24)
+            &&current.receive.every((value,i)=>rate(value.audio-prior.receive[i].audio,elapsed)>=46
+                &&rate(value.video-prior.receive[i].video,elapsed)>=24);
+        stable=rateReady?stable+1:0;
+        if(stable===2)return {passed:true,elapsed_ms:current.at-started,windows:samples,consecutive_stable_windows:stable};
+        prior=current;
+    }
+    return {passed:false,elapsed_ms:now()-started,windows:samples,consecutive_stable_windows:stable};
+}
+
 /** Real six-source, two-Session programme and four original device moves.
  * Independent decoded receive/capture/expiry/idle proof is still required by
  * the full cell verifier; source draws and completed moves cannot stand in. */
-export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics}) {
+export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,requireFirefoxCadence=false}) {
     check(plan.programmeMs===62000&&plan.moves.length===4,'Approved fixed programme and four moves required');
+    const startupDeadline=performance.now()+8000;
     let decoderStartupFailure;
     if(observer){try{await observer.initial(state,{timeoutMs:8000});}
         catch(error){decoderStartupFailure={name:error.name,kind:error.kind??null};}}
+    if(requireFirefoxCadence){
+        if(decoderStartupFailure){
+            report.decoder_startup_failure=decoderStartupFailure;
+            throw Object.assign(Error('Original Firefox render startup failed'),{name:'FirefoxCadenceStartupError'});
+        }
+        const cadence=await firefoxProgrammeCadence(sources,observer,startupDeadline);
+        report.firefox_startup_cadence=cadence;
+        if(!cadence.passed)throw Object.assign(Error('Original Firefox source and render cadence did not stabilize'),{name:'FirefoxCadenceStartupError'});
+    }
     const original=sources.beginProgramme();
     observer?.start(original);
     Object.assign(report,{format:'connect/browser-matrix-programme/1',passed:false,source_programme:original,

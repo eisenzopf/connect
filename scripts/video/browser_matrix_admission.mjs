@@ -337,7 +337,8 @@ try{
                     ?browserMatrixRetirementStatistics(BrowserClient,globalThis.connectPeerDrainPeriodicStatistics):null;
                 try{
                     await browserMatrixProgramme({state,actors,plan,sources,journal:event=>journal(event),
-                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics});
+                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,
+                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true});
                 }finally{retirementStatistics?.close();}
             }
             completionGate?.close();

@@ -895,6 +895,13 @@ export class BrowserRtcConnection {
                 }
             }, signal)
             : Promise.resolve();
+        const startAudio = async () => {
+            await budget.run(() => context.resume(), signal);
+            await playAudio(budget);
+            if (!stopped)
+                gain.gain.value = volume;
+        };
+        let concurrentAudio;
         signal.addEventListener("abort", cancelled, { once: true });
         try {
             detach = this.onRetire(close);
@@ -937,9 +944,18 @@ export class BrowserRtcConnection {
                     source.disconnect(adopted.mutedGain);
                     adopted.mutedGain.disconnect();
                 }
-                await budget.run(() => context.resume(), signal);
-                await playAudio(budget);
-                gain.gain.value = volume;
+                if (reservedVideo && Object.keys(video).length) {
+                    // The exact B release was already validated. Keep graph
+                    // attachment synchronous, but do not serialize the first
+                    // eligible B callback behind resume() or the audio sink.
+                    concurrentAudio = startAudio().catch(error => {
+                        close(error instanceof Error ? error :
+                            new ConnectError("media", "Playback startup failed"));
+                    });
+                }
+                else {
+                    await startAudio();
+                }
             }
             // Preserve the original synchronous audio source.connect discovery
             // hook. Only VIDEO ownership/draw is gated here; audio behavior and
@@ -1112,9 +1128,11 @@ export class BrowserRtcConnection {
                 if (first)
                     await budget.run(() => first, signal);
             }
+            if (concurrentAudio)
+                await concurrentAudio;
             this.check();
             if (stopped)
-                throw closed();
+                throw terminalFailure ?? closed();
             document.addEventListener("visibilitychange", visibility);
             visibility();
             if (!outputs.length) {
@@ -1134,6 +1152,8 @@ export class BrowserRtcConnection {
                 ? error
                 : new ConnectError("media", "Playback startup failed"));
             close(failure);
+            if (concurrentAudio)
+                await concurrentAudio;
             if (!retainPendingDecoder)
                 this.retireMutedDecoderSinks();
             throw failure;

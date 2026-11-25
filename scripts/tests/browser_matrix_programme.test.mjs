@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {browserMatrixProgramme} from '../lib/browser_matrix_programme.mjs';
+import {browserMatrixProgramme,firefoxProgrammeCadence} from '../lib/browser_matrix_programme.mjs';
 import {browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from '../../sdk/tests/native_activation_fixture.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>resolve=value);return {promise,resolve};};
@@ -200,3 +200,32 @@ test('post-receipt observer403 retains both fulfilled owners and the exact faili
 });
 
 test('fixed programme joins the original diagnostic snapshot before handing ownership to retirement',()=>fixture({statisticsAtTerminal:true,keepaliveFailure:true}));
+
+function cadenceFixture(frames) {
+ let at=0, index=0;
+ return {
+  sources:{startupCadence:()=>({audioMs:frames[index].clock??at,draws:Array(6).fill(frames[index].draws??index*15)})},
+  observer:{startupCadence:()=>Array.from({length:6},(_,route)=>({
+   audio:route===5&&frames[index].lastAudio!==undefined?frames[index].lastAudio:index*25,
+   video:route===5&&frames[index].lastVideo!==undefined?frames[index].lastVideo:index*15}))},
+  timing:{now:()=>at,pause:async ms=>{index++;at+=frames[index].wait??ms;}},
+ };
+}
+test('Firefox cadence requires two consecutive source and six-receiver windows before origin',async()=>{
+ const {sources,observer,timing}=cadenceFixture([{}, {clock:300,lastAudio:12}, {}, {}, {lastVideo:38}, {}, {}, {}]);
+ const report=await firefoxProgrammeCadence(sources,observer,8000,timing);
+ assert.deepEqual(report,{passed:true,elapsed_ms:3000,windows:6,consecutive_stable_windows:2});
+});
+test('Firefox cadence refuses shared clock slowdown and delayed samples within the original startup budget',async()=>{
+ const {sources,observer,timing}=cadenceFixture([{}, {wait:720}, {clock:1000}, {clock:1400}, {clock:1800}]);
+ const report=await firefoxProgrammeCadence(sources,observer,2500,timing);
+ assert.deepEqual(report,{passed:false,elapsed_ms:2220,windows:4,consecutive_stable_windows:0});
+});
+test('Firefox render startup refusal cannot start the original programme or journal a move',async()=>{
+ const report={};
+ await assert.rejects(browserMatrixProgramme({plan:{programmeMs:62000,moves:Array(4)},
+  observer:{async initial(){throw Object.assign(Error('fixture'),{kind:'original-render'});}},
+  sources:{beginProgramme(){assert.fail('source programme started');}},
+  journal(){assert.fail('journal written');},report,requireFirefoxCadence:true}),{name:'FirefoxCadenceStartupError'});
+ assert.deepEqual(report,{decoder_startup_failure:{name:'Error',kind:'original-render'}});
+});

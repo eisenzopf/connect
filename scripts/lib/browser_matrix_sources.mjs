@@ -136,6 +136,11 @@ export async function browserMatrixSources() {
             starts.add(work);void work.then(()=>starts.delete(work),()=>starts.delete(work));return work;
         },
         retireConnection,
+        startupCadence() {
+            if(stopped||terminal||programme||audio.state!=='running'||sources.length!==6)return null;
+            if(sources.some(source=>!source.ownerLive()||!source.attachments.some(binding=>!binding.retired&&binding.capture&&!binding.capture.closed)))return null;
+            return {audioMs:audio.currentTime*1000,draws:sources.map(source=>source.draws)};
+        },
         beginProgramme() {
             if(stopped||terminal||programme||audio.state!=='running'||sources.length!==6||sources.some(source=>
                 !source.ownerLive()||!source.attachments.some(binding=>!binding.retired&&binding.capture&&!binding.capture.closed)))

@@ -654,6 +654,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             rendered:nativeRtcVideo?new DecodedRoute(route.index,Number(selected.role.split('-').at(-1))-1,{sourceFrameIdentity:true}):null,selected,active:null};
     });
     const bindings=new Map(),owners=[],surfaces=new Set(),pendingRenders=new Set(),initialRenders=new Map(),originalAudio=Renderer.prototype.audio,originalVideo=Renderer.prototype.video;
+    const startupFrames=rtcSourceFrameWitness?routes.map(()=>({audio:0,video:0})):null;
     let closed=false,closing,lastReport,measurementsRetired=false;const rtcStages=Rtc?browserMatrixRtcStages(undefined,{bindingBoundaries:rtcSourceFrameWitness}):null;
     const pipeline=Peer?browserMatrixPipeline(Peer,(connection,kind,stream)=>{
         const owner=bindings.get(connection);
@@ -710,6 +711,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
         },
         audio(connection,timestamp,at,samples,clock){
             const owner=bindings.get(connection);if(closed||!owner||routes[owner.index].active!==connection)return;
+            if(startupFrames&&routes[owner.index].measure.begin===null&&owner.initial)startupFrames[owner.index].audio++;
             try{return routes[owner.index].measure.audioFrame(connection,timestamp,at,samples,null,null,clock);}
             catch(error){invalidRtc(connection,String(error.message));}
         },
@@ -741,6 +743,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     context.drawImage(frame,0,0,128,72);
                     pixels=context.getImageData(0,0,128,72).data;
                 }
+                if(startupFrames&&routes[owner.index].measure.begin===null&&owner.initial)startupFrames[owner.index].video++;
                 (routes[owner.index].rendered??routes[owner.index].measure).videoFrame(connection,timestamp,at,gray,pixels,width,height,null,presentation,true);
             }catch(error){invalidRtc(connection,String(error.message));}
         },
@@ -840,6 +843,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                         &&value.owner.diagnostics?.closed!==true),
                     'Original initial renderer must have completed startup and remain owned');
             }
+        },
+        startupCadence() {
+            if(!startupFrames||closed||routes.some(route=>route.measure.begin!==null||!bindings.get(route.active)?.initial))return null;
+            return startupFrames.map(value=>({...value}));
         },
         start(origin){pipeline?.start(origin.originMs);rtcStages?.start(origin.originMs);webTransportStatistics?.start(origin.originMs);for(const route of routes){
             route.measure.start(origin.originMs);route.rendered?.start(origin.originMs);

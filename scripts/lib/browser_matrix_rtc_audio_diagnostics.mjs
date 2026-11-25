@@ -34,9 +34,14 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
                     after:null,after_status:'not-yet-observed'});
             }else pcmOmitted++;
         }
-        // The callback borrows samples. Own only one prior960 block per clock;
-        // no track, AudioContext, callback or renderer owner is retained here.
-        history.set(clock.epoch_id,{owner,timestamp,at,samples:samples.slice(),pending,contextState,contextTime});
+        // The callback borrows samples. Reuse one owned PCM block per clock
+        // after materializing any adjacent evidence above.
+        if(!prior){
+            prior={owner,samples:new Float32Array(samples.length)};
+            history.set(clock.epoch_id,prior);
+        }
+        prior.samples.set(samples);
+        Object.assign(prior,{timestamp,at,pending,contextState,contextTime});
     }
     return {
         lifecycle({owner,clock,kind,at,context,fields={}}) {

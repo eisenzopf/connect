@@ -1247,7 +1247,10 @@ def finalize(report, browser_folder, server_log, pcap_path):
         cycle['decoded_media']['passed'] = all(route['passed'] for route in cycle['decoded_media']['routes'])
         cycle['programme']['decoded_media'] = copy.deepcopy(cycle['decoded_media'])
         cycle['raw_quality_passed'] = cycle['passed']; cycle['passed'] = cycle['collection_passed'] and cycle['decoded_media']['passed']
-        if cycle.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'): cycle['raw_failure'] = cycle.pop('failure')
+        if cycle.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'):
+            cycle['raw_failure'] = cycle['failure']
+            if cycle['passed']:
+                cycle.pop('failure')
         need(len(json.dumps(cycle, separators=(',', ':')).encode()) <= CYCLE_JSON_BYTES, 'final-cycle-byte-bound')
         need(time.monotonic() < deadline, 'closed-metadata-time-bound')
     final = copy.deepcopy(raw); first = next((cycle for cycle in cycles if not cycle['passed']), cycles[0]); final.update(first)
@@ -1255,8 +1258,15 @@ def finalize(report, browser_folder, server_log, pcap_path):
     final['raw_quality_pending_original_source_witness'] = final.get('quality_pending_original_source_witness', False); final['quality_pending_original_source_witness'] = False
     final['cycles'] = [{**summary, 'raw_passed': summary['passed'], 'passed': cycle['passed']} for summary, cycle in zip(raw['cycles'], cycles)]
     for summary in final['cycles']:
-        if summary.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'): summary['raw_failure'] = summary.pop('failure')
-    if final['passed']: final.pop('first_failed_cycle', None)
+        if summary.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'):
+            summary['raw_failure'] = summary['failure']
+            if summary['passed']:
+                summary.pop('failure')
+    if final['passed']:
+        final.pop('first_failed_cycle', None)
+        final.pop('failure', None)
+    else:
+        final['first_failed_cycle'] = first['cycle']['index']
     final['original_source_frame_adjudication'] = dict(profile=PROFILE, complete=True, passed=final['passed'],
         raw_browser_sha256=report['browser_observation_sha256'], pcap_sha256=report['packet_capture']['pcap_sha256'], server_log_sha256=log_sha,
         source_revision=report['source_revision'], original_server_pid=actual[0]['original_pid'], association_controls=control_facts,

@@ -220,6 +220,34 @@ class SourceFrameWitness(unittest.TestCase):
             self.assertEqual(final['original_source_frame_adjudication']['proof_rows'],0)
             self.assertEqual(len(final['original_source_frame_adjudication']['association_controls']),1)
 
+    def test_video_proof_preserves_final_audio_failure_and_its_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            sets = [facts(1, index) for index in (1, 2)]
+            failure = dict(stage='decoded-media-quality', name='ProfileBudgetsFailed')
+            for cycle, *_ in sets:
+                cycle['failure'] = failure
+            sets[1][1]['audio']['passed'] = False
+            report, log, _ = final_case(folder, sets)
+            report['browser_observation'].update(first_failed_cycle=1, failure=failure)
+            for summary in report['browser_observation']['cycles']:
+                summary['failure'] = failure
+
+            final, cycles = finalize(report, folder, log, folder/'original.pcap')
+
+            self.assertTrue(final['original_source_frame_adjudication']['complete'])
+            self.assertEqual(final['original_source_frame_adjudication']['proof_rows'], 2)
+            self.assertFalse(final['passed'])
+            self.assertEqual(final['first_failed_cycle'], 2)
+            self.assertEqual(final['failure'], failure)
+            self.assertNotIn('failure', final['cycles'][0])
+            self.assertEqual(final['cycles'][1]['failure'], failure)
+            self.assertTrue(cycles[0]['passed'])
+            self.assertFalse(cycles[1]['passed'])
+            self.assertTrue(cycles[1]['decoded_media']['routes'][0]['video']['passed'])
+            self.assertFalse(cycles[1]['decoded_media']['routes'][0]['audio']['passed'])
+            self.assertEqual(report['browser_observation']['first_failed_cycle'], 1)
+
     def test_authoritative_source_bridge_keeps_public_and_runtime_namespaces_and_generations_distinct(self):
         cycle,route,pair,maps,*_=facts()
         original=copy.deepcopy(cycle)

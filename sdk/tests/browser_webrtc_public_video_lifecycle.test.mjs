@@ -315,3 +315,46 @@ test('missing retained keyframe metadata remains cancellable on the same origina
     await assert.rejects(f.begun.completed,{code:'cancelled'});assert.equal(picture.srcObject,null);
     assert.equal(f.counts().privateCalls,1);assert.equal(f.canvasDraws.length,0);
 },{bridge:true,noPreCutKeyframes:true}));
+
+test('released public B starts during original audio resume and renderer still awaits audio playback',()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    f.commit();await f.begun.completed;
+    const resume=deferred(),play=deferred(),audio=f.elements.find(element=>element.kind==='audio');
+    assert.ok(audio);
+    f.contexts[0].resume=()=>resume.promise;
+    audio.play=()=>play.promise;
+    let returned=false;
+    const rendered=f.begun.owner.render({video:{'public-b':f.canvas}},{timeoutMs:200});
+    const finished=rendered.then(handle=>{returned=true;return handle;});
+    void finished.catch(()=>{});
+    await f.renderFrame(rendered,picture);
+    assert.deepEqual(f.canvasDraws,[picture]);
+    assert.equal(returned,false);
+    resume.resolve();await tick();
+    assert.equal(returned,false);
+    play.resolve();
+    const handle=await finished;
+    handle.close();await handle.retirement;
+}));
+
+test('audio startup refusal or cancellation closes the exact concurrent public B renderer',async()=>{
+    for(const cancelled of [false,true])await scenario(async f=>{
+        await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+        f.commit();await f.begun.completed;
+        const control=new AbortController(),play=deferred(),started=deferred();
+        const audio=f.elements.find(element=>element.kind==='audio');
+        assert.ok(audio);
+        audio.play=()=>{started.resolve();return play.promise;};
+        const rendered=f.begun.owner.render({video:{'public-b':f.canvas}},{timeoutMs:200,signal:control.signal});
+        const result=assert.rejects(rendered,cancelled?{code:'cancelled'}:{code:'media',message:'Audio playback failed'});
+        await started.promise;
+        await f.renderFrame(rendered,picture);
+        if(cancelled)control.abort();
+        else play.reject(Error('original audio playback refused'));
+        await result;
+        play.resolve();
+        assert.equal(picture.callbacks.size,0);
+        assert.equal(f.contexts[0].closes,1);
+        assert.equal(f.canvasDraws.length,1);
+    });
+});
