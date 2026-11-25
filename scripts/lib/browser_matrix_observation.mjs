@@ -611,8 +611,9 @@ export class DecodedRoute {
                 sourceVideo?.omittedDuplicates??0,nonDuplicatePassed,this.initialOrdinaryReceiver,this.associationControl,this.publicOwnerIntervals);
         }
         return {route:this.index,expected_source_id:this.expected,window_start_ms:1000,window_end_ms:61000,
-            ...(this.rtcSourceFrameWitness?{collection_passed:!this.invalid.length&&audioResult.passed
-                &&videoResult.original_source_frame_witness.collection_passed&&sync.status==='passed'}:{}),
+            // Captured video can be adjudicated independently of audio and A/V quality.
+            ...(this.rtcSourceFrameWitness?{collection_passed:!this.invalid.length
+                &&videoResult.original_source_frame_witness.collection_passed}:{}),
             audio:audioResult,video:videoResult,sync,invalid:this.invalid,
             audio_provenance_diagnostics:this.audioProvenance,
             audio_boundary_diagnostics:{scope:'Actual low-RMS or unidentified PCM; diagnostic only, no quality exception',limit:32,

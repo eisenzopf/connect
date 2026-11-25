@@ -185,8 +185,12 @@ test('decoded identity refuses silence and another participant rather than trust
     assert.equal(pcmIdentity(tone(440),1).identified,false);
     assert.equal(pcmIdentity(new Float32Array(960),1).identified,false);
 });
-function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs=0,cutMs=null,videoGap=false,wrongSource=false,rtcPresentation=false,audioArrivalStepMs=0,audioDelayMs=0,quantumAttribution=null,audioSamples=null,omitAudioIndices=[]}={}){
-    const route=new DecodedRoute(0,1);route.start(1000);const pulses=markerFrames().map(frame=>frame/30);
+function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs=0,cutMs=null,videoGap=false,wrongSource=false,rtcPresentation=false,rtcSourceFrameWitness=false,audioArrivalStepMs=0,audioDelayMs=0,quantumAttribution=null,audioSamples=null,omitAudioIndices=[]}={}){
+    const route=new DecodedRoute(0,1,{rtcSourceFrameWitness});route.start(1000);const pulses=markerFrames().map(frame=>frame/30);
+    if(rtcSourceFrameWitness)route.publicOwnerIntervals=[
+        {owner:'original',receive_stream_id:'video',start_ms:0,end_ms:15000},
+        {owner:'target',receive_stream_id:'video',start_ms:15000,end_ms:null},
+    ];
     if(cutMs!==null){const cut={id:'original-validated-target',atMs:cutMs};route.audioCuts.push(cut);route.videoCuts.push(cut);}
     const gapSeconds=(gap?500:interruptionMs)/1000;
     const high=at=>pulses.some(start=>at>=start&&at<start+.1);
@@ -221,13 +225,25 @@ function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs
         if(!pulse){gray[0]=200;gray[1]=40;gray[8]=40;gray[9]=200;}
         const presentation = rtcPresentation ? {profile:'connect/rtc-video-presentation/1',
             element_id:i<450?1:2, presentedFrames:i<450?i+1:i-449, mediaTime:0, rtpTimestamp:i*3000} : null;
+        if(rtcSourceFrameWitness)Object.assign(presentation,{connection_id:i<450?'original':'target',stream_id:'video',track_id:'track'});
         route.videoFrame(i<450?'original':'target',rtcPresentation?0:Math.round(at*1e6),
             1000+at*1000+15,gray,new Uint8Array([i%256]),640,360,null,presentation);
+        if(rtcSourceFrameWitness)route.video.at(-1).sourceFrameIdentity={ordinal:i};
         if(videoDuplicate&&i===1000)route.videoFrame('target',Math.round(at*1e6),
             1000+at*1000+15.1,gray,new Uint8Array([i%256]),640,360);
     }
     return route.report();
 }
+test('complete RTC video evidence survives audio and A/V quality failures',()=>{
+    for(const failure of [{wrongSource:true},{audioDelayMs:500}]){
+        const report=observed({rtcPresentation:true,rtcSourceFrameWitness:true,...failure});
+        assert.equal(report.video.original_source_frame_witness.collection_passed,true);
+        if(failure.wrongSource)assert.equal(report.audio.passed,false);
+        else assert.notEqual(report.sync.status,'passed');
+        assert.equal(report.collection_passed,true);
+        assert.equal(report.passed,false);
+    }
+});
 test('independent content timeline uses the fixed 60-second window across original and replacement owners',()=>{
     const report=observed();assert.equal(report.passed,true);assert.equal(report.audio.identified_seconds,60);
     assert.equal(report.video.minimum_fps,30);assert.ok(report.sync.paired>=42);
