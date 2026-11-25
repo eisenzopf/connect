@@ -67,15 +67,16 @@
  }
  impl AdapterMediaPort {
      /// Capture original active port/route/consumer/scene generations before
-@@ -232,6 +292,21 @@
+@@ -232,6 +292,22 @@
      }
  }
  impl OriginalIngress {
 +    pub fn take_webrtc_audio_followup(&mut self) -> Option<OriginalWebRtcAudioFollowup> {
++        if !self.successor.as_ref()?.was_queued() {
++            return None;
++        }
 +        let owner = self.port.0.owner.upgrade()?;
-+        if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc
-+            || !self.successor.as_ref().is_some_and(|claim| claim.was_queued())
-+        {
++        if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
 +            return None;
 +        }
 +        let proof = self.stamp.successor.clone()?;
@@ -89,7 +90,7 @@
      #[cfg(feature = "test-support")]
      pub fn note_native_wire_for_test(&mut self, sequence: u32, ssrc: u32, timestamp: u32) {
          // Metadata only from THIS retained original and its original actual port.
-@@ -329,6 +404,14 @@
+@@ -329,6 +405,14 @@
          }
          {
              let state = super::control_metadata::try_lock(&self.port.0.state)?;
@@ -104,7 +105,7 @@
              if !state.ready || state.status != PortStatus::Active {
                  return Err(StreamControlError::NotReady);
              }
-@@ -353,7 +436,7 @@
+@@ -353,7 +437,7 @@
          let custody = if self.port.0.kind() == StreamKind::Audio {
              PacketCustody::from_lease(lease.as_ref())
          } else { PacketCustody::default() };
@@ -253,7 +254,7 @@
              .collect(),
 --- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
 +++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
-@@ -1314,6 +1314,8 @@
+@@ -1314,8 +1314,11 @@
      source: Arc<Source>,
  ) -> ControlResult<()> {
      let refused = AtomicU64::new(0);
@@ -261,12 +262,15 @@
 +    let mut followup: Option<(u16, OriginalWebRtcAudioFollowup)> = None;
      'input: loop {
          let received = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),p=input.recv()=>match p{Some(p)=>p,None=>return Ok(())}};
++        let previous_followup = followup.take();
          let Some(port) = port.upgrade() else {
-@@ -1369,6 +1371,21 @@
+             return Ok(());
+         };
+@@ -1369,6 +1372,21 @@
          // Capture may yield BEFORE acquiring an original or consuming private
          // preparation. Retain exactly this frame/clock/receipt/capsule; never
          // manufacture a new observation or renew age on metadata contention.
-+        let mut retained_followup = match followup.take() {
++        let mut retained_followup = match previous_followup {
 +            Some((previous, tail))
 +                if received.packet.header.sequence_number == previous.wrapping_add(1)
 +                    && received.packet.header.ssrc == source.ssrc =>
@@ -284,7 +288,7 @@
          let mut original = loop {
              if stop.is_cancelled() {
                  return Ok(());
-@@ -1376,6 +1393,9 @@
+@@ -1376,6 +1394,9 @@
              if received.at.elapsed() >= Duration::from_millis(200) {
                  packet_refusal(&refused, source.medium, "core-original-capture-age", "original 200ms bound");
                  continue 'input;
@@ -294,7 +298,7 @@
              }
              match port.retain_original_video_ingress(
                  frame.clone(),
-@@ -1435,7 +1455,12 @@
+@@ -1435,7 +1456,12 @@
                  }
              }
              match result {

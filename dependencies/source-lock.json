@@ -3150,7 +3150,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-webrtc-successor-audio-fifo-followup.patch",
-      "sha256": "cc35d1b6eacb710bffa655e60073b628fe54aed57c1fa9de1861bfc0019a75da"
+      "sha256": "28372bbdc61649373f685d2e1830cb1112217dfddb6f8bd8d8653b1e91458989"
     }
   ]
 }
