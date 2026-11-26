@@ -103,6 +103,11 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                         const at=performance.now(),rate=value.sampleRate,number=value.numberOfFrames;
                         if(rate!==48000||number>1920||number===0||value.numberOfChannels<1
                             ||++summary.frames>8000)throw new Error('unsupported-local-audio-data');
+                        const origin=measurementOrigin(rtc.input.connectionId);
+                        if(!Number.isFinite(origin)||at<origin||at>=origin+62000){
+                            previousEnd=null;previousArrival=null;zeros=0;startZeros=null;
+                            continue;
+                        }
                         if(!summary.sample_rates.includes(rate))summary.sample_rates.push(rate);
                         if(!summary.sample_counts.includes(number)&&summary.sample_counts.length<8)summary.sample_counts.push(number);
                         const data=new Float32Array(number);
