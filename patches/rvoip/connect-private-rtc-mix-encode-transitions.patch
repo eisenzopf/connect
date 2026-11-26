@@ -1,0 +1,127 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -689,7 +689,61 @@
+     &observations::NAMES
+ }
+ 
++// This ledger belongs to one exact mixer member. The explicit owned local
++// diagnostic enables it, all data is capped, and media IO never waits for it.
++const MIX_TRANSITION_FACT_LIMIT: usize = 128;
++const MIX_TRANSITION_AFTER_QUANTA: usize = 10;
++#[derive(serde::Serialize)]
++struct MixTransitionFact {
++    ordinal: u64,
++    stream_timestamp: u32,
++    wall_us: u64,
++    encoder_recreated: bool,
++    capture_positions: Vec<(Option<u32>, Option<i128>)>,
++    original_sources: Vec<String>,
++    pcm: Vec<i16>,
++    opus: Vec<u8>,
++}
++
++#[derive(Default)]
++struct MixTransitionFacts {
++    ordinal: u64,
++    after: usize,
++    previous: Option<MixTransitionFact>,
++    retained: Vec<MixTransitionFact>,
++    omitted: u64,
++}
++
++impl MixTransitionFacts {
++    fn retain(&mut self, fact: MixTransitionFact) {
++        if self.retained.len() >= MIX_TRANSITION_FACT_LIMIT {
++            self.omitted = self.omitted.saturating_add(1);
++            return;
++        }
++        if self.retained.last().is_none_or(|last| fact.ordinal > last.ordinal) {
++            self.retained.push(fact);
++        }
++    }
++
++    fn record(&mut self, fact: MixTransitionFact) {
++        self.ordinal = self.ordinal.saturating_add(1);
++        if fact.encoder_recreated {
++            if let Some(previous) = self.previous.take() {
++                self.retain(previous);
++            }
++            self.after = MIX_TRANSITION_AFTER_QUANTA;
++        }
++        if self.after > 0 {
++            self.retain(fact);
++            self.after -= 1;
++        } else {
++            self.previous = Some(fact);
++        }
++    }
++}
++
+ pub(crate) struct AudioMember {
++    mix_transition_facts: Option<MixTransitionFacts>,
+     observations: Observations,
+     pub(super) controller: Arc<StreamController>,
+     pub(super) logical: StreamId,
+@@ -717,6 +771,20 @@
+ impl Drop for AudioMember {
+     fn drop(&mut self) {
+         self.observations.emit(&self.controller.connection, self.consumer.mix_rate);
++        if let Some(facts) = self.mix_transition_facts.take() {
++            let body = serde_json::json!({
++                "profile": "connect/owned-mix-encode-transitions/1",
++                "original_closed": true,
++                "connection": self.controller.connection.as_str(),
++                "stream": self.logical.as_str(),
++                "sample_rate": self.consumer.mix_rate,
++                "encoded_channels": self.codecs.info.channels,
++                "quanta": facts.ordinal,
++                "omitted": facts.omitted,
++                "facts": facts.retained,
++            });
++            tracing::debug!(target: "rvoip_core::owned_mix_transition", %body, "Closed original PCM and Opus transitions");
++        }
+     }
+ }
+ impl AudioMember {
+@@ -1286,6 +1354,9 @@
+         let stamp = consumer.stamp();
+         drop(state);
+         Ok(AudioMember {
++            mix_transition_facts: (codecs.info.name.eq_ignore_ascii_case("opus")
++                && tracing::enabled!(target: "rvoip_core::owned_mix_transition", tracing::Level::DEBUG))
++                .then(MixTransitionFacts::default),
+             observations: Observations::for_controller(&controller),
+             controller,
+             logical,
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -514,11 +514,29 @@
+             timestamp,
+             &mut self.source_timeline,
+         );
++        let mix_pcm = self.mix_transition_facts.as_ref().map(|_| samples.clone());
+         let Ok(mut frame) = self.codecs.encode(samples, timestamp) else {
+             self.observations
+                 .note(AudioStage::EncodeRefused, Some(timestamp), 0);
+             return None;
+         };
++        if let (Some(observation), Some(pcm)) = (self.mix_transition_facts.as_mut(), mix_pcm) {
++            let fact = MixTransitionFact {
++                ordinal: observation.ordinal,
++                stream_timestamp: timestamp,
++                wall_us: chrono::Utc::now().timestamp_micros().max(0) as u64,
++                encoder_recreated: changed,
++                capture_positions: clocks.iter().take(8).map(|clock| {
++                    (clock.position.map(|p| p.rtp), clock.position.map(|p| p.offset))
++                }).collect(),
++                original_sources: provenance.iter().take(8).filter_map(|source| {
++                    source.source.owner.upgrade().map(|owner| owner.connection.as_str().to_owned())
++                }).collect(),
++                pcm,
++                opus: frame.payload.to_vec(),
++            };
++            observation.record(fact);
++        }
+         #[cfg(feature = "test-support")]
+         audio_diagnostic::frame(
+             &self.controller,

@@ -233,6 +233,65 @@ class ProcessBoundary(unittest.TestCase):
                 if later == "live": self.assertEqual(event["confirmation"]["state"], "S")
                 else: self.assertIsNotNone(event["identity_error"])
 
+    def test_same_live_fd_identity_recovers_after_a_single_permission_denial(self):
+        sampler = self._fd_sampler()
+        real_scan = module.os.scandir
+        reads = 0
+
+        def scan(path):
+            nonlocal reads
+            if Path(path) == self.proc / "200/fd":
+                reads += 1
+                if reads == 1:
+                    raise PermissionError(errno.EACCES, "private path")
+            return real_scan(path)
+
+        with mock.patch.object(module.os, "scandir", side_effect=scan):
+            helper = sampler.sample()["groups"]["helper"]
+        self.assertEqual(reads, 2)
+        self.assertEqual(helper["sampled_open_descriptors"], 3)
+        self.assertEqual(helper["open_resource_unavailable_processes"], 0)
+        self.assertEqual(sampler.summary()["groups"]["helper"]["open_resource_unavailable_samples"], 0)
+        recovered = sampler.summary()["fd_observation_diagnostics"]["events"]["recovered"][0]
+        self.assertEqual(recovered["error"]["errno"], errno.EACCES)
+        self.assertEqual(recovered["before"]["start_ticks"], recovered["after"]["start_ticks"])
+        self.assertNotIn("private path", json.dumps(recovered))
+
+    def test_fd_retry_rejects_persistent_denial_and_pid_reuse(self):
+        for mode in ("denied", "reused-before", "reused-during", "exited-during"):
+            with self.subTest(mode=mode):
+                self._set_state(200, "S", 1, start=1)
+                sampler = self._fd_sampler()
+                real_scan = module.os.scandir
+                reads = 0
+
+                def scan(path):
+                    nonlocal reads
+                    if Path(path) == self.proc / "200/fd":
+                        reads += 1
+                        if reads == 1 or mode == "denied":
+                            raise PermissionError(errno.EACCES, "private path")
+                        if mode == "exited-during":
+                            self._set_state(200, "Z", 1)
+                            raise FileNotFoundError(errno.ENOENT, "same owner exited")
+                        self._set_state(200, "S", 1, start=42)
+                    return real_scan(path)
+
+                def retry_delay(_):
+                    if mode == "reused-before":
+                        self._set_state(200, "S", 1, start=42)
+
+                with mock.patch.object(module.os, "scandir", side_effect=scan), \
+                        mock.patch.object(module.time, "sleep", side_effect=retry_delay):
+                    helper = sampler.sample()["groups"]["helper"]
+                self.assertEqual(reads, 1 if mode == "reused-before" else 2)
+                self.assertIsNone(helper["sampled_open_descriptors"])
+                self.assertEqual(helper["open_resource_unavailable_processes"], 1)
+                self.assertEqual(helper["retired_processes"], 0)
+                events = sampler.summary()["fd_observation_diagnostics"]["events"]
+                self.assertFalse(events["recovered"])
+                self.assertEqual(events["unavailable"][0]["error"]["errno"], errno.EACCES)
+
     def test_fd_permission_io_and_live_missing_fail_without_zero_or_join_inference(self):
         for code in (errno.EACCES, errno.EIO, errno.ENOENT):
             with self.subTest(errno=code):
