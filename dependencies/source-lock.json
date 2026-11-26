@@ -3201,6 +3201,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-native-media-reader-separated.patch",
       "sha256": "fbbb8cd3410d7999269da82eb7e8eadef3b3181d4ae8f423d72b73e8716e04c6"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-guarded-mixer-mono-opus-low-delay.patch",
+      "sha256": "6edc8256eb9b8c2727659dae44c33b624a2d1d658dea769f90ec6f319057d09d"
     }
   ]
 }

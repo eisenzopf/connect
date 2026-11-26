@@ -1,0 +1,101 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -87,6 +87,31 @@
+             }
+         };
+         let decoder = make()?;
++        #[cfg(feature = "opus")]
++        let encoder: Box<dyn rvoip_media_core::codec::audio::AudioCodec> =
++            if normalized == "opus" && *channels == 1 {
++                use rvoip_media_core::codec::audio::{OpusApplication, OpusCodec, OpusConfig};
++                use rvoip_media_core::types::SampleRate;
++
++                // The guarded mixer already has decoded fullband PCM. Keep
++                // 20 ms mono Opus and its 32 kbit/s target, and use the
++                // low-delay transform for the second encoding pass.
++                Box::new(
++                    OpusCodec::new(
++                        SampleRate::Rate48000,
++                        *channels,
++                        OpusConfig {
++                            application: OpusApplication::RestrictedLowDelay,
++                            bitrate: 32_000,
++                            ..OpusConfig::default()
++                        },
++                    )
++                    .map_err(|_| StreamControlError::Unsupported)?,
++                )
++            } else {
++                make()?
++            };
++        #[cfg(not(feature = "opus"))]
+         let encoder = make()?;
+         for actual in [decoder.get_info(), encoder.get_info()] {
+             if actual.sample_rate != *clock_rate_hz || actual.channels != *channels {
+--- a/crates/media/media-core/src/codec/audio/opus.rs
++++ b/crates/media/media-core/src/codec/audio/opus.rs
+@@ -38,6 +38,8 @@
+     Voip,
+     /// General audio streaming.
+     Audio,
++    /// Restricted low delay for real-time CELT audio.
++    RestrictedLowDelay,
+ }
+ 
+ impl Default for OpusConfig {
+@@ -116,6 +118,7 @@
+             let core_application = match config.application {
+                 OpusApplication::Voip => CodecCoreApplication::Voip,
+                 OpusApplication::Audio => CodecCoreApplication::Audio,
++                OpusApplication::RestrictedLowDelay => CodecCoreApplication::RestrictedLowDelay,
+             };
+             let mut core_config = CodecCoreConfig::new(CodecCoreType::Opus)
+                 .with_sample_rate(core_sample_rate)
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -182,6 +182,45 @@
+             captured_at: chrono::Utc::now(),
+             payload_type: self.info.payload_type,
+         })
++    }
++}
++
++#[cfg(all(test, feature = "opus"))]
++mod mixer_opus_startup_tests {
++    use super::*;
++
++    #[test]
++    fn fresh_mono_opus_mixer_keeps_the_first_original_quantum_usable() {
++        let format = MediaFormat::Encoded {
++            name: "opus".into(),
++            clock_rate_hz: 48_000,
++            channels: 1,
++            fmtp: None,
++        };
++        let mut codecs = Codecs::new(&format, 111, 48_000).unwrap();
++        let original = (0..960)
++            .map(|index| {
++                let angle = f64::from(index) * std::f64::consts::TAU * 440.0 / 48_000.0;
++                (819.0 * angle.sin()).round() as i16
++            })
++            .collect();
++        let packet = codecs.encode(original, 960).unwrap();
++        assert_eq!(packet.timestamp_rtp, 960);
++        assert_eq!(packet.payload_type, Some(111));
++        let decoded = codecs.decode(&packet).unwrap();
++        assert_eq!(decoded.samples.len(), 960);
++        assert_eq!(decoded.clock_samples, 960);
++        let levels = decoded
++            .samples
++            .chunks_exact(48)
++            .map(|window| {
++                (window.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / 48.0).sqrt()
++            })
++            .collect::<Vec<_>>();
++        let peak = levels.iter().copied().fold(0.0, f64::max);
++        assert!(peak > 100.0);
++        let onset_ms = levels.iter().position(|&rms| rms > peak * 0.2).unwrap();
++        assert!(onset_ms <= 3, "fresh mixer delayed original audio by {onset_ms} ms");
+     }
+ }
+ 
