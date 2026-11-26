@@ -1061,6 +1061,9 @@ fn native_transport_config(idle_timeout: Duration) -> Result<quinn::TransportCon
             .try_into()
             .map_err(|_| ClientError::Configuration)?,
     ));
+    // Control-only peers can be silent between authenticated requests.
+    // Keep the transport alive without refreshing application authority.
+    transport.keep_alive_interval(Some(idle_timeout / 3));
     Ok(transport)
 }
 #[cfg(test)]
