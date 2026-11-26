@@ -14,6 +14,7 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--capture-monitor', action='store_true')
 parser.add_argument('command', nargs=argparse.REMAINDER)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
@@ -48,16 +49,42 @@ with (output / 'pulse.log').open('xb') as log:
     pulse = subprocess.Popen([str(binary), '-n', '--daemonize=no', '--exit-idle-time=-1',
         '--disable-shm=yes', '--use-pid-file=no', '--log-target=stderr', '--log-level=warning',
         '--file=' + str(config)], env=environment, stdout=log, stderr=log, start_new_session=True)
+    monitor = None
     try:
         deadline = time.monotonic() + 5
         while not socket.exists():
             assert pulse.poll() is None and time.monotonic() < deadline, 'Owned audio startup failed'
             time.sleep(.025)
         report['startup_socket_created'] = True
+        if args.capture_monitor:
+            ffmpeg = Path(shutil.which('ffmpeg')).resolve(strict=True)
+            report['monitor_started_unix_us'] = time.time_ns() // 1000
+            monitor = subprocess.Popen([str(ffmpeg), '-hide_banner', '-loglevel', 'error',
+                '-nostdin', '-n', '-f', 'pulse', '-i', 'connect_fixture.monitor',
+                '-ac', '1', '-ar', '48000', '-t', '120', '-f', 'f32le',
+                str(output / 'original-output-monitor.f32')], env=environment,
+                stdout=log, stderr=log, start_new_session=True)
         result = subprocess.run(args.command[1:], env=environment, timeout=1200)
         report['command_exit_code'] = result.returncode
         report['passed'] = result.returncode == 0
     finally:
+        if monitor is not None:
+            if monitor.poll() is None:
+                os.killpg(monitor.pid, signal.SIGINT)
+                try:
+                    monitor.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    report['monitor_forced'] = True
+                    os.killpg(monitor.pid, signal.SIGKILL)
+                    monitor.wait()
+            report['monitor_exit_code'] = monitor.returncode
+            report['monitor_joined'] = monitor.poll() is not None
+            raw = output / 'original-output-monitor.f32'
+            if raw.is_file():
+                report['monitor_bytes'] = raw.stat().st_size
+                assert report['monitor_bytes'] <= 120 * 48000 * 4
+                with raw.open('rb') as audio:
+                    report['monitor_sha256'] = hashlib.file_digest(audio, 'sha256').hexdigest()
         if pulse.poll() is None:
             os.killpg(pulse.pid, signal.SIGTERM)
             try:

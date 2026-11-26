@@ -230,7 +230,10 @@ try{
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
     if(spec.transport==='chrome-wss-webrtc'&&spec.rtcAudioFacts===true)
-        await page.evaluate(()=>Object.defineProperty(globalThis,'connectRtcTrackBoundary',{value:true}));
+        await page.evaluate(()=>{
+            Object.defineProperty(globalThis,'connectRtcTrackBoundary',{value:true});
+            Object.defineProperty(globalThis,'connectRtcNativeOutputProof',{value:true});
+        });
     await page.evaluate(({spec,selected,cycleCount})=>{
         globalThis.connectOriginalWebTransportOpusFacts=spec.retainWebTransportPcm===true;
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');

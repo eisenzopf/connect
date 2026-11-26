@@ -208,7 +208,7 @@ def local_linux_browser_command(root, browser_output, browser_input, cidfile, im
     if network_name:
         command.extend(["--ip", client_ip])
     command.extend([
-        image, "python3", "scripts/video/owned_pulse_audio.py", "--output", str(audio_mount / "audio"),
+        image, "python3", "scripts/video/owned_pulse_audio.py", "--output", str(audio_mount / "audio"), "--capture-monitor",
         "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input),
     ])
     return command

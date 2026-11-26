@@ -220,6 +220,14 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     throw Error('Exact original matrix RTC render surface required');
                 entry=decoded.begin(this,input);
             }
+            if(trackBoundary&&input.audioOutput==='element'){
+                const track=this.remote?.get(this.input.audio);
+                if(track?.kind!=='audio'||nextAudioClock>=10)throw Error('Original native playback audio track required');
+                const clock=Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
+                    owner:connectionId,epoch_id:++nextAudioClock});
+                trackBoundary.attach(connectionId,{mediaStream:new MediaStream([track])},
+                    (timestamp,at,samples)=>audio(connectionId,timestamp,at,samples,clock));
+            }
             const firstEpoch=nextAudioClock;
             const result=render.call(this,input,...args);
             const epochs=invocation?.epochs??[...taps].filter(tap=>tap.clock.epoch_id>firstEpoch).map(tap=>tap.clock.epoch_id);

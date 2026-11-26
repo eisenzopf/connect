@@ -2,7 +2,7 @@
 // PCM qualification and playback. Each tap borrows its exact existing track.
 export function rtcTrackBoundary(measurementOrigin){
     const owners=new Map();
-    function attach(connection,source){
+    function attach(connection,source,observeDecoded){
         if(owners.has(connection)||owners.size>=10)return;
         const track=source.mediaStream?.getAudioTracks()[0],Processor=globalThis.MediaStreamTrackProcessor;
         const summary={frames:0,qualified_window_frames:0,direct_zero_frames:0,
@@ -18,6 +18,8 @@ export function rtcTrackBoundary(measurementOrigin){
         catch(error){summary.error=error.name;return;}
         let firstTimestamp=null,previousTimestamp=null,previousFrames=null;
         const pcm=new Float32Array(960);
+        const pair=observeDecoded?new Float32Array(960):null;
+        let pairStart=null;
         const work=(async()=>{
             try{
                 for(;;){
@@ -31,6 +33,18 @@ export function rtcTrackBoundary(measurementOrigin){
                         summary.frames++;
                         const samples=pcm.subarray(0,count);
                         value.copyTo(samples,{planeIndex:0,format:'f32-planar'});
+                        if(pair){
+                            if(count!==480)throw Error('Native decoded audio blocks must contain 480 actual samples');
+                            const delta=pairStart===null?null:value.timestamp-pairStart;
+                            if(delta!==null&&delta>=5000&&delta<17000){
+                                pair.set(samples,480);
+                                observeDecoded(pairStart,at,pair);
+                                pairStart=null;
+                            }else{
+                                pair.set(samples,0);
+                                pairStart=value.timestamp;
+                            }
+                        }
                         let square=0,zeros=0;
                         for(const sample of samples){square+=sample*sample;if(sample===0)zeros++;}
                         firstTimestamp??=value.timestamp;
