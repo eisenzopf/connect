@@ -228,6 +228,7 @@ try{
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
     await page.evaluate(({spec,selected,cycleCount})=>{
+        globalThis.connectOriginalWebTransportOpusFacts=spec.retainWebTransportPcm===true;
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
         const original=globalThis.connectMatrixOriginalProgramme={state:'pending'};
         // Start once, return immediately to automation, and retain the exact

@@ -5,18 +5,26 @@ import {markerFrames} from '../video/marker_calibration.mjs';
 import {webTransportPcmFacts} from '../lib/browser_matrix_stages.mjs';
 
 test('WebTransport PCM facts bind neighbors to the same current physical clock',()=>{
-    const received=webTransportPcmFacts(),samples=new Float32Array(960);
-    const put=(n,sourceIdentified,ssrc=21)=>received.observe({
-        owner:'original',timestamp:20000*n,at:20*n,samples,sourceIdentified,
-        native:{identity:{physical_incarnation:'original-physical',connection_generation:2,stream_generation:3},
-            ssrc,rtpTimestamp:(0xffffff00+960*n)>>>0}
-    });
+    const received=webTransportPcmFacts(),samples=new Float32Array(960),opus=new Uint8Array(2);
+    const put=(n,sourceIdentified,ssrc=21)=>{
+        opus.set([n,n+1]);
+        received.observe({
+            owner:'original',timestamp:20000*n,at:20*n,samples,sourceIdentified,
+            native:{identity:{physical_incarnation:'original-physical',connection_generation:2,stream_generation:3},
+                ssrc,rtpTimestamp:(0xffffff00+960*n)>>>0,rtpSequence:65534+n&0xffff,originalOpusPayload:opus}
+        });
+    };
     samples.fill(.1);put(0,true);
     samples.fill(.2);put(1,false);
     samples.fill(.3);put(2,true);
     samples.fill(.4);put(3,false);
     samples.fill(.5);put(4,true,22);
-    let [first,second]=received.report().events;
+    const {events:[first,second],first_observed}=received.report();
+    assert.deepEqual(first_observed.map(x=>[x.ssrc,x.frame.opus]),[[21,[0,1]],[22,[4,5]]]);
+    assert.deepEqual(first.before.opus,[0,1]);
+    assert.deepEqual(first.current.opus,[1,2]);
+    assert.deepEqual(first.after.opus,[2,3]);
+    assert.equal(first.after.rtp_sequence,0);
     assert.equal(first.before.samples[0], Math.fround(.1));
     assert.equal(first.current.samples[0], Math.fround(.2));
     assert.equal(first.after.samples[0], Math.fround(.3));

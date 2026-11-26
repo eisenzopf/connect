@@ -284,6 +284,8 @@ def main():
         # Failure-only original packet-path and hard128-row typed driver errors.
         # Independent of PCM/audio facts; no healthy pending-packet trace target.
         env["RUST_LOG"] += ",rvoip_webrtc::video_mapping=debug,connect_service::native_publication_binding=debug,rvoip_webrtc::canonical::media=debug,rvoip_webrtc_stack::owned_rtp_refusal=debug"
+    if args.webtransport_pcm_facts:
+        env["RUST_LOG"] += ",rvoip_core::owned_mix_transition=debug"
     if rtc_audio_facts:
         env["RUST_LOG"] += ",rvoip_webrtc_stack::audio_facts=debug,rvoip_webrtc_stack::audio_ingress_facts=debug,rvoip_webrtc::audio_facts=debug,rvoip_core::owned_mix_transition=debug,rvoip_webrtc::canonical::media=debug"
     # Bounded failure-only library target, exclusively for this explicit counter.
