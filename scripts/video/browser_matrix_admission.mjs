@@ -110,6 +110,7 @@ try{
             if(url.pathname==='/'){response.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});response.end('<!doctype html><meta charset=utf-8><title>Owned matrix fixture</title>');return;}
             if(url.pathname==='/_matrix/admission.mjs')file=path.join(root,'scripts/lib/browser_matrix_admission.mjs');
             else if(url.pathname==='/_matrix/selection.mjs')file=path.join(root,'scripts/lib/browser_matrix_selection.mjs');
+            else if(url.pathname==='/_matrix/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
             else if(url.pathname==='/_matrix/authority.mjs')file=path.join(root,'scripts/lib/browser_matrix_authority.mjs');
             else if(url.pathname==='/_matrix/sources.mjs')file=path.join(root,'scripts/lib/browser_matrix_sources.mjs');
             else if(url.pathname==='/_matrix/browser_matrix_pipeline.mjs')file=path.join(root,'scripts/lib/browser_matrix_pipeline.mjs');
@@ -228,6 +229,8 @@ try{
             JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
+    if(spec.transport==='chrome-wss-webrtc'&&spec.rtcAudioFacts===true)
+        await page.evaluate(()=>Object.defineProperty(globalThis,'connectRtcTrackBoundary',{value:true}));
     await page.evaluate(({spec,selected,cycleCount})=>{
         globalThis.connectOriginalWebTransportOpusFacts=spec.retainWebTransportPcm===true;
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
