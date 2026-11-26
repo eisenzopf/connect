@@ -1,0 +1,174 @@
+--- a/crates/webrtc/rvoip-webrtc-stack/src/peer_connection/driver.rs
++++ b/crates/webrtc/rvoip-webrtc-stack/src/peer_connection/driver.rs
+@@ -193,6 +193,7 @@
+     deferred_transmits: VecDeque<TaggedBytesMut>,
+     video_repairs: owned_video::RepairCache,
+     audio_facts: audio_facts::AudioFacts,
++    audio_ingress_facts: audio_facts::IngressFacts,
+ }
+ 
+ impl<I> PeerConnectionDriver<I>
+@@ -227,6 +228,7 @@
+             deferred_transmits: VecDeque::new(),
+             video_repairs: owned_video::RepairCache::default(),
+             audio_facts: audio_facts::AudioFacts::new(),
++            audio_ingress_facts: audio_facts::IngressFacts::new(),
+         })
+     }
+ 
+@@ -274,6 +276,7 @@
+             if let Some(deadline) = close_deadline {
+                 if self.ice_gatherer.relays_closed() {
+                     self.audio_facts.close_observed();
++                    self.audio_ingress_facts.close_observed();
+                     return Ok(());
+                 }
+                 if Instant::now() >= deadline {
+@@ -1055,18 +1058,21 @@
+                 }
+             }
+             RTCMessage::RtpPacket(track_id, packet, received_at) => {
++                let fact = self.audio_ingress_facts.observe(&packet, received_at);
+                 let track_remotes = self.inner.track_remote_events_tx.lock().await;
+                 if let Some(evt_tx) = track_remotes.get(&track_id) {
+-                    if let Err(err) = evt_tx
++                    let queued = evt_tx
+                         .0
+-                        .try_send(TrackRemoteEvent::OnRtpPacket(packet, received_at))
+-                    {
++                        .try_send(TrackRemoteEvent::OnRtpPacket(packet, received_at));
++                    self.audio_ingress_facts.dispatch(fact, queued.is_ok());
++                    if let Err(err) = queued {
+                         error!(
+                             "Failed to send RtpPacket to track remote {}: {:?}",
+                             track_id, err
+                         );
+                     }
+                 } else {
++                    self.audio_ingress_facts.dispatch(fact, false);
+                     error!("Failed to get track_remote: {:?} for RtpPacket", track_id);
+                 }
+             }
+--- a/crates/webrtc/rvoip-webrtc-stack/src/peer_connection/driver/audio_facts.rs
++++ b/crates/webrtc/rvoip-webrtc-stack/src/peer_connection/driver/audio_facts.rs
+@@ -284,6 +284,120 @@
+     }
+ }
+ 
++// Private local-fixture observation of the Opus payload before it enters
++// Connect's original receive track. It runs separately from the writer scope.
++const INGRESS_TARGET: &str = "rvoip_webrtc_stack::audio_ingress_facts";
++static INGRESS_ACTIVE: AtomicUsize = AtomicUsize::new(0);
++
++pub(super) struct IngressFacts {
++    admitted: bool,
++    id: u64,
++    started: Instant,
++    created_unix_us: u128,
++    close_observed: bool,
++    bytes: usize,
++    omitted: u32,
++    packets: Vec<IngressPacket>,
++}
++struct IngressPacket {
++    packet: rtp::Packet,
++    received_us: u64,
++    queued: Option<bool>,
++}
++impl IngressFacts {
++    pub(super) fn new() -> Self {
++        let admitted = log::log_enabled!(target: INGRESS_TARGET, log::Level::Debug)
++            && INGRESS_ACTIVE
++                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
++                    (n < MAX_OWNERS).then_some(n + 1)
++                })
++                .is_ok();
++        let id = if admitted {
++            NEXT.fetch_add(1, Ordering::Relaxed)
++        } else {
++            0
++        };
++        let started = Instant::now();
++        let created_unix_us = SystemTime::now()
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map_or(0, |v| v.as_micros());
++        Self {
++            admitted,
++            id,
++            started,
++            created_unix_us,
++            close_observed: false,
++            bytes: 0,
++            omitted: 0,
++            packets: Vec::new(),
++        }
++    }
++    pub(super) fn observe(&mut self, packet: &rtp::Packet, received_at: Instant) -> Option<usize> {
++        // The local Chrome fixture's negotiated Opus payload type is 111.
++        if !self.admitted || packet.header.payload_type != 111 {
++            return None;
++        }
++        let received_us = received_at
++            .checked_duration_since(self.started)
++            .and_then(|time| u64::try_from(time.as_micros()).ok());
++        if self.packets.len() >= MAX_PACKETS
++            || packet.payload.len() > 1600
++            || self.bytes.saturating_add(packet.payload.len()) > MAX_PAYLOAD_BYTES
++            || received_us.is_none()
++        {
++            self.omitted = self.omitted.saturating_add(1);
++            return None;
++        }
++        let index = self.packets.len();
++        self.bytes += packet.payload.len();
++        self.packets.push(IngressPacket {
++            packet: packet.clone(),
++            received_us: received_us.expect("checked original receive time"),
++            queued: None,
++        });
++        Some(index)
++    }
++    pub(super) fn dispatch(&mut self, index: Option<usize>, accepted: bool) {
++        if let Some(packet) = index.and_then(|index| self.packets.get_mut(index)) {
++            packet.queued = Some(accepted);
++        }
++    }
++    pub(super) fn close_observed(&mut self) {
++        self.close_observed = true;
++    }
++}
++impl Drop for IngressFacts {
++    fn drop(&mut self) {
++        if self.admitted {
++            log::debug!(target: INGRESS_TARGET, "Owned audio ingress packet facts {}", IngressExport(self));
++            self.packets.clear();
++            INGRESS_ACTIVE.fetch_sub(1, Ordering::AcqRel);
++        }
++    }
++}
++struct IngressExport<'a>(&'a IngressFacts);
++impl fmt::Display for IngressExport<'_> {
++    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let owner = self.0;
++        write!(output, "{{\"profile\":\"connect/owned-audio-ingress-facts/1\",\"owner\":{},\"created_unix_us\":{},\"driver_closed\":{},\"omitted\":{},\"facts\":[",
++            owner.id, owner.created_unix_us, owner.close_observed, owner.omitted)?;
++        for (index, fact) in owner.packets.iter().enumerate() {
++            if index > 0 {
++                output.write_char(',')?;
++            }
++            let header = &fact.packet.header;
++            write!(output, "{{\"ssrc\":{},\"sequence\":{},\"timestamp\":{},\"received_us\":{},\"queued\":{},\"payload_hex\":\"",
++                header.ssrc, header.sequence_number, header.timestamp, fact.received_us,
++                fact.queued.map(|value| if value { "true" } else { "false" }).unwrap_or("null"))?;
++            for value in &fact.packet.payload {
++                write!(output, "{value:02x}")?;
++            }
++            output.write_str("\"}")?;
++        }
++        output.write_str("]}")
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

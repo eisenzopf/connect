@@ -3166,6 +3166,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-retain-original-pcm-before-forward-rtp-gap.patch",
       "sha256": "1867f33d210c20b61ae51e97307f55bfe80aba1c82c0aa8c802e58afb2c77945"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-rtc-phase-ingress-facts.patch",
+      "sha256": "2ab9e089f5887eebb441bdba55b359efa7f61168551463b2e5644ecc78924964"
     }
   ]
 }
