@@ -3171,6 +3171,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-managed-cut-guard-attribution.patch",
       "sha256": "31d1563735ffe8bdd0bd32de3eb40b03d98d3d2c1079dc9dfa83933e4df1ba96"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-ticket-delivery-regression.patch",
+      "sha256": "7b057e43e89ec04460f3f20d48c9d146d5f4e4eb7c761fcf1c27310e32d74571"
     }
   ]
 }

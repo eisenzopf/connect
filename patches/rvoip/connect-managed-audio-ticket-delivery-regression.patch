@@ -1,0 +1,74 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -254,6 +254,71 @@
+     }).await;
+     let clean=room.close_originals().await.into_iter().all(|value|value);
+     if let Err(error)=work {resume_unwind(error)}assert!(clean);
++}
++
++#[tokio::test]
++async fn managed_audio_program_delivery_backpressure_keeps_the_same_unpublished_cut() {
++    use crate::orchestrator::participant_control::{ManagedCutAttempt, ManagedCutPublished};
++    let mut room = ManagedRoom::new().await;
++    let work = catch_original(async {
++        let ready = model_ready(&mut room).await;
++        let prepared = room.orch.prepare_staged_managed_cut(captured(&room, &ready).await).await.unwrap();
++        let consumer = room.nodes[&ready.retained].controller.audio_consumer.lock().unwrap()
++            .as_ref().and_then(std::sync::Weak::upgrade).expect("original retained consumer");
++        let original = consumer.subscriptions.stamp().cut_ticket();
++        let pending_send = original.try_begin_delivery().expect("original public audio route active");
++        let revision = room.orch.participant_revision(&room.session).unwrap();
++        let allocations = room.route.allocations.load(Ordering::Acquire);
++        let witness = ReplacementCutCurrent::capture_for(
++            &room, &ready.grant, &ready.plan, &prepared, "actual-attempt", "actual-effect",
++        );
++        let authority = authority(&ready);
++        let held = command(&ready);
++        let cancel = CancellationToken::new();
++        let result = room.orch.try_commit_prepared_managed_cut(
++            prepared, witness.grant(&authority, &held, &cancel),
++        );
++        drop(held);
++        drop(authority);
++        drop(witness);
++        let returned = match result {
++            ManagedCutAttempt::StillUnpublished(returned) => returned,
++            ManagedCutAttempt::Refused { error, post } | ManagedCutAttempt::EffectPossible { error, post } => {
++                drop(pending_send);
++                room.orch.finish_managed_cut_publication(post).await.unwrap();
++                panic!("an in-flight original audio send must keep the exact cut unpublished: {error:?}");
++            }
++            ManagedCutAttempt::Published(published) => {
++                drop(pending_send);
++                let ManagedCutPublished::Replacement { post, .. } = published else { panic!("wrong cut") };
++                room.orch.finish_managed_cut_publication(post).await.unwrap();
++                panic!("cut published while the original audio send remained in flight");
++            }
++        };
++        assert!(matches!(returned.reason(), StreamControlError::Backpressure));
++        let prepared = returned.into_prepared();
++        assert_eq!(prepared.started_attempt_for_test(), Some((
++            ready.grant.intent.operation_id.as_str(), "actual-attempt", "actual-effect",
++        )));
++        assert!(!ready.root.is_committed());
++        assert!(original.is_active(), "an unpublished retry paused the original audio route");
++        assert_eq!(room.orch.participant_revision(&room.session).unwrap(), revision);
++        room.nodes.get_mut(&ready.healthy_source).unwrap().publish(7300).unwrap();
++        room.nodes.get_mut(&ready.healthy_target).unwrap().hear(7300).await;
++        drop(pending_send);
++        let ManagedCutPublished::Replacement { outcome, post, .. } = publish_ready(&room, &ready, prepared).await
++            else { panic!("wrong cut") };
++        assert_eq!(outcome.replaced, ready.old);
++        assert_eq!(outcome.admitted, ready.grant.intent.replacement);
++        assert_eq!(room.orch.participant_revision(&room.session).unwrap(), revision + 1);
++        assert_eq!(room.route.allocations.load(Ordering::Acquire), allocations);
++        assert!(ready.root.is_committed());
++        assert!(!original.is_current());
++        room.orch.finish_managed_cut_publication(post).await.unwrap();
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|value| value);
++    if let Err(error) = work { resume_unwind(error); }
++    assert!(clean);
+ }
+ 
+ #[tokio::test]
