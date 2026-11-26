@@ -152,7 +152,8 @@ async fn original_av(
 async fn decode_original_public_video(
     target: &mut Peer,
     replacement: &Arc<RvoipPeerConnection>,
-    received: &mut Received,
+    received_video: &mut mpsc::Receiver<MediaFrame>,
+    streams: &mut Vec<Arc<WebRtcMediaStream>>,
     allocation: &Value,
     intent: &connect_protocol::webrtc_video_receive_reservation::Intent,
     blue: &[u8],
@@ -255,8 +256,8 @@ async fn decode_original_public_video(
         ));
     })
     .await;
-    received.video = video;
-    received.streams.push(stream);
+    *received_video = video;
+    streams.push(stream);
 
     let mut ready = renew(allocation.clone());
     ready["payload"]["replacement_preparation"] = json!({
@@ -1434,7 +1435,7 @@ async fn full_replacement_case(
             .unwrap()
     });
     #[cfg(feature = "test-support")]
-    let mut old_audio_continued = None;
+    let mut audio_overlap = None;
     let original_ready = async {
         let uncertain = private_marker::until_phase(
             Some(ready_until),
@@ -1451,7 +1452,8 @@ async fn full_replacement_case(
         let public_ready = decode_original_public_video(
             &mut target_peer,
             &replacement,
-            &mut c,
+            &mut c.video,
+            &mut c.streams,
             &allocation,
             &public_intent,
             &blue,
@@ -1520,26 +1522,30 @@ async fn full_replacement_case(
             // Discard every queued pre-pause frame. Require media observed
             // during the deliberate wait, from the exact original peer.
             while a.audio.try_recv().is_ok() {}
-            let observed =
-                tokio::time::timeout(
-                    Duration::from_millis(500),
-                    futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
-                        opus::tone(&mut a.audio, 880.0, false),
-                    )),
-                )
-                .await
-                .is_ok_and(|decoded| decoded.is_ok());
+            while c.audio.try_recv().is_ok() {}
+            let old = tokio::time::timeout(
+                Duration::from_millis(500),
+                opus::tone(&mut a.audio, 880.0, false),
+            );
+            let target = tokio::time::timeout(
+                Duration::from_millis(500),
+                opus::tone(&mut c.audio, 880.0, false),
+            );
+            let (old, target) = tokio::join!(
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(old)),
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(target)),
+            );
             pause.release();
             tokio::time::timeout_at(ready_until, pause.left())
                 .await
                 .expect("original projection owner joined its test pause");
-            observed
+            (matches!(old, Ok(Ok(()))), matches!(target, Ok(Ok(()))))
         };
         let (done, observed) = tokio::join!(
             futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(original_ready)),
             watch,
         );
-        old_audio_continued = Some(observed);
+        audio_overlap = Some(observed);
         match done {
             Ok(done) => done,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1768,9 +1774,14 @@ async fn full_replacement_case(
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
     #[cfg(feature = "test-support")]
-    if let Some(continued) = old_audio_continued {
+    if let Some((original, target)) = audio_overlap {
+        eprintln!("Original projection delay decoded audio original={original} target={target}");
         assert!(
-            continued,
+            target,
+            "successor did not receive the selected tone during activation projection"
+        );
+        assert!(
+            original,
             "original receive audio stopped while activation projection waited"
         );
     }
