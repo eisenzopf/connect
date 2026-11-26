@@ -3156,6 +3156,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-managed-cut-conflict-attribution.patch",
       "sha256": "a8c65ece72053704cb130cbbe72a026695d760a0b503e6f057a5d87e71952c35"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-original-audio-across-forward-gap.patch",
+      "sha256": "13428780e3edeb2f1685ba08c929fc502af180ec0b5a55fc63009511b56aebd9"
     }
   ]
 }
