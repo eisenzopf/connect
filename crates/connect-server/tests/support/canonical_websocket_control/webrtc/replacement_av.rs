@@ -1435,6 +1435,14 @@ async fn full_replacement_case(
             .unwrap()
     });
     #[cfg(feature = "test-support")]
+    let (pre_ready, probe_pre_ready) = if ordinary_pause.is_some() {
+        let (sent, observed) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        (Some((sent, wait)), Some((observed, release)))
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "test-support")]
     let mut audio_overlap = None;
     let original_ready = async {
         let uncertain = private_marker::until_phase(
@@ -1461,6 +1469,16 @@ async fn full_replacement_case(
             ready_until,
         )
         .await;
+        #[cfg(feature = "test-support")]
+        if let Some((decoded, release)) = pre_ready {
+            decoded
+                .send(())
+                .expect("original overlap observer still owns the readiness witness");
+            tokio::time::timeout_at(ready_until, release)
+                .await
+                .expect("original overlap observation deadline")
+                .expect("original overlap observer released readiness");
+        }
         private_marker::until_phase(
             Some(ready_until),
             "original-public-ready",
@@ -1516,6 +1534,25 @@ async fn full_replacement_case(
         done
     } else if let Some(pause) = ordinary_pause {
         let watch = async {
+            let (decoded, release) = probe_pre_ready.expect("original overlap witness armed");
+            tokio::time::timeout_at(ready_until, decoded)
+                .await
+                .expect("original target decoded its public B keyframe before readiness")
+                .expect("original target still owns decoded-ready submit");
+            while a.audio.try_recv().is_ok() {}
+            while c.audio.try_recv().is_ok() {}
+            let (old, target) = tokio::join!(
+                tokio::time::timeout(
+                    Duration::from_millis(500),
+                    opus::tone(&mut a.audio, 880.0, false)
+                ),
+                tokio::time::timeout(
+                    Duration::from_millis(500),
+                    opus::tone(&mut c.audio, 880.0, false)
+                ),
+            );
+            let before = (old.is_ok(), target.is_ok());
+            release.send(()).expect("original Ready remains owned");
             tokio::time::timeout_at(ready_until, pause.entered())
                 .await
                 .expect("the genuine admitted target entered ordinary activation projection");
@@ -1539,7 +1576,10 @@ async fn full_replacement_case(
             tokio::time::timeout_at(ready_until, pause.left())
                 .await
                 .expect("original projection owner joined its test pause");
-            (matches!(old, Ok(Ok(()))), matches!(target, Ok(Ok(()))))
+            (
+                before,
+                (matches!(old, Ok(Ok(()))), matches!(target, Ok(Ok(())))),
+            )
         };
         let (done, observed) = tokio::join!(
             futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(original_ready)),
@@ -1774,8 +1814,12 @@ async fn full_replacement_case(
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
     #[cfg(feature = "test-support")]
-    if let Some((original, target)) = audio_overlap {
+    if let Some(((old_before, target_before), (original, target))) = audio_overlap {
+        eprintln!(
+            "Before signed public Ready decoded audio original={old_before} target={target_before}"
+        );
         eprintln!("Original projection delay decoded audio original={original} target={target}");
+        assert!(old_before && target_before, "both exact receivers did not independently decode fresh audio before signed public Ready");
         assert!(
             target,
             "successor did not receive the selected tone during activation projection"
