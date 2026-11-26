@@ -233,7 +233,13 @@ def main():
                         help="Quality diagnostic: record original service replacement terminal stages")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
+    parser.add_argument("--diagnostic-repeat-binary", type=Path)
     args = parser.parse_args()
+    if args.diagnostic_repeat_binary is not None and not (
+            args.stage == "quality" and args.transport == "chrome-wss-webrtc"
+            and args.network == "local" and args.signing == "ES256"
+            and args.resource_cycles == 1 and args.rtc_audio_facts):
+        parser.error("The archived server binary belongs to a single local ARM Chrome trace")
     if args.original_completion_deferral_ms is not None and not (
             args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
             and args.transport.endswith("wss-webrtc")):
@@ -297,7 +303,7 @@ def main():
         network_profile=args.network, diagnostic_options=dict(rtc_source_frame_witness=args.rtc_source_frame_witness, rtc_audio_facts_enabled=rtc_audio_facts,
             original_completion_deferral_ms=args.original_completion_deferral_ms,
             replacement_terminal_trace=args.trace_replacement_terminal),
-        diagnostic_counter_only=args.original_completion_deferral_ms is not None,
+        diagnostic_counter_only=args.original_completion_deferral_ms is not None or args.diagnostic_repeat_binary is not None,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,
         passed=False, cell_qualified=False, task_complete=False, whole_gate_qualified=False,
         full_media_programme_executed=False, commands=[], servers=[], browser_owner_started=False,
@@ -408,20 +414,31 @@ def main():
         state.update(stage="build-and-browser-admission", source_guard_active=True)
         save()
         phase = "production-build"
-        build_log = private / "compile.log"
-        code = bounded(["cargo", "build", "--release", "--locked", "--message-format=json",
-                        "-p", "connect-server", "--bin", "connect"], build_log, env, 3600)
-        assert code == 0
-        artifacts = []
-        for line in build_log.read_text().splitlines():
-            try:
-                value = json.loads(line)
-            except ValueError:
-                continue
-            if value.get("reason") == "compiler-artifact" and value["target"]["name"] == "connect" and value.get("executable"):
-                assert not value["profile"]["test"] and value["profile"]["opt_level"] == "3" and "test-support" not in value["features"]
-                artifacts.append(Path(value["executable"]))
-        assert len(artifacts) == 1
+        if args.diagnostic_repeat_binary is not None:
+            archive = args.diagnostic_repeat_binary.resolve(strict=True)
+            assert archive.is_file() and os.access(archive, os.X_OK)
+            assert digest(archive) == "b2176cb276e5e6c9f44101f0da53fa8b449863d9a9423c792fc6c813c7290ab3", "Original server identity differs"
+            report["diagnostic_repeat_binary_attestation"] = {
+                "prior_source_revision": "be7f72eb0bd487f7446f2c073f3612c4ad9d78cc",
+                "kind": "same sealed binary from a closed owned ARM fixture",
+                "server_inputs_unchanged_from_prior_source": True,
+            }
+            artifacts = [archive]
+        else:
+            build_log = private / "compile.log"
+            code = bounded(["cargo", "build", "--release", "--locked", "--message-format=json",
+                            "-p", "connect-server", "--bin", "connect"], build_log, env, 3600)
+            assert code == 0
+            artifacts = []
+            for line in build_log.read_text().splitlines():
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if value.get("reason") == "compiler-artifact" and value["target"]["name"] == "connect" and value.get("executable"):
+                    assert not value["profile"]["test"] and value["profile"]["opt_level"] == "3" and "test-support" not in value["features"]
+                    artifacts.append(Path(value["executable"]))
+            assert len(artifacts) == 1
         report["binary_sha256"] = digest(artifacts[0])
         executable = private / "connect"
         seal_executable(artifacts[0], executable, report["binary_sha256"], pool=private / "sealed")
