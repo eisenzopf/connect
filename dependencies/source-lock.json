@@ -3206,6 +3206,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-guarded-mixer-mono-opus-low-delay.patch",
       "sha256": "6edc8256eb9b8c2727659dae44c33b624a2d1d658dea769f90ec6f319057d09d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-scope-ready-audio-batches-to-session.patch",
+      "sha256": "565ef4bd7311b007ff0d09b77d4490e0239e54666b5651bd2b7e1ad3ecaf2539"
     }
   ]
 }
