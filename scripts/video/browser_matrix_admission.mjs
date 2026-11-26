@@ -224,6 +224,18 @@ try{
             JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
+    if(spec.stage!=='quality'||spec.transport!=='chrome-wss-webrtc'||!rtcAudioFacts||cycleCount!==3)
+        throw Error('Trace candidate requires the focused ARM Chrome diagnostic');
+    const trace=await owner.browser.newBrowserCDPSession();
+    await trace.send('Tracing.start',{
+        categories:'disabled-by-default-mediastream,blink.user_timing',
+        transferMode:'ReturnAsStream'
+    });
+    const traceStart=await page.evaluate(()=>{
+        globalThis.connectMatrixTraceChromeFifo=true;
+        performance.mark('g6058-trace-start');
+        return performance.getEntriesByName('g6058-trace-start')[0].startTime;
+    });
     await page.evaluate(({spec,selected,cycleCount})=>{
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
         const original=globalThis.connectMatrixOriginalProgramme={state:'pending'};
@@ -511,6 +523,34 @@ try{
         report.quality_pending_original_source_witness=report.collection_passed&&!report.passed;
     }
     report.rtc_diagnostics=await page.evaluate(()=>globalThis.connectPeerDiagnostics?.()??{unavailable:true});
+    const traceEnd=await page.evaluate(()=>{
+        performance.mark('g6058-trace-end');
+        return performance.getEntriesByName('g6058-trace-end')[0].startTime;
+    });
+    let traceTimer;
+    try{
+        const complete=new Promise((resolve,reject)=>{
+            trace.once('Tracing.tracingComplete',resolve);
+            traceTimer=setTimeout(()=>reject(Error('Chromium trace completion deadline')),15000);
+        });
+        await trace.send('Tracing.end');
+        const {stream,dataLossOccurred}=await complete;
+        assert.equal(typeof stream,'string');
+        const file=await fs.open(path.join(output,'original-chrome-fifo-trace.json'),'wx',0o600);
+        let traceBytes=0;
+        try{
+            for(;;){
+                const {data,base64Encoded,eof}=await trace.send('IO.read',{handle:stream,size:262144});
+                const bytes=Buffer.from(data,base64Encoded?'base64':'utf8');
+                traceBytes+=bytes.length;
+                assert.ok(traceBytes<=128*1024*1024,'Bounded private Chromium trace');
+                await file.writeFile(bytes);
+                if(eof)break;
+            }
+        }finally{await file.close();await trace.send('IO.close',{handle:stream});}
+        await fs.writeFile(path.join(output,'original-chrome-fifo-trace-clock.json'),
+            JSON.stringify({traceStart,traceEnd,traceBytes,dataLossOccurred:dataLossOccurred??null})+'\n',{mode:0o600});
+    }finally{clearTimeout(traceTimer);await trace.detach();}
     stage='browser-retirement';
     report.trusted_browser=await owner.close();owner=undefined;
     report.passed=Boolean(report.passed&&report.trusted_browser.original_process_joined&&!report.trusted_browser.forced_kill);

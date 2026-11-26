@@ -71,6 +71,8 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
                 if(value)output=Object.freeze({context_time_seconds:number(()=>value.contextTime),
                     performance_time_ms:number(()=>value.performanceTime)});
             }catch{}
+            if(globalThis.connectMatrixTraceChromeFifo===true)
+                performance.mark(`g6058-pcm-zero-${events.length}`, {startTime:at});
             events.push(Object.freeze({owner,clock:Object.freeze({profile:clock.profile,owner:clock.owner,epoch_id:clock.epoch_id}),
                 original_worklet_timestamp_us:timestamp,callback_performance_ms:at,callback_seconds:(at-origin)/1000,
                 sample_count:samples.length,exact_zero_run_samples:longest,exact_zero_run_start_sample:start,
