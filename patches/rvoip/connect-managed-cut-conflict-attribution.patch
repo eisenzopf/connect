@@ -1,0 +1,173 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -406,18 +406,23 @@
+             (_,Err(error))=>return ManagedCutAttempt::Refused {error,post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
+         };
+         if prepared.cleanup.sender.is_closed(){return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)};}
+-        let turn=match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||scene.begin_audience_final_turn(&prepared.audience,&grant))) {
++        let mut diagnostic_stage = "audience-final-turn";
++        let turn=match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||scene.begin_audience_final_turn(&prepared.audience,&grant,&mut diagnostic_stage))) {
+             Ok(Ok(turn))=>turn,
+             Ok(Err(reason)) if retryable_metadata(&reason)=>return ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared,reason}),
+-            Ok(Err(error))=>return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
++            Ok(Err(error))=>{
++                log_final_cut_model_conflict(&record,diagnostic_stage,&error);
++                return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)};
++            }
+             Err(_)=>return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
+         };
+         let PreparedManagedCut {cleanup,bound_attempt,mut model,audience}=prepared;
++        diagnostic_stage = "managed-model-current";
+         let attempt={
+             let model_ref=&mut model;
+             let grant_ref=&grant;
+             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move ||{let original=model_ref;original.try_guard(grant_ref)})) {
+-                Ok(Ok(mut guard))=>Ok(scene.try_commit_audience_cut(audience,turn,&grant,&mut guard)),
++                Ok(Ok(mut guard))=>Ok(scene.try_commit_audience_cut(audience,turn,&grant,&mut guard,&mut diagnostic_stage)),
+                 Ok(Err(error))=>Err((audience,turn,error)),
+                 Err(_)=>Err((audience,turn,StreamControlError::CleanupUnconfirmed)),
+             }
+@@ -426,7 +431,10 @@
+             Err((audience,turn,reason))=> {
+                 drop(turn);
+                 if retryable_metadata(&reason) {ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared:PreparedManagedCut {cleanup,bound_attempt,model,audience},reason})}
+-                else {ManagedCutAttempt::Refused {error:reason.into(),post:ManagedCutPostPublication::refused(model,audience,cleanup)}}
++                else {
++                    log_final_cut_model_conflict(&record,diagnostic_stage,&reason);
++                    ManagedCutAttempt::Refused {error:reason.into(),post:ManagedCutPostPublication::refused(model,audience,cleanup)}
++                }
+             }
+             Ok(crate::staged_streams::audience::AudienceCutAttempt::StillUnpublished {prepared:audience,reason})=>ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared:PreparedManagedCut {cleanup,bound_attempt,model,audience},reason}),
+             Ok(crate::staged_streams::audience::AudienceCutAttempt::Published {outcome,handle,mut post})=> {
+@@ -442,9 +450,18 @@
+                     ManagedPublishedValue::Handoff(outcome,handle)=>ManagedCutAttempt::Published(ManagedCutPublished::Handoff {outcome,handle,post}),
+                 }
+             }
+-            Ok(crate::staged_streams::audience::AudienceCutAttempt::Refused {error,mut post})=> {post.model_cleanup=Some(model);post.cleanup=Some(cleanup);ManagedCutAttempt::Refused {error:error.into(),post}},
++            Ok(crate::staged_streams::audience::AudienceCutAttempt::Refused {error,mut post})=> {
++                log_final_cut_model_conflict(&record,diagnostic_stage,&error);
++                post.model_cleanup=Some(model);post.cleanup=Some(cleanup);ManagedCutAttempt::Refused {error:error.into(),post}
++            },
+             Ok(crate::staged_streams::audience::AudienceCutAttempt::EffectPossible {error,mut post})=> {post.model_cleanup=Some(model);post.cleanup=Some(cleanup);ManagedCutAttempt::EffectPossible {error:error.into(),post}},
+         }
++    }
++}
++fn log_final_cut_model_conflict(record: &str, stage: &'static str, error: &StreamControlError) {
++    if matches!(error, StreamControlError::Model(crate::stream_lifecycle::MediaTransitionError::Conflict)) {
++        tracing::debug!(target: "rvoip_core::replacement_commit",
++            operation_record = %record, stage, "Original managed cut model invariant refused");
+     }
+ }
+ pub(super) enum ManagedPublishedValue {
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1394,6 +1394,7 @@
+         self:&Arc<Self>, mut prepared: PreparedAudienceCut, mut turn: AudienceFinalTurn,
+         grant: &crate::orchestrator::participant_control::FinalControlGrant<'_>,
+         logical: &mut dyn crate::orchestrator::participant_control::ManagedAudiencePublication,
++        diagnostic_stage: &mut &'static str,
+     ) -> AudienceCutAttempt {
+         let mut effect_possible=false;
+         // The original owned resources remain OUTSIDE the caught closure;
+@@ -1403,10 +1404,12 @@
+         // the SAME prepared one-shot token, or actual cleanup, may escape.
+         let caught=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ControlResult<(AudioAudienceOutcome,AudioAudienceCommit,Instant)> {
+             let plan=&prepared.plan;
++            *diagnostic_stage = "bridge-adoption-current";
+             prepared.require_current_bridge_adoption()?;
+             let members=super::control_metadata::try_lock(&self.members)?;
+             let mut registry=super::control_metadata::try_lock(&self.audiences)?;
+             let mut disclosure=super::control_metadata::try_lock(&self.disclosure_changed_at)?;
++            *diagnostic_stage = "audience-revision-or-members";
+             if !exact_members(&members,plan)||registry.revision!=plan.request.expected_revision||registry.revision==u64::MAX {
+                 return Err(MediaTransitionError::Conflict.into());
+             }
+@@ -1418,11 +1421,13 @@
+             // after all flights, before any Port/consumer/ticket cut resources.
+             prepared.require_current_bridge_adoption()?;
+             let mut states=prepared.targets.iter().map(|target|super::control_metadata::try_lock(&target.controller.state)).collect::<ControlResult<Vec<_>>>()?;
++            *diagnostic_stage = "audience-target-membership";
+             for (target,state) in prepared.targets.iter().zip(&states) {
+                 let member=turn.members.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 let actual=members.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 if !member.matches(actual,state) {return Err(MediaTransitionError::Conflict.into());}
+             }
++            *diagnostic_stage = "external-source-current";
+             let external=turn.direct_sources.iter().filter(|source|!prepared.targets.iter().any(|target|Arc::ptr_eq(&target.controller,&source.controller))).collect::<Vec<_>>();
+             let external_states=external.iter().map(|source|super::control_metadata::try_lock(&source.controller.state)).collect::<ControlResult<Vec<_>>>()?;
+             for (source,state) in external.iter().zip(&external_states) {source.validate_guarded(state)?;}
+@@ -1461,11 +1466,13 @@
+             for (role,_) in &prepared.roles {all_tickets.extend(role.all_tickets());}
+             if let Some(adoption)=&prepared.audio_adoption {all_tickets.extend(adoption.cut_tickets());}
+             for (_,adoption) in &prepared.public_adoptions {all_tickets.extend(adoption.cut_tickets());}
++            *diagnostic_stage = "exact-route-tickets";
+             let mut routes=rvoip_core_traits::peer_switch::PeerRouteGuardSet::try_acquire(&all_tickets).map_err(peer_guard_error)?;
+             for source in &turn.direct_sources {source.validate_cut(&ports,&routes)?;}
+             let mut owners=Vec::with_capacity(prepared.targets.len());
+             let mut models=Vec::with_capacity(prepared.targets.len());
+             let mut revisions=BTreeMap::new();
++            *diagnostic_stage = "target-control-and-routing-revision";
+             for (((target,state),audio_commit),direct_commit) in prepared.targets.iter().zip(&states).zip(&audio).zip(&direct) {
+                 if prepared.cancellation.is_cancelled()||target.controller.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+                 if tokio::time::Instant::now()>=turn.deadline.min(prepared.deadline).min(grant.deadline()) {return Err(StreamControlError::Deadline);}
+@@ -1505,6 +1512,7 @@
+                 } else {next.commit_routing(&owner.current(),plan.expected[id],changed)?;}
+                 revisions.insert(id.clone(),next.revision());models.push(next);owners.push(owner);
+             }
++            *diagnostic_stage = "adoption-and-source-read-validation";
+             turn.reads.complete()?;
+             let final_intent=if plan.replacement.is_some(){MediaControlIntent::DeviceReplacement {plan}}else{MediaControlIntent::Handoff {plan}};
+             turn.reads.check_sources(grant,&final_intent)?;
+@@ -1529,6 +1537,7 @@
+             pause.retain(|ticket|!frozen.as_ref().is_some_and(|freeze|freeze.holds_ticket(ticket)));
+             // The complete actual state set is already held. This validates
+             // EVERY in-flight count before changing any new pause bit.
++            *diagnostic_stage = "old-route-quiescence";
+             routes.try_quiesce(&pause).map_err(peer_guard_error)?;
+             for target in &prepared.targets {
+                 let scope=target.controller.scope(&target.credential.principal,MediaPurpose::Control);
+@@ -1541,6 +1550,7 @@
+             }
+             logical.check(plan,&routes)?;
+             turn.reads.check_sources(grant,&final_intent)?;
++            *diagnostic_stage = "successor-activation";
+             let replacement_activation=plan.replacement.as_ref().map(|replacement| {
+                 let index=prepared.targets.iter().position(|target|target.controller.connection==replacement.request.admitted).ok_or(StreamControlError::Authority)?;
+                 native_activation::capture_cut(replacement,&prepared.targets[index].controller,&states[index],!plan.group.origins.is_empty(),&prepared.targets[index].inherited_gates,revisions[&replacement.request.admitted],turn.native_capabilities[&prepared.targets[index].controller.connection],&ports)
+@@ -1773,6 +1783,7 @@
+     pub(crate) fn begin_audience_final_turn(
+         &self, prepared: &PreparedAudienceCut,
+         grant: &crate::orchestrator::participant_control::FinalControlGrant<'_>,
++        diagnostic_stage: &mut &'static str,
+     ) -> ControlResult<AudienceFinalTurn> {
+         if prepared.cancellation.is_cancelled() || grant.cancellation().is_cancelled() {
+             return Err(StreamControlError::Cancelled);
+@@ -1782,9 +1793,12 @@
+         prepared.require_current_bridge_adoption()?;
+         // Capture only TRY metadata, then release all registry/state guards
+         // before the first actual external current_control/receive callback.
++        *diagnostic_stage = "prepared-member-incarnation";
+         let members = self.capture_control_members_matching(&prepared.members)?;
+         if !exact_members(&members, &prepared.plan) { return Err(MediaTransitionError::Conflict.into()); }
++        *diagnostic_stage = "prepared-media-cut-metadata";
+         preflight_cut_metadata(&prepared.plan,&members,prepared.freeze.as_ref())?;
++        *diagnostic_stage = "direct-source-selection";
+         let mut direct_sources:Vec<super::direct_subscriptions::DirectSourceSnapshot>=Vec::new();
+         for target in &prepared.targets {
+             if let Some(direct)=&target.direct {
+@@ -1802,6 +1816,7 @@
+         }
+         let native_capabilities=prepared.targets.iter().map(|target|(target.controller.connection.clone(),target.controller.adapter.native_sequence_cursors())).collect::<BTreeMap<_,_>>();
+         let mut controls = BTreeMap::new();
++        *diagnostic_stage = "current-target-authorization-and-revision";
+         let mut reads = super::control_turn_reads::Reads::default();
+         for target in &prepared.targets {
+             target.controller.check_credential_snapshot(&target.credential)?;
+@@ -1826,6 +1841,7 @@
+         }
+         if tokio::time::Instant::now() >= deadline { return Err(StreamControlError::Deadline); }
+         let intent=if prepared.plan.replacement.is_some(){MediaControlIntent::DeviceReplacement {plan:&prepared.plan}}else{MediaControlIntent::Handoff {plan:&prepared.plan}};
++        *diagnostic_stage = "current-selected-source-admission";
+         reads.check_sources(grant,&intent)?;
+         reads.begin_guarded_validation();
+         Ok(AudienceFinalTurn { controls, reads, members, direct_sources, native_capabilities, deadline })
