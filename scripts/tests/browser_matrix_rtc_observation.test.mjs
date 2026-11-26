@@ -185,13 +185,14 @@ async function warmSourceObservation(run, { own = false, measurementOrigin = nul
   let ready;
   if (asyncAttachment) {
     const handoff = new Promise(resolve => { ready = resolve; });
-    Rtc.prototype.connectRenderAudio = function(node, gain) {
+    Rtc.prototype.connectRenderAudio = function(node, gain, destination) {
+      assert.equal(destination, context.destination, "Forward the original Web Audio destination");
       node.connect(gain);
-      gain.connect(node.context.destination);
+      gain.connect(destination);
     };
     Rtc.prototype.render = async function() {
       await handoff;
-      this.connectRenderAudio(source, context.createGain());
+      this.connectRenderAudio(source, context.createGain(), context.destination);
       return {};
     };
   }
