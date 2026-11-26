@@ -4,7 +4,7 @@ use std::{future::Future, time::Duration};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
-fn busy() -> Error {
+pub(super) fn busy() -> Error {
     Error::new("authority-busy", "Replacement projection metadata is busy")
 }
 
