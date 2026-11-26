@@ -31,6 +31,9 @@ assert.equal(typeof rtcSourceFrameWitness,'boolean');
 assert.ok(!rtcSourceFrameWitness||(spec.transport==='firefox-wss-webrtc'&&spec.stage==='quality'));
 const rtcAudioFacts=spec.rtcAudioFacts??false;
 assert.equal(typeof rtcAudioFacts,'boolean');
+const retainWebTransportPcm=spec.retainWebTransportPcm??false;
+assert.equal(typeof retainWebTransportPcm,'boolean');
+assert.ok(!retainWebTransportPcm||(spec.transport==='chrome-webtransport'&&spec.stage==='quality'));
 const completionDeferral=spec.originalCompletionDeferral??null;
 if(completionDeferral!==null){
     assert.ok(['chrome-wss-webrtc','firefox-wss-webrtc'].includes(spec.transport));
@@ -308,7 +311,7 @@ try{
                 const {browserMatrixObservation}=await import('/_matrix/observation.mjs');
                 const {BrowserMediaRenderer}=await import('/sdk/browser_media_renderer.js');
                 observer=browserMatrixObservation(BrowserMediaRenderer,plan,selected==='webtransport'?BrowserMediaPeer:null,
-                    selected==='wss-webrtc'?BrowserRtcConnection:null,{webTransportStatistics,
+                    selected==='wss-webrtc'?BrowserRtcConnection:null,{webTransportStatistics,retainWebTransportPcm,
                         rtcSourceFrameWitness:spec.rtcSourceFrameWitness===true,rtcVideoObserver:spec.browserName==='chrome'?'native-decoded-frames/1':'render-callback/1'});
             }
             state=await browserMatrixAdmission({actors,plan,state,selectedTransport:selected,journal:event=>journal(event),

@@ -9,7 +9,7 @@ import {ordinalSync} from '../video/marker_calibration.mjs';
 import {AudioEnvelope,combineAudioEnvelopeSync} from '../video/audio_envelope.mjs';
 import {strictPcmIdentity,PcmSampleLedger,pcmSampleCoverage,STRICT_PCM_PROFILE,PCM_MEASUREMENT_METHOD} from './browser_matrix_pcm.mjs';
 export {pcmIdentity} from './browser_matrix_pcm.mjs';
-import {pcmBoundary,browserMatrixRtcStages} from './browser_matrix_stages.mjs';
+import {pcmBoundary,browserMatrixRtcStages,webTransportPcmFacts} from './browser_matrix_stages.mjs';
 import {transitionCoverage,cleanBinDurations} from './media_transition_coverage.mjs';
 const check=(ok,message)=>{if(!ok)throw Error(message);};
 
@@ -650,7 +650,8 @@ export async function joinOriginalRendererRetirement(join, deadline, phase) {
     }
 }
 
-export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportStatistics=null,rtcVideoObserver='render-callback/1',rtcSourceFrameWitness=false}={}) {
+export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportStatistics=null,rtcVideoObserver='render-callback/1',rtcSourceFrameWitness=false,retainWebTransportPcm=false}={}) {
+    const nativeAudioFacts=Peer&&retainWebTransportPcm?webTransportPcmFacts():null;
     check(!Rtc||['native-decoded-frames/1','render-callback/1'].includes(rtcVideoObserver),'Declared RTC decoded video observer required');
     const nativeRtcVideo=Boolean(Rtc&&rtcVideoObserver==='native-decoded-frames/1');
     check(typeof rtcSourceFrameWitness==='boolean'&&(!rtcSourceFrameWitness||(Rtc&&!nativeRtcVideo)),'Source-frame witness requires original RTC render callbacks');
@@ -699,7 +700,9 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             if(kind==='audio'){
                 check(frame.sampleRate===48000&&frame.numberOfChannels===1&&frame.numberOfFrames===960,'Decoded audio format');
                 const samples=new Float32Array(960);frame.copyTo(samples,{planeIndex:0,format:'f32-planar'});
-                route.audioFrame(binding.connectionId,frame.timestamp,at,samples,pipeline?.snapshot(binding.connectionId)??null,native);
+                const sourceIdentified=route.audioFrame(binding.connectionId,frame.timestamp,at,samples,
+                    pipeline?.snapshot(binding.connectionId)??null,native);
+                nativeAudioFacts?.observe({owner:binding.connectionId,timestamp:frame.timestamp,at,samples,native,sourceIdentified});
             }else{
                 const context=owner.context;context.drawImage(frame,0,0,8,8);const bytes=context.getImageData(0,0,8,8).data;
                 const gray=Array.from({length:64},(_,i)=>.299*bytes[i*4]+.587*bytes[i*4+1]+.114*bytes[i*4+2]);
@@ -925,6 +928,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             window_ms:60000,source_counters_used:false,rtc_media_pipeline:rtcStages?.report()??null,
             webtransport_statistics:webTransportStatistics?.report()??null,
             rtc_audio_boundary_diagnostics:rtc?.report()??null,
+            ...(nativeAudioFacts?{webtransport_pcm_facts:nativeAudioFacts.report()}:{}),
             ...(rtcSourceFrameWitness?{collection_passed:decodedVideoComplete&&witnessBytes<=RTC_WITNESS_CYCLE_BYTES&&measured.every(route=>route.collection_passed),
                 source_frame_census_bytes:witnessBytes,source_frame_census_limit:RTC_WITNESS_CYCLE_BYTES,
                 rtc_video_callback_timing:rtc?.videoTimingReport()??null,
@@ -943,7 +947,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             // read/clone joins are awaited in finally, never abandoned.
             const decodedVideoWork=rtc?.stopDecodedVideo();
             try{
-            pipeline?.close();Renderer.prototype.audio=originalAudio;Renderer.prototype.video=originalVideo;
+            nativeAudioFacts?.close();pipeline?.close();Renderer.prototype.audio=originalAudio;Renderer.prototype.video=originalVideo;
             // Stop scheduling diagnostics at original close, before joining
             // render owners. A pending original getStats is never a fake join.
             const statisticsWork=rtcStages?.close(),webTransportStatisticsWork=webTransportStatistics?.close();

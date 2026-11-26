@@ -229,6 +229,8 @@ def main():
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; default is off")
+    parser.add_argument("--webtransport-pcm-facts", action="store_true",
+                        help="Opt in to bounded original WebTransport decoder PCM evidence")
     parser.add_argument("--trace-replacement-terminal", action="store_true",
                         help="Quality diagnostic: record original service replacement terminal stages")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
@@ -238,6 +240,8 @@ def main():
             args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
             and args.transport.endswith("wss-webrtc")):
         parser.error("Original completion counter requires one local WSS quality programme")
+    if args.webtransport_pcm_facts and not (args.stage == "quality" and args.transport == "chrome-webtransport"):
+        parser.error("WebTransport PCM facts require the WebTransport quality profile")
     if args.rtc_source_frame_witness and not (args.stage == "quality" and args.transport == "firefox-wss-webrtc"):
         parser.error("Original-source-frame witness requires Firefox quality profile")
     rtc_audio_facts = args.rtc_audio_facts and args.transport.endswith("wss-webrtc")
@@ -296,7 +300,8 @@ def main():
         source_revision=revision, server_platform=server_platform, client_platform="ubuntu24-arm64" if args.network != "local" else server_platform,
         network_profile=args.network, diagnostic_options=dict(rtc_source_frame_witness=args.rtc_source_frame_witness, rtc_audio_facts_enabled=rtc_audio_facts,
             original_completion_deferral_ms=args.original_completion_deferral_ms,
-            replacement_terminal_trace=args.trace_replacement_terminal),
+            replacement_terminal_trace=args.trace_replacement_terminal,
+            webtransport_pcm_facts=args.webtransport_pcm_facts),
         diagnostic_counter_only=args.original_completion_deferral_ms is not None,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,
         passed=False, cell_qualified=False, task_complete=False, whole_gate_qualified=False,
@@ -524,7 +529,8 @@ def main():
             transport=args.transport, signingAlgorithm=args.signing, origin=origin, stage=args.stage, resourceCycles=cycle_count, cycleWorkloads=cycle_workloads,
             originalCompletionDeferral=(dict(holdMs=args.original_completion_deferral_ms, source=0, ordinal=0)
                 if args.original_completion_deferral_ms is not None else None),
-            rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_audio_facts, fixtureAddresses=sorted({server_ip, client_ip}),
+            rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_audio_facts,
+            retainWebTransportPcm=args.webtransport_pcm_facts, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},
             actors=exported, output=str(browser_output),
             **client_runtime,

@@ -2,6 +2,30 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DecodedRoute,pcmIdentity,browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {markerFrames} from '../video/marker_calibration.mjs';
+import {webTransportPcmFacts} from '../lib/browser_matrix_stages.mjs';
+
+test('WebTransport PCM facts bind neighbors to the same current physical clock',()=>{
+    const received=webTransportPcmFacts(),samples=new Float32Array(960);
+    const put=(n,sourceIdentified,ssrc=21)=>received.observe({
+        owner:'original',timestamp:20000*n,at:20*n,samples,sourceIdentified,
+        native:{identity:{physical_incarnation:'original-physical',connection_generation:2,stream_generation:3},
+            ssrc,rtpTimestamp:(0xffffff00+960*n)>>>0}
+    });
+    samples.fill(.1);put(0,true);
+    samples.fill(.2);put(1,false);
+    samples.fill(.3);put(2,true);
+    samples.fill(.4);put(3,false);
+    samples.fill(.5);put(4,true,22);
+    let [first,second]=received.report().events;
+    assert.equal(first.before.samples[0], Math.fround(.1));
+    assert.equal(first.current.samples[0], Math.fround(.2));
+    assert.equal(first.after.samples[0], Math.fround(.3));
+    assert.equal(second.after_status,'discontinuous');
+    assert.equal(second.after,null);
+    received.close();
+    put(5,false);
+    assert.equal(received.report().events.length,2);
+});
 import {transitionCoverage,cleanBinDurations} from '../lib/media_transition_coverage.mjs';
 
 async function rtcRenderFixture(run){

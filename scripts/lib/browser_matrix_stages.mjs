@@ -18,6 +18,56 @@ export function pcmBoundary(samples) {
         absolute_peak:peak,first_sample:samples[0],last_sample:samples[959]};
 }
 
+/** Bounded retained output from original WebTransport decoder callbacks.
+ * Copies are diagnostic and preserve distinct physical and RTP clock epochs. */
+export function webTransportPcmFacts() {
+    const limit=8,ownerLimit=10,owners=new Map(),events=[];
+    let omitted=0,closed=false;
+    const copy=row=>({timestamp_us:row.timestamp,callback_ms:row.at,
+        rtp_timestamp:row.rtp,samples:Array.from(row.samples)});
+    return {
+        observe({owner,timestamp,at,samples,native,sourceIdentified}){
+            if(closed||typeof sourceIdentified!=='boolean'||!native?.identity
+                ||!Number.isSafeInteger(native.rtpTimestamp)||samples.length!==960)return;
+            const identity=native.identity, key=JSON.stringify([
+                identity.physical_incarnation,identity.connection_generation,identity.stream_generation,native.ssrc
+            ]);
+            let previous=owners.get(owner);
+            if(!previous){
+                if(owners.size===ownerLimit){omitted++;return;}
+                previous={samples:new Float32Array(960)};
+                owners.set(owner,previous);
+            }
+            const rtp=native.rtpTimestamp;
+            const contiguous=previous.key===key&&((rtp-previous.rtp)>>>0)===960
+                &&timestamp-previous.timestamp===20000;
+            const row={timestamp,at,rtp,samples};
+            if(previous.pending!==undefined){
+                const event=events[previous.pending];
+                event.after=contiguous?copy(row):null;
+                event.after_status=contiguous?'captured':'discontinuous';
+            }
+            let pending;
+            if(!sourceIdentified){
+                if(events.length===limit)omitted++;
+                else{
+                    pending=events.length;
+                    events.push({owner,clock:{physical_incarnation:identity.physical_incarnation,
+                        connection_generation:identity.connection_generation,stream_generation:identity.stream_generation,
+                        ssrc:native.ssrc},before:contiguous?copy(previous):null,current:copy(row),
+                        after:null,after_status:'not-yet-observed'});
+                }
+            }
+            previous.samples.set(samples);
+            Object.assign(previous,{key,pending,timestamp,at,rtp});
+        },
+        report(){return {profile:'connect/original-webtransport-suspect-pcm/1',limit,owner_limit:ownerLimit,omitted,
+            scope:'Original WebCodecs output copied at public observations. No quality credit or inferred sender identity.',
+            events:structuredClone(events)};},
+        close(){closed=true;owners.clear();},
+    };
+}
+
 export class MatrixMediaStages {
     constructor(){this.owners=new Map();this.overflow=false;}
     owner(connection,index){
