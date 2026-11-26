@@ -311,7 +311,7 @@ try{
                 const {browserMatrixObservation}=await import('/_matrix/observation.mjs');
                 const {BrowserMediaRenderer}=await import('/sdk/browser_media_renderer.js');
                 observer=browserMatrixObservation(BrowserMediaRenderer,plan,selected==='webtransport'?BrowserMediaPeer:null,
-                    selected==='wss-webrtc'?BrowserRtcConnection:null,{webTransportStatistics,retainWebTransportPcm,
+                    selected==='wss-webrtc'?BrowserRtcConnection:null,{webTransportStatistics,retainWebTransportPcm:spec.retainWebTransportPcm===true,
                         rtcSourceFrameWitness:spec.rtcSourceFrameWitness===true,rtcVideoObserver:spec.browserName==='chrome'?'native-decoded-frames/1':'render-callback/1'});
             }
             state=await browserMatrixAdmission({actors,plan,state,selectedTransport:selected,journal:event=>journal(event),
