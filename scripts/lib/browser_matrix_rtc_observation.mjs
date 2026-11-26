@@ -81,6 +81,57 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
     let nextPresentationElement = 0;
     let nextAudioClock = 0;
     let rendering=null,closed=false,lifetimeFailures=0;
+    let directTrack=null;
+    function inspectDirectTrack(rtc,input){
+        if(globalThis.connectRtcMonitorControl!=='direct'||input.volume!==1||directTrack)return;
+        const summary={supported:false,joined:false,frames:0,first_at_ms:null,last_at_ms:null,
+            gap_intervals:[],zero_runs:[],sample_rates:[],sample_counts:[],failure:null};
+        directTrack={summary};
+        const track=rtc.remote?.get(rtc.input.audio),Processor=globalThis.MediaStreamTrackProcessor;
+        if(typeof Processor!=='function'||track?.kind!=='audio')return;
+        let reader;
+        try{reader=new Processor({track,maxBufferSize:8}).readable.getReader();}
+        catch(error){summary.failure=String(error?.name??error);return;}
+        summary.supported=true;
+        let previousEnd=null,previousArrival=null,zeros=0,startZeros=null;
+        const work=(async()=>{
+            try{
+                for(;;){
+                    const {done,value}=await reader.read();
+                    if(done)break;
+                    try{
+                        const at=performance.now(),rate=value.sampleRate,number=value.numberOfFrames;
+                        if(rate!==48000||number>1920||number===0||value.numberOfChannels<1
+                            ||++summary.frames>8000)throw new Error('unsupported-local-audio-data');
+                        if(!summary.sample_rates.includes(rate))summary.sample_rates.push(rate);
+                        if(!summary.sample_counts.includes(number)&&summary.sample_counts.length<8)summary.sample_counts.push(number);
+                        const data=new Float32Array(number);
+                        value.copyTo(data,{planeIndex:0,format:'f32-planar'});
+                        summary.first_at_ms??=at;summary.last_at_ms=at;
+                        const skippedUs=previousEnd===null?0:value.timestamp-previousEnd;
+                        if((skippedUs>5000||at-previousArrival>50)&&previousArrival!==null&&summary.gap_intervals.length<64){
+                            summary.gap_intervals.push({callback_ms:at,delta_us:Math.round(skippedUs),
+                                callback_gap_ms:at-previousArrival});
+                        }
+                        if(skippedUs>1000){zeros=0;startZeros=null;}
+                        previousArrival=at;previousEnd=value.timestamp+number*1000000/rate;
+                        for(let i=0;i<data.length;i++){
+                            if(data[i]===0){
+                                if(!zeros)startZeros={callback_ms:at,first_sample_us:value.timestamp+i*1000000/rate};
+                                zeros++;
+                                if(zeros===480&&summary.zero_runs.length<64)summary.zero_runs.push(startZeros);
+                            }else{zeros=0;startZeros=null;}
+                        }
+                    }finally{value.close();}
+                }
+            }catch(error){summary.failure=String(error?.message??error);}
+            finally{reader.releaseLock();summary.joined=true;}
+        })();
+        directTrack.stop=async()=>{
+            if(!summary.joined){try{await reader.cancel();}catch{}}
+            await work;
+        };
+    }
     const worklet=URL.createObjectURL(new Blob([rtcDecodedAudioWorklet],{type:'text/javascript'}));
     const lifetime=(owned,kind,fields={})=>{
         if(closed||!taps.has(owned))return;
@@ -192,6 +243,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 entry=decoded.begin(this,input);
             }
             const firstEpoch=nextAudioClock;
+            inspectDirectTrack(this,input);
             const result=render.call(this,input,...args);
             observeRender(result,[...taps].filter(tap=>tap.clock.epoch_id>firstEpoch).map(tap=>tap.clock.epoch_id));
             if(entry)decoded.bind(entry,result);
@@ -309,7 +361,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 return globalThis.connectPeerStreamTag(owner.peer,connectionId,stream,'receive',track)===true;
             }catch{return false;}
         },
-        report(){return audioBoundaries.report();},
+        report(){return {...audioBoundaries.report(),direct_decoded_track:directTrack?.summary??null};},
         videoTimingReport(){return {profile:'connect/rtc-video-callback-timing/1',limit_per_element:timingLimit,
             owners:[...videoTiming.values()].map(({last,...entry})=>entry)};},
         decodedVideoReport(){return decoded?.report()??null;},
@@ -352,6 +404,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 tap.gain?.disconnect();
             }
             const decodedVideo=await decoded?.close();
+            await directTrack?.stop?.();
             URL.revokeObjectURL(worklet);canvases.clear();taps.clear();videoTiming.clear();
             return {decoded_video:decodedVideo??null,audio_lifetime:{retained_taps:taps.size,
                 state_listeners_unconfirmed:stateListenersUnconfirmed,observation_failures:lifetimeFailures,

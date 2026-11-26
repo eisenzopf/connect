@@ -744,6 +744,8 @@ export class BrowserRtcConnection {
             volume > 1 ||
             Object.keys(video).length > 8)
             throw new ConnectError("invalid-request", "Use bounded render options");
+        const monitorMode = globalThis.connectRtcMonitorControl;
+        const directMonitor = monitorMode === "direct" && volume > 0;
         const budget = new BrowserDeadline(timeout(options)), stop = new AbortController(), signal = AbortSignal.any([
             stop.signal,
             this.stop.signal,
@@ -898,8 +900,15 @@ export class BrowserRtcConnection {
         const startAudio = async () => {
             await budget.run(() => context.resume(), signal);
             await playAudio(budget);
-            if (!stopped)
-                gain.gain.value = volume;
+            if (!stopped) {
+                if (directMonitor) {
+                    playout.volume = volume;
+                    playout.muted = false;
+                }
+                else {
+                    gain.gain.value = volume;
+                }
+            }
         };
         let concurrentAudio;
         signal.addEventListener("abort", cancelled, { once: true });
@@ -937,7 +946,7 @@ export class BrowserRtcConnection {
                     playout.srcObject = new MediaStream([track]);
                 }
                 gain = context.createGain();
-                gain.gain.value = adopted ? 0 : volume;
+                gain.gain.value = adopted || directMonitor ? 0 : volume;
                 source.connect(gain);
                 gain.connect(context.destination);
                 if (adopted) {
