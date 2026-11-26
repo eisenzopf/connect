@@ -551,7 +551,7 @@ test('joined observer retirement releases measurement working buffers without ch
         assert.equal(closed.audio_lifetime_observer.state_listeners_unconfirmed,0);
         assert.equal(closed.audio_lifetime_observer.observation_failures,0);
         assert.equal(closed.audio_lifetime_observer.render_finished_promises_joined,false,'Diagnostic does not invent another finished join');
-        assert.deepEqual(closed.audio_lifetime_observer.hook_values_restored,{rtc_render:true,rtc_capture:true,
+        assert.deepEqual(closed.audio_lifetime_observer.hook_values_restored,{rtc_render:true,rtc_render_audio:null,rtc_capture:true,
             source_connect:true,source_disconnect:true,context_close:null,canvas_draw:true,video_frame_callback:true});
         assert.equal(working.retired,true);
         assert.equal(working.before.audio_rows,extraCallbacks?3:2);assert.equal(working.before.video_rows,extraCallbacks?2:1);
