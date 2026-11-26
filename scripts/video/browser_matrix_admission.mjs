@@ -224,7 +224,7 @@ try{
             JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
-    if(spec.stage!=='quality'||spec.transport!=='chrome-wss-webrtc'||!rtcAudioFacts||cycleCount!==3)
+    if(spec.stage!=='quality'||spec.transport!=='chrome-wss-webrtc'||!rtcAudioFacts||cycleCount!==1)
         throw Error('Trace candidate requires the focused ARM Chrome diagnostic');
     const trace=await owner.browser.newBrowserCDPSession();
     await trace.send('Tracing.start',{
@@ -531,7 +531,7 @@ try{
     try{
         const complete=new Promise((resolve,reject)=>{
             trace.once('Tracing.tracingComplete',resolve);
-            traceTimer=setTimeout(()=>reject(Error('Chromium trace completion deadline')),15000);
+            traceTimer=setTimeout(()=>reject(Error('Chromium trace completion deadline')),90000);
         });
         await trace.send('Tracing.end');
         const {stream,dataLossOccurred}=await complete;
@@ -543,7 +543,7 @@ try{
                 const {data,base64Encoded,eof}=await trace.send('IO.read',{handle:stream,size:262144});
                 const bytes=Buffer.from(data,base64Encoded?'base64':'utf8');
                 traceBytes+=bytes.length;
-                assert.ok(traceBytes<=768*1024*1024,'Bounded private Chromium trace');
+                assert.ok(traceBytes<=384*1024*1024,'Bounded private Chromium trace');
                 await file.writeFile(bytes);
                 if(eof)break;
             }
