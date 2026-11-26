@@ -9,6 +9,7 @@ import struct
 import subprocess
 import time
 
+from .transport_capture import BUFFERED_MEDIA_CAPTURE
 from .transport_matrix import digest
 
 BROWSER_CAPTURE_PATH = Path("packet-capture/browser.pcap")
@@ -33,7 +34,7 @@ class BrowserCapture:
         self.binary = "/usr/bin/tcpdump" if platform.system() == "Linux" else "/usr/sbin/tcpdump"
         self.binary_hash = digest(self.binary)
         self.stream = self.log.open("xb")
-        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, "-U", "-s", "262144",
+        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, *BUFFERED_MEDIA_CAPTURE, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), self.filter], env=self.env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
         cutoff = time.monotonic() + 5

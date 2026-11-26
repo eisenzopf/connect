@@ -12,6 +12,11 @@ import subprocess
 import time
 
 
+# Let the kernel deliver a partly filled capture buffer promptly while
+# tcpdump batches file writes. Owners inspect the file after joining.
+BUFFERED_MEDIA_CAPTURE = ("-B", "4096", "--immediate-mode")
+
+
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -120,7 +125,7 @@ class NativeCapture:
         # volume. Read packets promptly even when the final kernel buffer is
         # partly full. The original owner flushes file output on SIGINT, and
         # we verify its complete packet count only after it has joined.
-        capture_options = ["-B", "4096", "--immediate-mode"] if self.media_workload else ["-U"]
+        capture_options = BUFFERED_MEDIA_CAPTURE if self.media_workload else ("-U",)
         self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, *capture_options, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), "udp", "and", "host", self.server_ip, "and", "host", self.peer_ip, "and", "port", str(self.port)],
             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
