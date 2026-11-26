@@ -1187,10 +1187,12 @@ export class BrowserRtcConnection {
                     playout = adopted.playout;
                 } else {
                     if (!directAudio) {
-                        context = new AudioContext({
+                        const options = {
                             sampleRate: 48000,
-                            latencyHint: "interactive",
-                        });
+                            latencyHint: "interactive" as const,
+                            renderSizeHint: 480,
+                        };
+                        context = new AudioContext(options);
                         source = context.createMediaStreamSource(new MediaStream([track]));
                     }
                     playout = document.createElement("audio");

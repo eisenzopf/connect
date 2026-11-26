@@ -221,10 +221,12 @@ export async function observeWebRtcDecodedReadiness(
     });
     try {
         check();
-        context = new AudioContext({
+        const options = {
             sampleRate: 48000,
-            latencyHint: "interactive",
-        });
+            latencyHint: "interactive" as const,
+            renderSizeHint: 480,
+        };
+        context = new AudioContext(options);
         if (context.sampleRate !== 48000) throw unsupported();
         await run(() =>
             context!.audioWorklet.addModule(

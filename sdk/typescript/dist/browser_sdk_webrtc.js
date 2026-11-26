@@ -959,10 +959,12 @@ export class BrowserRtcConnection {
                 }
                 else {
                     if (!directAudio) {
-                        context = new AudioContext({
+                        const options = {
                             sampleRate: 48000,
                             latencyHint: "interactive",
-                        });
+                            renderSizeHint: 480,
+                        };
+                        context = new AudioContext(options);
                         source = context.createMediaStreamSource(new MediaStream([track]));
                     }
                     playout = document.createElement("audio");

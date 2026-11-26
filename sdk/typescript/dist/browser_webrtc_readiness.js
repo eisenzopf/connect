@@ -175,10 +175,12 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
     });
     try {
         check();
-        context = new AudioContext({
+        const options = {
             sampleRate: 48000,
             latencyHint: "interactive",
-        });
+            renderSizeHint: 480,
+        };
+        context = new AudioContext(options);
         if (context.sampleRate !== 48000)
             throw unsupported();
         await run(() => context.audioWorklet.addModule(new URL("./browser_audio_worklet.js", import.meta.url)));
