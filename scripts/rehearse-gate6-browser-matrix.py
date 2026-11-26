@@ -237,7 +237,10 @@ def main():
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
     parser.add_argument("--pulse-monitor-control", choices=("graph", "direct"),
                         help="Private local ARM Chrome output comparison on exact retained route 2")
+    parser.add_argument("--pulse-monitor-staged-binary", type=Path)
     args = parser.parse_args()
+    if args.pulse_monitor_staged_binary is not None and not args.pulse_monitor_control:
+        parser.error("The sealed diagnostic server requires a Pulse monitor control")
     if args.pulse_monitor_control and not (
             platform.system() == "Linux" and platform.machine() == "aarch64"
             and args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
@@ -421,20 +424,31 @@ def main():
         state.update(stage="build-and-browser-admission", source_guard_active=True)
         save()
         phase = "production-build"
-        build_log = private / "compile.log"
-        code = bounded(["cargo", "build", "--release", "--locked", "--message-format=json",
-                        "-p", "connect-server", "--bin", "connect"], build_log, env, 3600)
-        assert code == 0
-        artifacts = []
-        for line in build_log.read_text().splitlines():
-            try:
-                value = json.loads(line)
-            except ValueError:
-                continue
-            if value.get("reason") == "compiler-artifact" and value["target"]["name"] == "connect" and value.get("executable"):
-                assert not value["profile"]["test"] and value["profile"]["opt_level"] == "3" and "test-support" not in value["features"]
-                artifacts.append(Path(value["executable"]))
-        assert len(artifacts) == 1
+        if args.pulse_monitor_staged_binary is not None:
+            archive = args.pulse_monitor_staged_binary.resolve(strict=True)
+            assert archive.is_file() and os.access(archive, os.X_OK)
+            assert digest(archive) == "4f6ab789ed2fad35c93aeffd8b13eef7df759f21d3596f396bbb19bbb901de54", "Original sealed server identity differs"
+            report["diagnostic_repeat_binary_attestation"] = {
+                "prior_source_revision": "e7fc715a13db7f6bfd326b235cce69d94e19d9c2",
+                "kind": "same sealed production binary from a closed ARM Native fixture",
+                "server_inputs_unchanged_from_prior_source": True,
+            }
+            artifacts = [archive]
+        else:
+            build_log = private / "compile.log"
+            code = bounded(["cargo", "build", "--release", "--locked", "--message-format=json",
+                            "-p", "connect-server", "--bin", "connect"], build_log, env, 3600)
+            assert code == 0
+            artifacts = []
+            for line in build_log.read_text().splitlines():
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if value.get("reason") == "compiler-artifact" and value["target"]["name"] == "connect" and value.get("executable"):
+                    assert not value["profile"]["test"] and value["profile"]["opt_level"] == "3" and "test-support" not in value["features"]
+                    artifacts.append(Path(value["executable"]))
+            assert len(artifacts) == 1
         report["binary_sha256"] = digest(artifacts[0])
         executable = private / "connect"
         seal_executable(artifacts[0], executable, report["binary_sha256"], pool=private / "sealed")
