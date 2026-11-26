@@ -779,7 +779,9 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     function render(binding,connection,options,onReplacementAudio){
         const work=(async()=>{
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
-            const owner=await connection.render({audio:true,video:[{stream:connection.streams.byId(binding.video),canvas:output}],
+            const owner=await connection.render({audio:true,
+                ...(globalThis.connectRtcNativeOutputProof===true?{audioOutput:'element'}:{}),
+                video:[{stream:connection.streams.byId(binding.video),canvas:output}],
                 ...(onReplacementAudio?{onReplacementAudio}:{})},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});

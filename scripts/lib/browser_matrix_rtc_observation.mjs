@@ -1,3 +1,4 @@
+import {rtcTrackBoundary} from './browser_matrix_rtc_track_boundary.mjs';
 const RTC_DECODED_VIDEO_PROFILE='native-decoded-frames/1';
 import {rtcAudioBoundaryDiagnostics} from './browser_matrix_rtc_audio_diagnostics.mjs';
 // A passive tap on the real RTC render graph. The processor only copies input
@@ -49,6 +50,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
     const render=Rtc.prototype.render,capture=Rtc.prototype.capture;
     const connectRenderAudio=Rtc.prototype.connectRenderAudio;
     const pendingAudio=new WeakMap();
+    const trackBoundary=globalThis.connectRtcTrackBoundary===true?rtcTrackBoundary(measurementOrigin):null;
     const sourcePrototype=MediaStreamAudioSourceNode.prototype;
     const sourceConnect=sourcePrototype.connect;
     const sourceConnectDescriptor=Object.getOwnPropertyDescriptor(sourcePrototype,'connect');
@@ -115,6 +117,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
         const clock = Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
             owner:connectionId, epoch_id:++nextAudioClock});
         const owned={context,source,node:null,gain:null,clock,onState:null};taps.add(owned);
+        trackBoundary?.attach(connectionId,source);
         if(typeof context.addEventListener==='function'&&typeof context.removeEventListener==='function'){
             const onState=()=>lifetime(owned,'context-statechange');
             try{context.addEventListener('statechange',onState);owned.onState=onState;}catch{lifetimeFailures++;}
@@ -137,6 +140,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     }
                     const at=performance.now();
                     const sourceIdentified=audio(connectionId,value.timestamp,at,value.samples,owned.clock);
+                    if(typeof sourceIdentified==='boolean') trackBoundary?.graph(connectionId,at,value.samples);
                     // The original parent measurement and public-owner selection
                     // decide whether diagnostics may inspect this existing frame.
                     let origin=null;try{origin=measurementOrigin(connectionId);}catch{}
@@ -215,6 +219,14 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     ||!Object.values(input.video).every(canvas=>canvases.get(canvas)===this.input.connectionId))
                     throw Error('Exact original matrix RTC render surface required');
                 entry=decoded.begin(this,input);
+            }
+            if(trackBoundary&&input.audioOutput==='element'){
+                const track=this.remote?.get(this.input.audio);
+                if(track?.kind!=='audio'||nextAudioClock>=10)throw Error('Original native playback audio track required');
+                const clock=Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
+                    owner:connectionId,epoch_id:++nextAudioClock});
+                trackBoundary.attach(connectionId,{mediaStream:new MediaStream([track])},
+                    (timestamp,at,samples)=>audio(connectionId,timestamp,at,samples,clock));
             }
             const firstEpoch=nextAudioClock;
             const result=render.call(this,input,...args);
@@ -336,7 +348,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 return globalThis.connectPeerStreamTag(owner.peer,connectionId,stream,'receive',track)===true;
             }catch{return false;}
         },
-        report(){return audioBoundaries.report();},
+        report(){return {...audioBoundaries.report(),...(trackBoundary?{direct_track_boundary:structuredClone(trackBoundary.report())}:{})};},
         videoTimingReport(){return {profile:'connect/rtc-video-callback-timing/1',limit_per_element:timingLimit,
             owners:[...videoTiming.values()].map(({last,...entry})=>entry)};},
         decodedVideoReport(){return decoded?.report()??null;},
@@ -380,8 +392,9 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 tap.gain?.disconnect();
             }
             const decodedVideo=await decoded?.close();
+            await trackBoundary?.close();
             URL.revokeObjectURL(worklet);canvases.clear();taps.clear();videoTiming.clear();
-            return {decoded_video:decodedVideo??null,audio_lifetime:{retained_taps:taps.size,
+            return {decoded_video:decodedVideo??null,...(trackBoundary?{direct_track_boundary:structuredClone(trackBoundary.report())}:{}),audio_lifetime:{retained_taps:taps.size,
                 state_listeners_unconfirmed:stateListenersUnconfirmed,observation_failures:lifetimeFailures,
                 render_finished_promises_joined:false,
                 hook_values_restored:Object.freeze({rtc_render:Rtc.prototype.render===render,
