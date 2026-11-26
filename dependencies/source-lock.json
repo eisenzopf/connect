@@ -3226,6 +3226,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-test-rtc-scheduler-isolation.patch",
       "sha256": "fa9b4d73f7294d5821f51cbc9544a9c00d420d9ffa7be7aff00921da31a23e04"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-publish-without-media-locks.patch",
+      "sha256": "79671c7190bbfca1d2567dfd2b367e14c57e9f185918ae0be24f0ad7f83cafbd"
     }
   ]
 }
