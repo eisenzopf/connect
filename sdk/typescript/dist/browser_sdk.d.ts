@@ -485,8 +485,10 @@ export declare class BrowserConnection {
             canvas: HTMLCanvasElement;
         }[];
         volume?: number;
+        /** Use the browser's native WebRTC audio element output. */
+        audioOutput?: "element";
         /** For a prepared WebRTC bridge target. Called when its original
-         * decoded audio graph starts, before the SDK submits public Ready. */
+         * decoded audio output starts, before the SDK submits public Ready. */
         onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
     }, options: BrowserSdkRequestOptions): Promise<BrowserRenderHandle>;
 }
