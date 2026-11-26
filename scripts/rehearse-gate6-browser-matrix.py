@@ -229,6 +229,8 @@ def main():
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; default is off")
+    parser.add_argument("--trace-replacement-terminal", action="store_true",
+                        help="Quality diagnostic: record original service replacement terminal stages")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
     args = parser.parse_args()
@@ -239,6 +241,8 @@ def main():
     if args.rtc_source_frame_witness and not (args.stage == "quality" and args.transport == "firefox-wss-webrtc"):
         parser.error("Original-source-frame witness requires Firefox quality profile")
     rtc_audio_facts = args.rtc_audio_facts and args.transport.endswith("wss-webrtc")
+    if args.trace_replacement_terminal and args.stage != "quality":
+        parser.error("Replacement terminal trace requires the quality workload")
     if args.resource_cycles == 3 and args.stage != "quality":
         parser.error("Three resource cycles require the full quality workload")
     if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
@@ -269,6 +273,8 @@ def main():
     # only when each owned audio member retires. Preserve loss attribution
     # without adding per-packet logging to the measured programme.
     env["RUST_LOG"] = "warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,connect_service::runtime_retention=debug" + ",quinn_proto::datagram_queue=debug"
+    if args.trace_replacement_terminal:
+        env["RUST_LOG"] += ",connect_service::original_replacement_terminal=debug"
     if args.rtc_source_frame_witness:
         # Failure-only original packet-path and hard128-row typed driver errors.
         # Independent of PCM/audio facts; no healthy pending-packet trace target.
@@ -288,7 +294,8 @@ def main():
     report = dict(format="connect/browser-matrix-component/1", stage=args.stage, cell_id=cell_id,
         source_revision=revision, server_platform=server_platform, client_platform="ubuntu24-arm64" if args.network != "local" else server_platform,
         network_profile=args.network, diagnostic_options=dict(rtc_source_frame_witness=args.rtc_source_frame_witness, rtc_audio_facts_enabled=rtc_audio_facts,
-            original_completion_deferral_ms=args.original_completion_deferral_ms),
+            original_completion_deferral_ms=args.original_completion_deferral_ms,
+            replacement_terminal_trace=args.trace_replacement_terminal),
         diagnostic_counter_only=args.original_completion_deferral_ms is not None,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,
         passed=False, cell_qualified=False, task_complete=False, whole_gate_qualified=False,
