@@ -285,7 +285,7 @@ def main():
         # Independent of PCM/audio facts; no healthy pending-packet trace target.
         env["RUST_LOG"] += ",rvoip_webrtc::video_mapping=debug,connect_service::native_publication_binding=debug,rvoip_webrtc::canonical::media=debug,rvoip_webrtc_stack::owned_rtp_refusal=debug"
     if rtc_audio_facts:
-        env["RUST_LOG"] += ",rvoip_webrtc_stack::audio_facts=debug,rvoip_webrtc::audio_facts=debug,rvoip_webrtc::canonical::media=debug"
+        env["RUST_LOG"] += ",rvoip_webrtc_stack::audio_facts=debug,rvoip_webrtc_stack::audio_ingress_facts=debug,rvoip_webrtc::audio_facts=debug,rvoip_webrtc::canonical::media=debug"
     # Bounded failure-only library target, exclusively for this explicit counter.
     # Normal full32/rtc-audio-facts profiles do not enable it.
     if (args.original_completion_deferral_ms in (0, 250) and args.stage == "quality"
