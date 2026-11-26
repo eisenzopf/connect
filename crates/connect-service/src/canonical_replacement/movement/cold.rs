@@ -30,17 +30,24 @@ impl Runtime {
         started: &Arc<StartedReplacement>,
         until: tokio::time::Instant,
     ) -> Result<ColdCommit> {
-        // Select exactly once. In particular, this preserves the previously
-        // recorded F and its nonce rather than recreating it after a Busy turn.
+        // Keep an already selected public plan and its original frontier.
+        // Native plan selection can yield before any attempt is reserved.
         let plan = if root.public_video.required() {
             root.public_video.commit_plan()?
         } else {
-            self.core
-                .plan_staged_device_replacement(&root.handle, replacement_video(&root.plan)?)
-                .map_err(|error| {
-                    tracing::debug!(target:"connect_service::canonical_replacement",stage="managed-cold-select-plan",?error,"Managed replacement cold stage refused");
-                    super::super::projection::core_plan_error(error)
-                })?
+            let video = replacement_video(&root.plan)?;
+            let cancel = root.handle.cancellation();
+            super::cold_metadata::select_native_plan(until, [&self.stop, &cancel], || {
+                self
+                    .core
+                    .plan_staged_device_replacement(&root.handle, video.clone())
+                    .inspect_err(|error| {
+                        if !super::super::projection::is_core_metadata_busy(error) {
+                            tracing::debug!(target:"connect_service::canonical_replacement",stage="managed-cold-select-plan",?error,"Managed replacement cold stage refused");
+                        }
+                    })
+            })
+            .await?
         };
         let plan = if let Some(parent) = plan.media().private_predecessor() {
             let original = {
