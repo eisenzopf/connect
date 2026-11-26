@@ -512,6 +512,20 @@ class SourceFrameWitness(unittest.TestCase):
             elif change=='proof':changed['source_frame_adjudication'].pop('proof_json')
             else:changed.pop('diagnostic_options')
             self.assertFalse(report_bound(changed))
+        host = copy.deepcopy(report)
+        host.update(server_platform='macos-arm64', actual_topology=dict(kind='macos-linux-guest'),
+            host_packet_capture=dict(observed=True, original_joined=True, exit_code=0, kernel_dropped_packets=0,
+                transport='firefox-wss-webrtc', pcap_sha256='b'*64,
+                capture_location=dict(platform='macos-arm64', interface='lo0')))
+        host['packet_capture']['pcap_sha256'] = 'c'*64
+        self.assertTrue(report_bound(host))
+        for changes in [dict(pcap_sha256='c'*64), dict(original_joined=False),
+                        dict(kernel_dropped_packets=1), dict(forced=True),
+                        dict(capture_location=dict(platform='macos-arm64', interface='en0'))]:
+            invalid = copy.deepcopy(host)
+            invalid['host_packet_capture'].update(changes)
+            self.assertFalse(report_bound(invalid))
+        self.assertFalse(report_bound(dict(host, actual_topology=dict(kind='local-loopback'))))
         self.assertTrue(report_bound(dict(browser_observation=dict(decoded_media=dict(routes=[])))))
 
 

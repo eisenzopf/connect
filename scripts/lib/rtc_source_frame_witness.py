@@ -1130,6 +1130,23 @@ def prepare_association_control(cycle, summaries, censuses=None, stats=None):
     return route, prepare_pair(cycle, route, dict(first=a, current=b), summaries, stats)
 
 
+def source_frame_capture(report):
+    """Remote Firefox's selected endpoints are visible on the server side."""
+    if 'host_packet_capture' not in report:
+        return report.get('packet_capture', {})
+    host = report['host_packet_capture']
+    if (report.get('actual_topology', {}).get('kind') != 'macos-linux-guest'
+            or report.get('server_platform') != 'macos-arm64'
+            or not isinstance(host, dict)
+            or host.get('capture_location') != dict(platform='macos-arm64', interface='lo0')
+            or host.get('transport') != 'firefox-wss-webrtc'
+            or host.get('observed') is not True or host.get('original_joined') is not True
+            or host.get('exit_code') != 0 or host.get('forced')
+            or host.get('kernel_dropped_packets') != 0):
+        return {}
+    return host
+
+
 def finalize(report, browser_folder, server_log, pcap_path):
     """Return a NEW final observation; original raw files and quality rows stay unchanged."""
     deadline = time.monotonic() + 30
@@ -1196,7 +1213,8 @@ def finalize(report, browser_folder, server_log, pcap_path):
     for number, value in enumerate(requests): grouped[value[0]].append(number)
     auxiliary = metadata_size(requests, grouped, contexts, context_ids, windows, [value.cache for value in statistics],
                               [value.requested for value in statistics], [value.completed for value in statistics], [value.receiver_owners for value in statistics], [value.roles for value in statistics], [value.boundaries for value in statistics], boundary_used, retirement_statistics_used, summaries.source_bindings, [value.publications for value in statistics], publication_used, deadline=deadline)
-    headers = capture_headers(pcap_path, report['packet_capture'], windows, cycles=len(cycles), deadline=deadline, auxiliary_bytes=auxiliary)
+    capture = source_frame_capture(report)
+    headers = capture_headers(pcap_path, capture, windows, cycles=len(cycles), deadline=deadline, auxiliary_bytes=auxiliary)
     compact, control_facts = [], []
     for context_id, numbers in enumerate(grouped):
         context = contexts[context_id]
@@ -1268,7 +1286,7 @@ def finalize(report, browser_folder, server_log, pcap_path):
     else:
         final['first_failed_cycle'] = first['cycle']['index']
     final['original_source_frame_adjudication'] = dict(profile=PROFILE, complete=True, passed=final['passed'],
-        raw_browser_sha256=report['browser_observation_sha256'], pcap_sha256=report['packet_capture']['pcap_sha256'], server_log_sha256=log_sha,
+        raw_browser_sha256=report['browser_observation_sha256'], pcap_sha256=capture['pcap_sha256'], server_log_sha256=log_sha,
         source_revision=report['source_revision'], original_server_pid=actual[0]['original_pid'], association_controls=control_facts,
         proof_json=proof_json, proof_rows=len(compact), proof_layout=['cycle','route','original_pair_reference','epoch_descriptor','matched_packets'],
         epochs=[dict(timeline=value['timeline'], epoch=value['epoch'],
@@ -1338,7 +1356,7 @@ def report_bound(report):
             and all(report.get(k) is True for k in ('source_inputs_unchanged','sdk_dist_inputs_unchanged','executable_unchanged'))
             and value.get('profile') == PROFILE and value.get('complete') is True and value.get('passed') is True
             and value.get('source_revision') == report.get('source_revision')
-            and value.get('pcap_sha256') == report.get('packet_capture', {}).get('pcap_sha256')
+            and value.get('pcap_sha256') == source_frame_capture(report).get('pcap_sha256')
             and compact_proof_bound(value, report)
             and uint(value.get('proof_rows'), 32) and value['proof_rows'] <= MAX_PAIRS
             and isinstance(value.get('association_controls'), list)

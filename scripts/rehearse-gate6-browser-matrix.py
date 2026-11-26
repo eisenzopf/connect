@@ -227,8 +227,6 @@ def main():
     parser.add_argument("--firefox", type=Path)
     parser.add_argument("--rtc-source-frame-witness", action="store_true",
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
-    parser.add_argument("--rtc-host-capture-diagnostic", action="store_true",
-                        help="Capture the Mac-side wire alongside the guest Firefox capture")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; default is off")
     parser.add_argument("--trace-replacement-terminal", action="store_true",
@@ -251,9 +249,7 @@ def main():
         parser.error("Use the owner's local ARM resources")
     linux = platform.system() == "Linux"
     assert (platform.system(), platform.machine()) in {("Linux", "aarch64"), ("Darwin", "arm64")}
-    if args.rtc_host_capture_diagnostic and (
-            linux or args.network != "remote-profile-fixture" or not args.rtc_source_frame_witness):
-        parser.error("The host capture diagnostic requires the Mac-to-ARM Firefox source-frame witness")
+    host_source_capture = not linux and args.network == "remote-profile-fixture" and args.rtc_source_frame_witness
     server_platform = "ubuntu24-arm64" if linux else "macos-arm64"
     if linux:
         release = platform.freedesktop_os_release()
@@ -314,7 +310,8 @@ def main():
     before = sdk_before = executable = server = browser_owner = None
     log_handles = []
     capture = None
-    capture_key = "host_packet_capture" if args.rtc_host_capture_diagnostic else "packet_capture"
+    capture_key = "host_packet_capture" if host_source_capture else "packet_capture"
+    host_capture_dir = private / "host-packet-capture"
     idle = None
     idle_observers, idle_results = [], []
     cycle_count = args.resource_cycles
@@ -556,8 +553,8 @@ def main():
             command_args = ["node", "scripts/video/browser_matrix_admission.mjs", str(browser_input)]
         handle = (private / "browser.log").open("xb")
         log_handles.append(handle)
-        if args.stage == "quality" and (remote is None or args.rtc_host_capture_diagnostic):
-            directory = private / ("host-packet-capture" if args.rtc_host_capture_diagnostic else BROWSER_CAPTURE_PATH.parent)
+        if args.stage == "quality" and (remote is None or host_source_capture):
+            directory = host_capture_dir if host_source_capture else private / BROWSER_CAPTURE_PATH.parent
             capture = BrowserCapture(directory, interface=interface, server_ip=server_ip,
                 native=native, wss=wss, media_start=media_start, transport=args.transport, env=env, resource_cycles=cycle_count)
             try:
@@ -705,10 +702,11 @@ def main():
             try:
                 report[capture_key] = capture.finish()
                 report[capture_key]["transport"] = args.transport
-                if capture_key == "packet_capture":
-                    report["passed"] &= (report[capture_key]["observed"]
+                report["passed"] &= (report[capture_key]["observed"]
                     and report[capture_key].get("original_joined") is True
                     and report[capture_key].get("forced") is not True)
+                if host_source_capture:
+                    report[capture_key]["capture_location"] = dict(platform="macos-arm64", interface=interface)
             except BaseException as error:
                 record_cleanup_failure(report, "packet-capture", error)
                 process = getattr(capture, "process", None)
@@ -837,7 +835,8 @@ def main():
             try:
                 final, final_cycles = finalize_source_frames(report, browser_output,
                     private / "materialized-server.log",
-                    (private if remote is None else browser_output) / BROWSER_CAPTURE_PATH)
+                    (host_capture_dir / BROWSER_CAPTURE_PATH.name if host_source_capture else
+                     (private if remote is None else browser_output) / BROWSER_CAPTURE_PATH))
                 raw_sha = report["browser_observation_sha256"]
                 final_path = browser_output / "browser-source-frame-final.json"
                 publish(final_path, (json.dumps(final, separators=(",", ":")) + "\n").encode())
