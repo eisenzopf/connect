@@ -1426,6 +1426,15 @@ async fn full_replacement_case(
             ))
             .unwrap()
     });
+    #[cfg(feature = "test-support")]
+    let ordinary_pause = (contention == Some("activation-overlap")).then(|| {
+        f.server
+            .service
+            .pause_canonical_replacement_ordinary_promotion_for_test(&prepared.record_id)
+            .unwrap()
+    });
+    #[cfg(feature = "test-support")]
+    let mut old_audio_continued = None;
     let original_ready = async {
         let uncertain = private_marker::until_phase(
             Some(ready_until),
@@ -1503,6 +1512,38 @@ async fn full_replacement_case(
         };
         held.expect("both original Ready SQL boundaries and owners joined");
         done
+    } else if let Some(pause) = ordinary_pause {
+        let watch = async {
+            tokio::time::timeout_at(ready_until, pause.entered())
+                .await
+                .expect("the genuine admitted target entered ordinary activation projection");
+            // Discard every queued pre-pause frame. Require media observed
+            // during the deliberate wait, from the exact original peer.
+            while a.audio.try_recv().is_ok() {}
+            let observed =
+                tokio::time::timeout(
+                    Duration::from_millis(500),
+                    futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                        opus::tone(&mut a.audio, 880.0, false),
+                    )),
+                )
+                .await
+                .is_ok_and(|decoded| decoded.is_ok());
+            pause.release();
+            tokio::time::timeout_at(ready_until, pause.left())
+                .await
+                .expect("original projection owner joined its test pause");
+            observed
+        };
+        let (done, observed) = tokio::join!(
+            futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(original_ready)),
+            watch,
+        );
+        old_audio_continued = Some(observed);
+        match done {
+            Ok(done) => done,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     } else {
         original_ready.await
     };
@@ -1726,7 +1767,22 @@ async fn full_replacement_case(
     f.server.shutdown().await.unwrap();
     assert_eq!(host.adapter().route_count(), 0);
     assert_eq!(host.available_slots(), 3);
+    #[cfg(feature = "test-support")]
+    if let Some(continued) = old_audio_continued {
+        assert!(
+            continued,
+            "original receive audio stopped while activation projection waited"
+        );
+    }
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "explicit synthetic VP8 fixtures and independent decoder; CONNECT_GATE6_AV_FIXTURE_DIR and CONNECT_GATE6_FFMPEG"]
+async fn signed_webrtc_av_keeps_original_audio_during_delayed_ordinary_activation() {
+    full_replacement_case("EdDSA", false, None, Some("activation-overlap")).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "explicit synthetic VP8 fixtures and independent decoder; CONNECT_GATE6_AV_FIXTURE_DIR and CONNECT_GATE6_FFMPEG"]
 async fn signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_eddsa() {
