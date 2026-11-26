@@ -1,0 +1,83 @@
+--- a/crates/webrtc/rvoip-webrtc/src/canonical.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+@@ -100,6 +100,7 @@
+ pub struct WebRtcPhysicalBinding {
+     capacity: Arc<Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>,
+     accepted_peer: Weak<PeerAdmission>,
++    io: Option<tokio::runtime::Handle>,
+     lifetime: CancellationToken,
+     owner: OnceLock<Owner>,
+     allocation: allocation_publication::AllocationPublication,
+@@ -115,6 +116,7 @@
+         Arc::new(Self {
+             capacity: Arc::new(Mutex::new(None)),
+             accepted_peer: Arc::downgrade(peer),
++            io: None,
+             lifetime: physical.child_token(),
+             owner: OnceLock::new(),
+             allocation: allocation_publication::AllocationPublication::new(),
+@@ -147,6 +149,30 @@
+         *value.capacity.lock().unwrap_or_else(|p| p.into_inner()) = Some(permit);
+         value
+     }
++    /// Bind the original driver and media workers before Core receives the
++    /// physical context. The host owns and drains this shared I/O executor.
++    pub fn with_io_runtime(
++        mut self: Arc<Self>,
++        io: tokio::runtime::Handle,
++    ) -> Result<Arc<Self>> {
++        let original = Arc::get_mut(&mut self)
++            .filter(|binding| binding.io.is_none())
++            .ok_or(RvoipError::InvalidState("WebRTC I/O owner was already selected"))?;
++        original.io = Some(io);
++        Ok(self)
++    }
++
++    fn spawn_io<F>(&self, work: F) -> tokio::task::JoinHandle<F::Output>
++    where
++        F: std::future::Future + Send + 'static,
++        F::Output: Send + 'static,
++    {
++        match &self.io {
++            Some(io) => io.spawn(work),
++            None => tokio::spawn(work),
++        }
++    }
++
+     pub(crate) fn rtc_current(&self) -> bool {
+         self.allocation
+             .snapshot()
+@@ -217,8 +243,11 @@
+                 "WebRTC allocation already started",
+             ));
+         }
+-        let runtime = tokio::runtime::Handle::try_current()
+-            .map_err(|_| RvoipError::InvalidState("WebRTC allocation runtime unavailable"))?;
++        let runtime = match &self.io {
++            Some(io) => io.clone(),
++            None => tokio::runtime::Handle::try_current()
++                .map_err(|_| RvoipError::InvalidState("WebRTC allocation runtime unavailable"))?,
++        };
+         let lifetime = self.lifetime.clone();
+         let route_cancel = owner.as_ref().unwrap().cancel.clone();
+         let reserved_video=self.reserved_video.clone();
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -232,7 +232,7 @@
+         let lifetime = self.health.guard();
+         let stream = self.binding.transport_id.clone();
+         let medium = self.binding.negotiated.requested.medium;
+-        setup.tasks.push(tokio::spawn(async move {
++        setup.tasks.push(self.physical.spawn_io(async move {
+             let _lifetime = lifetime;
+             let result = std::panic::AssertUnwindSafe(f)
+                 .catch_unwind()
+@@ -456,7 +456,7 @@
+             let ports = self.ports.clone();
+             let frame_realm=self.frame_realm.clone();
+             let job_stop = stop.clone();
+-            let task = tokio::spawn(async move {
++            let task = self.physical.spawn_io(async move {
+                 let _lifetime = JobLifetime {
+                     ready: None,
+                     stop: stop.clone(),

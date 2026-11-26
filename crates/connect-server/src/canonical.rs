@@ -204,7 +204,6 @@ pub struct RunningCanonicalServer {
     public_assistants: Option<crate::canonical_assistants::Hosting>,
     provider_voice: Option<crate::canonical_provider_voice::Worker>,
     provider_messages: Option<crate::canonical_messages::Host>,
-    #[cfg(any(test, feature = "test-support"))]
     webrtc_host: Option<Arc<crate::canonical_webrtc::SignalingHost>>,
     contributed_media: Option<crate::connector_media::Host>,
     pub telnyx_callback_address: Option<SocketAddr>,
@@ -761,7 +760,6 @@ impl RunningCanonicalServer {
             public_assistants,
             provider_voice,
             provider_messages,
-            #[cfg(any(test, feature = "test-support"))]
             webrtc_host,
             contributed_media: None,
             telnyx_callback_address,
@@ -860,6 +858,11 @@ impl RunningCanonicalServer {
         }
         if self.service.drain_canonical_runtime().await.is_err() {
             failures.push("canonical runtime retirement");
+        }
+        if let Some(webrtc) = self.webrtc_host.take() {
+            if webrtc.join_io().await.is_err() {
+                failures.push("canonical WebRTC I/O");
+            }
         }
         if let Some(mut telephone) = self.telephone.take() {
             if telephone.shutdown().await.is_err() {
