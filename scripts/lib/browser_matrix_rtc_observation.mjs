@@ -157,8 +157,8 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
     };
     // Early replacement waits for its exact decoder before graph attachment.
     // Follow this renderer invocation rather than a global async render scope.
-    const observedRenderAudio=function(source,gain){
-        const result=connectRenderAudio.call(this,source,gain);
+    const observedRenderAudio=function(source,...output){
+        const result=connectRenderAudio.call(this,source,...output);
         const invocation=pendingAudio.get(this);
         if(invocation){
             const epoch=observeAudioOwner(source,invocation.connectionId);
