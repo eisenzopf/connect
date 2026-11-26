@@ -3161,6 +3161,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-test-original-audio-across-forward-gap.patch",
       "sha256": "13428780e3edeb2f1685ba08c929fc502af180ec0b5a55fc63009511b56aebd9"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retain-original-pcm-before-forward-rtp-gap.patch",
+      "sha256": "1867f33d210c20b61ae51e97307f55bfe80aba1c82c0aa8c802e58afb2c77945"
     }
   ]
 }
