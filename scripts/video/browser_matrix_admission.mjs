@@ -231,7 +231,7 @@ try{
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
         const original=globalThis.connectMatrixOriginalProgramme={state:'pending'};
         if (spec.pulseMonitorControl) {
-            if (!['graph','direct'].includes(spec.pulseMonitorControl) || selected !== 'wss-webrtc' || cycleCount !== 1)
+            if (!['graph','direct','all-direct'].includes(spec.pulseMonitorControl) || selected !== 'wss-webrtc' || cycleCount !== 1)
                 throw Error('Exact private Chrome monitor scope required');
             globalThis.connectRtcMonitorControl = spec.pulseMonitorControl;
         }

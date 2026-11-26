@@ -778,8 +778,12 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
             // Preserve all render graphs and packet collection. The owned
             // monitor hears only the exact retained receiver under comparison.
-            const volume = globalThis.connectRtcMonitorControl ? Number(binding.index === 2) : undefined;
-            const audioOutput = globalThis.connectRtcMonitorControl === 'direct' && binding.index === 2 ? 'element' : undefined;
+            const monitorMode = globalThis.connectRtcMonitorControl;
+            const direct = monitorMode === 'all-direct' || (monitorMode === 'direct' && binding.index === 2);
+            // All tones remain distinct. Bound the summed full-marker peak
+            // while simultaneously rendering the actual six selected listeners.
+            const volume = monitorMode === 'all-direct' ? .25 : monitorMode ? Number(binding.index === 2) : undefined;
+            const audioOutput = direct ? 'element' : undefined;
             const owner=await connection.render({audio:true,volume,audioOutput,video:[{stream:connection.streams.byId(binding.video),canvas:output}]},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});

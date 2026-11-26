@@ -235,7 +235,7 @@ def main():
                         help="Quality diagnostic: record original service replacement terminal stages")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
-    parser.add_argument("--pulse-monitor-control", choices=("graph", "direct"),
+    parser.add_argument("--pulse-monitor-control", choices=("graph", "direct", "all-direct"),
                         help="Private local ARM Chrome output comparison on exact retained route 2")
     parser.add_argument("--pulse-monitor-staged-binary", type=Path)
     args = parser.parse_args()
