@@ -227,6 +227,8 @@ def main():
     parser.add_argument("--firefox", type=Path)
     parser.add_argument("--rtc-source-frame-witness", action="store_true",
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
+    parser.add_argument("--rtc-host-capture-diagnostic", action="store_true",
+                        help="Capture the Mac-side wire alongside the guest Firefox capture")
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; default is off")
     parser.add_argument("--trace-replacement-terminal", action="store_true",
@@ -249,6 +251,9 @@ def main():
         parser.error("Use the owner's local ARM resources")
     linux = platform.system() == "Linux"
     assert (platform.system(), platform.machine()) in {("Linux", "aarch64"), ("Darwin", "arm64")}
+    if args.rtc_host_capture_diagnostic and (
+            linux or args.network != "remote-profile-fixture" or not args.rtc_source_frame_witness):
+        parser.error("The host capture diagnostic requires the Mac-to-ARM Firefox source-frame witness")
     server_platform = "ubuntu24-arm64" if linux else "macos-arm64"
     if linux:
         release = platform.freedesktop_os_release()
@@ -309,6 +314,7 @@ def main():
     before = sdk_before = executable = server = browser_owner = None
     log_handles = []
     capture = None
+    capture_key = "host_packet_capture" if args.rtc_host_capture_diagnostic else "packet_capture"
     idle = None
     idle_observers, idle_results = [], []
     cycle_count = args.resource_cycles
@@ -550,13 +556,14 @@ def main():
             command_args = ["node", "scripts/video/browser_matrix_admission.mjs", str(browser_input)]
         handle = (private / "browser.log").open("xb")
         log_handles.append(handle)
-        if args.stage == "quality" and remote is None:
-            capture = BrowserCapture(private / BROWSER_CAPTURE_PATH.parent, interface=interface, server_ip=server_ip,
+        if args.stage == "quality" and (remote is None or args.rtc_host_capture_diagnostic):
+            directory = private / ("host-packet-capture" if args.rtc_host_capture_diagnostic else BROWSER_CAPTURE_PATH.parent)
+            capture = BrowserCapture(directory, interface=interface, server_ip=server_ip,
                 native=native, wss=wss, media_start=media_start, transport=args.transport, env=env, resource_cycles=cycle_count)
             try:
                 capture.start()
             except (OSError, RuntimeError):
-                report["packet_capture"] = capture.finish()
+                report[capture_key] = capture.finish()
                 capture = None
         browser_owner = (remote.launch(command_args, browser_output, private / "guest-supervisor.log", timeout=browser_timeout, resource_cycles=cycle_count, container=container,
                             capture=dict(kind="browser", interface=remote.topology["guest"]["route"]["dev"], server_ip=server_ip, client_ip=client_ip,
@@ -696,16 +703,17 @@ def main():
         # tcpdump flushes and joins; removing the bridge first aborts capture.
         if capture is not None:
             try:
-                report["packet_capture"] = capture.finish()
-                report["packet_capture"]["transport"] = args.transport
-                report["passed"] &= (report["packet_capture"]["observed"]
-                    and report["packet_capture"].get("original_joined") is True
-                    and report["packet_capture"].get("forced") is not True)
+                report[capture_key] = capture.finish()
+                report[capture_key]["transport"] = args.transport
+                if capture_key == "packet_capture":
+                    report["passed"] &= (report[capture_key]["observed"]
+                    and report[capture_key].get("original_joined") is True
+                    and report[capture_key].get("forced") is not True)
             except BaseException as error:
                 record_cleanup_failure(report, "packet-capture", error)
                 process = getattr(capture, "process", None)
                 custody = close_original_group(process, stop_signal=signal.SIGKILL, timeout=5) if process is not None else None
-                report["packet_capture"] = dict(observed=False, owner_created=process is not None,
+                report[capture_key] = dict(observed=False, owner_created=process is not None,
                     original_joined=custody is not None and custody["original_joined"],
                     failure=type(error).__name__, exceptional_cleanup=custody)
                 try:
