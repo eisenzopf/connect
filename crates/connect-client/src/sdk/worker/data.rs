@@ -91,7 +91,7 @@ pub(super) fn check_send(
     key: &streams::StreamKey,
     payload: &Value,
 ) -> Result<()> {
-    let binding = {
+    let original = {
         let cache = cache
             .lock()
             .map_err(|_| Error::local(ErrorKind::Protocol))?;
@@ -106,11 +106,18 @@ pub(super) fn check_send(
     }
     api::body(
         payload,
-        binding.codec["name"]
+        original.codec["name"]
             .as_str()
             .ok_or_else(|| Error::local(ErrorKind::Protocol))?,
     )?;
-    Ok(())
+    let current = cache
+        .lock()
+        .map_err(|_| Error::local(ErrorKind::Protocol))?;
+    if binding(&current, key, true)? == original {
+        Ok(())
+    } else {
+        Err(Error::local(ErrorKind::Unsupported))
+    }
 }
 struct Queue {
     binding: Binding,
@@ -250,9 +257,7 @@ impl Inbox {
         let (key, original, participant, data, size) = match decoded {
             Ok(value) => value,
             Err(error) => {
-                if error.kind == ErrorKind::Protocol {
-                    return Err(error);
-                } else if error.kind == ErrorKind::Unsupported {
+                if error.kind == ErrorKind::Unsupported {
                     state.stats.unowned_frames = state.stats.unowned_frames.saturating_add(1);
                 } else {
                     state.stats.malformed_frames = state.stats.malformed_frames.saturating_add(1);
