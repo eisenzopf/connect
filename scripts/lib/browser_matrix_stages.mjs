@@ -23,8 +23,11 @@ export function pcmBoundary(samples) {
 export function webTransportPcmFacts() {
     const limit=8,ownerLimit=10,owners=new Map(),events=[];
     let omitted=0,closed=false;
+    const firstObserved=[],timestampSteps=[];
+    let omittedTimestampSteps=0;
     const copy=row=>({timestamp_us:row.timestamp,callback_ms:row.at,
-        rtp_timestamp:row.rtp,samples:Array.from(row.samples)});
+        rtp_timestamp:row.rtp,rtp_sequence:row.sequence,samples:Array.from(row.samples),
+        ...(row.opus?{opus:Array.from(row.opus)}:{})});
     return {
         observe({owner,timestamp,at,samples,native,sourceIdentified}){
             if(closed||typeof sourceIdentified!=='boolean'||!native?.identity
@@ -39,9 +42,30 @@ export function webTransportPcmFacts() {
                 owners.set(owner,previous);
             }
             const rtp=native.rtpTimestamp;
-            const contiguous=previous.key===key&&((rtp-previous.rtp)>>>0)===960
+            const rtpStep=(rtp-previous.rtp)>>>0;
+            const contiguous=previous.key===key&&rtpStep===960
                 &&timestamp-previous.timestamp===20000;
-            const row={timestamp,at,rtp,samples};
+            const payload=native.originalOpusPayload;
+            const opus=payload instanceof Uint8Array&&payload.length>0&&payload.length<=1160
+                ?payload.slice():null;
+            const row={timestamp,at,rtp,samples,sequence:native.rtpSequence,opus};
+            const clock=()=>({physical_incarnation:identity.physical_incarnation,
+                connection_generation:identity.connection_generation,stream_generation:identity.stream_generation,
+                ssrc:native.ssrc});
+            // Keep both original packets for a large RTP clock step even when
+            // the decoded identity still passes. A sequence gap or a different
+            // clock epoch cannot certify consecutive media here.
+            if(previous.key===key&&previous.opus&&opus&&rtpStep>=2880&&rtpStep<0x80000000
+                &&Number.isInteger(previous.sequence)&&Number.isInteger(row.sequence)
+                &&((row.sequence-previous.sequence)&0xffff)===1){
+                if(timestampSteps.length===limit)omittedTimestampSteps++;
+                else timestampSteps.push({owner,clock:clock(),rtp_step:rtpStep,
+                    before:copy(previous),current:copy(row),current_source_identified:sourceIdentified});
+            }
+            if(previous.key!==key&&opus){
+                if(firstObserved.length===ownerLimit*2)omitted++;
+                else firstObserved.push({owner,ssrc:native.ssrc,frame:copy(row)});
+            }
             if(previous.pending!==undefined){
                 const event=events[previous.pending];
                 event.after=contiguous?copy(row):null;
@@ -52,18 +76,17 @@ export function webTransportPcmFacts() {
                 if(events.length===limit)omitted++;
                 else{
                     pending=events.length;
-                    events.push({owner,clock:{physical_incarnation:identity.physical_incarnation,
-                        connection_generation:identity.connection_generation,stream_generation:identity.stream_generation,
-                        ssrc:native.ssrc},before:contiguous?copy(previous):null,current:copy(row),
+                    events.push({owner,clock:clock(),before:contiguous?copy(previous):null,current:copy(row),
                         after:null,after_status:'not-yet-observed'});
                 }
             }
             previous.samples.set(samples);
-            Object.assign(previous,{key,pending,timestamp,at,rtp});
+            Object.assign(previous,{key,pending,timestamp,at,rtp,sequence:row.sequence,opus});
         },
         report(){return {profile:'connect/original-webtransport-suspect-pcm/1',limit,owner_limit:ownerLimit,omitted,
             scope:'Original WebCodecs output copied at public observations. No quality credit or inferred sender identity.',
-            events:structuredClone(events)};},
+            first_observed:structuredClone(firstObserved),events:structuredClone(events),
+            timestamp_steps:structuredClone(timestampSteps),omitted_timestamp_steps:omittedTimestampSteps};},
         close(){closed=true;owners.clear();},
     };
 }

@@ -5,18 +5,26 @@ import {markerFrames} from '../video/marker_calibration.mjs';
 import {webTransportPcmFacts} from '../lib/browser_matrix_stages.mjs';
 
 test('WebTransport PCM facts bind neighbors to the same current physical clock',()=>{
-    const received=webTransportPcmFacts(),samples=new Float32Array(960);
-    const put=(n,sourceIdentified,ssrc=21)=>received.observe({
-        owner:'original',timestamp:20000*n,at:20*n,samples,sourceIdentified,
-        native:{identity:{physical_incarnation:'original-physical',connection_generation:2,stream_generation:3},
-            ssrc,rtpTimestamp:(0xffffff00+960*n)>>>0}
-    });
+    const received=webTransportPcmFacts(),samples=new Float32Array(960),opus=new Uint8Array(2);
+    const put=(n,sourceIdentified,ssrc=21)=>{
+        opus.set([n,n+1]);
+        received.observe({
+            owner:'original',timestamp:20000*n,at:20*n,samples,sourceIdentified,
+            native:{identity:{physical_incarnation:'original-physical',connection_generation:2,stream_generation:3},
+                ssrc,rtpTimestamp:(0xffffff00+960*n)>>>0,rtpSequence:65534+n&0xffff,originalOpusPayload:opus}
+        });
+    };
     samples.fill(.1);put(0,true);
     samples.fill(.2);put(1,false);
     samples.fill(.3);put(2,true);
     samples.fill(.4);put(3,false);
     samples.fill(.5);put(4,true,22);
-    let [first,second]=received.report().events;
+    const {events:[first,second],first_observed}=received.report();
+    assert.deepEqual(first_observed.map(x=>[x.ssrc,x.frame.opus]),[[21,[0,1]],[22,[4,5]]]);
+    assert.deepEqual(first.before.opus,[0,1]);
+    assert.deepEqual(first.current.opus,[1,2]);
+    assert.deepEqual(first.after.opus,[2,3]);
+    assert.equal(first.after.rtp_sequence,0);
     assert.equal(first.before.samples[0], Math.fround(.1));
     assert.equal(first.current.samples[0], Math.fround(.2));
     assert.equal(first.after.samples[0], Math.fround(.3));
@@ -25,6 +33,33 @@ test('WebTransport PCM facts bind neighbors to the same current physical clock',
     received.close();
     put(5,false);
     assert.equal(received.report().events.length,2);
+});
+
+test('WebTransport timing facts retain actual consecutive packets across a timestamp step',()=>{
+    const observed=webTransportPcmFacts(),samples=new Float32Array(960),opus=new Uint8Array(1);
+    const put=(rtp,sequence,ssrc,value,sourceIdentified=true)=>{
+        samples.fill(value);opus[0]=value;
+        observed.observe({owner:'receiver',timestamp:rtp,at:value,samples,sourceIdentified,
+            native:{identity:{physical_incarnation:'original',connection_generation:2,stream_generation:1},
+                ssrc,rtpTimestamp:rtp,rtpSequence:sequence,originalOpusPayload:opus}});
+    };
+    put(0xffffff00,65535,21,1);
+    put(0xe00,0,21,2,false);
+    put(0x1d00,1,22,3);
+    put(0x2c00,3,22,4);
+    const {events,timestamp_steps}=observed.report();
+    assert.equal(events.length,1);
+    assert.equal(timestamp_steps.length,1);
+    const [gap]=timestamp_steps;
+    assert.equal(gap.clock.ssrc,21);
+    assert.equal(gap.rtp_step,3840);
+    assert.equal(gap.before.rtp_sequence,65535);
+    assert.equal(gap.current.rtp_sequence,0);
+    assert.deepEqual(gap.before.opus,[1]);
+    assert.deepEqual(gap.current.opus,[2]);
+    assert.equal(gap.before.samples[0],1);
+    assert.equal(gap.current.samples[0],2);
+    assert.equal(gap.current_source_identified,false);
 });
 import {transitionCoverage,cleanBinDurations} from '../lib/media_transition_coverage.mjs';
 

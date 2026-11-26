@@ -25,6 +25,8 @@ export interface NativeDecodedObservation {
     readonly rtpTimestamp: number;
     /** Original audio RTP header sequence; absent for assembled video frames. */
     readonly rtpSequence?: number;
+    /** Present only in a private original local playback diagnostic. */
+    readonly originalOpusPayload?: Uint8Array;
     readonly videoEpoch?: string;
     readonly sourceNtp?: string;
     readonly sourceClock?: Readonly<{

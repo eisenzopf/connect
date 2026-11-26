@@ -938,6 +938,9 @@ export class BrowserMediaPeer {
                         ssrc: packet.ssrc,
                         rtpTimestamp: packet.timestamp,
                         rtpSequence: packet.sequence,
+                        ...(Reflect.get(globalThis, "connectOriginalWebTransportOpusFacts") === true
+                            ? { originalOpusPayload: packet.payload }
+                            : {}),
                         ...(timing.sourceNtp
                             ? {
                                 sourceNtp: timing.sourceNtp,
