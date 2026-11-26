@@ -230,6 +230,11 @@ try{
     await page.evaluate(({spec,selected,cycleCount})=>{
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
         const original=globalThis.connectMatrixOriginalProgramme={state:'pending'};
+        if (spec.pulseMonitorControl) {
+            if (!['graph','direct'].includes(spec.pulseMonitorControl) || selected !== 'wss-webrtc' || cycleCount !== 1)
+                throw Error('Exact private Chrome monitor scope required');
+            globalThis.connectRtcMonitorControl = spec.pulseMonitorControl;
+        }
         // Start once, return immediately to automation, and retain the exact
         // completion. Polling below never submits another operation/workload.
         void (async()=>{

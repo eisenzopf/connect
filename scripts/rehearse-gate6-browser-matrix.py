@@ -190,7 +190,7 @@ def port(kind):
 
 
 def local_linux_browser_command(root, browser_output, browser_input, cidfile, image,
-                                network_name, client_ip):
+                                network_name, client_ip, pulse_monitor=False):
     # Docker cannot create this nested mountpoint beneath the read-only checkout.
     # The PulseAudio process keeps its socket separately under the container /tmp.
     audio_mount = root / ".local/matrix-browser"
@@ -209,7 +209,7 @@ def local_linux_browser_command(root, browser_output, browser_input, cidfile, im
         command.extend(["--ip", client_ip])
     command.extend([
         image, "python3", "scripts/video/owned_pulse_audio.py", "--output", str(audio_mount / "audio"),
-        "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input),
+        *(["--capture-monitor"] if pulse_monitor else []), "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input),
     ])
     return command
 
@@ -235,7 +235,14 @@ def main():
                         help="Quality diagnostic: record original service replacement terminal stages")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
+    parser.add_argument("--pulse-monitor-control", choices=("graph", "direct"),
+                        help="Private local ARM Chrome output comparison on exact retained route 2")
     args = parser.parse_args()
+    if args.pulse_monitor_control and not (
+            platform.system() == "Linux" and platform.machine() == "aarch64"
+            and args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
+            and args.transport == "chrome-wss-webrtc" and args.rtc_audio_facts):
+        parser.error("Pulse monitor control requires one local ARM Chrome WSS audio-facts programme")
     if args.original_completion_deferral_ms is not None and not (
             args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
             and args.transport.endswith("wss-webrtc")):
@@ -302,7 +309,8 @@ def main():
             original_completion_deferral_ms=args.original_completion_deferral_ms,
             replacement_terminal_trace=args.trace_replacement_terminal,
             webtransport_pcm_facts=args.webtransport_pcm_facts),
-        diagnostic_counter_only=args.original_completion_deferral_ms is not None,
+        diagnostic_counter_only=args.original_completion_deferral_ms is not None or args.pulse_monitor_control is not None,
+        pulse_monitor_control=args.pulse_monitor_control,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,
         passed=False, cell_qualified=False, task_complete=False, whole_gate_qualified=False,
         full_media_programme_executed=False, commands=[], servers=[], browser_owner_started=False,
@@ -530,6 +538,7 @@ def main():
             originalCompletionDeferral=(dict(holdMs=args.original_completion_deferral_ms, source=0, ordinal=0)
                 if args.original_completion_deferral_ms is not None else None),
             rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_audio_facts,
+            pulseMonitorControl=args.pulse_monitor_control,
             retainWebTransportPcm=args.webtransport_pcm_facts, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},
             actors=exported, output=str(browser_output),
@@ -538,7 +547,7 @@ def main():
                      leafSha256=digest(initial / "certificate.der"), webtransportTrust="certificate-sha256"))) + "\n").encode())
         if linux:
             command_args = local_linux_browser_command(ROOT, browser_output, browser_input, cidfile,
-                                                       args.image, network_name, client_ip)
+                                                       args.image, network_name, client_ip, args.pulse_monitor_control is not None)
         if remote is not None:
             remote.stage_paths([ROOT / "sdk/typescript/dist", tls / "leaf.pem", tls / "leaf-key.pem", initial / "browser-root.der"])
             remote.stage_json(browser_input, json.loads(browser_input.read_text()))

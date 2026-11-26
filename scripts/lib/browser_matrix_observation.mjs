@@ -776,7 +776,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     function render(binding,connection,options){
         const work=(async()=>{
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
-            const owner=await connection.render({audio:true,video:[{stream:connection.streams.byId(binding.video),canvas:output}]},options);
+            // Preserve all render graphs and packet collection. The owned
+            // monitor hears only the exact retained receiver under comparison.
+            const volume = globalThis.connectRtcMonitorControl ? Number(binding.index === 2) : undefined;
+            const owner=await connection.render({audio:true,volume,video:[{stream:connection.streams.byId(binding.video),canvas:output}]},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});
             binding.pendingConnection=undefined;
