@@ -180,6 +180,18 @@ test('failed public RTC render activation remains a failure with unconfirmed bor
     assert.equal(result.measurement_working_state.retained.invalid_entries,1);
 }));
 const tone=(hz,amplitude=.05,offset=0)=>Float32Array.from({length:960},(_,i)=>amplitude*Math.sin(2*Math.PI*hz*(i+offset)/48000));
+test('bounded boundary evidence retains a late unidentified block ahead of quiet known audio',()=>{
+    const route=new DecodedRoute(0,1);route.start(0);
+    for(let i=0;i<33;i++)route.audioFrame('original',i*20000,1000+i*20,tone(660,.02));
+    const foreign=tone(440);
+    route.audioFrame('original',660000,1660,foreign);
+    const report=route.report(),diagnostic=report.audio_boundary_diagnostics;
+    assert.equal(diagnostic.events.length,32);
+    assert.equal(diagnostic.omitted,2);
+    assert.equal(diagnostic.events.at(-1).original_timestamp_us,660000);
+    assert.equal(diagnostic.events.at(-1).identity.source_identified,false);
+    assert.equal(report.audio.bad_identity_frames,1);
+});
 test('decoded identity refuses silence and another participant rather than trusting expected frequency',()=>{
     assert.equal(pcmIdentity(tone(660),1).identified,true);
     assert.equal(pcmIdentity(tone(440),1).identified,false);

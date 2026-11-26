@@ -287,8 +287,17 @@ export class DecodedRoute {
         // Optional private counter sees only the same already accepted public
         // row and existing identity scalars. It changes no measurement result.
         globalThis.connectOriginalCompletionGate?.audio({owner,timestamp,at,index:this.index,identity});
-        if(!identity.identified||identity.rms<.03){if(this.audioBoundaries.length<32)this.audioBoundaries.push({owner,original_timestamp_us:timestamp,
-            callback_seconds:seconds,identity,boundary:pcmBoundary(samples),codec});else this.omittedAudioBoundaries++;}
+        if(!identity.identified||identity.rms<.03){
+            const full=this.audioBoundaries.length===32;
+            const quiet=full&&!identity.source_identified
+                ?this.audioBoundaries.findLastIndex(row=>row.identity.source_identified):-1;
+            if(full)this.omittedAudioBoundaries++;
+            if(!full||quiet>=0){
+                if(quiet>=0)this.audioBoundaries.splice(quiet,1);
+                this.audioBoundaries.push({owner,original_timestamp_us:timestamp,
+                    callback_seconds:seconds,identity,boundary:pcmBoundary(samples),codec});
+            }
+        }
         // Only an already accepted public row can forward this existing result.
         // Quiet recognition stays distinct from usable-volume availability.
         return identity.source_identified;

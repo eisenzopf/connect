@@ -28,7 +28,7 @@ from lib.transport_actors import CONTROLLERS, DEVICES, enroll_actors
 from lib.transport_fixture import materialize, publish, toml_bytes
 from lib.transport_matrix import digest
 from lib.transport_matrix_execution import browser_cycle_session_owners_verified
-from lib.matrix_browser_capture import BrowserCapture
+from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
 from lib.rtc_source_frame_witness import PROFILE as RTC_SOURCE_FRAME_PROFILE, finalize as finalize_source_frames
 from lib.matrix_idle import MatrixIdle
 from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, write_component, atomic_json
@@ -544,7 +544,7 @@ def main():
         handle = (private / "browser.log").open("xb")
         log_handles.append(handle)
         if args.stage == "quality" and remote is None:
-            capture = BrowserCapture(private / "packet-capture", interface=interface, server_ip=server_ip,
+            capture = BrowserCapture(private / BROWSER_CAPTURE_PATH.parent, interface=interface, server_ip=server_ip,
                 native=native, wss=wss, media_start=media_start, transport=args.transport, env=env, resource_cycles=cycle_count)
             try:
                 capture.start()
@@ -821,8 +821,8 @@ def main():
             # raw browser/cycle files and their hashes remain immutable.
             try:
                 final, final_cycles = finalize_source_frames(report, browser_output,
-                    private / "materialized-server.log", private / "packet-capture/browser.pcap"
-                    if remote is None else browser_output / "browser.pcap")
+                    private / "materialized-server.log",
+                    (private if remote is None else browser_output) / BROWSER_CAPTURE_PATH)
                 raw_sha = report["browser_observation_sha256"]
                 final_path = browser_output / "browser-source-frame-final.json"
                 publish(final_path, (json.dumps(final, separators=(",", ":")) + "\n").encode())

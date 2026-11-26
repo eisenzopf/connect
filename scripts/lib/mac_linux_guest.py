@@ -293,9 +293,9 @@ def run(root):
                 observed_capture = dict(config["capture"])
                 kind = observed_capture.pop("kind", "native")
                 if kind == "browser":
-                    from lib.matrix_browser_capture import BrowserCapture
+                    from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
                     observed_capture.pop("client_ip", None)
-                    capture = BrowserCapture(output / "packet-capture", env=os.environ.copy(), **observed_capture)
+                    capture = BrowserCapture(output / BROWSER_CAPTURE_PATH.parent, env=os.environ.copy(), **observed_capture)
                     try:
                         capture.start()
                     except (OSError, RuntimeError):
