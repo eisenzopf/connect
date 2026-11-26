@@ -1326,6 +1326,58 @@ fn native_data_source_projection_owns_current_parent_and_exact_message_without_e
     );
 }
 #[test]
+fn native_data_preflight_retries_sql_contention_without_replacing_the_64k_intent() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (f, mut request, parent) = data_request(true);
+    let PeerCommand::NativeStream(intent) = &mut request.command else {
+        panic!("fixture did not produce a Data intent");
+    };
+    let body = vec![0x6d_u8; 65_536];
+    intent.payload["content_type"] = json!("application/octet-stream");
+    intent.payload["body_encoding"] = json!("base64");
+    intent.payload["body"] = json!(STANDARD.encode(&body));
+    let proof = admit(&f, &request).unwrap();
+    let baseline = (
+        f.count("operations"),
+        f.count("operation_effects"),
+        f.count("journal"),
+    );
+
+    {
+        let _busy = f.store.connection().unwrap();
+        let lookup = f
+            .store
+            .try_native_stream_record_with_peer(&f.keys[0], &proof);
+        assert_eq!(lookup.unwrap_err().code, "authority-busy");
+        let projection = f
+            .store
+            .try_project_native_data_with_peer(&f.keys[0], &proof);
+        assert_eq!(projection.unwrap_err().code, "authority-busy");
+    }
+
+    assert!(f
+        .store
+        .try_native_stream_record_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .is_none());
+    let plan = f
+        .store
+        .try_project_native_data_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    assert_eq!(plan.source.parent_record_id, parent);
+    assert_eq!(plan.message.bytes, body);
+    assert_eq!(plan.recipients[0].participant_id, f.pids[1]);
+    assert_eq!(
+        baseline,
+        (
+            f.count("operations"),
+            f.count("operation_effects"),
+            f.count("journal")
+        )
+    );
+}
+
+#[test]
 fn native_data_source_cannot_borrow_binding_authority_or_an_unready_native_parent() {
     let (f, mut request, _) = data_request(false);
     assert!(admit(&f, &request).is_err());
