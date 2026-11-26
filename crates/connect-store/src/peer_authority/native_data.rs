@@ -237,11 +237,32 @@ impl Store {
         // All current authority checks still inspect the original signed proof.
         intent.validate()?;
         let message = connect_protocol::native_data::message(&intent.payload)?;
-        let mut c = if nonblocking {
-            self.try_connection()?
+        if nonblocking {
+            // The physical format check makes no effect. Its committed read
+            // shares the control snapshot readers, leaving both the primary
+            // writer and the real-time packet observers independent.
+            let owner = self.runtime_ownership.permit(&self.path)?;
+            let mut reader = self.snapshot_reader.take(None)?;
+            let projection =
+                self.project_native_data_at(&mut reader, credential, proof, intent, message)?;
+            if let Some(owner) = &owner {
+                owner.check(&self.path)?;
+            }
+            Ok(projection)
         } else {
-            self.connection()?
-        };
+            let mut writer = self.connection()?;
+            self.project_native_data_at(&mut writer, credential, proof, intent, message)
+        }
+    }
+
+    fn project_native_data_at(
+        &self,
+        c: &mut Connection,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        intent: &Intent,
+        message: connect_protocol::native_data::Message,
+    ) -> Result<NativeDataProjection> {
         let tx = c.transaction().map_err(|_| Error::storage())?;
         self.require_peer_source(&tx, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&tx, credential)?;

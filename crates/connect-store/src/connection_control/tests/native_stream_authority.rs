@@ -1326,7 +1326,7 @@ fn native_data_source_projection_owns_current_parent_and_exact_message_without_e
     );
 }
 #[test]
-fn native_data_preflight_retries_sql_contention_without_replacing_the_64k_intent() {
+fn native_data_preflight_keeps_the_exact_64k_intent_available_during_a_sql_write() {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let (f, mut request, parent) = data_request(true);
     let PeerCommand::NativeStream(intent) = &mut request.command else {
@@ -1344,29 +1344,32 @@ fn native_data_preflight_retries_sql_contention_without_replacing_the_64k_intent
     );
 
     {
-        let _busy = f.store.connection().unwrap();
-        let lookup = f
+        // Hold the original primary SQL mutex and a real WAL write interval.
+        // The Data reads must use separate committed snapshots without creating
+        // a new operation or giving a foreign peer access to the original.
+        let mut primary = f.store.connection().unwrap();
+        let _write = primary
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(f
             .store
-            .try_native_stream_record_with_peer(&f.keys[0], &proof);
-        assert_eq!(lookup.unwrap_err().code, "authority-busy");
-        let projection = f
+            .try_native_stream_record_with_peer(&f.keys[0], &proof)
+            .unwrap()
+            .is_none());
+        let plan = f
             .store
-            .try_project_native_data_with_peer(&f.keys[0], &proof);
-        assert_eq!(projection.unwrap_err().code, "authority-busy");
+            .try_project_native_data_with_peer(&f.keys[0], &proof)
+            .unwrap();
+        assert_eq!(plan.source.parent_record_id, parent);
+        assert_eq!(plan.message.bytes, body);
+        assert_eq!(plan.recipients[0].participant_id, f.pids[1]);
+        let foreign = f
+            .store
+            .try_project_native_data_with_peer(&f.keys[1], &proof)
+            .unwrap_err();
+        assert_eq!(foreign.code, "forbidden");
     }
 
-    assert!(f
-        .store
-        .try_native_stream_record_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .is_none());
-    let plan = f
-        .store
-        .try_project_native_data_with_peer(&f.keys[0], &proof)
-        .unwrap();
-    assert_eq!(plan.source.parent_record_id, parent);
-    assert_eq!(plan.message.bytes, body);
-    assert_eq!(plan.recipients[0].participant_id, f.pids[1]);
     assert_eq!(
         baseline,
         (

@@ -320,8 +320,17 @@ impl Store {
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<Option<OperationRecord>> {
-        let c = self.try_connection()?;
-        self.native_stream_record_at(&c, credential, proof)
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        let mut reader = self.snapshot_reader.take(None)?;
+        let snapshot = reader.transaction().map_err(|_| Error::storage())?;
+        let record = self.native_stream_record_at(&snapshot, credential, proof)?;
+        if let Some(owner) = &owner {
+            owner.check(&self.path)?;
+        }
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(record)
     }
 
     fn native_stream_record_at(
