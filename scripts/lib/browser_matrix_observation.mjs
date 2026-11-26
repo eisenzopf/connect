@@ -719,10 +719,13 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     const rtc=Rtc?browserMatrixRtcObservation(Rtc,{
         measurementOrigin(connection){
             const owner=bindings.get(connection);
-            return !closed&&owner&&routes[owner.index].active===connection?routes[owner.index].measure.begin:null;
+            if(closed||!owner)return null;
+            const route=routes[owner.index];
+            return route.active===connection||route.activeAudio===connection?route.measure.begin:null;
         },
         audio(connection,timestamp,at,samples,clock){
-            const owner=bindings.get(connection);if(closed||!owner||routes[owner.index].active!==connection)return;
+            const owner=bindings.get(connection);if(closed||!owner)return;
+            const route=routes[owner.index];if((route.activeAudio??route.active)!==connection)return;
             if(startupFrames&&routes[owner.index].measure.begin===null&&owner.initial)startupFrames[owner.index].audio++;
             try{return routes[owner.index].measure.audioFrame(connection,timestamp,at,samples,null,null,clock);}
             catch(error){invalidRtc(connection,String(error.message));}
@@ -773,10 +776,11 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     }):null;
     Renderer.prototype.audio=function(binding,frame,native){observe(this,binding,frame,'audio',native);return originalAudio.call(this,binding,frame,native);};
     Renderer.prototype.video=function(binding,frame,native){observe(this,binding,frame,'video',native);return originalVideo.call(this,binding,frame,native);};
-    function render(binding,connection,options){
+    function render(binding,connection,options,onReplacementAudio){
         const work=(async()=>{
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
-            const owner=await connection.render({audio:true,video:[{stream:connection.streams.byId(binding.video),canvas:output}]},options);
+            const owner=await connection.render({audio:true,video:[{stream:connection.streams.byId(binding.video),canvas:output}],
+                ...(onReplacementAudio?{onReplacementAudio}:{})},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});
             binding.pendingConnection=undefined;
@@ -798,8 +802,6 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             bindings.set(connection.id,binding);
             if(active)routes[index].active=connection.id;
             if(Rtc&&!active){
-                // The SDK owns private decoder readiness. The fixture creates
-                // public playback only after validating both original receipts.
                 binding.pendingConnection=connection;
                 return;
             }
@@ -867,6 +869,24 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     previous:null,operation_id:null,basis:'original-initial-public-render'}];
                 publicBinding(route.measure.publicOwnerIntervals[0],route.measure.index,origin.originMs);}
         }},
+        prepareHandoff(index,connectionId,options,publication){
+            if(!Rtc)return;
+            const owner=bindings.get(connectionId),route=routes[index];
+            check(!closed&&owner?.index===index&&owner.pendingConnection&&!owner.renderWork,
+                'Exact prepared RTC renderer required');
+            owner.renderWork=render(owner,owner.pendingConnection,options,selection=>{
+                check(!closed&&!owner.audioSelected&&selection.operationId===publication.operationId
+                    &&selection.sourceConnectionId===publication.previous&&selection.targetConnectionId===connectionId
+                    &&(route.activeAudio??route.active)===publication.previous,
+                    'Original current WebRTC audio selection required');
+                check(route.measure.begin!==null&&route.measure.audioCuts.length<2,'Bounded original RTC audio cuts');
+                route.measure.audioCuts.push({id:connectionId,atMs:performance.now()-route.measure.begin,
+                    basis:'selected-replacement-audio-before-public-ready'});
+                route.activeAudio=connectionId;
+                owner.audioSelected=true;
+            });
+            void owner.renderWork.catch(()=>{});
+        },
         activate(index,connectionId,options,publication){const owner=bindings.get(connectionId);check(!closed&&owner?.index===index,'Original prepared observer required');
             const recordCut=()=>{
                 const measure=routes[index].measure;if(measure.begin===null)return;
@@ -887,8 +907,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 }
                 for(const route of routes){
                     if(plan.routes[route.measure.index].session!==plan.routes[index].session)continue;
-                    check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
-                    route.measure.audioCuts.push(cut);
+                    if(route.measure.index!==index||!owner.audioSelected){
+                        check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
+                        route.measure.audioCuts.push(cut);
+                    }
                     if(route.measure.index===index||route.selected.index===index){route.measure.videoCuts.push(cut);route.rendered?.videoCuts.push(cut);}
                 }
             };
@@ -896,13 +918,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 check(!owner.activation,'One original public native observer activation');
                 check(boundary?.audience?.scope==='public'&&boundary.target_connection_id===connectionId,'Original completed public native cut required');owner.activation=boundary;
                 recordCut();routes[index].active=connectionId;return;}
-            check(owner.pendingConnection&&!owner.activating,'One original public RTC renderer activation');
+            check(!owner.activating&&(owner.renderWork?owner.audioSelected:owner.pendingConnection),
+                'One original public RTC renderer activation');
             owner.activating=true;
             // This is the known local public-render cut, after signed receipt
             // validation. Select before startup so its first actual output is
             // observed even while render() is still resolving.
             recordCut();routes[index].active=connectionId;
-            return render(owner,owner.pendingConnection,options).catch(error=>{
+            return (owner.renderWork??render(owner,owner.pendingConnection,options)).catch(error=>{
                 if(routes[index].measure.invalid.length<16)routes[index].measure.invalid.push('Original public RTC render activation failed');
                 throw error;
             });},

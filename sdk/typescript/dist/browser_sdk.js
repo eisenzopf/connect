@@ -2445,6 +2445,7 @@ export class BrowserConnection {
     async render(input, options) {
         if (!input ||
             (input.audio !== undefined && typeof input.audio !== "boolean") ||
+            (input.onReplacementAudio !== undefined && typeof input.onReplacementAudio !== "function") ||
             (input.video !== undefined &&
                 (!Array.isArray(input.video) || input.video.length > 8)))
             invalid();
@@ -2457,13 +2458,15 @@ export class BrowserConnection {
                 invalid();
             video[v.stream.id] = v.canvas;
         }
-        const audio = input.audio, volume = input.volume, budget = new Budget(options), { native, s, peer, epoch } = await this.native(budget.options());
+        const audio = input.audio, volume = input.volume, onReplacementAudio = input.onReplacementAudio, budget = new Budget(options), { native, s, peer, epoch } = await this.native(budget.options());
         if (s.renderers.has(this.id))
             throw new BrowserSdkError("conflict", "read-only");
+        if (onReplacementAudio && !(native instanceof BrowserRtcConnection))
+            throw new BrowserSdkError("unsupported", "read-only");
         let renderer;
         try {
             renderer = await s.cleanup.track(native instanceof BrowserRtcConnection
-                ? native.render({ audio, video, volume }, budget.options())
+                ? native.render({ audio, video, volume, onReplacementAudio }, budget.options())
                 : BrowserMediaRenderer.open(native, {
                     audio,
                     video,

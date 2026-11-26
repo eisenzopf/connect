@@ -15,6 +15,21 @@ type TrackTask = <T>(work: Promise<T>, cleanup?: boolean) => Promise<T>;
 const invalid = () => new ConnectError("protocol", "Original reserved public video workflow changed");
 const cancelled = () => new ConnectError("cancelled", "Original reserved public video wait cancelled");
 
+export interface WebRtcAudioHandoffSelection {
+    readonly operationId: string;
+    readonly sourceConnectionId: string;
+    readonly targetConnectionId: string;
+    readonly targetGeneration: number;
+}
+
+interface AudioHandoff {
+    readonly ready: Promise<WebRtcAudioHandoffSelection>;
+    readonly selected: Promise<void>;
+    authorize(selection: WebRtcAudioHandoffSelection): void;
+    acknowledge(): void;
+    fail(error: unknown): void;
+}
+
 /** The same original warmed element is loaned to one renderer at a time. A
  * renderer close may pause it, but cannot detach/reset its decoder or replace
  * the original B track. Connection retirement owns its final release. */
@@ -65,6 +80,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
     private prearmed?:WebRtcPreCutPublicVideo;
     private provisional?:Readonly<WebRtcReceiverPostCut>;
     private completed?: CompletedPublicVideo;
+    private audioHandoff?: AudioHandoff;
+    private audioHandoffClosed = false;
     private stopped=false;
     constructor(private readonly original: BrowserWebRtcReplacement,
         private peer: RTCPeerConnection | undefined,
@@ -96,6 +113,26 @@ export class BrowserWebRtcPublicVideoLifecycle {
         if (["failed","cancelled"].includes(String(value.state))) throw new ConnectError("refused","Original reserved replacement did not complete");
         if (!["accepted","preparing","ready","committing","unknown","interrupted","completed"].includes(String(value.state))) throw invalid();
         return value;
+    }
+    reserveAudioHandoff(): Pick<AudioHandoff, "ready" | "acknowledge" | "fail"> {
+        this.check();
+        if (!this.phaseOwner.bridgeEnabled() || this.audioHandoffClosed || this.audioHandoff)
+            throw invalid();
+        let authorize!: AudioHandoff["authorize"], acknowledge!: AudioHandoff["acknowledge"];
+        let refuse!: AudioHandoff["fail"], stop!: AudioHandoff["fail"];
+        const ready = new Promise<WebRtcAudioHandoffSelection>((yes, no) => {
+            authorize = yes;
+            refuse = no;
+        });
+        const selected = new Promise<void>((yes, no) => {
+            acknowledge = yes;
+            stop = no;
+        });
+        void ready.catch(() => {});
+        void selected.catch(() => {});
+        const fail = (error: unknown) => { refuse(error); stop(error); };
+        this.audioHandoff = { ready, selected, authorize, acknowledge, fail };
+        return Object.freeze({ ready, acknowledge, fail });
     }
     private phase(value:JsonObject,required:boolean):Readonly<WebRtcPublicVideoPhase> | undefined {
         const raw=value.webrtc_public_video_phase;
@@ -180,6 +217,27 @@ export class BrowserWebRtcPublicVideoLifecycle {
             this.observation=this.prearmed?await this.prearmed.postCut(this.provisional!):await observeWebRtcPublicVideoReadiness(this.phaseOwner,this.peer!,this.roles!,this.budget,this.signal,this.trackTask);
             this.prearmed=undefined;
             this.check();const marker=this.observation.readiness;
+            this.audioHandoffClosed = true;
+            if (this.audioHandoff) {
+                // The verified status binds the exact receiving peer to the
+                // post-withdrawal B writer. Both peers still receive audio.
+                // Wait for the successor's actual audio selection before Ready
+                // permits the service to replace the original audio owner.
+                if (!this.provisional || !privateCurrent()) throw invalid();
+                this.observation.assertCurrent();
+                const { root, challenge } = this.original.reservedContext();
+                const handoff = this.audioHandoff;
+                handoff.authorize(Object.freeze({
+                    operationId: root.operationId,
+                    sourceConnectionId: root.sourceConnectionId,
+                    targetConnectionId: root.targetConnectionId,
+                    targetGeneration: challenge.target_generation,
+                }));
+                await this.run(() => handoff.selected);
+                this.check();
+                this.observation.assertCurrent();
+                this.audioHandoff = undefined;
+            }
             attempts=0;replay=false;next=0;let decodedReady=false;
             const sendPublic=async(original?:JsonObject)=>{
                 this.check();this.observation!.assertCurrent();attempts++;
@@ -224,7 +282,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
                     await sendPublic(current);
                 else await this.delay();
             }
-        }catch(error){terminal=error;throw error;}finally{
+        }catch(error){terminal=error;this.audioHandoff?.fail(error);this.audioHandoff=undefined;throw error;}finally{
             if(!adopted){
                 const observation=this.observation??this.prearmed;this.observation=undefined;this.prearmed=undefined;this.phaseOwner.close();
                 if(observation)try{await this.trackTask(observation.release(),true);}catch(error){if(terminal===undefined)throw error;}
@@ -243,6 +301,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
     }
     close():Promise<void> {
         if(this.stopped)return Promise.resolve();this.stopped=true;this.cancel.abort();this.phaseOwner.close();
+        this.audioHandoff?.fail(cancelled());this.audioHandoff=undefined;
         const pending=this.observation??this.prearmed,completed=this.completed;this.observation=undefined;this.prearmed=undefined;this.completed=undefined;
         this.peer=undefined;this.roles=undefined;
         return Promise.all([pending?.release(),completed?.release()]).then(()=>{});

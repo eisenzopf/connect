@@ -16,7 +16,7 @@ import { BrowserClient, type RequestOptions } from "./browser_client.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveRoles } from "./browser_webrtc_receive_roles.js";
-import { BrowserWebRtcPublicVideoLifecycle, type WebRtcPublicVideoLoan } from "./browser_webrtc_public_video_lifecycle.js";
+import { BrowserWebRtcPublicVideoLifecycle, type WebRtcAudioHandoffSelection, type WebRtcPublicVideoLoan } from "./browser_webrtc_public_video_lifecycle.js";
 import { type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import { CanonicalWebRtcSignaling } from "./browser_webrtc_signaling.js";
 import { browserIceConfiguration } from "./browser_ice.js";
@@ -918,11 +918,17 @@ export class BrowserRtcConnection {
             if (stopped) signal.removeEventListener("abort", cancelled);
         }
     }
+    private connectRenderAudio(source: MediaStreamAudioSourceNode, gain: GainNode): void {
+        source.connect(gain);
+        gain.connect(source.context.destination);
+    }
+
     async render(
         input: {
             audio?: boolean;
             video?: Readonly<Record<string, HTMLCanvasElement>>;
             volume?: number;
+            onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
         },
         options: RequestOptions,
     ): Promise<BrowserRenderHandle> {
@@ -933,9 +939,12 @@ export class BrowserRtcConnection {
                 "Playback cancelled before startup",
             );
         const reservedVideo=this.receiveReservation;
+        const onReplacementAudio = input.onReplacementAudio;
         if (reservedVideo) {
             if (!this.publicVideoLifecycle) throw new ConnectError("unsupported-media-profile", "Reserved public B has no typed activated decoder lease");
-            this.publicVideoLifecycle.assertActivated();
+            if (!onReplacementAudio) this.publicVideoLifecycle.assertActivated();
+        } else if (onReplacementAudio) {
+            throw unsupported();
         }
         if (this.renderOwner && !this.renderOwner.diagnostics.closed)
             throw new ConnectError("conflict", "Renderer already owned");
@@ -948,7 +957,8 @@ export class BrowserRtcConnection {
             !Number.isFinite(volume) ||
             volume < 0 ||
             volume > 1 ||
-            Object.keys(video).length > 8
+            Object.keys(video).length > 8 ||
+            (onReplacementAudio !== undefined && (typeof onReplacementAudio !== "function" || !audio || volume === 0))
         )
             throw new ConnectError(
                 "invalid-request",
@@ -1135,17 +1145,23 @@ export class BrowserRtcConnection {
             if (!stopped) gain!.gain.value = volume;
         };
         let concurrentAudio: Promise<void> | undefined;
+        let handoff: ReturnType<BrowserWebRtcPublicVideoLifecycle["reserveAudioHandoff"]> | undefined;
         signal.addEventListener("abort", cancelled, { once: true });
         try {
             detach = this.onRetire(close);
             this.renderOwner = handle;
             if (signal.aborted) cancelled();
             if (stopped) throw closed();
+            const audioSelection = onReplacementAudio
+                ? await budget.run(() => (handoff = this.publicVideoLifecycle!.reserveAudioHandoff()).ready, signal)
+                : undefined;
+            this.check();
             if (audio) {
                 const track = this.remote.get(this.input.audio!);
                 if (!track || track.readyState !== "live") throw unsupported();
                 const prepared = this.preparedDecoder;
                 const adopted = prepared?.takeAudio(track);
+                if (audioSelection && !adopted) throw unsupported();
                 if (prepared && !adopted && !Object.keys(video).length) this.retireMutedDecoderSinks();
                 if (adopted) {
                     // Transfer synchronously before an await: after take(),
@@ -1168,13 +1184,22 @@ export class BrowserRtcConnection {
                 }
                 gain = context.createGain();
                 gain.gain.value = adopted ? 0 : volume;
-                source.connect(gain);
-                gain.connect(context.destination);
+                this.connectRenderAudio(source, gain);
                 if (adopted) {
                     source.disconnect(adopted.mutedGain);
                     adopted.mutedGain.disconnect();
                 }
-                if (reservedVideo && Object.keys(video).length) {
+                if (audioSelection) {
+                    const visible = () => document.visibilityState !== "hidden";
+                    if (!visible()) throw unsupported();
+                    await startAudio();
+                    this.check();
+                    if (stopped || context.state !== "running" || !visible()) throw closed();
+                    await budget.run(async () => onReplacementAudio!(audioSelection), signal);
+                    this.check();
+                    if (stopped || context.state !== "running" || !visible()) throw closed();
+                    handoff!.acknowledge();
+                } else if (reservedVideo && Object.keys(video).length) {
                     // The exact B release was already validated. Keep graph
                     // attachment synchronous, but do not serialize the first
                     // eligible B callback behind resume() or the audio sink.
@@ -1186,9 +1211,8 @@ export class BrowserRtcConnection {
                     await startAudio();
                 }
             }
-            // Preserve the original synchronous audio source.connect discovery
-            // hook. Only VIDEO ownership/draw is gated here; audio behavior and
-            // the observer's synchronous graph scope remain unchanged.
+            // The audio renderer may already be selected. The public video
+            // surface still waits for the exact signed completion.
             if (Object.keys(video).length && this.replacementCompletion) {
                 await budget.run(async () => {
                     try {
@@ -1371,6 +1395,7 @@ export class BrowserRtcConnection {
                 error instanceof Error
                     ? error
                     : new ConnectError("media", "Playback startup failed"));
+            handoff?.fail(failure);
             close(failure);
             if (concurrentAudio) await concurrentAudio;
             if (!retainPendingDecoder) this.retireMutedDecoderSinks();
