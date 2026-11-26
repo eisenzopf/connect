@@ -4,21 +4,31 @@ import {rtcAudioBoundaryDiagnostics} from './browser_matrix_rtc_audio_diagnostic
 // PCM; it never generates a tone, repairs a gap or infers content from counters.
 export const rtcDecodedAudioWorklet = `
 class MatrixRtcDecodedPcm extends AudioWorkletProcessor {
-    constructor() {
+    constructor(options) {
         super();this.frame=new Float32Array(960);this.used=0;this.start=0;this.next=null;this.count=0;this.stopped=false;
+        this.traceOwner=options?.processorOptions?.traceOwner??null;
+        this.traceZeros=0;this.traceMarks=0;this.traceAvailable=typeof console.timeStamp==='function';
+        if(this.traceOwner!==null&&this.traceAvailable)console.timeStamp('g6058-worklet-ready-'+this.traceOwner);
         this.port.onmessage=event=>{if(event.data?.type==='stop'){this.stopped=true;this.port.postMessage({type:'stopped'});}};
     }
     process(inputs) {
         if(this.stopped)return false;
         const channels=inputs[0];
-        if(!channels?.length){this.used=0;this.next=null;return true;}
+        if(!channels?.length){this.used=0;this.next=null;this.traceZeros=0;return true;}
         if(sampleRate!==48000||channels.length!==1){this.port.postMessage({type:'error',reason:'Decoded RTC PCM format'});return false;}
         const samples=channels[0];
-        if(this.next!==null&&this.next!==currentFrame)this.used=0;
+        if(this.next!==null&&this.next!==currentFrame){this.used=0;this.traceZeros=0;}
         this.next=currentFrame+samples.length;
         for(let i=0;i<samples.length;i++){
             if(!Number.isFinite(samples[i])){this.port.postMessage({type:'error',reason:'Nonfinite decoded RTC PCM'});return false;}
             if(this.used===0)this.start=currentFrame+i;
+            if(this.traceOwner!==null&&this.traceAvailable&&this.traceMarks<32){
+                this.traceZeros=samples[i]===0?this.traceZeros+1:0;
+                if(this.traceZeros===480){
+                    console.timeStamp('g6058-worklet-zero-'+this.traceOwner+'-'+(currentFrame+i-479));
+                    this.traceMarks++;
+                }
+            }
             this.frame[this.used++]=samples[i];
             if(this.used===960){
                 if(++this.count>16000){this.port.postMessage({type:'error',reason:'Decoded RTC PCM bound'});return false;}
@@ -112,6 +122,11 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
         }
         const clock = Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
             owner:connectionId, epoch_id:++nextAudioClock});
+        let traceOwner=null;
+        if(globalThis.connectMatrixTraceChromeFifo===true){
+            traceOwner=(globalThis.connectMatrixTraceOwner??0)+1;
+            globalThis.connectMatrixTraceOwner=traceOwner;
+        }
         const owned={context,source,node:null,gain:null,clock,onState:null};taps.add(owned);
         if(typeof context.addEventListener==='function'&&typeof context.removeEventListener==='function'){
             const onState=()=>lifetime(owned,'context-statechange');
@@ -124,7 +139,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
             if(closed||context.state==='closed')return;
             const node=owned.node=new AudioWorkletNode(context,'matrix-rtc-decoded-pcm',{
                 numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1,
-                channelCountMode:'explicit',channelInterpretation:'speakers'});
+                channelCountMode:'explicit',channelInterpretation:'speakers',processorOptions:{traceOwner}});
             const gain=owned.gain=context.createGain();gain.gain.value=0;
             node.port.onmessage=event=>{
                 if(closed)return;
@@ -139,7 +154,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     // decide whether diagnostics may inspect this existing frame.
                     let origin=null;try{origin=measurementOrigin(connectionId);}catch{}
                     audioBoundaries.observe({owner:connectionId,clock:owned.clock,
-                        timestamp:value.timestamp,at,origin,samples:value.samples,context:owned.context,sourceIdentified});
+                        timestamp:value.timestamp,at,origin,samples:value.samples,context:owned.context,sourceIdentified,traceOwner});
                 }else if(value?.type==='error')invalid(connectionId,value.reason);
             };
             node.onprocessorerror=()=>{if(!closed)invalid(connectionId,'Decoded RTC PCM processor failed');};

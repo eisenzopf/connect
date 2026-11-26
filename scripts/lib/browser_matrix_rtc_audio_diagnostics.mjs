@@ -51,7 +51,7 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
                 callback_performance_ms:at,context_state:contextState(context),
                 context_time_seconds:number(()=>context.currentTime),...fields}));
         },
-        observe({owner,clock,timestamp,at,origin,samples,context,sourceIdentified}) {
+        observe({owner,clock,timestamp,at,origin,samples,context,sourceIdentified,traceOwner}) {
             if(closed||!Number.isFinite(origin)||!Number.isFinite(at)||at<origin||at>=origin+62000)return;
             let run=0,longest=0,start=null;
             for(let i=0;i<samples.length;i++){
@@ -72,10 +72,10 @@ export function rtcAudioBoundaryDiagnostics({retainSuspectPcm=false,contextClose
                     performance_time_ms:number(()=>value.performanceTime)});
             }catch{}
             if(globalThis.connectMatrixTraceChromeFifo===true)
-                performance.mark(`g6058-pcm-zero-${events.length}`, {startTime:at});
+                performance.mark(`g6058-pcm-zero-${traceOwner}-${events.length}`, {startTime:at});
             events.push(Object.freeze({owner,clock:Object.freeze({profile:clock.profile,owner:clock.owner,epoch_id:clock.epoch_id}),
                 original_worklet_timestamp_us:timestamp,callback_performance_ms:at,callback_seconds:(at-origin)/1000,
-                sample_count:samples.length,exact_zero_run_samples:longest,exact_zero_run_start_sample:start,
+                trace_owner:traceOwner??null,sample_count:samples.length,exact_zero_run_samples:longest,exact_zero_run_start_sample:start,
                 exact_zero_run_end_sample_exclusive:start+longest,
                 exact_zero_start_worklet_us:timestamp+start*1000000/48000,
                 exact_zero_end_worklet_us:timestamp+(start+longest)*1000000/48000,

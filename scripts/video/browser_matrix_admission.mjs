@@ -228,7 +228,7 @@ try{
         throw Error('Trace candidate requires the focused ARM Chrome diagnostic');
     const trace=await owner.browser.newBrowserCDPSession();
     await trace.send('Tracing.start',{
-        categories:'disabled-by-default-mediastream,blink.user_timing',
+        categories:'disabled-by-default-mediastream,blink.user_timing,devtools.timeline',
         transferMode:'ReturnAsStream'
     });
     const traceStart=await page.evaluate(()=>{
@@ -543,7 +543,7 @@ try{
                 const {data,base64Encoded,eof}=await trace.send('IO.read',{handle:stream,size:262144});
                 const bytes=Buffer.from(data,base64Encoded?'base64':'utf8');
                 traceBytes+=bytes.length;
-                assert.ok(traceBytes<=128*1024*1024,'Bounded private Chromium trace');
+                assert.ok(traceBytes<=768*1024*1024,'Bounded private Chromium trace');
                 await file.writeFile(bytes);
                 if(eof)break;
             }
