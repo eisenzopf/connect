@@ -665,7 +665,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     });
     const bindings=new Map(),owners=[],surfaces=new Set(),pendingRenders=new Set(),initialRenders=new Map(),originalAudio=Renderer.prototype.audio,originalVideo=Renderer.prototype.video;
     const startupFrames=rtcSourceFrameWitness?routes.map(()=>({audio:0,video:0})):null;
-    let closed=false,closing,lastReport,measurementsRetired=false;const rtcStages=Rtc?browserMatrixRtcStages(undefined,{bindingBoundaries:rtcSourceFrameWitness}):null;
+    let closed=false,closing,lastReport,measurementsRetired=false,webTransportMeasurementComplete=false;const rtcStages=Rtc?browserMatrixRtcStages(undefined,{bindingBoundaries:rtcSourceFrameWitness}):null;
     const pipeline=Peer?browserMatrixPipeline(Peer,(connection,kind,stream)=>{
         const owner=bindings.get(connection);
         return owner&&routes[owner.index].active===connection&&stream===(kind==='audio'?owner.audio:owner.sendVideo)?owner:null;
@@ -929,7 +929,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 if(routes[index].measure.invalid.length<16)routes[index].measure.invalid.push('Original public RTC render activation failed');
                 throw error;
             });},
-        report(){if(measurementsRetired)return lastReport;const measured=routes.map(route=>route.measure.report((row,kind)=>{
+        report(){if(measurementsRetired||webTransportMeasurementComplete)return lastReport;const measured=routes.map(route=>route.measure.report((row,kind)=>{
                 if(Rtc)return true;const owner=bindings.get(row.owner);
                 try{check(owner,'Original native output owner missing');check(row.native,'Original native decoded datagram provenance missing');
                     if(owner.initial)return true;
@@ -958,6 +958,15 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 source_frame_public_owners:routes.map(route=>({route:route.measure.index,intervals:structuredClone(route.measure.publicOwnerIntervals)}))}:{}),
             pipeline:pipeline?.report(routes.map((route,index)=>({index,source:route.selected.index,
                 audio:route.measure.envelope.edges,audioEnvelope:route.measure.envelope.report(1),video:route.measure.videoEdges}))),passed:decodedVideoComplete&&measured.every(route=>route.passed),routes:rtcSourceFrameWitness?measured.map((value,index)=>({...value,source_route_index:routes[index].selected.index})):measured});},
+        finishWebTransportMeasurement(){
+            if(webTransportMeasurementComplete)return lastReport;
+            const now=performance.now();
+            check(!Rtc&&!closed&&routes.every(route=>route.measure.begin!==null
+                &&now>=route.measure.begin+62000),'Completed original WebTransport observation window required');
+            const report=this.report();
+            webTransportMeasurementComplete=true;
+            return report;
+        },
         // Stop and join the original diagnostic read while its peer is still
         // live. The same bounded receipt is reused by close; pending work never
         // becomes a synthetic join after peer retirement.
@@ -996,6 +1005,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             const diagnosticOwnersJoined=(!rtcStages||statistics?.joined===true)
                 &&(!webTransportStatistics||webTransportStatisticsClosure?.joined===true)
                 &&(!nativeRtcVideo||rtcClosure?.decoded_video?.joined===true);
+            phase='render-surfaces';
             if(diagnosticOwnersJoined)retirements.forEach((result,index)=>{
                 if(result.status!=='fulfilled')return;
                 for(const canvas of owners[index].surfaces){canvas.width=0;canvas.height=0;surfaces.delete(canvas);}
@@ -1006,12 +1016,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 binding.pendingConnection=undefined;
                 for(const canvas of binding.surfaces){canvas.width=0;canvas.height=0;surfaces.delete(canvas);}
             }
+            if(onRetirementPhase)await onRetirementPhase("render-surfaces-cleared");
             phase='render-finished';
             const outcomes=await finishedWork,bounded=value=>typeof value==='string'?value.slice(0,64):null;
             const details=(outcome,ordinal,stage)=>({owner_index:ordinal,route_index:owners[ordinal].index,
                 connection_id:owners[ordinal].connectionId,status:outcome.status,stage,
                 ...(outcome.status==='rejected'?{name:bounded(outcome.reason?.name),code:bounded(outcome.reason?.code),kind:bounded(outcome.reason?.kind),
                     certainty:bounded(outcome.reason?.certainty)}:{})});
+            if(onRetirementPhase)await onRetirementPhase("render-finished-joined");
             const ownerOutcomes=outcomes.map((outcome,index)=>details(outcome,index,'original-render-finished'));
             const retirementOutcomes=retirements.map((outcome,index)=>details(outcome,index,'original-render-retirement'));
             const count=owners.length,workingState=()=>{
@@ -1025,9 +1037,13 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             const playbackPassed=outcomes.every(value=>value.status==='fulfilled')&&(!nativeRtcVideo||rtcClosure?.decoded_video?.passed===true);
             const joined=retirements.every(value=>value.status==='fulfilled')&&diagnosticOwnersJoined&&surfaces.size===0;
             if(joined){
-                // Preserve the most recent complete proof before dropping only
-                // no-longer-needed numeric measurement working histories.
-                lastReport=this.report();
+                phase='render-measurements';
+                // A completed WebTransport programme already measured the
+                // entire original window. Join final diagnostics independently
+                // and release the raw histories without classifying them twice.
+                lastReport=webTransportMeasurementComplete
+                    ? {...lastReport,webtransport_statistics:webTransportStatistics?.report()??null}
+                    : this.report();
                 for(const route of routes){route.measure.retireWorkingState();route.rendered?.retireWorkingState();}
                 measurementsRetired=true;
             }

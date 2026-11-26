@@ -214,7 +214,8 @@ try{
         });return serial;
     });
     const retirementStages = new Set(['terminal-acknowledged','connection-ends-joined','session-ends-joined','clients-joined','admission-retired',
-        'render-starts-joined','render-retirements-joined','render-diagnostics-joined','renderer-closed',
+        'render-starts-joined','render-retirements-joined','render-diagnostics-joined','render-surfaces-cleared',
+        'render-finished-joined','renderer-closed',
         'sources-closed','source-references-retired','diagnostics-retired','references-released','idle-acknowledged']);
     const retirementMarks = new Set();
     await page.exposeFunction('matrixRetirementPhase', async (index, phase) => {
