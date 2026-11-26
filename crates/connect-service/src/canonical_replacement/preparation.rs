@@ -450,6 +450,7 @@ impl Runtime {
         diagnostic_stage: &mut &'static str,
     ) -> Result<()> {
         {
+            *diagnostic_stage = "attach-initial-admission";
             tracing::debug!(target:"connect_service::canonical_replacement",operation=%root.origin.request().operation_id,stage="attach-fence","Replacement continuation");
             // One cutoff covers both admissions and the actual Core attach.
             // Neither fresh authority nor a metadata retry renews this phase.
@@ -462,6 +463,7 @@ impl Runtime {
                 })
                 .await?;
             tracing::debug!(target:"connect_service::canonical_replacement",operation=%root.origin.request().operation_id,stage="attach-begin","Replacement continuation");
+            *diagnostic_stage = "attach-effect-reservation";
             let attempt = self.begin_continuation(started, &i, Step::Attach).await?;
             let expected = attempt.expected()?;
             let until = until.min(i.deadline);
@@ -469,6 +471,7 @@ impl Runtime {
             // read alias and the coordinator before fresh current acquisition.
             drop(i);
             drop(roles);
+            *diagnostic_stage = "attach-current-admission";
             let admission =
                 super::projection::read(&self.role_projection, &self.stop, until, || {
                     self.continuation_read_once(root, started, Phase::Attach)
@@ -499,6 +502,7 @@ impl Runtime {
                 probe.pause(&self.stop, &root.handle.cancellation(), root.deadline.min(i.deadline),
                     preparation_custody_observation(&i, crate::canonical_media::preparation_custody_fixture::PreparationCustodyPhase::Attach)).await;
             }
+            *diagnostic_stage = "attach-core";
             let result = self
                 .core
                 .attach_staged_device_replacement_with_held(&root.handle, Some(peer.clone()), &i)
@@ -509,11 +513,13 @@ impl Runtime {
             } else {
                 attempt.uncertain()
             };
+            *diagnostic_stage = "attach-outcome-recording";
             super::projection::record(
                 roles,
                 self.save_continuation(root, started, Step::Attach, capture),
             )
             .await?;
+            *diagnostic_stage = "attach-core-result";
             result.map_err(|e|{tracing::debug!(target:"connect_service::canonical_replacement",?e,"Replacement attach refused");Error::forbidden()})?;
         }
         *diagnostic_stage = "muted-activation";
