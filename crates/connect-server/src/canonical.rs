@@ -23,6 +23,9 @@ use std::{
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+mod datagram_io;
+use datagram_io::DatagramIo;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanonicalServerConfig {
@@ -182,6 +185,7 @@ pub struct CanonicalConnectors {
 pub struct RunningCanonicalServer {
     installation: crate::installation::InstallationLock,
     endpoint: Arc<quinn::Endpoint>,
+    datagram_io: DatagramIo,
     tls_identity: Arc<crate::tls::ReloadableServerTls>,
     profile: ProfileServer,
     webtransport: Option<ProfileServer>,
@@ -478,11 +482,12 @@ impl RunningCanonicalServer {
         transport.datagram_receive_buffer_size(Some(64 * 1024));
         transport.datagram_send_buffer_size(64 * 1024);
         transport.max_idle_timeout(Some(Duration::from_secs(30).try_into()?));
-        let endpoint = Arc::new(rvoip_uctp::substrate::make_server_endpoint(
-            config.bind,
-            Arc::new(tls.clone()),
-            transport,
-        )?);
+        let datagram_io = DatagramIo::start().context("Start canonical QUIC I/O")?;
+        let endpoint = Arc::new(
+            datagram_io
+                .bind(config.bind, tls.clone(), transport)
+                .context("Bind canonical QUIC endpoint")?,
+        );
         let startup = crate::startup::EndpointStartup::new(&endpoint);
         let address = endpoint.local_addr()?;
         let public_assistants = prepared_assistants
@@ -734,6 +739,7 @@ impl RunningCanonicalServer {
         let server = Self {
             installation,
             endpoint,
+            datagram_io,
             tls_identity,
             profile,
             webtransport,
@@ -908,11 +914,16 @@ impl RunningCanonicalServer {
             Duration::from_millis(maximum_rtt_ms.saturating_mul(27).saturating_add(250))
                 .clamp(Duration::from_secs(5), Duration::from_secs(30));
         let protocol_drain_started = tokio::time::Instant::now();
-        if tokio::time::timeout(protocol_drain_budget, self.endpoint.wait_idle())
-            .await
-            .is_err()
-        {
-            anyhow::bail!("Canonical protocol drain timed out after owned workers stopped: open={}, maximum observed RTT={}ms, protocol allowance={}ms; other failures={}",self.endpoint.open_connections(),maximum_rtt_ms,protocol_drain_budget.as_millis(),failures.join(", "));
+        let protocol_timed_out =
+            tokio::time::timeout(protocol_drain_budget, self.endpoint.wait_idle())
+                .await
+                .is_err();
+        let open_connections = self.endpoint.open_connections();
+        if self.datagram_io.join().await.is_err() {
+            failures.push("canonical QUIC I/O");
+        }
+        if protocol_timed_out {
+            anyhow::bail!("Canonical protocol drain timed out after owned workers stopped: open={}, maximum observed RTT={}ms, protocol allowance={}ms; other failures={}",open_connections,maximum_rtt_ms,protocol_drain_budget.as_millis(),failures.join(", "));
         }
         tracing::debug!(
             elapsed_ms = protocol_drain_started.elapsed().as_millis(),
