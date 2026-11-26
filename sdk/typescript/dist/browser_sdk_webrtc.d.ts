@@ -70,6 +70,7 @@ export declare class BrowserRtcConnection {
     } | undefined;
     private onRetire;
     capture(input: BrowserRtcCaptureInput, options: RequestOptions): Promise<BrowserCaptureHandle>;
+    private connectRenderAudio;
     render(input: {
         audio?: boolean;
         video?: Readonly<Record<string, HTMLCanvasElement>>;

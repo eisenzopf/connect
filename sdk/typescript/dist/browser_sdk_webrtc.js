@@ -724,6 +724,10 @@ export class BrowserRtcConnection {
                 signal.removeEventListener("abort", cancelled);
         }
     }
+    connectRenderAudio(source, gain) {
+        source.connect(gain);
+        gain.connect(source.context.destination);
+    }
     async render(input, options) {
         this.check();
         if (options.signal?.aborted)
@@ -951,8 +955,7 @@ export class BrowserRtcConnection {
                 }
                 gain = context.createGain();
                 gain.gain.value = adopted ? 0 : volume;
-                source.connect(gain);
-                gain.connect(context.destination);
+                this.connectRenderAudio(source, gain);
                 if (adopted) {
                     source.disconnect(adopted.mutedGain);
                     adopted.mutedGain.disconnect();
@@ -984,9 +987,8 @@ export class BrowserRtcConnection {
                     await startAudio();
                 }
             }
-            // Preserve the original synchronous audio source.connect discovery
-            // hook. Only VIDEO ownership/draw is gated here; audio behavior and
-            // the observer's synchronous graph scope remain unchanged.
+            // The audio renderer may already be selected. The public video
+            // surface still waits for the exact signed completion.
             if (Object.keys(video).length && this.replacementCompletion) {
                 await budget.run(async () => {
                     try {
