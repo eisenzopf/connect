@@ -4,7 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import os
 import subprocess
 
@@ -137,6 +137,22 @@ class CaptureBoundary(unittest.TestCase):
         self.path.write_bytes(pcap([*packets, packet(4433, 50123, address=client, destination=server)]))
         with self.assertRaisesRegex(AssertionError, "foreign-address"):
             inspect_pcap(self.path, 4433, "10.203.0.1", "10.203.0.2")
+
+    def test_kernel_loss_stays_failed_with_original_packet_counts(self):
+        capture = NativeCapture(self.path.parent / "capture", 4433, os.environ.copy(), media_workload=True)
+        capture.log = self.path.parent / "capture.log"
+        capture.log.write_text("408688 packets captured\n1555695 packets received by filter\n526 packets dropped by kernel\n")
+        capture.binary = self.path
+        capture.binary_sha256 = "capture-binary"
+        capture.process = Mock(pid=12345, **{"poll.return_value": None, "wait.return_value": 0})
+        with patch("lib.transport_capture.digest", return_value="capture-binary"), \
+             patch("lib.transport_capture.os.killpg", side_effect=[None, ProcessLookupError]):
+            report = capture.finish()
+        self.assertTrue(report["original_joined"])
+        self.assertFalse(report["observed"])
+        self.assertEqual(report["failure"], "capture-loss-or-incomplete-status")
+        self.assertEqual(report["captured_packets"], 408688)
+        self.assertEqual(report["kernel_dropped_packets"], 526)
 
     def test_unavailable_capture_is_retained_without_raising_or_fabricating_success(self):
         capture = NativeCapture(self.path.parent / "capture", 4433, os.environ.copy())
