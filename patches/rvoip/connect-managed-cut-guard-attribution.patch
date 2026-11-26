@@ -1,0 +1,52 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1476,34 +1476,49 @@
+             for (((target,state),audio_commit),direct_commit) in prepared.targets.iter().zip(&states).zip(&audio).zip(&direct) {
+                 if prepared.cancellation.is_cancelled()||target.controller.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+                 if tokio::time::Instant::now()>=turn.deadline.min(prepared.deadline).min(grant.deadline()) {return Err(StreamControlError::Deadline);}
++                *diagnostic_stage = "target-credential-snapshot";
+                 target.controller.check_credential_snapshot(&target.credential)?;
+                 let scope=target.controller.scope(&target.credential.principal,MediaPurpose::Control);
+                 let intent=if plan.replacement.is_some(){MediaControlIntent::DeviceReplacement{plan}}else{MediaControlIntent::Handoff{plan}};
++                *diagnostic_stage = "target-current-grant";
+                 grant.check_media_current(&target.controller,&scope,&intent)?;
++                *diagnostic_stage = "target-control-readback";
+                 let control=turn.controls.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 control.valid()?;
+                 // Replay cannot execute this closure: a missing exact tuple
+                 // is a stale turn, never a policy callback beneath these gates.
++                *diagnostic_stage = "target-exact-owner-readback";
+                 let owner=turn.reads.read(super::control_turn_reads::Key::owner(&scope),||Err(StreamControlError::Authority))?;
+                 StreamController::check(&scope,&owner)?;
++                *diagnostic_stage = "target-current-model-revision";
+                 state.model.check_routing(&owner.current(),plan.expected[&target.controller.connection])?;
+                 let member=&turn.members[&target.controller.connection];
++                *diagnostic_stage = "target-audio-receive-selection";
+                 target.audio.validate_with_reads(self,&turn.members,member,state,&scope,&owner,Some(control),None,&mut turn.reads)?;
++                *diagnostic_stage = "target-direct-receive-selection";
+                 if let Some(plan)=&target.direct {plan.validate_with_reads(&target.controller,state,&scope,control,&turn.direct_sources,&mut turn.reads)?;}
+                 if let Some(replacement)=&plan.replacement {
++                    *diagnostic_stage = "target-replacement-readiness";
+                     replacement.validate_target_cut(&target.controller,state,&consumers,&ports,&routes)?;
++                    *diagnostic_stage = "target-withdrawal-generation";
+                     frozen.as_ref().ok_or(StreamControlError::Authority)?.validate_target(replacement,&target.controller,state,&ports,&routes)?;
+                 }
++                *diagnostic_stage = "target-handoff-readiness";
+                 if let Some(handoff)=&plan.handoff {handoff.validate_target_cut(&target.controller,state,&consumers,&ports,&routes)?;}
++                *diagnostic_stage = "target-audio-program-ticket";
+                 audio_commit.validate_cut(&target.audio,&routes)?;
+                 if let (Some(plan),Some(commit))=(&target.direct,direct_commit) {
+                     let adoption=prepared.public_adoptions.iter().find(|(controller,_)|Arc::ptr_eq(controller,&target.controller)).map(|(_,adoption)|adoption);
++                    *diagnostic_stage = "target-direct-program-ticket";
+                     commit.validate_cut(plan,&target.controller,&routes,adoption)?;
+                 }
++                *diagnostic_stage = "target-gate-port-ticket";
+                 for change in &target.ports {change.validate_cut(ports.get(&change.port)?,&routes)?;}
+                 let id=&target.controller.connection;
++                *diagnostic_stage = "target-model-candidate";
+                 let mut next=state.model.routing_candidate(&owner.current(),plan.expected[id])?;
+                 let changed=target.audio.changed()||target.direct.as_ref().is_some_and(DirectPlan::changed);
++                *diagnostic_stage = "target-staged-model-gates";
+                 if !target.inherited_gates.is_empty() {
+                     next.inherit_replacement_gates(&owner.current(),plan.expected[id],&target.inherited_gates,changed)?;
+                 } else if let Some(action)=target.gate {
