@@ -1111,6 +1111,61 @@ impl crate::NativeOfferRuntimeObservation for EndObservation {
     }
 }
 #[test]
+fn captured_end_writer_gets_an_original_turn_among_overlapping_status_readers() {
+    use connect_protocol::transitions::OperationState;
+    use std::time::Instant;
+
+    let (f, request, _) = end_request(true);
+    let proof = admit(&f, &request).unwrap();
+    f.store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, started) = f
+        .store
+        .begin_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    let observation = EndObservation {
+        id: lease.runtime_connection_id().into(),
+        generation: lease.generation(),
+    };
+    let receipt = lease.ended(&observation).unwrap();
+    drop(proof);
+
+    let read = [crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap()];
+    let earlier = f.store.try_acquire_authority(&read).unwrap();
+    assert_eq!(
+        f.store.complete_native_stream(&receipt).unwrap_err().code,
+        "authority-busy"
+    );
+    assert_eq!(operation(&f).state, OperationState::Preparing);
+
+    let completed = std::thread::scope(|scope| {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let writer = scope.spawn(|| {
+            f.store.complete_native_end_with_wait(
+                &receipt,
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+        });
+        // A status reader arriving after the writer may not keep the old
+        // reader train alive indefinitely.
+        while f.store.try_acquire_authority(&read).is_ok() {
+            assert!(Instant::now() < deadline, "No original end writer queued");
+            std::thread::yield_now();
+        }
+        drop(earlier);
+        writer.join().unwrap().unwrap()
+    });
+    assert_eq!(completed.record_id, started.record_id);
+    assert_eq!(completed.state, OperationState::Completed);
+    assert_eq!(completed.result.as_ref().unwrap()["ended"], true);
+    assert_eq!(f.count("operation_effects"), 2);
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+    assert!(f.store.try_acquire_authority(&read).is_ok());
+}
+
+#[test]
 fn captured_native_connection_end_records_after_storage_failure_and_cancel_without_advancing_stream_revision(
 ) {
     // Controlled host observation tests receipt custody, not real engine IO.

@@ -10,6 +10,11 @@ use tokio::{
     task::JoinHandle,
 };
 
+// An owned transport can release several complete, still-current frames in
+// one wake. Keep bounded runway for that burst while the real decoder is
+// scheduled. Every request still keeps its own original 200 ms deadline.
+const MAX_PENDING_DECODES: usize = 16;
+
 pub(super) struct Decoded {
     pub ordinal: u32,
     pub keyframe: bool,
@@ -102,8 +107,8 @@ impl Decoder {
             .ok_or("original decoder process identity missing")?;
         let mut input = child.stdin.take().ok_or("decoder input missing")?;
         let mut output = child.stdout.take().ok_or("decoder output missing")?;
-        let (requests, mut incoming) = mpsc::channel::<Request>(8);
-        let (reply, replies) = mpsc::channel::<Reply>(8);
+        let (requests, mut incoming) = mpsc::channel::<Request>(MAX_PENDING_DECODES);
+        let (reply, replies) = mpsc::channel::<Reply>(MAX_PENDING_DECODES);
         let (stop, mut stopping) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let mut clean = true;
@@ -182,14 +187,20 @@ impl Decoder {
         until: tokio::time::Instant,
     ) -> Result<()> {
         let deadline = (arrived + Duration::from_millis(200)).min(until);
-        if self.stop.is_none()
-            || self.pending >= 8
-            || self.submitted >= 1860
-            || deadline <= tokio::time::Instant::now()
-            || frame.encoded.len() < 3
-            || frame.encoded.len() > 256 * 1024
-        {
-            return Err("original decoder input bound refused".into());
+        if self.stop.is_none() {
+            return Err("original decoder owner stopped".into());
+        }
+        if self.pending >= MAX_PENDING_DECODES {
+            return Err("original decoder queue saturated".into());
+        }
+        if self.submitted >= 1860 {
+            return Err("original decoder programme frame limit exceeded".into());
+        }
+        if deadline <= tokio::time::Instant::now() {
+            return Err("original decoder input deadline expired".into());
+        }
+        if !(3..=256 * 1024).contains(&frame.encoded.len()) {
+            return Err("original decoder frame size refused".into());
         }
         self.requests
             .try_send(Request {
@@ -294,6 +305,50 @@ mod tests {
         assert!(joined.joined && joined.clean && !joined.forced);
         assert_eq!((joined.original_pid, joined.exit_code), (pid, Some(0)));
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[tokio::test]
+    async fn original_video_burst_decodes_in_order_at_the_existing_deadline() {
+        let mut decoder = Decoder::open(&program()).await.unwrap();
+        let began = tokio::time::Instant::now();
+        let deadline = began + Duration::from_millis(200);
+        // The closed native profile delivered nine complete consecutive
+        // frames before the original decoder could consume a reply.
+        for index in 0..9 {
+            decoder
+                .submit(frame(index * 3000), epoch(), began, deadline)
+                .unwrap();
+        }
+        for index in 0..9 {
+            let value = decoder.receive().await.unwrap();
+            assert_eq!(value.ordinal, index);
+            assert_eq!(value.timestamp_rtp, index * 3000);
+            assert_eq!(value.arrived, began);
+            assert!(value.finished <= deadline);
+        }
+        let joined = decoder.stop_and_join().await.unwrap();
+        assert!(joined.joined && joined.clean && !joined.forced);
+    }
+
+    #[tokio::test]
+    async fn original_decoder_backpressure_does_not_extend_the_queue() {
+        let mut decoder = Decoder::open(&program()).await.unwrap();
+        let began = tokio::time::Instant::now();
+        let deadline = began + Duration::from_millis(200);
+        for index in 0..MAX_PENDING_DECODES {
+            decoder
+                .submit(frame(index as u32 * 3000), epoch(), began, deadline)
+                .unwrap();
+        }
+        let refused = decoder
+            .submit(frame(99_000), epoch(), began, deadline)
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "original decoder queue saturated");
+        assert_eq!(decoder.pending, MAX_PENDING_DECODES);
+        for _ in 0..MAX_PENDING_DECODES {
+            decoder.receive().await.unwrap();
+        }
+        assert!(decoder.stop_and_join().await.unwrap().clean);
     }
     #[tokio::test]
     async fn corrupt_complete_frame_is_not_readiness_and_failed_original_child_still_joins() {

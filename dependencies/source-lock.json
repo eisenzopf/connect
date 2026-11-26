@@ -3191,6 +3191,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-rtc-phase-ingress-facts.patch",
       "sha256": "2ab9e089f5887eebb441bdba55b359efa7f61168551463b2e5644ecc78924964"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-media-reader-separated.patch",
+      "sha256": "fbbb8cd3410d7999269da82eb7e8eadef3b3181d4ae8f423d72b73e8716e04c6"
     }
   ]
 }
