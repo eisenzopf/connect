@@ -1156,7 +1156,7 @@ export class BrowserRtcConnection {
                 } else {
                     context = new AudioContext({
                         sampleRate: 48000,
-                        latencyHint: "interactive",
+                        latencyHint: "playback",
                     });
                     source = context.createMediaStreamSource(
                         new MediaStream([track]),
