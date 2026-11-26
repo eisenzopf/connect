@@ -3176,6 +3176,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-managed-audio-ticket-delivery-regression.patch",
       "sha256": "7b057e43e89ec04460f3f20d48c9d146d5f4e4eb7c761fcf1c27310e32d74571"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-route-delivery-backpressure.patch",
+      "sha256": "eaf4c595ffe506112746a44debf0ea55c3dc298dd625f23c52adb9837beda19d"
     }
   ]
 }
