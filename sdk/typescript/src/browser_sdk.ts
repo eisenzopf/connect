@@ -4,6 +4,8 @@ import {
 } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveReservationIntentOwner, type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
+import type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+export type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import {
     preserveRenderRetirement,
     type BrowserRenderRetirement,
@@ -3909,12 +3911,16 @@ export class BrowserConnection {
                 canvas: HTMLCanvasElement;
             }[];
             volume?: number;
+            /** For a prepared WebRTC bridge target. Called when its original
+             * decoded audio graph starts, before the SDK submits public Ready. */
+            onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
         },
         options: BrowserSdkRequestOptions,
     ): Promise<BrowserRenderHandle> {
         if (
             !input ||
             (input.audio !== undefined && typeof input.audio !== "boolean") ||
+            (input.onReplacementAudio !== undefined && typeof input.onReplacementAudio !== "function") ||
             (input.video !== undefined &&
                 (!Array.isArray(input.video) || input.video.length > 8))
         )
@@ -3937,17 +3943,20 @@ export class BrowserConnection {
         }
         const audio = input.audio,
             volume = input.volume,
+            onReplacementAudio = input.onReplacementAudio,
             budget = new Budget(options),
             { native, s, peer, epoch } = await this.native(
                 budget.options() as BrowserSdkRequestOptions,
             );
         if (s.renderers.has(this.id))
             throw new BrowserSdkError("conflict", "read-only");
+        if (onReplacementAudio && !(native instanceof BrowserRtcConnection))
+            throw new BrowserSdkError("unsupported", "read-only");
         let renderer: BrowserMediaRenderer | BrowserRenderHandle | undefined;
         try {
             renderer = await s.cleanup.track(
                 native instanceof BrowserRtcConnection
-                    ? native.render({ audio, video, volume }, budget.options())
+                    ? native.render({ audio, video, volume, onReplacementAudio }, budget.options())
                     : BrowserMediaRenderer.open(native, {
                           audio,
                           video,

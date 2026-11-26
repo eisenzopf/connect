@@ -321,10 +321,21 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
             if(cleanupEntry)cleanupMoves.prepared(cleanupEntry,targetOwner.connection);
             if(intent.source===0&&intent.ordinal===0)completionGate?.target(targetOwner.connection.id);
             await journal({kind:'move-target-prepared',operationId:intent.operation,connectionId:targetOwner.connection.id});
+            const rtcReplacement=selectedTransport==='wss-webrtc';
+            const attachObserver=()=>observer?.attach(route.index,targetOwner.connection,
+                {audio:intent.audio,video:intent.receiveVideo,sendVideo:intent.video},options());
+            if(rtcReplacement&&observer){
+                phase = 'prepared-observer-attachment';
+                await attachObserver();
+                observer.prepareHandoff(route.index,targetOwner.connection.id,options(),
+                    {operationId:intent.operation,previous:before.connection.id});
+            }
             phase = 'target-capture';
             await sources.start({route,connection:targetOwner.connection,options:options()});
-            phase = 'prepared-observer-attachment';
-            if(observer)await observer.attach(route.index,targetOwner.connection,{audio:intent.audio,video:intent.receiveVideo,sendVideo:intent.video},options());
+            if(!rtcReplacement&&observer){
+                phase = 'prepared-observer-attachment';
+                await attachObserver();
+            }
             // Both receipts retain their original owners; do not cancel or
             // resubmit a mutation when one response is uncertain.
             phase = 'original-owner-receipts';

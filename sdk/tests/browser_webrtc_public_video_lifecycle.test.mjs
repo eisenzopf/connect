@@ -259,6 +259,47 @@ test('post-cut coordinate is retained across decoded-ready reads that omit the t
     assert.equal(picture.srcObject,stream);assert.equal(f.counts().publicCalls,1);
 },{bridge:true}));
 
+test('signed public Ready waits for the selected replacement audio while public video waits for activation',()=>scenario(async f=>{
+    await f.begun.prepared;
+    const selected=deferred(), started=deferred(), playback=deferred(), accept=deferred();
+    const rendering=f.begun.owner.render({video:{'public-b':f.canvas},onReplacementAudio(selection){
+        assert.equal(f.counts().publicCalls,0);
+        selected.resolve(selection);
+        return accept.promise;
+    }},{timeoutMs:500});
+    void rendering.catch(()=>{});
+    const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
+    const audio=f.elements.find(element=>element.kind==='audio');assert.ok(audio);
+    audio.play=()=>{started.resolve();return playback.promise;};
+    await f.publicInput();await f.bridgeSeen();
+    for(let frame=0;frame<3;frame++)f.frame(picture);
+    await f.wait(started.promise);
+    assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+    playback.resolve();
+    assert.deepEqual(await f.wait(selected.promise),{operationId:'move',sourceConnectionId:'old',targetConnectionId:'target',targetGeneration:2});
+    await tick();assert.equal(f.counts().publicCalls,0);
+    accept.resolve();
+    await f.publicCaptured();assert.equal(f.canvasDraws.length,0);
+    f.commit();await f.begun.completed;await f.renderFrame(rendering,picture);
+    const renderer=await rendering;assert.deepEqual(f.canvasDraws,[picture]);
+    renderer.close();await renderer.retirement;
+},{bridge:true}));
+
+test('refusing the replacement audio renderer does not submit public Ready',()=>scenario(async f=>{
+    await f.begun.prepared;
+    const rendering=f.begun.owner.render({video:{'public-b':f.canvas},onReplacementAudio(){
+        throw Error('refused playback cannot select audio');
+    }},{timeoutMs:500});
+    const refusal=assert.rejects(rendering,{code:'media',message:'Audio playback failed'});
+    const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
+    const audio=f.elements.find(element=>element.kind==='audio');assert.ok(audio);
+    audio.play=()=>Promise.reject(Error('controlled playback refusal'));
+    await f.publicInput();await f.bridgeSeen();
+    for(let frame=0;frame<3;frame++)f.frame(picture);
+    await refusal;await assert.rejects(f.begun.completed,{code:'media'});
+    assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+},{bridge:true}));
+
 test('repeated post-cut metadata cannot change the retained original receiver coordinate',()=>scenario(async f=>{
     await f.begun.prepared;const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
     await f.publicInput();await f.bridgeSeen();
