@@ -117,9 +117,10 @@ class NativeCapture:
         self.stream = self.log.open("xb")
         self.started = time.monotonic()
         # High-rate media can outpace per-packet stdio flushes on an archive
-        # volume. The original owner flushes buffered output on SIGINT and
+        # volume. Read packets promptly even when the final kernel buffer is
+        # partly full. The original owner flushes file output on SIGINT, and
         # we verify its complete packet count only after it has joined.
-        capture_options = ["-B", "4096"] if self.media_workload else ["-U"]
+        capture_options = ["-B", "4096", "--immediate-mode"] if self.media_workload else ["-U"]
         self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, *capture_options, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), "udp", "and", "host", self.server_ip, "and", "host", self.peer_ip, "and", "port", str(self.port)],
             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
