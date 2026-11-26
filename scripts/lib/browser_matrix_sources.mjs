@@ -83,7 +83,11 @@ export async function browserMatrixSources() {
                 const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
                 const paint=canvas.getContext('2d'),oscillator=audio.createOscillator(),gain=audio.createGain();
                 if(!paint)throw Error('Original canvas source context unavailable');
-                oscillator.frequency.value=440+220*role;gain.gain.value=matrixAudioProfile.lowPeak;
+                // Only the private isolated physical-output control uses
+                // Connection-index tones. Participant/body identity and all
+                // original media programme timings remain on the normal plan.
+                const toneIndex=globalThis.connectRtcMonitorControl==='all-direct'?route.index:role;
+                oscillator.frequency.value=440+220*toneIndex;gain.gain.value=matrixAudioProfile.lowPeak;
                 oscillator.connect(gain);oscillator.start();
                 record={index:route.index,sourceId:role,draws:0,oscillator,gain,canvas,
                     capture:undefined,timer:undefined,retired:false,oscillatorEnded:false,
