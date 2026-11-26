@@ -8,7 +8,8 @@ import { startPhysicalReplacementTarget } from "../lib/transport_replacement_tar
 
 // A real separately owned process exercises controller lifecycle only. It is
 // explicitly synthetic and performs no native negotiation or media IO.
-async function fixture(body, failBeforeCompletion = false, preparationStates = null, malformedCompleted = null) {
+async function fixture(body, failBeforeCompletion = false, preparationStates = null,
+    malformedCompleted = null, submissionFailure = null) {
     const parent = resolve(".local"); await mkdir(parent, { recursive: true, mode: 0o700 });
     const root = await mkdtemp(join(parent, "replacement-owner-test-"));
     const executable = join(root, "synthetic-target"), config = join(root, "client.toml");
@@ -54,7 +55,11 @@ const poll = setInterval(() => {
     } };
     let preparationReads = 0, preparationBudget = 8001;
     const controller = { conversations: { byId: () => ({ sessions: { byId: () => ({ connections: { byId: () => ({
-        replaceDevice: async () => { submitted++; return operation; },
+        replaceDevice: async () => {
+            submitted++;
+            if (submissionFailure) throw submissionFailure;
+            return operation;
+        },
         refresh: async () => ({ id: "source", state: "retired", generation: 2 }),
     }) } }) } }) }, operationKinds: { connection_replace: "kind" }, operations: { restore: saved => {
         assert.deepEqual(saved, reference); restored++; return operation;
@@ -87,7 +92,7 @@ const poll = setInterval(() => {
         assert.equal(failBeforeCompletion, false, "failed target unexpectedly admitted");
         await body({ owner, directory, preparationReads, counters: () => ({ submitted, retired, restored }) });
     } catch (error) {
-        if (!failBeforeCompletion && !malformedCompleted) throw error;
+        if (!failBeforeCompletion && !malformedCompleted && !submissionFailure) throw error;
         await body({ error, directory, waitAborted, counters: () => ({ submitted, retired, restored }) });
     } finally {
         await owner?.stopAndJoin().catch(() => {});
@@ -173,4 +178,33 @@ test("a verified completed snapshot remains completion-observed before malformed
         assert.equal(proof.target_worker_joined,true);assert.equal(isolatedPrivateTargetFailure(error),false);
         assert.deepEqual(counters(),{submitted:1,retired:0,restored:0});
     },false,null,original);
+});
+
+test("an original cancellation known not submitted does not stop other media owners", async () => {
+    const original = Object.assign(Error("cancelled before original submission"), {
+        name: "NodeSdkError", kind: "cancelled", certainty: "not-submitted",
+    });
+    await fixture(async ({ error, directory, counters }) => {
+        assert.equal(error, original);
+        assert.equal(isolatedPrivateTargetFailure(error), true);
+        const { facts } = privateTargetCleanup(error);
+        assert.equal(facts.worker_started, false);
+        assert.equal(facts.original_source_owner_joined, false);
+        assert.equal(facts.completion_observed, false);
+        assert.equal(facts.logical_outcome, "not-submitted");
+        await assert.rejects(stat(join(directory, "target-input.json")), { code: "ENOENT" });
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, original);
+});
+
+test("an uncertain original cancellation still prevents isolated continuation", async () => {
+    const original = Object.assign(Error("cancelled after possible original submission"), {
+        name: "NodeSdkError", kind: "cancelled", certainty: "uncertain",
+    });
+    await fixture(async ({ error, counters }) => {
+        assert.equal(error, original);
+        assert.equal(isolatedPrivateTargetFailure(error), false);
+        assert.equal(privateTargetCleanup(error).facts.logical_outcome, "unknown");
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, original);
 });
