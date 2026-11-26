@@ -3186,6 +3186,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-native-quic-stall-io-facts.patch",
       "sha256": "51047306cfa116fdb16ce83e577ee35bad1bdf279468b1373f77c0a592c20d95"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-rtc-phase-ingress-facts.patch",
+      "sha256": "2ab9e089f5887eebb441bdba55b359efa7f61168551463b2e5644ecc78924964"
     }
   ]
 }

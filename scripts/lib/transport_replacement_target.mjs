@@ -490,13 +490,18 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         let cleanupError;
         try { if (!transferred && !finishPromise) await cleanup(); }
         catch (error) { cleanupError = error; }
+        const beforePhysicalTarget = phase === "original-submission" &&
+            !worker && !report.original_root_completed;
+        const submissionRefused = beforePhysicalTarget && originalFailure?.certainty === "refused";
+        const submissionCancelled = beforePhysicalTarget && originalFailure?.kind === "cancelled" &&
+            originalFailure.certainty === "not-submitted";
         if (originalFailure) recordPrivateTargetCleanup(originalFailure, {
             format: "connect/original-private-target-cleanup/1", transferred,
             completion_observed: report.original_root_completed,
-            submission_definitively_refused: originalFailure.certainty === "refused" &&
-                phase === "original-submission" && !worker && !report.original_root_completed,
+            submission_definitively_refused: submissionRefused,
+            submission_cancelled_before_send: submissionCancelled,
             logical_outcome: report.original_root_completed ? "completed-observed" :
-                originalFailure.certainty === "refused" && phase === "original-submission" && !worker ? "not-submitted" : "unknown",
+                submissionRefused || submissionCancelled ? "not-submitted" : "unknown",
             worker_started: Boolean(worker), target_worker_joined: report.target_worker_joined,
             target_worker_forced: report.target_worker_forced,
             original_root_completed: report.original_root_completed,
