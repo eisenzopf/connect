@@ -724,9 +724,9 @@ export class BrowserRtcConnection {
                 signal.removeEventListener("abort", cancelled);
         }
     }
-    connectRenderAudio(source, gain) {
+    connectRenderAudio(source, gain, destination) {
         source.connect(gain);
-        gain.connect(source.context.destination);
+        gain.connect(destination);
     }
     async render(input, options) {
         this.check();
@@ -745,13 +745,14 @@ export class BrowserRtcConnection {
         }
         if (this.renderOwner && !this.renderOwner.diagnostics.closed)
             throw new ConnectError("conflict", "Renderer already owned");
-        const volume = input.volume ?? 1, audio = input.audio !== false, video = { ...input.video };
+        const volume = input.volume ?? 1, audio = input.audio !== false, directAudio = input.audioOutput === "element", video = { ...input.video };
         if (reservedVideo && Object.keys(video).some(id => id !== reservedVideo.intent.public_stream_id))
             throw unsupported();
         if (!Number.isFinite(volume) ||
             volume < 0 ||
             volume > 1 ||
             Object.keys(video).length > 8 ||
+            (input.audioOutput !== undefined && (!directAudio || !audio)) ||
             (onReplacementAudio !== undefined && (typeof onReplacementAudio !== "function" || !audio || volume === 0)))
             throw new ConnectError("invalid-request", "Use bounded render options");
         const budget = new BrowserDeadline(timeout(options)), stop = new AbortController(), signal = AbortSignal.any([
@@ -759,7 +760,7 @@ export class BrowserRtcConnection {
             this.stop.signal,
             ...(options.signal ? [options.signal] : []),
         ]);
-        let stopped = false, terminalFailure, retainPendingDecoder = false, paused = false, count = 0, context, source, gain, playout, detach = () => { };
+        let stopped = false, terminalFailure, retainPendingDecoder = false, paused = false, count = 0, context, source, gain, closingGraph, playout, detach = () => { };
         const outputs = [];
         let pendingPublicLoan;
         let finish, fail;
@@ -774,6 +775,13 @@ export class BrowserRtcConnection {
             fail = no;
         });
         void finished.catch(() => { });
+        const closeGraph = () => {
+            if (context && !closingGraph) {
+                closingGraph = context.close();
+                this.tasks.track(closingGraph, true);
+            }
+            return closingGraph;
+        };
         const close = (error) => {
             if (stopped)
                 return;
@@ -817,9 +825,8 @@ export class BrowserRtcConnection {
             gain?.disconnect();
             if (this.renderOwner === handle)
                 this.renderOwner = undefined;
-            if (context) {
-                const cleanup = context.close();
-                this.tasks.track(cleanup, true);
+            const cleanup = closeGraph();
+            if (cleanup) {
                 void cleanup.then(() => {
                     retired(Object.freeze({
                         connectionId: this.input.connectionId,
@@ -847,7 +854,8 @@ export class BrowserRtcConnection {
             if (stopped || paused)
                 return;
             paused = true;
-            void context?.suspend().catch(() => { });
+            if (!directAudio)
+                void context?.suspend().catch(() => { });
             playout?.pause();
             for (const output of outputs)
                 output.element.pause();
@@ -876,7 +884,7 @@ export class BrowserRtcConnection {
                     return;
                 const resuming = new BrowserDeadline(timeout(options));
                 try {
-                    if (context)
+                    if (context && !directAudio)
                         await resuming.run(() => context.resume(), signal);
                     await playAudio(resuming);
                 }
@@ -906,11 +914,18 @@ export class BrowserRtcConnection {
             }, signal)
             : Promise.resolve();
         const startAudio = async () => {
-            await budget.run(() => context.resume(), signal);
+            if (directAudio) {
+                playout.volume = volume;
+                playout.muted = volume === 0;
+            }
+            else {
+                await budget.run(() => context.resume(), signal);
+            }
             await playAudio(budget);
-            if (!stopped)
+            if (!stopped && gain)
                 gain.gain.value = volume;
         };
+        const audioPlaying = () => directAudio ? playout?.paused === false : context?.state === "running";
         let concurrentAudio;
         let handoff;
         signal.addEventListener("abort", cancelled, { once: true });
@@ -943,22 +958,29 @@ export class BrowserRtcConnection {
                     playout = adopted.playout;
                 }
                 else {
-                    context = new AudioContext({
-                        sampleRate: 48000,
-                        latencyHint: "interactive",
-                    });
-                    source = context.createMediaStreamSource(new MediaStream([track]));
-                    // Chrome starts the RTC decoder through this owned muted sink.
+                    if (!directAudio) {
+                        context = new AudioContext({
+                            sampleRate: 48000,
+                            latencyHint: "interactive",
+                        });
+                        source = context.createMediaStreamSource(new MediaStream([track]));
+                    }
                     playout = document.createElement("audio");
                     playout.muted = true;
                     playout.srcObject = new MediaStream([track]);
                 }
-                gain = context.createGain();
-                gain.gain.value = adopted ? 0 : volume;
-                this.connectRenderAudio(source, gain);
+                if (!directAudio) {
+                    gain = context.createGain();
+                    gain.gain.value = adopted ? 0 : volume;
+                    this.connectRenderAudio(source, gain, context.destination);
+                }
                 if (adopted) {
                     source.disconnect(adopted.mutedGain);
                     adopted.mutedGain.disconnect();
+                    if (directAudio) {
+                        source = undefined;
+                        closeGraph();
+                    }
                 }
                 if (audioSelection) {
                     const visible = () => document.visibilityState !== "hidden";
@@ -966,11 +988,11 @@ export class BrowserRtcConnection {
                         throw unsupported();
                     await startAudio();
                     this.check();
-                    if (stopped || context.state !== "running" || !visible())
+                    if (stopped || !audioPlaying() || !visible())
                         throw closed();
                     await budget.run(async () => onReplacementAudio(audioSelection), signal);
                     this.check();
-                    if (stopped || context.state !== "running" || !visible())
+                    if (stopped || !audioPlaying() || !visible())
                         throw closed();
                     handoff.acknowledge();
                 }

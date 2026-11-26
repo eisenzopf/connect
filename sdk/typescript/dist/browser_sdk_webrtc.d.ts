@@ -75,6 +75,7 @@ export declare class BrowserRtcConnection {
         audio?: boolean;
         video?: Readonly<Record<string, HTMLCanvasElement>>;
         volume?: number;
+        audioOutput?: "element";
         onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
     }, options: RequestOptions): Promise<BrowserRenderHandle>;
     close(error?: Error): void;
