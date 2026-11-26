@@ -3216,6 +3216,16 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-opus-independent-restart-packet.patch",
       "sha256": "57f179da46f0a835fe952b811ae566150619864c38b8c26689cbd739436eefd3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-rtc-terminal-off-media-io.patch",
+      "sha256": "76597fef3b1712e221bd87460d92ab3f097ccfbb4ec76ff606d1fa0140788dcf"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-rtc-scheduler-isolation.patch",
+      "sha256": "fa9b4d73f7294d5821f51cbc9544a9c00d420d9ffa7be7aff00921da31a23e04"
     }
   ]
 }
