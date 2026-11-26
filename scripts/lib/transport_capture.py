@@ -116,7 +116,11 @@ class NativeCapture:
         self.version = version
         self.stream = self.log.open("xb")
         self.started = time.monotonic()
-        self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, "-U", "-s", "262144",
+        # High-rate media can outpace per-packet stdio flushes on an archive
+        # volume. The original owner flushes buffered output on SIGINT and
+        # we verify its complete packet count only after it has joined.
+        capture_options = ["-B", "4096"] if self.media_workload else ["-U"]
+        self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, *capture_options, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), "udp", "and", "host", self.server_ip, "and", "host", self.peer_ip, "and", "port", str(self.port)],
             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
         until = time.monotonic() + 10
@@ -171,14 +175,16 @@ class NativeCapture:
             raw = self.log.read_text()
             captured = re.search(r"(?m)^(\d+) packets captured$", raw)
             dropped = re.search(r"(?m)^(\d+) packets dropped by kernel$", raw)
-            assert captured and dropped and int(dropped[1]) == 0, "capture-loss-or-incomplete-status"
+            assert captured and dropped, "capture-loss-or-incomplete-status"
+            report.update(captured_packets=int(captured[1]), kernel_dropped_packets=int(dropped[1]))
+            assert report["kernel_dropped_packets"] == 0, "capture-loss-or-incomplete-status"
             counts = inspect_pcap(self.path, self.port, self.server_ip, self.peer_ip, media_workload=self.media_workload, mac_linux_guest=self.mac_linux_guest, resource_cycles=self.resource_cycles)
             assert counts["packets"] < self.packet_limit, "capture-packet-limit-reached"
             assert counts["packets"] == int(captured[1]), "capture-count-disagreement"
             link_type = counts.pop("link_type")
             report.update(observed=True, resource_cycles=self.resource_cycles, packet_limit=self.packet_limit, media_workload=self.media_workload, version=self.version, executable_sha256=self.binary_sha256,
                 pcap_sha256=digest(self.path), pcap_bytes=self.path.stat().st_size,
-                captured_seconds=time.monotonic() - self.started, kernel_dropped_packets=0,
+                captured_seconds=time.monotonic() - self.started,
                 interface=self.interface if self.server_ip == "127.0.0.1" else "owned-veth", link_type=link_type,
                 filter="udp and exact owned fixture server/peer addresses and native server port",
                 counts=counts, raw_capture_private=True, decoded_media_verified=False)
