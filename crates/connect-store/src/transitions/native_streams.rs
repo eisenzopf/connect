@@ -310,12 +310,32 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<Option<OperationRecord>> {
         let c = self.connection()?;
-        self.require_peer_source(&c, proof, credential)?;
-        let actor = actor_from_connection(&c, credential)?;
+        self.native_stream_record_at(&c, credential, proof)
+    }
+
+    /// An async control worker can retry a busy original lookup without
+    /// occupying a signaling worker or resubmitting the operation.
+    pub fn try_native_stream_record_with_peer(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<Option<OperationRecord>> {
+        let c = self.try_connection()?;
+        self.native_stream_record_at(&c, credential, proof)
+    }
+
+    fn native_stream_record_at(
+        &self,
+        c: &rusqlite::Connection,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<Option<OperationRecord>> {
+        self.require_peer_source(c, proof, credential)?;
+        let actor = actor_from_connection(c, credential)?;
         let wire = intent(proof)?;
         if rows::find(
-            &c,
-            &authority::tenant(&c, &actor)?,
+            c,
+            &authority::tenant(c, &actor)?,
             &actor.identity_id,
             &wire.operation_id,
         )?
@@ -323,8 +343,8 @@ impl Store {
         {
             return Ok(None);
         }
-        let row = checked_row(&c, self, credential, proof)?;
-        Ok(Some(rows::view(&c, &actor, row)?))
+        let row = checked_row(c, self, credential, proof)?;
+        Ok(Some(rows::view(c, &actor, row)?))
     }
     /// Retain exact stream intent in the common operation namespace before
     /// any engine action. Replay never creates a replacement effect or expiry.

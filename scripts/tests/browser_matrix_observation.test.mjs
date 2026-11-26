@@ -367,6 +367,35 @@ test('original public native outputs before completed-root stay observable while
     }finally{await observer.close();globalThis.document=old;}
 });
 
+test('completed WebTransport measurement runs once and retirement still joins original diagnostics',async()=>{
+    const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
+    class Renderer {audio(){}video(){}}
+    const original=DecodedRoute.prototype.report;
+    let evaluations=0,joined=false;
+    DecodedRoute.prototype.report=function(...args){evaluations++;return original.apply(this,args);};
+    const stats={start(){},report:()=>({joined}),async close(){joined=true;return {joined:true};}};
+    const observer=browserMatrixObservation(Renderer,browserMatrixPlan(),undefined,undefined,{webTransportStatistics:stats});
+    let closed;
+    try{
+        assert.throws(()=>observer.finishWebTransportMeasurement(),/Completed original WebTransport/);
+        observer.start({originMs:performance.now()-62000});
+        const terminal=observer.finishWebTransportMeasurement();
+        assert.equal(evaluations,6);
+        assert.equal(terminal.webtransport_statistics.joined,false);
+        assert.equal(observer.report(),terminal);
+        const marks=[];
+        closed=await observer.close(phase=>marks.push(phase));
+        assert.equal(evaluations,6,'retirement must not classify the original decoded window twice');
+        assert.equal(closed.joined,true);
+        assert.ok(Object.values(closed.measurement_working_state.retained).every(value=>value===0));
+        assert.deepEqual(marks,['render-starts-joined','render-retirements-joined','render-diagnostics-joined',
+            'render-surfaces-cleared','render-finished-joined']);
+        assert.deepEqual(observer.report().routes,terminal.routes);
+        assert.equal(observer.report().webtransport_statistics.joined,true);
+        assert.equal(terminal.webtransport_statistics.joined,false);
+    }finally{await observer.close();DecodedRoute.prototype.report=original;}
+});
+
 test('fixture render canvases retain backing stores until their original borrower joins',async()=>{
     const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
     const old=globalThis.document,canvases=[];let finish,closed=0;

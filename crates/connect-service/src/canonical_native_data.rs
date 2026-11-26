@@ -115,7 +115,7 @@ impl Runtime {
         let data = self
             .media
             .store
-            .project_native_data_with_peer(credential, proof(a)?)?;
+            .try_project_native_data_with_peer(credential, proof(a)?)?;
         let id = ConnectionId::from_string(data.source.connection.runtime_connection_id);
         let bound = native
             .physical_source(&id)
@@ -184,7 +184,7 @@ impl Runtime {
             &self.stop,
             &invocation_cancelled,
             &physical.lifetime,
-            || proof(&a).and_then(|p| store.native_stream_record_with_peer(&credential, p)),
+            || proof(&a).and_then(|p| store.try_native_stream_record_with_peer(&credential, p)),
         )
         .await
         {

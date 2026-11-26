@@ -606,8 +606,14 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let mut binding = proof.request.clone();
-        binding.command = PeerCommand::Binding;
+        let request = &proof.request;
+        let binding = PeerAuthorityRequest {
+            credentials: request.credentials.clone(),
+            device: request.device.clone(),
+            key_id: request.key_id.clone(),
+            algorithm: request.algorithm.clone(),
+            command: PeerCommand::Binding,
+        };
         let (_, _, scopes, _) = checked(self, c, &binding)?;
         if !self.authority_covers(&proof._scopes, &scopes) {
             return Err(Error::forbidden());

@@ -409,7 +409,9 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
     // Each actual SDK operation still performs its own current authorization.
     try{keepalive.check();}catch(error){retainKeepaliveFailure(report,error);}
     if(observer){
-        report.decoded_media=observer.report();
+        report.decoded_media=selectedTransport==='webtransport'
+            ?observer.finishWebTransportMeasurement()
+            :observer.report();
         // No diagnostic reads may begin while original SDK peers are retiring.
         // This is the same original 500ms statistics join, within cleanup's
         // unchanged 5s interval measured from original.deadlineMs.
