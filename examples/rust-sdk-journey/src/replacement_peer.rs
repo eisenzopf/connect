@@ -558,6 +558,7 @@ pub(super) async fn run(
     };
     let media::Observation {
         mut rows,
+        send_cadence,
         sent,
         skipped,
         captured_bytes,
@@ -580,7 +581,7 @@ pub(super) async fn run(
     rows.sort_by_key(|row| row.elapsed_us);
     let shutdown = client.shutdown().await;
     let result = json!({"format":"connect/native-replacement-peer-observation/1",
-        "passed":work.is_ok() && shutdown.is_ok() && decoder_join.is_ok() && encoder_join.as_ref().is_ok_and(|joined| joined.as_ref().is_none_or(|joined| joined.joined && (joined.clean || joined.cancelled))),"encoder_process":encoder_join.as_ref().ok().and_then(|joined| joined.as_ref()),"sent_audio_packets":sent,"skipped_original_frames":skipped,
+        "passed":work.is_ok() && shutdown.is_ok() && decoder_join.is_ok() && encoder_join.as_ref().is_ok_and(|joined| joined.as_ref().is_none_or(|joined| joined.joined && (joined.clean || joined.cancelled))),"encoder_process":encoder_join.as_ref().ok().and_then(|joined| joined.as_ref()),"sent_audio_packets":sent,"skipped_original_frames":skipped,"physical_send_gap_facts":send_cadence.gaps,
         "captured_bytes":captured_bytes,"packet_events_during_control":control_packet_events,"video_feedback_requests":video_feedback_requests,"fresh_public_video_key":fresh_public_video_key,"original_client_joined":shutdown.is_ok(),
         "failure_stage":if work.is_err(){Some(phase)}else{None},
         "operation_completed_inferred":false,"decoded_media_verified":false,

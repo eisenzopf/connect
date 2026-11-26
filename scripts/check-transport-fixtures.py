@@ -66,7 +66,7 @@ def record_server_exit(row, process, code, *, forced):
     return retired
 
 
-def main(actors=False, conversation=False, data_workload=False, signing_algorithm="EdDSA", network_profile="local", media_workload=False, host_capture=True, native_port=None, arm64_component=False, native_replacement_metadata_trace=False, native_replacement_commit_trace=False, native_packet_policy_trace=False, native_authority_summary=False, resource_cycles=1):
+def main(actors=False, conversation=False, data_workload=False, signing_algorithm="EdDSA", network_profile="local", media_workload=False, host_capture=True, native_port=None, arm64_component=False, native_replacement_metadata_trace=False, native_replacement_commit_trace=False, native_packet_policy_trace=False, native_authority_summary=False, resource_cycles=1, native_stall_io_facts=False):
     assert type(resource_cycles) is int and resource_cycles in (1, 3)
     assert resource_cycles == 1 or media_workload
     global PRIVATE, OUTPUT
@@ -78,6 +78,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     assert not native_replacement_commit_trace or media_workload
     assert type(native_authority_summary) is bool
     assert not native_authority_summary or media_workload
+    assert not native_stall_io_facts or (media_workload and network_profile == "local")
     assert type(native_packet_policy_trace) is bool
     assert not native_packet_policy_trace or media_workload
     if media_workload:
@@ -143,6 +144,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     report["native_replacement_metadata_trace_requested"] = native_replacement_metadata_trace
     report["native_replacement_commit_trace_requested"] = native_replacement_commit_trace or native_replacement_metadata_trace
     report["native_authority_summary_requested"] = native_authority_summary
+    report["native_stall_io_facts_requested"] = native_stall_io_facts
     report["native_packet_policy_trace_requested"] = native_packet_policy_trace
     report["sdk_helper_timing_trace_requested"] = sdk_helper_timing_trace
     report["resource_cycles_requested"] = resource_cycles
@@ -297,6 +299,8 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             if native_authority_summary:
                 # Bounded slow-interval and failed projection metadata only; no stacks or per-packet trace.
                 server_env["RUST_LOG"] += ",connect_store::authority_summary=debug,connect_service::peer_authority_lifetime=debug"
+            if native_stall_io_facts:
+                server_env["RUST_LOG"] += ",rvoip_uctp::native_stall_facts=debug"
             if native_packet_policy_trace:
                 # Existing current-read outcomes only. Keep this explicit:
                 # packet logging can perturb timing and cannot qualify quality.

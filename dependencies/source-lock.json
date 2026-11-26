@@ -3181,6 +3181,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-managed-route-delivery-backpressure.patch",
       "sha256": "eaf4c595ffe506112746a44debf0ea55c3dc298dd625f23c52adb9837beda19d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-quic-stall-io-facts.patch",
+      "sha256": "51047306cfa116fdb16ce83e577ee35bad1bdf279468b1373f77c0a592c20d95"
     }
   ]
 }

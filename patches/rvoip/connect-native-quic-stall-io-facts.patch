@@ -1,0 +1,172 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
+@@ -42,15 +42,34 @@
+ // its coverage before an upgrade future/stream owner can outlive the observer.
+ struct SetupAbort {connection:quinn::Connection,coverage:Arc<PhysicalVideoExposureCoverage>,armed:bool}
+ impl Drop for SetupAbort {fn drop(&mut self){if self.armed {self.coverage.retire();self.connection.close(0u32.into(),b"original-native-setup-aborted");}}}
+-struct QuicDatagrams(quinn::Connection);
++mod stall_facts;
++struct QuicDatagrams {
++    connection: quinn::Connection,
++    timing: Option<stall_facts::Physical>,
++}
+ impl StagedDatagramTransport for QuicDatagrams {
+-    fn maximum_datagram_bytes(&self)->Option<usize> {self.0.max_datagram_size()}
+-    fn send_datagram(&self,bytes:Bytes)->ControlResult<()> {self.0.send_datagram(bytes).map_err(|_|StreamControlError::Backpressure)}
+-    fn is_closed(&self)->bool {self.0.close_reason().is_some()}
++    fn maximum_datagram_bytes(&self) -> Option<usize> { self.connection.max_datagram_size() }
++    fn send_datagram(&self, bytes: Bytes) -> ControlResult<()> {
++        let header = self.timing.as_ref().and_then(|_| stall_facts::Header::read(&bytes));
++        let outcome = self.connection.send_datagram(bytes);
++        if let (Some(timing), Some(header)) = (&self.timing, header) {
++            timing.write(header, outcome.is_ok());
++        }
++        outcome.map_err(|_| StreamControlError::Backpressure)
++    }
++    fn is_closed(&self) -> bool { self.connection.close_reason().is_some() }
+ }
+ #[async_trait::async_trait]
+ impl NativeDatagramTransport for QuicDatagrams {
+-    async fn read_datagram(&self)->Result<Bytes,DispatchError> {self.0.read_datagram().await.map_err(|_|DispatchError::Closed)}
++    async fn read_datagram(&self) -> Result<Bytes,DispatchError> {
++        let bytes = self.connection.read_datagram().await.map_err(|_| DispatchError::Closed)?;
++        if let Some(timing) = &self.timing {
++            if let Some(header) = stall_facts::Header::read(&bytes) {
++                timing.read(header);
++            }
++        }
++        Ok(bytes)
++    }
+ }
+ struct WtDatagrams(web_transport_quinn::Session);
+ impl StagedDatagramTransport for WtDatagrams {
+@@ -73,7 +92,10 @@
+         let mut context=Self::new(PeerTransport::Quic,lifetime.clone(),deadline,connection.clone());
+         context.coverage=Some(coverage.clone());
+         let media_reader=if connection.max_datagram_size().is_some_and(|size|size>=20) {
+-            let media=NativePeerMedia::new_accepted(PeerTransport::Quic,Arc::new(QuicDatagrams(connection.clone())),lifetime.child_token(),coverage.clone())?;
++            let media=NativePeerMedia::new_accepted(PeerTransport::Quic,Arc::new(QuicDatagrams {
++                timing: stall_facts::Physical::enabled(),
++                connection: connection.clone(),
++            }),lifetime.child_token(),coverage.clone())?;
+             let reader=media.reader()?;context=context.with_media(media)?;reader
+         }else {Box::pin(std::future::pending()) as BoxFuture<'static,Result<(),DispatchError>>};
+         let control=OriginalQuicControl(Arc::new(QuicOwner {connection,coverage}));
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/server/owned_native/stall_facts.rs
+@@ -0,0 +1,115 @@
++//! Private synthetic probe. No payload, policy call, or awaited work.
++use std::sync::Mutex;
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++const ROUTES: usize = 16;
++const EVENTS: u8 = 24;
++const REPORT_GAP: Duration = Duration::from_millis(80);
++
++#[derive(Clone, Copy)]
++pub(super) struct Header {
++    stream: u16,
++    source: u32,
++    sequence: u16,
++    timestamp: u32,
++}
++
++impl Header {
++    pub(super) fn read(data: &[u8]) -> Option<Self> {
++        // Only the fixed UCTP and RTP headers. The normal path remains solely
++        // responsible for packet validation. Ignore RTCP/feedback envelopes.
++        let header: &[u8; 20] = data.get(..20)?.try_into().ok()?;
++        if header[0] != crate::compatibility::UCTP_DATAGRAM_VERSION
++            || header[8] >> 6 != 2 || (192..=223).contains(&header[9])
++            || header[2..4] == [0, 0]
++        {
++            return None;
++        }
++        Some(Self {
++            stream: u16::from_be_bytes(header[2..4].try_into().ok()?),
++            source: u32::from_be_bytes(header[16..20].try_into().ok()?),
++            sequence: u16::from_be_bytes(header[10..12].try_into().ok()?),
++            timestamp: u32::from_be_bytes(header[12..16].try_into().ok()?),
++        })
++    }
++}
++
++#[derive(Clone, Copy)]
++struct Point { header: Header, at: Instant }
++
++#[derive(Default)]
++struct Direction {
++    last: [Option<Point>; ROUTES],
++    events: u8,
++    refused: u64,
++}
++
++pub(super) struct Physical {
++    origin: Instant,
++    origin_unix_us: u64,
++    ingress: Mutex<Direction>,
++    egress: Mutex<Direction>,
++}
++
++impl Physical {
++    pub(super) fn enabled() -> Option<Self> {
++        if !tracing::enabled!(target: "rvoip_uctp::native_stall_facts", tracing::Level::DEBUG) {
++            return None;
++        }
++        Some(Self {
++            origin: Instant::now(),
++            origin_unix_us: SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_micros().try_into().ok()?,
++            ingress: Mutex::default(), egress: Mutex::default(),
++        })
++    }
++
++    pub(super) fn read(&self, header: Header) {
++        self.record(&self.ingress, "server-quinn-read", header, true);
++    }
++
++    pub(super) fn write(&self, header: Header, accepted: bool) {
++        self.record(&self.egress, "server-quinn-send", header, accepted);
++    }
++
++    fn record(&self, lane: &Mutex<Direction>, stage: &'static str, header: Header, accepted: bool) {
++        let now = Instant::now();
++        let Ok(mut lane) = lane.try_lock() else { return };
++        if !accepted {
++            lane.refused = lane.refused.saturating_add(1);
++            return;
++        }
++        let slot = lane.last.iter().position(|entry| entry.is_some_and(|p|
++            p.header.stream == header.stream && p.header.source == header.source))
++            .or_else(|| lane.last.iter().position(Option::is_none));
++        let Some(slot) = slot else { return };
++        let Some(previous) = lane.last[slot].replace(Point { header, at: now }) else { return };
++        let elapsed = now.saturating_duration_since(previous.at);
++        if elapsed < REPORT_GAP || lane.events >= EVENTS { return; }
++        lane.events += 1;
++        let refused = lane.refused;
++        drop(lane);
++        tracing::debug!(target: "rvoip_uctp::native_stall_facts", stage,
++            stream = header.stream, ssrc = header.source,
++            previous_sequence = previous.header.sequence, sequence = header.sequence,
++            previous_rtp = previous.header.timestamp, rtp = header.timestamp,
++            interval_us = elapsed.as_micros() as u64, refused,
++            previous_unix_us = self.origin_unix_us + previous.at.saturating_duration_since(self.origin).as_micros() as u64,
++            current_unix_us = self.origin_unix_us + now.saturating_duration_since(self.origin).as_micros() as u64,
++            "Owned native QUIC media interval");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn exact_fixed_rtp_coordinates_exclude_control_packets() {
++        let raw = [1, 0, 0, 5, 0, 0, 0, 27, 128, 111, 0, 17, 0, 0, 3, 192, 0, 0, 0, 7];
++        let header = Header::read(&raw).unwrap();
++        assert_eq!((header.stream, header.source, header.sequence, header.timestamp), (5, 7, 17, 960));
++        let mut rtcp = raw;
++        rtcp[9] = 200;
++        assert!(Header::read(&rtcp).is_none());
++        assert!(Header::read(&raw[..19]).is_none());
++    }
++}

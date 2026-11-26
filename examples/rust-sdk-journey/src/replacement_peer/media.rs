@@ -71,7 +71,26 @@ pub(super) struct PacketObservation {
 }
 
 #[derive(Default)]
+pub(super) struct SendCadence {
+    audio: Option<(usize, u128)>,
+    video: Option<(usize, u128)>,
+    pub gaps: Vec<Value>,
+}
+
+impl SendCadence {
+    fn record(&mut self, kind: &'static str, index: usize, elapsed_us: u128) {
+        let previous = if kind == "audio" { &mut self.audio } else { &mut self.video };
+        let Some((prior_index, prior_us)) = previous.replace((index, elapsed_us)) else { return; };
+        if elapsed_us.saturating_sub(prior_us) >= 80_000 && self.gaps.len() < 24 {
+            self.gaps.push(json!({"kind": kind, "prior_index": prior_index, "index": index,
+                "prior_actual_send_us": prior_us, "actual_send_us": elapsed_us}));
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Observation {
+    pub send_cadence: SendCadence,
     pub rows: Vec<PacketObservation>,
     pub sent: u32,
     pub skipped: u32,
@@ -397,6 +416,7 @@ impl<'a> Pump<'a> {
                         .ok_or("original audio RTP payload type missing")?,
                     bytes,
                 ))?;
+                self.observation.send_cadence.record("audio", self.audio_index, self.start.elapsed().as_micros());
                 self.datagram += 1;
                 self.rtp_seq = self.rtp_seq.wrapping_add(1);
                 self.observation.sent += 1;
@@ -475,6 +495,9 @@ impl<'a> Pump<'a> {
                         if let Some(row) = &mut self.observation.fresh_public_video_key {
                             row["first_complete_fresh_key_index"] = json!(self.video_index);
                         }
+                    }
+                    if complete {
+                        self.observation.send_cadence.record("video", self.video_index, self.start.elapsed().as_micros());
                     }
                     if complete
                         && self
