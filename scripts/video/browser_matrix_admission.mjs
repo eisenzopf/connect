@@ -229,7 +229,9 @@ try{
             JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
     });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
-    if(spec.transport==='chrome-wss-webrtc'&&spec.rtcAudioFacts===true)
+    // Use the production SDK's native element output for Chrome quality.
+    // The independent retained audio track owns its own measured sample clock.
+    if(spec.transport==='chrome-wss-webrtc'&&(spec.stage==='quality'||spec.rtcAudioFacts===true))
         await page.evaluate(()=>{
             Object.defineProperty(globalThis,'connectRtcTrackBoundary',{value:true});
             Object.defineProperty(globalThis,'connectRtcNativeOutputProof',{value:true});
