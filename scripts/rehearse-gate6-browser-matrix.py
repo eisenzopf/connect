@@ -280,6 +280,8 @@ def main():
     env["RUST_LOG"] = "warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,connect_service::runtime_retention=debug" + ",quinn_proto::datagram_queue=debug"
     if args.trace_replacement_terminal:
         env["RUST_LOG"] += ",connect_service::original_replacement_terminal=debug"
+    if args.webtransport_pcm_facts:
+        env["RUST_LOG"] += ",rvoip_core::owned_mix_transition=debug"
     if args.rtc_source_frame_witness:
         # Failure-only original packet-path and hard128-row typed driver errors.
         # Independent of PCM/audio facts; no healthy pending-packet trace target.
