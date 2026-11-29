@@ -9,7 +9,8 @@
     "Same-session independence": "The same-session Store control takes a real writer on one physical connection, invalidates its queued epoch and admits its sibling. Two real child-process controls separately verify affected original IO drains and disjoint media stays current.",
     "Fences and expiry": "Store and Core checks reject old queued epochs through revocation and restoration for audio and video at source and recipient. Signed Native checks exercise actual recipient expiry, revocation, removal, writer drain and fresh recovery.",
     "Credential identity": "Normal Store issuance generates a fresh credential UUID. The signed refresh keeps the physical connection and original media IDs, and decodes new RTP after the former credential expires. Core separately rejects changed expiry, scopes, method and assurance under equal owner IDs. No duplicate database primary key was fabricated.",
-    "Durable custody": "Native and SIP private preparation tests keep working with SQLite readers occupied, preserve the original physical owner, and fence a changed owner and its queued audio."
+    "Durable custody": "Native and SIP private preparation tests keep working with SQLite readers occupied, preserve the original physical owner, and fence a changed owner and its queued audio.",
+    "Simultaneous control exclusion": "The signed Native sender and receiver negotiated and subscribed to real physical audio and VP8 routes. The Store registration mutex, both endpoint registration writers, the acknowledged Store projection worker, the primary and all four observation SQL handles, and an unrelated identity writer were held through the first complete VP8 keyframe and sustained marked audio and VP8. The production packet policy recorded its calls and zero packet-triggered registration, SQL, or projection attempts. After release, actual publisher revocation retired only its connection and prevented fresh video on the original recipient."
   },
   "focused_runs": [
     {
@@ -165,6 +166,79 @@
           "log_sha256": "e9d86a639ddc73f9ff9f5ae00b5d5c976aeb95d66b240b07ff08933e32790662"
         }
       ]
+    },
+    {
+      "runner": "local Linux arm64",
+      "package": "connect-server gate6_canonical_runtime",
+      "source_lock_sha256": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+      "binary_sha256": "29340d33a12e8750eda9b6fef6bb4af55710550b0bce55ff7e4ac2c34a9658ea",
+      "runs": [
+        {
+          "cases": [
+            "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "338104242b25eeb981d69d7d6f4af4e55f298d6971f481f9dfe2911e47289a41"
+        },
+        {
+          "cases": [
+            "production_committed_alias_admits_before_ordinary_route_registration",
+            "production_ordinary_cold_route_first_fresh_packet_admits",
+            "production_pending_cold_route_first_fresh_packet_admits",
+            "production_prepared_pending_dormant_route_first_fresh_packet_admits_before_generic_prepare"
+          ],
+          "passed": 4,
+          "failed": 0,
+          "log_sha256": "f460f6916b4784401bf74c529d9bb371b80495ddcf41599dbb182ab60563097b"
+        },
+        {
+          "cases": [
+            "production_initial_sip_and_native_duplex_while_route_registration_is_held"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "2f55d14e1121b1db56937fc0dc380abe79566de213a4b12497a28ca2b3ee9d99"
+        },
+        {
+          "cases": [
+            "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss"
+          ],
+          "passed": 0,
+          "failed": 1,
+          "log_sha256": "b5c628e9e7aedb7aa0ab4140634cb10d6636cbb51644d68728baea15f19b08e3"
+        },
+        {
+          "cases": [
+            "production_paused_replacement_projection_actual_target_retirement_cannot_resume",
+            "production_paused_replacement_projection_keeps_explicit_video_transfer_gates",
+            "production_paused_replacement_projection_keeps_original_duplex",
+            "production_paused_replacement_projection_original_target_grant_expiry_stops_without_replay",
+            "production_paused_replacement_projection_target_revocation_refuses_without_old_revival",
+            "production_paused_replacement_projection_writer_drains_and_fresh_authority_recovers"
+          ],
+          "passed": 6,
+          "failed": 0,
+          "log_sha256": "906d169e617d100a7a0256fa6d758395efcba7a89fa8bf72bef5229e60bedcf8"
+        }
+      ]
+    },
+    {
+      "runner": "local Linux arm64",
+      "package": "connect-server gate6_canonical_runtime",
+      "source_lock_sha256": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+      "binary_sha256": "ad7a2a09a30ed64859136d3671ef6cadc5e85037dda9deecae93a686258326c4",
+      "fixture_sha256": "71a9ebdda89848414acfee45fec08fde50e4ae5ebd8f0abee251ed56fdc0b4e0",
+      "runs": [
+        {
+          "cases": [
+            "production_selected_audio_video_cross_all_three_held_control_boundaries"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "ed13fc784759d636ceab35666e73008a9d6880bfac2bf3c98109328b19b609ca"
+        }
+      ]
     }
   ],
   "reproduction": {
@@ -203,8 +277,26 @@
     ]
   },
   "verification_boundaries": [
-    "Store, registration and signaling exclusions are exercised at their owning boundaries. The PreparedPending test combines the Store watcher and route-registration writer. The signed duplex and VP8 cases hold the handoff projection. These runs do not place every lock in one simultaneous fixture.",
+    "The simultaneous exclusion uses a distinct operator identity as the control writer. Participant revocation is exercised after releasing the controls, with explicit refusal and a surviving recipient.",
     "The signed bidirectional VP8 case verifies RTP output. Audio has separate decoded RTP evidence. The browser quality, full matrix and sustained soak are outside these focused runs."
   ],
-  "matrix_cells_run": 0
+  "matrix_cells_run": 0,
+  "integrated_sip_repeat": {
+    "case": "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss",
+    "earlier_result": "passed on 5bd161eb",
+    "observed": "On combined 2b912eae the original Native pair delivered 100 marked audio frames. The test then received forbidden when asking the established SIP candidate for its real registration writer. The held-writer duplex assertion did not execute.",
+    "logs_sha256": "b5c628e9e7aedb7aa0ab4140634cb10d6636cbb51644d68728baea15f19b08e3",
+    "status": "referred to the SIP control and adoption investigation"
+  },
+  "joint_exclusion": {
+    "first_vp8": 1,
+    "marked_audio_blocks": 60,
+    "complete_vp8_frames_after_first": 30,
+    "policy_callbacks": 575,
+    "packet_registrations": 0,
+    "packet_sql": 0,
+    "packet_projections": 0,
+    "max_marked_audio_gap_ms": 42,
+    "max_complete_vp8_gap_ms": 61
+  }
 }
