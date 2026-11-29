@@ -109,5 +109,45 @@
       "failed": 0,
       "log_sha256": "14f7fb86b8fe9925bcec801edb1c8938a72bfbdbb9e8936f3b9b168cd82f7b3a"
     }
+  },
+  "combined_mac_server": {
+    "source_lock_sha256": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba",
+    "cases": {
+      "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry": {
+        "passed": true,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "e9d86a639ddc73f9ff9f5ae00b5d5c976aeb95d66b240b07ff08933e32790662"
+      },
+      "pending_native_retirement_persistence_preserves_neighboring_decoded_audio": {
+        "passed": true,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "b25d15c8da4b3e37551014e4f6f315ad8c2e579c11e573f8105c7efcd9bcb3bd"
+      },
+      "production_native_cleanup_wait_keeps_unrelated_signed_commands_running_and_retains_unsettled_custody": {
+        "passed": true,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "ba04ed977ecb0709bd5421e89c71e5655810f0b55a7333ae6237b9e06e6e6b93"
+      },
+      "production_native_data_writer_storage_recovery_preserves_audio_and_other_connections": {
+        "passed": true,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "d547a24a793ee16eb9decdee735dc9ad854d863f44b13eb82d215605247da6ac"
+      },
+      "independent_http3_actual_decoded_duplex_uses_webtransport_bindings_eddsa": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "bd55af5bfd6188d9729fba149f3fd0049422e43dd729aa3a200db0662b353bb9"
+      },
+      "independent_http3_actual_decoded_duplex_uses_webtransport_bindings_es256": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "79f6eb5a10a419d2d6708891598a5b42eabbd5ec73cdbb7a0411f95f46c5c152"
+      },
+      "server_shutdown_with_live_decoded_webtransport_media_retires_all_physical_bindings": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "528046b0c21d08074b78f138cdcea0cb92f5ef56b862360b097098edc6a75149"
+      }
+    }
   }
 }

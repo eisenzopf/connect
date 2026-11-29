@@ -254,7 +254,7 @@ impl Http3Peer {
         );
         peer
     }
-    async fn send(&mut self, value: Value, signed: bool) -> String {
+    fn control_frame(&self, value: Value, signed: bool) -> (String, Vec<u8>) {
         let id = value["id"].as_str().unwrap().to_owned();
         let value = if signed {
             self.signer.sign(&value).unwrap()
@@ -265,6 +265,10 @@ impl Http3Peer {
         assert!(!bytes.is_empty() && bytes.len() <= rvoip_uctp::v2::MAX_ENVELOPE_BYTES);
         let mut frame = (bytes.len() as u32).to_be_bytes().to_vec();
         frame.extend(bytes);
+        (id, frame)
+    }
+    async fn send(&mut self, value: Value, signed: bool) -> String {
+        let (id, frame) = self.control_frame(value, signed);
         tokio::time::timeout(Duration::from_secs(5), self.writer.write_all(&frame))
             .await
             .unwrap()

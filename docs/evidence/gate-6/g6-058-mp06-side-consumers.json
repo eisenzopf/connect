@@ -1,0 +1,394 @@
+{
+  "mp06_state": "Focused side-consumer and terminal-persistence controls verified. Combined cross-transport and matrix qualification are tracked separately.",
+  "native_terminal_persistence": {
+    "scope": "Real signed native QUIC clients and real local SQLite on the Mac Studio. Focused Rust integration executable used the running normal Cargo invocation\u2019s exact compiler and prebuilt production externs; the selected current source test and its helpers were included verbatim. This receipt is independent of the entire normal Cargo test executable and the 32-cell matrix.",
+    "binary_sha256": "e4418f885c57c2cba38d4ed11598ab9ecafc694141fd323e8c91e21f2e284f5e",
+    "cargo_selected_dependency_lock": {
+      "patch_count": 661,
+      "sha256": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba"
+    },
+    "coordinator_tracker_dependency_lock": {
+      "patch_count": 665,
+      "sha256": "894baca42f3dd69cc27a01359e8f5de317e86b87e4b468d59e81c3c81c2d91e7"
+    },
+    "additional_upstream_patches_after_selected_artifacts": [
+      "patches/rvoip/connect-verify-fresh-ingress-state-transitions.patch",
+      "patches/rvoip/connect-verify-queued-and-private-media-through-signaling.patch",
+      "patches/rvoip/connect-verify-webrtc-stalled-socket-session-teardown.patch",
+      "patches/rvoip/connect-verify-webrtc-fanout-through-port-observation.patch"
+    ],
+    "upstream_source_difference": "Patch 663 also extracted the two existing closed-audience group-retirement statements into AudienceState::publish_groups. Patch 662 and the two later WebRTC patches add test coverage. The 661 executable is identified separately from those prepared sources.",
+    "connect_production_source_comparison": {
+      "connect-client": {
+        "file_count": 162,
+        "differing_paths": []
+      },
+      "connect-store": {
+        "file_count": 572,
+        "differing_paths": []
+      },
+      "connect-service": {
+        "file_count": 201,
+        "differing_paths": [
+          "canonical_media/packets.rs"
+        ]
+      },
+      "connect-server": {
+        "file_count": 148,
+        "differing_paths": []
+      },
+      "connect-protocol": {
+        "file_count": 59,
+        "differing_paths": []
+      }
+    },
+    "production_source_difference": "One of the 1,142 Rust files compared changed: connect-service canonical_media/packets.rs documents and applies #[cfg(test)] to a helper reached only from its test-only caller. The source and destination retirement code used in this check matched.",
+    "tracked_fixture_source_sha256": {
+      "crates/connect-server/tests/support/canonical_native_connections/cleanup.rs": "ee927a4a65ac46002f9f45bb39d1d8b478e7568bfef4ca1fc1f683868e11dc35",
+      "crates/connect-server/tests/support/canonical_pcmu_marker.rs": "fb95bcb5812bd8d2b299aef634d9a9b3f3f3297ab17b92c8c5869954cf085da5",
+      "crates/connect-server/tests/support/canonical_webtransport_media.rs": "f166e59a6a88b1364fed32d24049aaad0392547d57789d38f47abd8fc38482b1"
+    },
+    "compiled_fixture_item_sha256": {
+      "gate6_canonical_runtime.rs:send": [
+        "c03dc17e51fb2f6de96820dd9db82c3f56e83648a8a1aacce579c41a3b5cc60d"
+      ],
+      "gate6_canonical_runtime.rs:payload": [
+        "7a3d84d1f199014dce92b305856b771ea83843776753341f7be7c2e2324ca0d1"
+      ],
+      "gate6_canonical_runtime.rs:create": [
+        "9bead57529b2e58a2387172a84a6c08e3f08deb942750522e6bd83812c2e9dc8"
+      ],
+      "gate6_canonical_runtime.rs:reply": [
+        "c1e97dfeafe143dfaf7392cc57c6ca650cef9ffe18a93eb2fbed6142adf24140"
+      ],
+      "support/canonical_native_connections.rs:ready_endpoint": [
+        "e6f30737b0ee60e7d114debb95f601497776c4095892f2eab75193eaab17a214"
+      ],
+      "support/canonical_native_connections.rs:stream_control_state": [
+        "5656682d8720eaa2658df65a69aaeef0b057cbfc9dd37629d8d7da37218248d4"
+      ],
+      "support/canonical_native_connections.rs:stream_control": [
+        "ba9fafca56c7c91c969c778f9ef0813df9d68dec7ca75033b15f6224ddf9dcbb"
+      ],
+      "support/canonical_native_connections.rs:wait_native_operation": [
+        "e8201c11f3c1f6ac48647598892e44e189118f2cc5680ddfa7c0648b326c6f14"
+      ],
+      "support/canonical_native_connections.rs:av_capabilities": [
+        "9eab923c4790ffb4c2dc222624357396521a8722a8543e1490d69582eba34346"
+      ],
+      "support/canonical_native_connections.rs:ControlReception": [
+        "3da59afb475569c32fe0d4fbb815196283804152cf063865fd28787970e00a36",
+        "8b3b972c67763d67debdc5163b51a18b6ea06371ccbc475557f04ba04c9c8092"
+      ],
+      "support/canonical_native_connections.rs:session": [
+        "b4d17b19ed22b2f36ea2e9e787fc480bd759f6c893b7d6c4ed8c0c940a72dc23"
+      ],
+      "support/canonical_native_connections.rs:party_with_capabilities": [
+        "e16227048e01ae2c3de5b958084c7bde71f5dc8e58856afa7259da3c3ee8f1e6"
+      ],
+      "support/canonical_native_connections.rs:negotiate_media": [
+        "72b4652961e32baa5aa193635df5ccefc85c74ba0d79aa0a674502cd9b634614"
+      ],
+      "support/canonical_native_connections.rs:session_with_media": [
+        "bf41df5867f645bf47eb7a1aa4407b39d162d1561f004809ea58092e8c3da885"
+      ],
+      "support/canonical_native_connections.rs:negotiate_media_payload": [
+        "25916c85e3c90f775ebc15d23292b1413e6d4a61f3e9468b6feaf4bf380932c0"
+      ],
+      "support/canonical_native_connections.rs:session_with_acceptance": [
+        "92264e5d05642f72e5ef7f79c67ce9905bc725d81decaeee454c1537791de41e"
+      ],
+      "support/canonical_native_connections.rs:ready_endpoint_with_capabilities": [
+        "6860b84bd75b3d86dd5ad9b884f0c716755f3857f550c7cc128c8217a7c1b527"
+      ],
+      "support/canonical_native_connections.rs:finish_original_control": [
+        "06aab7a7562480bf7ee677d42eb38d6a7272d25b337eeb81b24e98fc3bd4c177"
+      ],
+      "support/canonical_native_connections/codecs.rs:capabilities": [
+        "f9ea8be131392abd8a9d0781652e39fb62ac33d60dd8217552c8108fac8f9133"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_started": [
+        "e9df7d76de0f3807e177aadddabf1feef2a5354debf324203e8726a303ac0cad"
+      ],
+      "support/canonical_native_connections/codecs.rs:answer": [
+        "fe6d3cbeee2d906e1af7c5f83f6374127f146eb5f18a80f7bf7e9cfb35d7a542"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_started_capabilities": [
+        "5f1cb75097d231cf878091a7e3973b41fe34d4da9fa5a9750c1ba5a78af66f0a"
+      ],
+      "support/canonical_native_connections/codecs.rs:scope": [
+        "8d46aa07c0cdb7e497fe1258b71b89f6074ebacf4587f241c1bab92ded5dddec"
+      ],
+      "support/canonical_native_connections/codecs.rs:checked_control": [
+        "3d116f5e9d5e13e287f4d2849302738454be9415cdd5f7320ee7c994e76820af"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_configured": [
+        "cb272fdffc525b4463cf4279e8a7b505e572ea52f880c95c010ef18d4d73926b"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_started_profile": [
+        "cb9f202e9c1375b11f9631617fc0b16f799b2effc85256fd95077e1acdce0258"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup": [
+        "ba13b69b15da60bb86c249e3311238704eddd6325d89d25a6a076c08d6d5eb90"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_started_session_profile": [
+        "dcc18e4860bd02ea39f29ef942eef8b60f459dcdaac61f5840f9e79c3cb7e224"
+      ],
+      "support/canonical_native_connections/codecs.rs:assert_pcmu_source": [
+        "3deb463b32dc64589a1684e50515c93f65b4880365b2692b2e5a8875fc7677c7"
+      ],
+      "support/canonical_native_connections/codecs.rs:setup_operations": [
+        "46fbab8c33cd91f97c717338caa8b93eca3a68f2a557f25e95f73dd3fc7f1cb3"
+      ],
+      "support/canonical_native_connections/codecs.rs:Running": [
+        "bf14b149862924e9cfe71c8b93899f81e1645a4e915b6548294a89ac12c83bb7"
+      ],
+      "support/canonical_native_connections/cleanup.rs:decoded_retirement_marker": [
+        "c647437c0242133fdc319450209f9f2e49afc90fbb7f32415770dfa8c70f9917"
+      ],
+      "support/canonical_native_connections/cleanup.rs:wait_native_owners": [
+        "6c6bb8431228ec51c42512d85b01141b0dee921f6a20004d3dc4abae812aca03"
+      ],
+      "support/canonical_native_connections/cleanup.rs:pending_native_retirement_persistence_preserves_neighboring_decoded_audio": [
+        "c24c34e186487b9999673eee2de67b4991ffadfacc9525b370b965886b9b33f5"
+      ],
+      "support/canonical_native_connections/dtmf_diagnostics.rs": "ddee8475fadfb6370eda691a4c91f0a3695b4b9a21c748d6c22edc2216f63b6c",
+      "support/canonical_native_connections/identities.rs": "ca73d8f4a35149f4c9a42c69c9351fe75c39a436bb8092ad582cefa5cfc11f71",
+      "support/canonical_listener_fixture.rs": "0999e741fd53692d9009c09a2e21f950d992d6a1acac6c3656ea9f61c76cb1a7",
+      "support/canonical_pcmu_marker.rs": "fb95bcb5812bd8d2b299aef634d9a9b3f3f3297ab17b92c8c5869954cf085da5"
+    },
+    "cargo_selected_libraries": {
+      "connect_client": {
+        "file": "libconnect_client-ec1f7581aaa2d9e3.rlib",
+        "sha256": "343d4d0b54c49ff7c096cb871eb947ce0f944e6ff126d2ada6e993ee76118bcd"
+      },
+      "connect_server": {
+        "file": "libconnect_server-b1e49f6976c73a4a.rlib",
+        "sha256": "ebf0132c023ff8cc20d09722f6c36aca8b5aeb36deb06b41fd68425cc0d230f9"
+      },
+      "connect_service": {
+        "file": "libconnect_service-3420f553c469b717.rlib",
+        "sha256": "72f6dfd57c66ba2c16a696049b57960cbabe393435bbc7e04413f5c0f7980878"
+      },
+      "connect_store": {
+        "file": "libconnect_store-62df6a8a3b590993.rlib",
+        "sha256": "4d81824600b9d81ee5a4048478ec6a4b7e5f3c897e3964f36e76655d3d3288d4"
+      }
+    },
+    "serial_cases": [
+      {
+        "case": "canonical_native_connections::cleanup::pcmu_marker::captured_marker_rejects_another_frequency_and_silence",
+        "trial": 1,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "6f2ae437ebefadc92022e75e7d6ae0d1c27bd8462753e3046e32324bd1b1cc6e"
+      },
+      {
+        "case": "canonical_native_connections::cleanup::pending_native_retirement_persistence_preserves_neighboring_decoded_audio",
+        "trial": 1,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "9d1d4fda7f97626ef59fc5112a1baef6cac3c39271848fb7d31362ff1c4ff06a",
+        "owners_in_order_peers_connections_media_readers_session_views_preparations": [
+          [
+            3,
+            3,
+            3,
+            3,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "decoded_period_samples_and_receiver_rtp_timestamp": [
+          [
+            16,
+            5120
+          ],
+          [
+            8,
+            8960
+          ],
+          [
+            32,
+            12800
+          ]
+        ]
+      },
+      {
+        "case": "canonical_native_connections::cleanup::pcmu_marker::captured_marker_rejects_another_frequency_and_silence",
+        "trial": 2,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "6f2ae437ebefadc92022e75e7d6ae0d1c27bd8462753e3046e32324bd1b1cc6e"
+      },
+      {
+        "case": "canonical_native_connections::cleanup::pending_native_retirement_persistence_preserves_neighboring_decoded_audio",
+        "trial": 2,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "27cfe415885dc77eb06a20d8da9cc3942529270963f6706ecc6478dcf6d6c61e",
+        "owners_in_order_peers_connections_media_readers_session_views_preparations": [
+          [
+            3,
+            3,
+            3,
+            3,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "decoded_period_samples_and_receiver_rtp_timestamp": [
+          [
+            16,
+            5120
+          ],
+          [
+            8,
+            8960
+          ],
+          [
+            32,
+            12800
+          ]
+        ]
+      },
+      {
+        "case": "canonical_native_connections::cleanup::pcmu_marker::captured_marker_rejects_another_frequency_and_silence",
+        "trial": 3,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "6f2ae437ebefadc92022e75e7d6ae0d1c27bd8462753e3046e32324bd1b1cc6e"
+      },
+      {
+        "case": "canonical_native_connections::cleanup::pending_native_retirement_persistence_preserves_neighboring_decoded_audio",
+        "trial": 3,
+        "exit_code": 0,
+        "passed": true,
+        "log_sha256": "4f68b36290bd6777f013ba02d733b3826360d2ab29f49ae2dd806bfb34536cad",
+        "owners_in_order_peers_connections_media_readers_session_views_preparations": [
+          [
+            3,
+            3,
+            3,
+            3,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            2,
+            2,
+            2,
+            2,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "decoded_period_samples_and_receiver_rtp_timestamp": [
+          [
+            16,
+            8960
+          ],
+          [
+            8,
+            12800
+          ],
+          [
+            32,
+            16640
+          ]
+        ]
+      }
+    ],
+    "negative_controls": "Three synthetic markers were cross-tested against every other frequency and encoded silence. Only the matching input passes the independent G.711 decoder and the amplitude and zero-crossing checks. Native traffic begins after the side connection closes and physical counts drop from three to two. Received timestamps must advance. Both durable side-connection fields must remain unchanged after each separate marker while the SQLite IMMEDIATE transaction is held.",
+    "resource_ownership": "After releasing and joining the database holder, the side client joins and both terminal fields settle for that exact connection. Both remaining signed clients then join. All three exact durable lifetimes retire, and live peers, connections, media readers, peer session views and replacement preparations return to zero before the original server joins."
+  },
+  "activity_observer_and_stalled_recorder": {
+    "retained_mac_graph_tests_passed": 68,
+    "all_log_sha256": "aa2dfefe5501c3cba29d1d4d9c22f357e47e73c71ec1213fb0d4a552d57b77dc",
+    "targeted_green_sha256": "f93093bd0cbceac7c976f43679817fec968d25e244edbd4d96f747028b72f3ce",
+    "bounded_original_failure_sha256": "87dcafe7fad2c7206b663c2be282c3abb4a2f01608979d41800dc42d2b7ccb68",
+    "observation": "An outstanding activity read and a capacity-one stalled recording sink leave the same speaking route delivering the original marked frames. The recording drain remains pending while the sink is stalled, reports incomplete when dropped, and settles after the original graph is joined. The previous implementation timed out on the speaking route."
+  },
+  "evidence_capture_and_console": {
+    "retained_tests_passed": 7,
+    "tests": [
+      "audio_trace::tests::native_log_bridge_keeps_only_owned_writer_stage_and_error",
+      "audio_trace::tests::private_timeline_bounds_actual_events_whitelists_fields_and_flushes_on_unwind",
+      "audio_trace::tests::repeated_successes_do_not_spend_the_refusal_timeline_budget",
+      "audio_trace::tests::sql_custody_capture_keeps_bounded_timing_fields_without_query_text",
+      "audio_trace::tests::stalled_console_counts_omissions_and_never_blocks_the_emitter",
+      "audio_trace::tests::stalled_trace_collector_leaves_the_emitter_running_and_counts_overflow",
+      "audio_trace::tests::timeline_refuses_escaped_paths_and_records_byte_budget_omissions"
+    ],
+    "log_sha256": "14f7fb86b8fe9925bcec801edb1c8938a72bfbdbb9e8936f3b9b168cd82f7b3a",
+    "observation": "With the trace collector held, four emissions fill a capacity-two queue; two observations are retained and two omissions recorded. A stopped capacity-one console retains its original record and counts two omissions. The controls also verify the event/byte caps, field whitelist, path confinement, and flush on unwind."
+  },
+  "recording_owner": {
+    "architecture": "local ARM Linux",
+    "retained_service_binary_sha256": "e32e9ffc83c7ce0a8b9f0a628ed3c63b0b054813443aaa46757e8a4d765baa65",
+    "log_sha256": "71cf3524100f4c1d9c1c620e46a0aebe5bce10fbe596280ffb47208c2a3b039f",
+    "tests": [
+      "canonical_replacement::capture_recording::tests::cancelled_async_owner_keeps_running_store_custody_until_return_or_panic",
+      "canonical_replacement::capture_recording::tests::cancelled_cleanup_waits_for_retry_owner_then_attempts_original_settlement",
+      "canonical_replacement::capture_recording::tests::recorder_release_wakes_all_original_followers_without_lost_notifications",
+      "canonical_replacement::capture_recording::tests::retry_owner_survives_sleep_without_retaining_store_authority",
+      "canonical_replacement::capture_recording::tests::same_capture_serializes_store_calls_and_followers_still_recheck",
+      "canonical_replacement::capture_recording::tests::stopped_waiter_does_not_block_a_different_capture_or_replace_original_owner",
+      "canonical_replacement::capture_recording::tests::waiting_for_recorder_consumes_original_deadline_without_a_new_attempt"
+    ],
+    "observation": "Seven separate tests cover capture-scoped serialization, unrelated capture progress, cancellation, original deadlines, follower wakeups, store custody through in-flight operations and original cleanup settlement."
+  },
+  "matrix_cells_run": 0
+}

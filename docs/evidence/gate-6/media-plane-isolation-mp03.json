@@ -1,0 +1,210 @@
+{
+  "gate": "G6-058",
+  "plan": "MP-03",
+  "scope": "Service enrollment and Store publication for selected Native-backed and mixed SIP/Native packet routes.",
+  "coverage": {
+    "Control setup and state changes": "Admission prepares the unary route. Signed subscription preflight and endpoint control owners enroll each selected receiving pair. The selection generation refreshes both directions after a change. Private candidate and post-cut controls enroll their exact lifetimes. Packet paths use the published handle.",
+    "Cold first packet and pending successor": "Four signed Native handoffs assert first marked RTP admission with the Store watcher paused. PreparedPending additionally holds the actual registration writer during that packet. An unregistered control in the fixture refuses the packet without adding a route. The four first-frame observations report zero lazy registration misses.",
+    "Transport and phase": "Initial SIP and the established SIP successor delivered marked audio in both directions while their exact registration writer was held. Signed Native handoff exercised pending, dormant preparation, committed alias and ordinary ownership. The six paused-projection controls include original duplex and actual bidirectional VP8 on existing receiver handles.",
+    "Same-session independence": "The same-session Store control takes a real writer on one physical connection, invalidates its queued epoch and admits its sibling. Two real child-process controls separately verify affected original IO drains and disjoint media stays current.",
+    "Fences and expiry": "Store and Core checks reject old queued epochs through revocation and restoration for audio and video at source and recipient. Signed Native checks exercise actual recipient expiry, revocation, removal, writer drain and fresh recovery.",
+    "Credential identity": "Normal Store issuance generates a fresh credential UUID. The signed refresh keeps the physical connection and original media IDs, and decodes new RTP after the former credential expires. Core separately rejects changed expiry, scopes, method and assurance under equal owner IDs. No duplicate database primary key was fabricated.",
+    "Durable custody": "Native and SIP private preparation tests keep working with SQLite readers occupied, preserve the original physical owner, and fence a changed owner and its queued audio."
+  },
+  "focused_runs": [
+    {
+      "runner": "local Linux arm64",
+      "package": "connect-store",
+      "source_lock_sha256": "e7ce29d40e03d0c35c90fb7418d72d11c08629b105f5b0d60b0b279d2fba439b",
+      "binary_sha256": "806d2d9816ea1e10278d9bce09ca4bfe6a33e26e309cf9eccb9c59e967280e17",
+      "runs": [
+        {
+          "cases": [
+            "native_preparation_snapshot_admits_with_all_sql_busy_and_rejects_changed_owner",
+            "same_session_connection_writer_retires_only_its_own_published_packet_epoch",
+            "telephone_private_phases_are_ordered_once_and_actual_audience_revisions_are_required"
+          ],
+          "passed": 3,
+          "failed": 0,
+          "log_sha256": "63e9e47361d56dfc5b3f9a62511d68426650305c10cf4e4abfa7e8e80d1add51"
+        },
+        {
+          "cases": [
+            "true_external_kernel_writer_still_revokes_only_affected_original_and_never_restores_it",
+            "external_scope_intent_allows_disjoint_missing_publication_without_local_notice",
+            "writer_and_regrant_never_renew_original_queued_epoch",
+            "private_scene_delivery_uses_real_original_source_without_primary_or_observer_sql",
+            "private_scene_actual_io_drains_writer_and_queued_epochs_never_borrow_republication"
+          ],
+          "passed": 5,
+          "failed": 0,
+          "log_sha256": "0f41085be541b1dc88fc515f14b3d061fe2736053bd683f2b4e802795a5dc182"
+        },
+        {
+          "cases": [
+            "cross_process_writer_invalidates_live_snapshot_and_waits_for_original_io",
+            "cross_process_writer_preserves_disjoint_snapshot_without_rederivation",
+            "monotonic_original_expiry_refuses_even_before_watcher_reaps_publication",
+            "private_scene_revoked_original_source_remains_refused_and_epoch_expires_at_earliest_fact",
+            "credential_refresh_observed_epoch_preserves_source_ids_and_rejects_old_origin",
+            "credential_refresh_wrong_core_observation_cannot_publish_successor_metadata",
+            "credential_refresh_refusal_before_submission_keeps_original_authority"
+          ],
+          "passed": 7,
+          "failed": 0,
+          "log_sha256": "453ec5da903d3154854c2f7d32ad7376ded3e236f5f9e0f79a4cc72ea2491475"
+        }
+      ]
+    },
+    {
+      "runner": "local macOS arm64",
+      "package": "connect-store",
+      "source_lock_sha256": "e7ce29d40e03d0c35c90fb7418d72d11c08629b105f5b0d60b0b279d2fba439b",
+      "binary_sha256": "ed5d9a1e822659fd3114f24cfa283de3db1f675bf602880355c4c14dc47831c5",
+      "runs": [
+        {
+          "cases": [
+            "native_preparation_snapshot_admits_with_all_sql_busy_and_rejects_changed_owner",
+            "same_session_connection_writer_retires_only_its_own_published_packet_epoch",
+            "telephone_private_phases_are_ordered_once_and_actual_audience_revisions_are_required"
+          ],
+          "passed": 3,
+          "failed": 0,
+          "log_sha256": "cf14a853abad893700a2927bb832b003bdc70143243aa5787443a950adc5da5e"
+        }
+      ]
+    },
+    {
+      "runner": "local Linux arm64",
+      "package": "rvoip-core",
+      "source_lock_sha256": "e7ce29d40e03d0c35c90fb7418d72d11c08629b105f5b0d60b0b279d2fba439b",
+      "binary_sha256": "cb0706467b8d966900e17dd1d789144bbb3781100354b0ab97170325edf0b0ca",
+      "runs": [
+        {
+          "cases": [
+            "route_enrollment_sees_only_selected_direct_pairs_from_either_endpoint"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "5140b124c6878a7160092bef7211aa128639f71cc773134125821d7789f21205"
+        },
+        {
+          "cases": [
+            "exact_data_credential_checks_scopes_expiry_method_and_full_assurance_claims",
+            "queued_audio_recipient_epoch_is_not_renewed_after_revocation_and_restoration",
+            "queued_audio_source_epoch_is_not_renewed_after_revocation_and_restoration",
+            "queued_video_recipient_epoch_is_not_renewed_after_revocation_and_restoration",
+            "queued_video_source_epoch_is_not_renewed_after_revocation_and_restoration"
+          ],
+          "passed": 5,
+          "failed": 0,
+          "log_sha256": "29b65186a293780ccbb52e6adf5fa19aa9b37b36a60e0f44f7eadcd130009119"
+        }
+      ]
+    },
+    {
+      "runner": "local Linux arm64",
+      "package": "connect-server gate6_canonical_runtime",
+      "source_lock_sha256": "5bd161ebf4eea4585c2073a3bccf0b880938fcd7c0cf9bfad4f014d3a1d4aca4",
+      "binary_sha256": "1ce89033825cf484b8e51539a14191f77f02a40280d0d677679c8819ddb04d2f",
+      "runs": [
+        {
+          "cases": [
+            "production_committed_alias_admits_before_ordinary_route_registration",
+            "production_ordinary_cold_route_first_fresh_packet_admits",
+            "production_pending_cold_route_first_fresh_packet_admits",
+            "production_prepared_pending_dormant_route_first_fresh_packet_admits_before_generic_prepare"
+          ],
+          "passed": 4,
+          "failed": 0,
+          "log_sha256": "ad211bd585100a22247af60c24b4c1196ef2c9048fea35d46f2a3c1e0ecd1ba9"
+        },
+        {
+          "cases": [
+            "production_initial_sip_and_native_duplex_while_route_registration_is_held"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "77b3fc94b3f3325445beac3043f8d3a5f57a6d1f02026a0c36cc27e893d08cda"
+        },
+        {
+          "cases": [
+            "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "bc24e4fbfbd7dda2d2e312573d8cd737de862c81cc0ab4b059821210718371f9"
+        },
+        {
+          "cases": [
+            "production_paused_replacement_projection_actual_target_retirement_cannot_resume",
+            "production_paused_replacement_projection_keeps_explicit_video_transfer_gates",
+            "production_paused_replacement_projection_keeps_original_duplex",
+            "production_paused_replacement_projection_original_target_grant_expiry_stops_without_replay",
+            "production_paused_replacement_projection_target_revocation_refuses_without_old_revival",
+            "production_paused_replacement_projection_writer_drains_and_fresh_authority_recovers"
+          ],
+          "passed": 6,
+          "failed": 0,
+          "log_sha256": "c7fa76c3aa1524879667aaeb1d7aa5ed244c92514d397f0d82025083d13e1bfc"
+        }
+      ]
+    },
+    {
+      "runner": "local macOS arm64",
+      "package": "connect-server gate6_canonical_runtime",
+      "source_lock_sha256": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba",
+      "binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+      "runs": [
+        {
+          "cases": [
+            "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry"
+          ],
+          "passed": 1,
+          "failed": 0,
+          "log_sha256": "e9d86a639ddc73f9ff9f5ae00b5d5c976aeb95d66b240b07ff08933e32790662"
+        }
+      ]
+    }
+  ],
+  "reproduction": {
+    "runner": "local Linux arm64",
+    "case": "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry",
+    "source_lock_sha256": "5bd161ebf4eea4585c2073a3bccf0b880938fcd7c0cf9bfad4f014d3a1d4aca4",
+    "binary_sha256": "1ce89033825cf484b8e51539a14191f77f02a40280d0d677679c8819ddb04d2f",
+    "observed": "The signed pre-refresh decode completed. After rebind, fresh source packets reached the Service, while the recipient packet policy received no callbacks. The original-expiry decode timed out.",
+    "fix": "Core republishes its media-port table in the control transaction that commits rebound directional tickets and the new credential revision. Existing queued tickets retain their old fences.",
+    "patch": "patches/rvoip/connect-publish-rebound-media-tickets.patch",
+    "logs": [
+      {
+        "cases": [
+          "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry"
+        ],
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "9cc1c4cb12587255d40687cc0cc3f94e9d6dd59019c1dbfea6d0e3f71413a246"
+      },
+      {
+        "cases": [
+          "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry"
+        ],
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "def0b55da6ec896f43f5a3ad6aaed88bd8047638503b3a0010909656e053aac9"
+      },
+      {
+        "cases": [
+          "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry"
+        ],
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "918a30c905c822b857966067e520cfe213fdaa3e95d91c9d2bec8390be698879"
+      }
+    ]
+  },
+  "verification_boundaries": [
+    "Store, registration and signaling exclusions are exercised at their owning boundaries. The PreparedPending test combines the Store watcher and route-registration writer. The signed duplex and VP8 cases hold the handoff projection. These runs do not place every lock in one simultaneous fixture.",
+    "The signed bidirectional VP8 case verifies RTP output. Audio has separate decoded RTP evidence. The browser quality, full matrix and sustained soak are outside these focused runs."
+  ],
+  "matrix_cells_run": 0
+}

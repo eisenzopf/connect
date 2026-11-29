@@ -72,6 +72,185 @@ async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_
     scene.f.server.shutdown().await.unwrap();
 }
 
+/// A blocked terminal write on the real database must leave another admitted
+/// route on the same server delivering decodable audio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_native_retirement_persistence_preserves_neighboring_decoded_audio() {
+    let mut scene = codecs::setup().await;
+    let config = party_with_capabilities(
+        &scene.f,
+        &scene.f.peer.identity_id,
+        109,
+        false,
+        vec!["audio".into()],
+    );
+    let token = config.credential.clone();
+    let mut retiring = CanonicalClient::open(config).await.unwrap();
+    negotiate_media(
+        &mut retiring, &scene.cid, "side-offer", "side-connection",
+        json!([{"id":"side-monitor","kind":"audio","direction":"recvonly","codec_preferences":["g.711-mu"]}]),
+        av_capabilities(),
+    ).await;
+    wait_native_operation(&scene.f, &token, &scene.cid, "side-offer").await;
+    wait_native_owners(&scene.f, 3).await;
+
+    use futures_util::FutureExt;
+    let database = scene.f.config.database.clone();
+    let (entered, held) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let mut connection = rusqlite::Connection::open(database).unwrap();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        entered.send(()).unwrap();
+        let released_by_test = released.recv_timeout(Duration::from_secs(8)).is_ok();
+        transaction.rollback().unwrap();
+        released_by_test
+    });
+    held.await.unwrap();
+    let db = rusqlite::Connection::open(&scene.f.config.database).unwrap();
+    let durable = || {
+        db.query_row(
+            "SELECT c.state, l.retired FROM connections c JOIN native_connection_lifetimes l
+             ON c.id=l.connection_id WHERE c.id=?1",
+            ["side-connection"],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .unwrap()
+    };
+    let observed = std::panic::AssertUnwindSafe(async {
+        retiring.close();
+        // Observe the actual physical disconnect before submitting any marked
+        // audio. The independent SQLite writer still excludes terminal persistence.
+        wait_native_owners(&scene.f, 2).await;
+        let before = durable();
+        assert!(matches!(before.0.as_str(), "ready" | "active") && !before.1);
+        let (source, target) = scene.clients.split_at_mut(1);
+        // Each marker is generated only after physical retirement. Distinct frequencies
+        // cannot be satisfied by a delayed copy of the preceding marker or by silence.
+        let mut last = None;
+        for (first, period) in [(8000, 16), (8024, 8), (8048, 32)] {
+            let timestamp = decoded_retirement_marker(
+                &source[0],
+                &mut target[0],
+                scene.sh,
+                scene.th,
+                first,
+                period,
+            )
+            .await;
+            if let Some(last) = last {
+                assert!((1..(1 << 31)).contains(&timestamp.wrapping_sub(last)));
+            }
+            eprintln!("retirement marker decoded period={period} rtp_timestamp={timestamp}");
+            last = Some(timestamp);
+            assert_eq!(
+                durable(),
+                before,
+                "terminal writes escaped SQLite exclusion"
+            );
+        }
+    })
+    .catch_unwind()
+    .await;
+    let released_by_test = release.send(()).is_ok();
+    let writer_joined = writer.join().unwrap();
+    retiring.shutdown().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while durable() != ("retired".into(), true) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "retirement did not settle"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_native_owners(&scene.f, 2).await;
+    for client in scene.clients {
+        client.shutdown().await.unwrap();
+    }
+    wait_native_owners(&scene.f, 0).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let retired: usize = db.query_row(
+                "SELECT count(*) FROM connections c JOIN native_connection_lifetimes l ON c.id=l.connection_id
+                 WHERE c.id IN ('codec-source','codec-target','side-connection') AND c.state='retired' AND l.retired",
+                [], |r| r.get(0),
+            ).unwrap();
+            if retired == 3 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("the three original native lifetimes did not persist retirement");
+    drop(db);
+    scene.f.server.shutdown().await.unwrap();
+    assert!(
+        released_by_test && writer_joined,
+        "database watchdog elapsed before media proof"
+    );
+    if let Err(panic) = observed {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn wait_native_owners(f: &Fixture, expected: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let live = f.server.service.canonical_runtime_snapshot().unwrap();
+            let resources = (live.media_readers, live.peer_session_views, live.replacement_preparations);
+            if (live.physical_peers, live.connections) == (expected, expected)
+                && (expected != 0 || resources == (0, 0, 0))
+            {
+                eprintln!("native retirement physical_peers={} connections={} media_readers={} peer_session_views={} replacement_preparations={}",
+                    live.physical_peers, live.connections, resources.0, resources.1, resources.2);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("expected physical peers and connection slots to retire together");
+}
+
+#[path = "../canonical_pcmu_marker.rs"]
+mod pcmu_marker;
+
+async fn decoded_retirement_marker(
+    source: &CanonicalClient,
+    target: &mut CanonicalClient,
+    source_handle: u16,
+    target_handle: u16,
+    first: u32,
+    period: usize,
+) -> u32 {
+    let send = async {
+        for sequence in first..first + 24 {
+            source
+                .send_native_media_datagram(&pcmu_marker::tone_packet(
+                    source_handle,
+                    sequence,
+                    period,
+                ))
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let receive = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let bytes = target.receive_native_media_datagram().await.unwrap();
+            if pcmu_marker::tone_decoded(&bytes, target_handle, period) {
+                return rvoip_uctp::substrate::unpack_rtp_datagram(&bytes)
+                    .unwrap()
+                    .rtp
+                    .timestamp;
+            }
+        }
+    });
+    let (_, result) = tokio::join!(send, receive);
+    result.expect("neighbor did not receive its new audio marker during retirement")
+}
+
 // Actual shutdown must settle original custody or report the failure.
 #[tokio::test]
 async fn production_native_shutdown_settles_exact_lifetimes_after_a_refused_authority_attempt() {

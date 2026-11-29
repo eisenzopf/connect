@@ -4,11 +4,15 @@ use connect_client::{
     canonical::CanonicalHttpClient,
     session_control::{Action, Request},
 };
-use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+#[path = "canonical_pcmu_marker.rs"]
+mod pcmu_marker;
+pub(super) use pcmu_marker::{tone_decoded, tone_packet};
 
 #[path = "canonical_webtransport_media/identities.rs"]
 mod identities;
 pub(super) use identities::*;
+#[path = "media_operation_completion.rs"]
+mod operation_completion;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {
     frame["cid"] = json!(cid);
     frame["sid"] = json!("http3-media-session");
@@ -70,10 +74,17 @@ impl Http3Peer {
         );
         scopes(&mut request, cid, &operation, &connection);
         request["expected_revision"] = json!(1);
-        let id = self.send(request, true).await;
-        let mut completed = false;
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        let id = tokio::time::timeout_at(until, self.send(request, true))
+            .await
+            .expect("signed HTTP3 subscription submission exceeded its original cutoff");
+        let mut reply = id.clone();
+        let mut completion = operation_completion::Completion::new(&operation);
+        let mut reply_observed = false;
         for _ in 0..128 {
-            let frame = self.read().await;
+            let frame = tokio::time::timeout_at(until, self.read())
+                .await
+                .expect("signed HTTP3 subscription exceeded its original cutoff");
             assert_ne!(frame.kind(), "error", "{:?}", frame.original());
             if frame.kind() == "connection.offer" {
                 assert_eq!(frame.original()["cid"], cid);
@@ -94,16 +105,47 @@ impl Http3Peer {
                 );
                 scopes(&mut response, cid, &operation, &connection);
                 response["in_reply_to"] = json!(frame.id());
-                self.send(response, true).await;
-            } else if frame.original()["in_reply_to"] == id {
-                if frame.kind() == "operation.updated" {
-                    assert_eq!(frame.original()["payload"]["operation_id"], operation);
-                    assert_eq!(frame.original()["payload"]["state"], "completed");
-                    completed = true;
-                }
-                if frame.kind() == "ack" {
-                    assert!(completed);
-                    return handle;
+                tokio::time::timeout_at(until, self.send(response, true))
+                    .await
+                    .expect("signed HTTP3 subscription answer exceeded its original cutoff");
+            } else if frame.original()["in_reply_to"] == reply {
+                match frame.kind() {
+                    "operation.updated" => {
+                        completion.observe(&frame, &reply);
+                        if reply == id && completion.completed().is_none() {
+                            eprintln!(
+                                "HTTP3 subscription {index} observed original progress state={}",
+                                frame.original()["payload"]["state"]
+                            );
+                        }
+                        reply_observed = true;
+                    }
+                    "ack" => {
+                        assert!(
+                            reply_observed,
+                            "signed HTTP3 ACK omitted its operation observation"
+                        );
+                        if completion.completed().is_some() {
+                            return handle;
+                        }
+                        // Keep processing signed offers while waiting on the
+                        // original operation's durable completion.
+                        let wake =
+                            (tokio::time::Instant::now() + Duration::from_millis(10)).min(until);
+                        tokio::time::sleep_until(wake).await;
+                        assert!(
+                            tokio::time::Instant::now() < until,
+                            "signed HTTP3 subscription did not complete within its original cutoff"
+                        );
+                        let mut query =
+                            envelope("operation.get", json!({"operation_id": operation}));
+                        scopes(&mut query, cid, &operation, &connection);
+                        reply = tokio::time::timeout_at(until, self.send(query, true))
+                            .await
+                            .expect("signed HTTP3 subscription status read exceeded its original cutoff");
+                        reply_observed = false;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -165,63 +207,6 @@ impl Http3Peer {
         panic!("bounded independent HTTP3 media exchange exceeded its reply count")
     }
 }
-// Independent G.711 decoder: do not count upstream packet parsing alone as
-// decoded output. Both signs of the injected square wave must survive mixing.
-fn decode_ulaw(byte: u8) -> i32 {
-    let value = !byte;
-    let magnitude = (((value & 15) as i32 * 8 + 132) << ((value >> 4) & 7)) - 132;
-    if value & 128 != 0 {
-        -magnitude
-    } else {
-        magnitude
-    }
-}
-pub(super) fn tone_packet(source: u16, seq: u32, period: usize) -> Vec<u8> {
-    let payload = (0..160)
-        .map(|n| if n % period < period / 2 { 0x80 } else { 0x00 })
-        .collect::<Vec<_>>();
-    pack_rtp_datagram(&RtpDatagram {
-        flags: 0,
-        stream_local_id: source,
-        seq,
-        rtp: RtpMediaPayload {
-            payload: payload.into(),
-            payload_type: 0,
-            sequence_number: seq as u16,
-            timestamp: seq * 160,
-            ssrc: 0x4736_0049,
-        },
-    })
-    .unwrap()
-    .to_vec()
-}
-pub(super) fn tone_decoded(bytes: &[u8], target: u16, period: usize) -> bool {
-    let frame = unpack_rtp_datagram(bytes).unwrap();
-    assert_eq!(frame.stream_local_id, target);
-    assert_eq!(frame.rtp.payload_type, 0);
-    let pcm = frame
-        .rtp
-        .payload
-        .iter()
-        .map(|b| decode_ulaw(*b))
-        .collect::<Vec<_>>();
-    let energetic = pcm
-        .iter()
-        .filter(|sample| sample.abs() > 500)
-        .copied()
-        .collect::<Vec<_>>();
-    let changes = energetic
-        .windows(2)
-        .filter(|p| p[0].is_positive() != p[1].is_positive())
-        .count();
-    let rate = changes as f64 / energetic.len().max(1) as f64;
-    let expected = 2.0 / period as f64;
-    pcm.iter().any(|s| *s > 1000)
-        && pcm.iter().any(|s| *s < -1000)
-        && energetic.len() as f64 >= pcm.len() as f64 * 0.85
-        && rate >= expected * 0.8
-        && rate <= expected * 1.2
-}
 async fn decoded(
     from: &Http3Peer,
     to: &Http3Peer,
@@ -279,8 +264,50 @@ async fn duplex_mode(algorithm: &str, server_end: Option<bool>) {
     let b = second.offer(&cid, 1).await;
     let a = first.subscribe(&cid, 0, &recipient, a).await;
     let b = second.subscribe(&cid, 1, &initiator, b).await;
-    decoded(&first, &second, a, b, 1, 16).await;
-    decoded(&second, &first, b, a, 1001, 32).await;
+    // Leave the original signed request one byte short on the same HTTP/3
+    // session. Its reliable reader must wait while both datagram pumps work.
+    let mut status = envelope(
+        "operation.get",
+        json!({"operation_id":"http3-media-offer-0"}),
+    );
+    status["cid"] = json!(cid);
+    let (request, bytes) = first.control_frame(status, true);
+    let (tail, prefix) = bytes.split_last().unwrap();
+    first.writer.write_all(prefix).await.unwrap();
+    tokio::join!(
+        decoded(&first, &second, a, b, 1, 16),
+        decoded(&second, &first, b, a, 1001, 32),
+    );
+    first
+        .writer
+        .write_all(std::slice::from_ref(tail))
+        .await
+        .unwrap();
+    let mut saw_original = false;
+    let mut acknowledged = false;
+    for _ in 0..128 {
+        let frame = first.read().await;
+        if frame.original()["in_reply_to"] != request {
+            continue;
+        }
+        assert_ne!(frame.kind(), "error", "{:?}", frame.original());
+        if frame.kind() == "operation.updated" {
+            assert_eq!(
+                frame.original()["payload"]["operation_id"],
+                "http3-media-offer-0"
+            );
+            assert_eq!(frame.original()["payload"]["state"], "completed");
+            saw_original = true;
+        }
+        if frame.kind() == "ack" {
+            acknowledged = true;
+            break;
+        }
+    }
+    assert!(
+        saw_original && acknowledged,
+        "the held signed status request did not resume"
+    );
     let (started, _) = f
         .server
         .store
