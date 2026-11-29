@@ -212,5 +212,78 @@
         "log_sha256": "3ae21ed775d1146d4cf003cf93ccb6822a2c0cc7c57910ff96dda94a4f188bd5"
       }
     }
+  },
+  "combined_transport_repeat": {
+    "passed": 10,
+    "failed": 2,
+    "cases": {
+      "production_native_refresh_retains_actual_decoded_rtp_after_original_expiry": {
+        "passed": true,
+        "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+        "log_sha256": "069ba0e93f6bbfca411c6e5f9a2caf17fbc783e0c34fbdab88be1165bd3ea4b0"
+      },
+      "pending_native_retirement_persistence_preserves_neighboring_decoded_audio": {
+        "passed": true,
+        "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+        "log_sha256": "3ab407166ab3c84fd4b353cf9f9452f0f69aaaf767fec978bb560da649ad42fc"
+      },
+      "production_native_cleanup_wait_keeps_unrelated_signed_commands_running_and_retains_unsettled_custody": {
+        "passed": true,
+        "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+        "log_sha256": "95f69d9beca61c7b8a0460553e309a38186441a52ee318f93cd4697457b86394"
+      },
+      "production_native_data_writer_storage_recovery_preserves_audio_and_other_connections": {
+        "passed": true,
+        "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+        "log_sha256": "8cbb4115f739e16cce8b2ac34362a29cb7f2fe7db034dcff0821170c2bd1cf86"
+      },
+      "independent_http3_actual_decoded_duplex_uses_webtransport_bindings_eddsa": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "54caa3c96ea011bc61b1113b53f135dcafd3387d37d3b1f321f4cbc9f3c0f9fe"
+      },
+      "independent_http3_actual_decoded_duplex_uses_webtransport_bindings_es256": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "40a8c0a53ab175a304d29a20e26da8879121e6843fe938a00f6af966b2710399"
+      },
+      "server_shutdown_with_live_decoded_webtransport_media_retires_all_physical_bindings": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "4861d25f281282ffc42ab0416e22bc88be711ca7cdaf0845878f3c31820affc5"
+      },
+      "canonical_chromium_two_session_av_moves_and_returns_reuse_original_device_at_generation_three": {
+        "passed": false,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "9e605afff43b1de03bd9f41eae05e250cf681d42642dae9c1a25285e7baf3afc"
+      },
+      "canonical_firefox_signed_av_normal_trust_clean_eddsa": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "0e24a9f5edddc879395dd4a2b1a2031ae6ad25db175315d99a6367f87c7c02e1"
+      },
+      "canonical_chrome_signed_av_normal_trust_clean_eddsa": {
+        "passed": false,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "6859d935e1aff0e2174020a1a53dac2800b060e5be33e2f5bfeed0f9477f408a"
+      },
+      "canonical_chromium_connected_candidate_close_notifies_exact_pending_root_with_control_and_other_session_live": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "a447c924caeedd7c8e4d92b60657013699f0bc6aebad72488a75885473af8187"
+      },
+      "canonical_chromium_public_b_actual_post_cut_native_close_discards_then_restores_original_decoded_av": {
+        "passed": true,
+        "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+        "log_sha256": "d8fc3f0610c698e379bce2e090074aa852b60019c3e4d2b683e5fb412aa94e84"
+      }
+    },
+    "chrome_held_response_passed": true,
+    "chrome_av_sync_p95_ms": [
+      264.3,
+      63.5
+    ],
+    "chrome_av_sync_p95_limit_ms": 120,
+    "chromium_round_trip_failure": "Original signed operation and target completion timed out."
   }
 }

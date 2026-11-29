@@ -167,6 +167,22 @@
       "marked_sip_to_native": 30,
       "marked_native_to_sip": 100,
       "follow_up": "The test polled the telephone child operation for the signed invitation parent\u2019s ID. The corrected query checks the exact parent-to-child relation and the child connection revision. Current durable row verification is pending."
+    },
+    "correct_join_witness": {
+      "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+      "old_fixture_exit": 101,
+      "observed": {
+        "parent_is_original": true,
+        "child_is_distinct": true,
+        "revisions": [
+          1,
+          2,
+          2
+        ],
+        "row_count": 1
+      },
+      "log_sha256": "a89e064abdc3d72dafe771d235f998e4cd6f2925e3719b426b4729930ee61035",
+      "corrected_observer_only": true
     }
   }
 }
