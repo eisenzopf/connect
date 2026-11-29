@@ -393,5 +393,30 @@
         "video_gap_ms": 61
       }
     }
-  ]
+  ],
+  "clean_committed_joint_witness": {
+    "runner": "local Mac Studio arm64",
+    "git_commit": "24f7eb6694582a89d9e4837dbc3fa374f5a9c1e3",
+    "clean_checkout": true,
+    "source_lock_sha256": "16587705fde020e2dcc2835517571cdc9e88c4055cb420bae321f5c7f7f4af5f",
+    "binary_sha256": "6dd6a305e97e9491b69ba7c1eb8d163a873db5190ee6a972fd89172fa3f0d931",
+    "build_log_sha256": "c47eead84e51db52a51c1463fceb203ebcd7cacf6a5907f06a9b9aca77d2f33a",
+    "case": "production_selected_audio_video_cross_all_three_held_control_boundaries",
+    "passed": 1,
+    "failed": 0,
+    "duration_seconds": 3.49,
+    "log_sha256": "e626ae7d045a78aa4728e7b4318fd37ab81eaef8eabaeb44db622eece6160583",
+    "observations": {
+      "first_vp8": 1,
+      "audio": 60,
+      "vp8": 30,
+      "callbacks": 575,
+      "packet_registrations": 0,
+      "packet_sql": 0,
+      "packet_projections": 0,
+      "source_revoked": true,
+      "audio_gap_ms": 41,
+      "video_gap_ms": 61
+    }
+  }
 }
