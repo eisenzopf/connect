@@ -217,11 +217,152 @@
       "log_sha256": "20f093be41c9c906c3a66713e53a5353d6ee734e1fe43771fc8d1f6776da42ca",
       "writer_restored_during_test": false,
       "limitation": "The historical fixture stops immediately on signed Unknown. It exited before the scheduled restoration. Post-restoration behavior and actual audio at that point were not observed."
+    },
+    "diagnosis": {
+      "historical_watcher": "The archived trace observed a live physical target (absent=false), its private submission read was forbidden after the cut, and service-watcher-before-cancel ran. The previous watcher called abandon_telephone_submission even when handle.cancel() returned false for committed.",
+      "durable_transition": "Both the former watcher and preparation-expiry recovery could write Unknown. The archived trace identified the state and physical cut, but did not fingerprint the writer. The separate audited 667 run identifies its actual writer.",
+      "current_boundary": "667 guards watcher abandonment on a committed handle. Its private-projection fault still triggered the original preparation-expiry recovery writer. Normal PCMU passed with final acknowledgment withheld after projection."
     }
   },
   "status": "verified on the focused Mac scope",
   "hosted_binary": {
     "sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
     "upstream_lock_sha256": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
+  },
+  "separate_current_preprojection_outage": {
+    "scope": "Private route insertion following the confirmed physical cut and before the signed terminal acknowledgment. The normal PCMU held-ACK test exercises the later phase.",
+    "source_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe",
+    "same_binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+    "matched_pcma_control": {
+      "passed": true,
+      "last_durable_state": {
+        "elapsed_s": 9.331,
+        "event": "durable state",
+        "state": "completed",
+        "result": true,
+        "confirmed_effects": 8,
+        "physical_cut": 1,
+        "lifetimes": 1,
+        "confirmed_on_first_attempt": 8,
+        "original_commit_rows": 1,
+        "original_started_rows": 1
+      },
+      "log_sha256": "31bcfffecd759e0c9a6b10458a216106901868489187f73169b92fe6bf38c2c6"
+    },
+    "targeted_pcma_fault": {
+      "passed": false,
+      "last_durable_state": {
+        "elapsed_s": 13.285,
+        "event": "durable state",
+        "state": "unknown",
+        "result": false,
+        "confirmed_effects": 8,
+        "physical_cut": 1,
+        "lifetimes": 0,
+        "confirmed_on_first_attempt": 8,
+        "original_commit_rows": 1,
+        "original_started_rows": 1
+      },
+      "log_sha256": "999f127496bf83751615ec993dc470a828fba9658e7e800d64772aac8e8f0953",
+      "restoration_observed": false
+    },
+    "writer_identification": {
+      "elapsed_s_from_observed_capture": 3.413,
+      "ordered_fields": [
+        "seq",
+        "seconds_after_preparation_expiry",
+        "prior",
+        "current",
+        "revision_delta",
+        "worker_delta"
+      ],
+      "ordered_writes": [
+        [
+          1,
+          -4,
+          "preparing",
+          "preparing",
+          1,
+          0
+        ],
+        [
+          2,
+          0,
+          "preparing",
+          "unknown",
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          "unknown",
+          "unknown",
+          1,
+          0
+        ],
+        [
+          4,
+          0,
+          "unknown",
+          "unknown",
+          0,
+          1
+        ]
+      ],
+      "log_sha256": "9726cfc564900cb1558b304be0fdc5dc787cc911617cce97c223ca155e6ab194",
+      "interpretation": "Exactly at the original preparation deadline the signed status recovery set Unknown, then incremented the revision, then the worker generation. This is the SQL order of native_replacements::recover_one. The separate telephone abandon routine increments the worker generation before the revision."
+    },
+    "corrections": [
+      "Old preparation expiry no longer reclassifies a matched confirmed telephone cut in the same runtime. Operation expiry and foreign runtime recovery retain their original handling.",
+      "The original movement owner retains the confirmed cut through transient private projection failure. Actual route revocation refuses programme traffic."
+    ],
+    "pending_tests": [
+      "known_sip_cut_recovers_original_projection_after_unrelated_writer_outage",
+      "known_sip_cut_revoked_during_projection_outage_retires_without_programme"
+    ],
+    "status": "correction implemented, awaiting focused corrected hosted tests",
+    "store_expiry_control": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "34cf7aa1a9848117421ae03878f599d7572b07d27298a83e0ad856e41bb82917"
+    },
+    "store_telephone_runtime_family_before_fixture_repair": {
+      "passed": 105,
+      "failed": 2,
+      "ignored": 0,
+      "log_sha256": "453def41575b7e603ff06d74a242e4cfd192f5e8d3e93c6a590d3c0a3ada2593"
+    },
+    "store_telephone_runtime_family_after_fixture_repair": {
+      "passed": 107,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "aef11a1c128d41280caba555be691193ddf713bb4e3d9ce62a7a4c3c760a6d7f"
+    },
+    "fixture_repair": {
+      "file": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/signal.rs",
+      "sha256": "71310c277685b81c3d2c0aa449ebc78889be7acce9765867b310835537636654",
+      "reason": "Two of 107 Store controls exited at a shared fixture setup which used one five-millisecond final-ack admission. Both passed on a single isolated repeat. Setup now retains the exact projected origin and retries only authority-busy, within a bound. Exercise of distinct test subjects remains unchanged."
+    }
+  },
+  "physical_cut_and_playout": {
+    "status": "Open. Recovery of the original after metadata restoration is a different proof from uninterrupted playout during the hold.",
+    "current_order": [
+      "telephone_replacement/movement/cold.rs prepares the original Store capture, Core cut, and exact SIP route resource while the incumbent remains active.",
+      "telephone_replacement/movement/managed_final.rs reacquires the typed SIP route proof and final authority for the original record, attempt, and effect and calls try_commit_prepared_managed_cut.",
+      "Core PreparedReplacementGuard removes the incumbent route, retires its packet permit, arms the candidate publication and marks the original handle committed in one in-memory turn.",
+      "telephone_replacement/movement.rs records the physical result and requires prepare_telephone_route_publication to persist the successor lifetime and historical projection before establishing and enrolling the first SIP programme grants. A hold on this insert can therefore outlast the physical cut."
+    ],
+    "implementation_sequence": [
+      "Extend cold preparation of the exact original to stage unary and directed SIP/native permissions from the current route credential, membership, incarnation and selected peer. Reuse sealed candidate and retained authorities and keep these entries invisible to packets during private readiness.",
+      "Attach those bounded dormant entries to the existing prepared managed cut. In its final proof check the exact bound SIP resource, attempt, pre-approved programme directions, selected membership and revocation generations while the incumbent remains live. If any owner is unavailable or changed, leave the incumbent installed and retry only the same still-unpublished cut.",
+      "Tie candidate packet permission to the Core-published incarnation on the existing infallible route transfer. Candidate packets may observe its active flag immediately. All fallible allocation, Store writes and granting work must precede this boundary. Reuse the same observed membership, rather than predicting a successful cut or writing a final journal receipt in advance.",
+      "On the cold side capture real committed revisions, persist the original route projection and complete the original journal entry idempotently. Preserve immediate revocation via the already-registered epoch, including when the writer is unavailable. The later signed Completed continues to require the actual usable route.",
+      "Use tagged audio on the original and target through an isolated 6.5 s private-projection hold. Require measured old-route playback until cut, zero premature candidate programme, target duplex before releasing the writer, bounded handoff gap, one dialog/commit/effect set, and explicit source or target revocation and failed-cut negative controls."
+    ],
+    "authority_lifetime": "The present final Store scene holds Write on caller, conversation and active members. The successor needs overlapping Read on the conversation, selected Native and SIP route owner. Media authorization rejects Write as packet custody, and a failing writer attempt can invalidate overlapping publications. Release the broad reservation after sealing the original; revalidate read-only directional scene facts and candidate/retained incarnations, and use a disjoint original-record writer or equivalent one-shot reservation to serialize cancellation and competing cuts. The incumbent credential and its preparation deadline cannot define successor lifetime.",
+    "reuse_limit": "canonical_media/replacement.rs already stages bounded dormant routes. Its activation verifies Core has committed and performs Store work, so directly inserting that existing post-cut call into the SIP path would leave the journaling dependency.",
+    "scope": "Requires Connect Store staged-grant registration, service SIP policy/route enrollment, and binding activation to the Core publication. The two current original-recovery selectors prove a separate narrower contract."
   }
 }
