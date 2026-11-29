@@ -225,6 +225,15 @@
         "passed": 1,
         "failed": 0
       },
+      "local_arm_linux": {
+        "focused_passed": 2,
+        "suite_passed": 122,
+        "failed": 0,
+        "focused_log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-held-record.log",
+        "focused_log_sha256": "16d3ab27236464895cec7aabc3601157d684b66d49b657e0d98bf78cb2d54f00",
+        "suite_log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-held-record-suite.log",
+        "suite_log_sha256": "8a0bf198e5f7eabfcfeb17afc92c1e40de3d36d3e7c51dc420fd27218b5e9b95"
+      },
       "observed": [
         "The original Record writer remained held and its commit observation stayed NULL during the fresh successor admission.",
         "The fixture retired the incumbent under its actual fenced Store authority. The original epoch stopped and the exact still-current directed successor recovered before durable publication, with both directions in the duplex case.",
