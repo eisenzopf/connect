@@ -224,7 +224,7 @@
       "current_boundary": "667 guards watcher abandonment on a committed handle. Its private-projection fault still triggered the original preparation-expiry recovery writer. Normal PCMU passed with final acknowledgment withheld after projection."
     }
   },
-  "status": "The common 675 Mac hosted SIP suite passed all five signed selectors.",
+  "status": "All five focused signed SIP selectors passed serially on each local host against the same 675 source. These ten host/selector results have separate scope from the 32-cell matrix.",
   "hosted_binary": {
     "sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
     "upstream_lock_sha256": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
@@ -495,7 +495,7 @@
     }
   },
   "physical_cut_and_playout": {
-    "status": "The common 675 signed Mac selectors passed. The earlier 672 measurements and isolated terminal failure establish the pre-fix comparison.",
+    "status": "The common 675 signed cases passed on the Mac Studio and local ARM Linux VM, including active successor programme and physical teardown after true withdrawal with the original journal projection held.",
     "implementation_sequence": [
       "Extend cold preparation of the exact original to stage unary and directed SIP/native permissions from the current route credential, membership, incarnation and selected peer. Reuse sealed candidate and retained authorities and keep these entries invisible to packets during private readiness.",
       "Attach those bounded dormant entries to the existing prepared managed cut. In its final proof check the exact bound SIP resource, attempt, pre-approved programme directions, selected membership and revocation generations while the incumbent remains live. If any owner is unavailable or changed, leave the incumbent installed and retry only the same still-unpublished cut.",
@@ -1745,5 +1745,12 @@
         }
       ]
     }
+  },
+  "combined_675_arm": {
+    "tracked_receipt": "docs/evidence/gate-6/g6-058-mp04-arm-cumulative-675.json",
+    "receipt_sha256": "35f4a4d37a7dcfd33a6de6f007041f5a41a57d194f622c69ec8500e34c1833a6",
+    "same_source_manifest_sha256": "fcdf7fe8b6e898e910b948cbb5e3645533c28a0033d35884075a21749381f9fa",
+    "passed_selectors": 5,
+    "scheduled_selectors": 5
   }
 }
