@@ -144,6 +144,45 @@
     ],
     "log_sha256": "c400c1f5e7544439671ed9c14d1dc3d0e926fb85bdc4115993f756d0bcb4d698"
   },
-  "official_service_build": "running from prepared candidate sources",
-  "live_sip_verification": "pending separately coordinated hosted proof"
+  "official_service_build": "The isolated Service unit-target compilation was superseded before linking by the combined production Server build. The actual scheduler module passed its two focused owner controls.",
+  "live_sip_verification": "pending separately coordinated hosted proof",
+  "original_four_worker_comparison": {
+    "control_hold_ms": 260,
+    "upstream": "Original ambient conference scheduling with four signaling workers. The matching production controls use the same RTP and decoded speech criteria.",
+    "all_four_occupied": {
+      "runs": 3,
+      "audio_quanta": [
+        0,
+        0,
+        0
+      ],
+      "video_frames": [
+        0,
+        0,
+        0
+      ]
+    },
+    "one_occupied": {
+      "runs": 3,
+      "audio_quanta": [
+        8,
+        8,
+        8
+      ],
+      "ordered_video_frames": [
+        8,
+        8,
+        8
+      ]
+    },
+    "receipt_sha256": "ef73f5e792d6eb36e9060a38c6c63d5eeaaa65881f2db8b65e362e02d000b898"
+  },
+  "combined_sip_source": {
+    "manifest_sha256": "fcdf7fe8b6e898e910b948cbb5e3645533c28a0033d35884075a21749381f9fa",
+    "file_count": 6809,
+    "lock_sha256": "7764e99aaca0558ad72242d6e9aba37f72801a92801a924b28189252436d2442",
+    "established_manifest_sha256": "dc51bea1198538c9f72c21661828c7a9db3e70212169b50e1278be859209ea7d",
+    "initial_manifest_sha256": "481a545ca18af42a50089db11a10e96921d73bbf6c34b31106cb7a5f5053badb",
+    "cold_terminal_manifest_sha256": "f2afc44c16449677cb3286cde4ada1c2a6033fe4d3f6a397567d1ba42386c658"
+  }
 }
