@@ -1383,6 +1383,38 @@
           },
           "log_sha256": "ab736dcd9af231480100ba010f2a9be009efc7c7b9f835ce8f5cbf83a725929f"
         }
+      },
+      "post_seal_exact_record_fixture": {
+        "scope": "Creating the original and unrelated held Record writers in the fixture uses bounded acquisition of those exact scopes. The measured busy/terminal behavior and media checks retain their original bounds.",
+        "component_compile_manifest_sha256": "0c5e09caeaf78a85a8bdb59627e92d0b44e280d4601a384d261c8687644dca8e",
+        "source_sha256": {
+          "transitions/native_replacements/telephone/runtime/media/programme.rs": "ef6b1893a172630e9c53ce1af5c16f808046ac6735dbaf37b3796a47f5984d75",
+          "transitions/native_replacements/telephone/runtime/media/commit.rs": "508e24957520cea7966d0bd1bcc189f5a393b92055be1061471901b2ec330700",
+          "transitions/native_replacements/telephone/runtime/media/lifetime.rs": "f4eb6852a5e8c5a90d206de8a539e7afd323a3968ad2a77b7d17550bf4fba7f2",
+          "connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs": "0836abe20cd189e0dff5f2f19c726fe121d99a349b0b74a0bf5c5f53744c5f4e"
+        },
+        "mac_focused": {
+          "result": {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0,
+            "log_sha256": "fe4a5af517a002459cdeac97d40148eaa0fc6f32f8bf2ad7ca669d9745bdd8e5"
+          },
+          "log_sha256": "fe4a5af517a002459cdeac97d40148eaa0fc6f32f8bf2ad7ca669d9745bdd8e5"
+        },
+        "mac_store_runtime": {
+          "result": {
+            "passed": 115,
+            "failed": 0,
+            "ignored": 0,
+            "log_sha256": "9405220ba2a21a8cb7cfced8e99e077767f40818b400dc24d6e1c43efb28ea2f"
+          },
+          "log_sha256": "9405220ba2a21a8cb7cfced8e99e077767f40818b400dc24d6e1c43efb28ea2f"
+        }
+      },
+      "arm_component_evidence": {
+        "path": "docs/evidence/gate-6/g6-058-mp04-arm-675-store-terminal.json",
+        "sha256": "d701680e9aeda55df85ffe4c112d40a7675fc6bc38ebfb0ae55c2a3f62351998"
       }
     },
     "separate_672_terminal_causal_probe": {
