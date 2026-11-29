@@ -11,6 +11,9 @@ fn scope() -> CommandScope {
     }
 }
 fn scoped(kind: &str, payload: Value, reply: Option<&str>) -> Envelope {
+    Envelope::from_value(scoped_value(kind, payload, reply)).unwrap()
+}
+fn scoped_value(kind: &str, payload: Value, reply: Option<&str>) -> Value {
     let mut value = envelope(kind, payload);
     value["cid"] = json!("room");
     value["sid"] = json!("session");
@@ -19,7 +22,7 @@ fn scoped(kind: &str, payload: Value, reply: Option<&str>) -> Envelope {
     if let Some(reply) = reply {
         value["in_reply_to"] = json!(reply);
     }
-    Envelope::from_value(value).unwrap()
+    value
 }
 fn original() -> Value {
     json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"opus","params":{"sample_rate":48000,"channels":1}}],
@@ -113,6 +116,7 @@ fn challenge_requires_exact_verified_callback_and_its_completed_answer_write() {
 fn changed_nonce_or_generation_between_signed_legs_cannot_become_readiness() {
     for field in [
         "nonce",
+        "generation_pair",
         "source_generation",
         "target_generation",
         "stream_revision",
@@ -131,17 +135,34 @@ fn changed_nonce_or_generation_between_signed_legs_cannot_become_readiness() {
         shared
             .verified(&scoped("connection.answer", answer, Some("offer")))
             .unwrap();
-        callback["replacement_preparation"]["readiness"][field] = if field == "nonce" {
-            json!("changed")
-        } else {
-            json!(99)
-        };
-        assert!(
-            shared
-                .verified(&scoped("connection.offer", callback, None))
-                .is_err(),
-            "{field}"
-        );
+        let marker = &mut callback["replacement_preparation"]["readiness"];
+        match field {
+            "nonce" => marker["nonce"] = json!("changed"),
+            "generation_pair" => {
+                marker["source_generation"] = json!(2);
+                marker["target_generation"] = json!(3);
+                for stream in callback["substrate_setup"]["streams"]
+                    .as_array_mut()
+                    .unwrap()
+                {
+                    stream["native_egress"]["connection_generation"] = json!(3);
+                    if let Some(feedback) = stream.get_mut("video_feedback") {
+                        feedback["connection_generation"] = json!(3);
+                    }
+                }
+            }
+            _ => marker[field] = json!(99),
+        }
+        let parsed = Envelope::from_value(scoped_value("connection.offer", callback, None));
+        if matches!(field, "nonce" | "generation_pair") {
+            let wire_valid = parsed.expect("coherent foreign marker must reach SDK correlation");
+            assert!(shared.verified(&wire_valid).is_err(), "{field}");
+        } else if let Ok(frame) = parsed {
+            // Some malformed markers are rejected by wire parsing. Any marker
+            // that crosses that boundary must still fail the SDK's signed pairing.
+            assert!(shared.verified(&frame).is_err(), "{field}");
+        }
+        assert!(shared.preparation().is_err(), "{field} became ready");
     }
 }
 #[test]

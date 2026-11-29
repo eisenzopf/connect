@@ -14,6 +14,61 @@ fn audio() -> Vec<u8> {
         1, 0, 0, 8, 0, 0, 0, 4, 0x80, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 84, 1,
     ]
 }
+const AUDIO_PACKETS: u16 = 20;
+const VIDEO_PACKETS: u16 = AUDIO_PACKETS / 2;
+
+fn paced_audio(seq: u16) -> Vec<u8> {
+    let mut bytes = audio();
+    bytes[4..8].copy_from_slice(&u32::from(seq + 4).to_be_bytes());
+    bytes[10..12].copy_from_slice(&seq.to_be_bytes());
+    bytes[12..16].copy_from_slice(&(u32::from(seq) * 960).to_be_bytes());
+    *bytes.last_mut().unwrap() = seq as u8;
+    bytes
+}
+
+fn paced_video(seq: u16) -> Vec<u8> {
+    let mut bytes = video();
+    bytes[4..8].copy_from_slice(&u32::from(seq).to_be_bytes());
+    bytes[26..28].copy_from_slice(&seq.to_be_bytes());
+    bytes[28..32].copy_from_slice(&(u32::from(seq) * 3_600).to_be_bytes());
+    bytes
+}
+
+async fn emit_paced_av(peer: &quinn::Connection) {
+    // The original RTP wrapper stays byte-for-byte observable at public receive.
+    let start = Instant::now();
+    let send_originals = async {
+        for tick in 1..=AUDIO_PACKETS {
+            tokio::time::sleep_until(start + Duration::from_millis(20 * u64::from(tick))).await;
+            peer.send_datagram(paced_audio(tick).into()).unwrap();
+            if tick % 2 == 0 {
+                peer.send_datagram(paced_video(tick / 2).into()).unwrap();
+            }
+        }
+    };
+    // Bootstrapping consumed PLI zero before the train. A new receiver PLI
+    // must actually cross QUIC before the peer releases the final marker.
+    let observe_feedback = async {
+        let bytes = tokio::time::timeout(Duration::from_secs(2), peer.read_datagram())
+            .await
+            .unwrap()
+            .unwrap();
+        let pli = observe_video_feedback_datagram(&bytes).unwrap();
+        assert_eq!(
+            (
+                pli.stream_local_id,
+                pli.media_ssrc,
+                pli.activation_epoch,
+                pli.seq
+            ),
+            (7, 83, 1, 1)
+        );
+    };
+    tokio::join!(send_originals, observe_feedback);
+    peer.send_datagram(paced_audio(AUDIO_PACKETS + 1).into())
+        .unwrap();
+}
+
 pub(crate) async fn emit(
     connection: &quinn::Connection,
     request: Envelope,
@@ -53,10 +108,45 @@ pub(crate) async fn emit(
     // The duplicate must not acquire a fresh lifetime or force another frame.
     connection.send_datagram(hint).unwrap();
     connection.send_datagram(audio().into()).unwrap();
+    // Only the isolation case echoes the original audio as a request to retire
+    // this owner. Other users of this fixture close the peer normally.
+    loop {
+        let Ok(bytes) = connection.read_datagram().await else {
+            return;
+        };
+        if bytes.as_ref() == paced_audio(250) {
+            emit_paced_av(connection).await;
+            continue;
+        }
+        if bytes.as_ref() != audio() {
+            continue;
+        }
+        let end = super::super::tests::scoped(
+            "connection.end",
+            json!({"reason_code":200,"reason":"done"}),
+            None,
+        );
+        let raw = serde_json::to_vec(&signer.sign(end.original()).unwrap()).unwrap();
+        writer
+            .write_all(&(raw.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        writer.write_all(&raw).await.unwrap();
+        return;
+    }
 }
-#[tokio::test]
-async fn explicit_raw_video_owner_joins_signed_packets_requests_bootstrap_and_consumes_feedback_once(
-) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn raw_av_receives_original_packets_and_submits_feedback_while_signed_writer_is_held() {
+    held_writer_io(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn paced_audio_and_tagged_video_keep_exact_sequences_and_feedback_during_signed_writer_hold()
+{
+    held_writer_io(true).await;
+}
+
+async fn held_writer_io(paced: bool) {
     use crate::canonical::tests::{controlled, Fault};
     let (mut client, server, _) = controlled(Fault::NativeVideoIo).await;
     assert!(client.claim_native_video_datagrams().is_err());
@@ -78,6 +168,37 @@ async fn explicit_raw_video_owner_joins_signed_packets_requests_bootstrap_and_co
         .unwrap();
     let mut io = client.claim_native_video_datagrams().unwrap();
     assert!(client.claim_native_datagrams().is_err());
+    let shared = client.native_video.clone();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let changed = shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if shared.state.lock().unwrap().as_ref().is_some_and(|s| {
+                s.active.contains_key(&(7, false)) && s.active.contains_key(&(7, true))
+            }) {
+                break;
+            }
+            changed.await;
+        }
+    })
+    .await
+    .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let _held = shared.state.lock().unwrap();
+        entered_tx.send(()).unwrap();
+        // A synchronous lock regression must fail and release the fixture.
+        release_rx
+            .recv_timeout(if paced {
+                Duration::from_secs(3)
+            } else {
+                Duration::from_millis(900)
+            })
+            .is_ok()
+    });
+    entered_rx.await.unwrap();
     let packet = tokio::time::timeout(Duration::from_secs(2), io.receive())
         .await
         .unwrap()
@@ -107,6 +228,61 @@ async fn explicit_raw_video_owner_joins_signed_packets_requests_bootstrap_and_co
     .unwrap();
     io.hint(&hint, Instant::now() - AGE).unwrap();
     assert!(!io.take_keyframe_request(7, 83).unwrap());
+    if paced {
+        // The peer cannot inject the train until this marker crosses QUIC.
+        io.reset_video_receive_decoder(7).unwrap();
+        io.send(&paced_audio(250)).unwrap();
+        let (mut audio_count, mut video_count) = (0u16, 0u16);
+        let mut first_arrival = None;
+        loop {
+            let item = io.receive().await.unwrap();
+            let first = *first_arrival.get_or_insert(item.received_at);
+            if item.bytes == paced_audio(AUDIO_PACKETS + 1) {
+                assert!(item.video_epoch.is_none());
+                assert_eq!((audio_count, video_count), (AUDIO_PACKETS, VIDEO_PACKETS));
+                assert!(item.received_at.duration_since(first) >= Duration::from_millis(250));
+                break;
+            }
+            if let Some(epoch) = item.video_epoch {
+                video_count += 1;
+                assert_eq!(epoch, history);
+                assert_eq!(
+                    item.bytes,
+                    paced_video(video_count),
+                    "video sequence, RTP timestamp, or payload changed"
+                );
+            } else {
+                audio_count += 1;
+                assert_eq!(
+                    item.bytes,
+                    paced_audio(audio_count),
+                    "audio sequence, RTP timestamp, or payload changed"
+                );
+            }
+            assert!(
+                audio_count <= AUDIO_PACKETS && video_count <= VIDEO_PACKETS,
+                "duplicate original"
+            );
+        }
+    }
+    io.send(&audio()).unwrap();
+    // The verified end must stop data even though the original writer still holds its lock.
+    assert!(matches!(io.receive().await, Err(ClientError::Transport)));
+    let _ = release_tx.send(());
+    assert!(
+        writer.join().unwrap(),
+        "raw A/V waited for the signed state writer"
+    );
+    let end = client.receive().await.unwrap();
+    assert_eq!(end.kind(), "connection.end");
+    assert!(!io.is_current_video_receive_epoch(7, &history).unwrap());
+    assert!(matches!(io.receive().await, Err(ClientError::Transport)));
+    assert_eq!(io.retry_waiting_receivers().unwrap(), None);
+    assert!(matches!(io.send(&audio()), Err(ClientError::Transport)));
+    assert!(matches!(
+        io.send_until(&audio(), Instant::now() + AGE).await,
+        Err(ClientError::Transport)
+    ));
     client.close();
     assert!(io.take_keyframe_request(7, 83).is_err());
     drop(io);
@@ -375,6 +551,7 @@ async fn recovery_silence_refuses_withdrawn_signed_history_suspended_owner_and_c
             } else {
                 guard.as_mut().unwrap().active.remove(&(7, false));
             }
+            io.shared.publish(guard.as_ref().unwrap());
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(160), io.receive())

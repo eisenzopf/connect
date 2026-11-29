@@ -67,19 +67,13 @@ impl CanonicalClient {
     /// connection. Generic RTP-only readers continue to reject tagged packets.
     pub fn claim_native_video_datagrams(&mut self) -> Result<NativeVideoDatagrams> {
         {
-            let guard = self
-                .native_video
-                .state
-                .lock()
-                .map_err(|_| ClientError::Protocol)?;
+            let _live = self.native_video.live()?;
+            let guard = self.native_video.published.load();
             let s = guard
                 .as_ref()
                 .filter(|s| !s.ended && !s.suspended)
                 .ok_or(ClientError::Protocol)?;
-            if s.selected
-                .as_ref()
-                .is_none_or(|v| v.video_feedback.is_empty())
-            {
+            if s.selected.is_empty() {
                 return Err(ClientError::Protocol);
             }
         }
@@ -101,13 +95,30 @@ impl CanonicalClient {
 impl NativeVideoDatagrams {
     /// Submit original source RTP/clock bytes. The server owns receiver tagging.
     pub fn send(&self, bytes: &[u8]) -> Result<()> {
+        let _live = self.shared.live()?;
         self.io.send(bytes)
     }
     /// Wait for non-evicting local space for one original RTP/clock datagram.
     /// Use the original source capture/publication cutoff. Cancellation before
     /// enqueue submits nothing; this does not authorize or confirm server IO.
     pub async fn send_until(&self, bytes: &[u8], until: Instant) -> Result<()> {
-        self.io.send_until(bytes, until).await
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+        let retired = self.shared.retirement.notified();
+        tokio::pin!(retired);
+        retired.as_mut().enable();
+        let mut pending = std::pin::pin!(self.io.send_until(bytes, until));
+        let checked = poll_fn(|cx| {
+            let Ok(_live) = self.shared.live() else {
+                return Poll::Ready(Err(ClientError::Transport));
+            };
+            pending.as_mut().poll(cx)
+        });
+        tokio::select! {
+            biased;
+            _ = retired => Err(ClientError::Transport),
+            result = checked => result,
+        }
     }
     /// Start a fresh application decoder for one selected receiving video stream.
     /// Returns the exact monotonic boundary: older raw packets may still be
@@ -117,23 +128,11 @@ impl NativeVideoDatagrams {
     /// authorization remain unchanged; this creates no media permission.
     pub fn reset_video_receive_decoder(&mut self, handle: u16) -> Result<Instant> {
         self.io.current()?;
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        let _live = self.shared.live()?;
+        let guard = self.shared.published.load();
         let selected = guard
             .as_ref()
-            .filter(|s| !s.ended && !s.suspended)
-            .and_then(|s| s.selected.as_ref())
-            .is_some_and(|s| {
-                s.streams.iter().any(|v| {
-                    v.stream_local_id == Some(handle)
-                        && v.medium == crate::sdk::Medium::Video
-                        && v.direction != crate::sdk::Direction::Sendonly
-                        && s.video_feedback.contains_key(&v.id)
-                })
-            });
+            .is_some_and(|s| !s.ended && !s.suspended && s.receives(handle));
         if !selected {
             return Err(ClientError::Protocol);
         }
@@ -155,17 +154,16 @@ impl NativeVideoDatagrams {
         epoch: &VideoReceiveEpoch,
     ) -> Result<bool> {
         self.io.current()?;
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        if self.shared.is_retired() {
+            return Ok(false);
+        }
+        let guard = self.shared.published.load();
         Ok(guard.as_ref().is_some_and(|s| {
             !s.ended
                 && !s.suspended
                 && s.active
                     .get(&(handle, false))
-                    .is_some_and(|n| &n.history == epoch)
+                    .is_some_and(|e| &e.notice.history == epoch)
         }))
     }
     /// Test-only numeric observation of this original verified physical owner.
@@ -174,11 +172,7 @@ impl NativeVideoDatagrams {
     #[cfg(feature = "test-support")]
     pub fn verified_video_receiver_notice_count_for_test(&self) -> Result<usize> {
         self.io.current()?;
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        let guard = self.shared.published.load();
         let state = guard.as_ref().ok_or(ClientError::Protocol)?;
         Ok(state
             .notices
@@ -191,23 +185,22 @@ impl NativeVideoDatagrams {
     /// control version, physical lifetime and captured expiry must still match.
     pub fn take_keyframe_request(&mut self, handle: u16, ssrc: u32) -> Result<bool> {
         self.io.current()?;
+        if self.shared.is_retired() {
+            return Ok(false);
+        }
         let Some(hint) = self.hints.remove(&handle) else {
             return Ok(false);
         };
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        let guard = self.shared.published.load();
         let Some(s) = guard.as_ref().filter(|s| !s.ended && !s.suspended) else {
             return Ok(false);
         };
         let accepted = hint.arrived.elapsed() < AGE
             && hint.version == s.version
             && hint.value.media_ssrc == ssrc
-            && s.active
-                .get(&(handle, true))
-                .is_some_and(|n| n.tag == hint.value.activation_epoch && n.history.ssrc == ssrc);
+            && s.active.get(&(handle, true)).is_some_and(|e| {
+                e.notice.tag == hint.value.activation_epoch && e.notice.history.ssrc == ssrc
+            });
         #[cfg(feature = "test-support")]
         if let Some(diagnostic) = &mut self.diagnostic {
             diagnostic.record(
@@ -226,24 +219,11 @@ impl NativeVideoDatagrams {
     }
     fn hint(&mut self, bytes: &[u8], arrived: Instant) -> Result<()> {
         let hint = observe_video_feedback_datagram(bytes).map_err(|_| ClientError::Protocol)?;
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        let guard = self.shared.published.load();
         let Some(s) = guard.as_ref().filter(|s| !s.ended && !s.suspended) else {
             return Ok(());
         };
-        let Some(selected) = &s.selected else {
-            return Ok(());
-        };
-        let selected = selected.streams.iter().any(|v| {
-            v.stream_local_id == Some(hint.stream_local_id)
-                && v.medium == crate::sdk::Medium::Video
-                && v.direction != crate::sdk::Direction::Recvonly
-                && selected.video_feedback.contains_key(&v.id)
-        });
-        if !selected {
+        if !s.publishes(hint.stream_local_id) {
             return Ok(());
         }
         let handle = hint.stream_local_id;
@@ -275,11 +255,7 @@ impl NativeVideoDatagrams {
         Ok(())
     }
     fn queued(&mut self) -> Result<Option<(Waiting, Notice)>> {
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        let guard = self.shared.published.load();
         let s = guard.as_ref().ok_or(ClientError::Protocol)?;
         if s.ended {
             return Err(ClientError::Transport);
@@ -300,12 +276,13 @@ impl NativeVideoDatagrams {
                 // A known retired epoch is never retained for a later resume.
                 if s.notices
                     .get(&(item.packet.stream_local_id, false))
-                    .is_none_or(|old| old.tag != item.packet.epoch)
+                    .is_none_or(|old| *old != item.packet.epoch)
                 {
                     self.pending.push_back(item);
                 }
                 continue;
             };
+            let n = &n.notice;
             let h = &item.packet.rtp.packet().header;
             let current = n.tag == item.packet.epoch
                 && n.history.ssrc == h.ssrc
@@ -420,11 +397,10 @@ impl NativeVideoDatagrams {
     // current permission or successful server admission is retained here.
     fn retry_waiting_receivers(&mut self) -> Result<Option<Instant>> {
         self.io.current()?;
-        let guard = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| ClientError::Protocol)?;
+        if self.shared.is_retired() {
+            return Ok(None);
+        }
+        let guard = self.shared.published.load();
         let Some(state) = guard
             .as_ref()
             .filter(|state| !state.ended && !state.suspended)
@@ -436,19 +412,12 @@ impl NativeVideoDatagrams {
             if !recovery.waiting || !recovery.requestable {
                 continue;
             }
-            let Some(notice) = state.active.get(&(handle, false)).filter(|notice| {
-                recovery.history.as_ref() == Some(&notice.history)
-                    && state.selected.as_ref().is_some_and(|selected| {
-                        selected.streams.iter().any(|stream| {
-                            stream.stream_local_id == Some(handle)
-                                && stream.medium == crate::sdk::Medium::Video
-                                && stream.direction != crate::sdk::Direction::Sendonly
-                                && selected.video_feedback.contains_key(&stream.id)
-                        })
-                    })
+            let Some(epoch) = state.active.get(&(handle, false)).filter(|entry| {
+                recovery.history.as_ref() == Some(&entry.notice.history) && state.receives(handle)
             }) else {
                 continue;
             };
+            let notice = &epoch.notice;
             let now = Instant::now();
             let due = recovery
                 .last_request
@@ -465,9 +434,16 @@ impl NativeVideoDatagrams {
                 // A failed/uncertain local send consumes this request exactly
                 // once. Later recovery uses a new sequence and fresh server
                 // authority, never a retransmission of this request.
-                recovery.sequence = recovery.sequence.wrapping_add(1);
-                recovery.last_request = Some(now);
-                let result = self.io.submit(&bytes);
+                let Ok(_live) = self.shared.live() else {
+                    return Ok(None);
+                };
+                let Some(result) = epoch.while_current(|| {
+                    recovery.sequence = recovery.sequence.wrapping_add(1);
+                    recovery.last_request = Some(now);
+                    self.io.submit(&bytes)
+                }) else {
+                    continue;
+                };
                 #[cfg(feature = "test-support")]
                 if let Some(diagnostic) = &mut self.diagnostic {
                     diagnostic.record(
@@ -500,6 +476,9 @@ impl NativeVideoDatagrams {
             let changed = shared.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
+            if self.shared.is_retired() {
+                return Err(ClientError::Transport);
+            }
             if let Some((item, notice)) = self.queued()? {
                 return self.receive_video(item, notice);
             }
@@ -513,6 +492,9 @@ impl NativeVideoDatagrams {
                 _=tokio::time::sleep_until(expiry.unwrap_or_else(||Instant::now()+AGE)),if expiry.is_some()=>continue,
                 bytes=self.io.read_raw()=>bytes?,
             };
+            if self.shared.is_retired() {
+                return Err(ClientError::Transport);
+            }
             let arrived = Instant::now();
             if bytes.get(9) == Some(&206) && bytes.get(1) == Some(&0) {
                 self.hint(&bytes, arrived)?;
@@ -521,22 +503,12 @@ impl NativeVideoDatagrams {
             if bytes.get(1) == Some(&1) {
                 let packet =
                     observe_video_epoch_datagram(&bytes).map_err(|_| ClientError::Protocol)?;
-                let guard = self
-                    .shared
-                    .state
-                    .lock()
-                    .map_err(|_| ClientError::Protocol)?;
-                let selected = guard
-                    .as_ref()
-                    .and_then(|s| s.selected.as_ref())
-                    .is_some_and(|s| {
-                        s.streams.iter().any(|v| {
-                            v.stream_local_id == Some(packet.stream_local_id)
-                                && v.medium == crate::sdk::Medium::Video
-                                && v.direction != crate::sdk::Direction::Sendonly
-                                && s.video_feedback.contains_key(&v.id)
-                        })
-                    });
+                let guard = self.shared.published.load();
+                let state = guard.as_ref().ok_or(ClientError::Protocol)?;
+                if state.ended {
+                    return Err(ClientError::Transport);
+                }
+                let selected = !state.suspended && state.receives(packet.stream_local_id);
                 tracing::debug!(target: "connect_client::canonical::native_video", handle=packet.stream_local_id,
                     selected, sequence=packet.seq, "Received tagged video packet");
                 if selected
@@ -558,22 +530,13 @@ impl NativeVideoDatagrams {
             }
             let packet =
                 observe_native_media_datagram(&bytes).map_err(|_| ClientError::Protocol)?;
+            let snapshot = self.shared.published.load();
+            let state = snapshot.as_ref().ok_or(ClientError::Protocol)?;
+            if state.ended {
+                return Err(ClientError::Transport);
+            }
             if let ObservedNativeMediaDatagram::Rtp(packet) = packet {
-                let guard = self
-                    .shared
-                    .state
-                    .lock()
-                    .map_err(|_| ClientError::Protocol)?;
-                if guard
-                    .as_ref()
-                    .and_then(|s| s.selected.as_ref())
-                    .is_some_and(|s| {
-                        s.streams.iter().any(|v| {
-                            v.stream_local_id == Some(packet.stream_local_id)
-                                && s.video_feedback.contains_key(&v.id)
-                        })
-                    })
-                {
+                if state.selected.contains_key(&packet.stream_local_id) {
                     continue;
                 }
             }

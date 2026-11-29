@@ -63,6 +63,44 @@ pub(super) fn stage(shared: &Shared, request: &str) -> (Envelope, payloads::Conn
     (callback, confirmation)
 }
 #[test]
+fn signed_epoch_rotation_retires_only_the_original_feedback_binding() {
+    let shared = Shared::default();
+    let (callback, answer) = stage(&shared, "offer");
+    shared
+        .check_confirmation(&callback, &answer, &scope())
+        .unwrap();
+    shared.confirmed().unwrap();
+    shared.verified(&epoch("offer", 1, false)).unwrap();
+    shared.verified(&epoch("offer", 1, true)).unwrap();
+    let before = shared.published.load_full().unwrap();
+    let original = &before.active[&(7, false)];
+    let publisher = &before.active[&(7, true)];
+    assert_eq!(original.while_current(|| 1), Some(1));
+
+    shared.verified(&epoch("offer", 2, false)).unwrap();
+    let after = shared.published.load_full().unwrap();
+    assert!(original
+        .while_current(|| panic!("stale receiver enqueued feedback"))
+        .is_none());
+    assert!(Arc::ptr_eq(publisher, &after.active[&(7, true)]));
+    assert_eq!(publisher.while_current(|| 2), Some(2));
+    assert_eq!(after.active[&(7, false)].while_current(|| 3), Some(3));
+
+    shared
+        .verified(&scoped(
+            "connection.end",
+            json!({"reason_code": 200, "reason": "done"}),
+            None,
+        ))
+        .unwrap();
+    assert!(publisher
+        .while_current(|| panic!("ended owner enqueued feedback"))
+        .is_none());
+    assert!(after.active[&(7, false)]
+        .while_current(|| panic!("retired receiver enqueued feedback"))
+        .is_none());
+}
+#[test]
 fn replacement_video_seal_requires_actual_callback_original_answer_and_completed_write() {
     let shared = Shared::default();
     let (callback, answer) = stage(&shared, "offer");

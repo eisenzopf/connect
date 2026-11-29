@@ -14,6 +14,12 @@ use tokio::sync::Notify;
 pub(super) struct Shared {
     pub(super) readiness: super::native_readiness::Shared,
     state: Mutex<Option<State>>,
+    published: arc_swap::ArcSwapOption<publication::Published>,
+    // Only terminal Session/Connection retirement takes this physical owner fence.
+    lifetime: parking_lot::RwLock<()>,
+    root: std::sync::OnceLock<CommandScope>,
+    retirement: Notify,
+    retired: std::sync::atomic::AtomicBool,
     pub changed: Notify,
 }
 struct State {
@@ -51,6 +57,9 @@ impl Shared {
         if guard.is_some() || self_scope(&scope).iter().any(|v| v.is_none()) {
             return Err(ClientError::Protocol);
         }
+        self.root
+            .set(scope.clone())
+            .map_err(|_| ClientError::Protocol)?;
         *guard = Some(State {
             request,
             negotiating: Negotiating::replacement(payload, scope.clone()),
@@ -66,12 +75,41 @@ impl Shared {
             ended: false,
             version: 0,
         });
+        self.publish(guard.as_ref().expect("new physical owner"));
         Ok(())
     }
     /// Invoked immediately after signature verification, before generic inbox
     /// delivery. Consumed epoch notices never crowd out command replies/Data.
     pub fn verified(&self, frame: &Envelope) -> Result<bool> {
-        self.readiness.verified(frame)?;
+        let kind = frame.kind();
+        if !matches!(
+            kind,
+            "stream.epoch"
+                | "operation.updated"
+                | "connection.offer"
+                | "connection.answer"
+                | "connection.end"
+                | "session.ended"
+        ) {
+            // Terminal auth frames go directly to the physical peer owner.
+            return Ok(false);
+        }
+        if matches!(kind, "connection.end" | "session.ended")
+            && self.root.get().is_some_and(|root| {
+                frame.scope(Scope::Conversation) == root.conversation_id.as_deref()
+                    && frame.scope(Scope::Session) == root.session_id.as_deref()
+                    && (kind == "session.ended"
+                        || frame.scope(Scope::Connection) == root.connection_id.as_deref())
+            })
+        {
+            self.retire();
+        }
+        if matches!(
+            kind,
+            "connection.offer" | "connection.answer" | "connection.end" | "session.ended"
+        ) {
+            self.readiness.verified(frame)?;
+        }
         let mut guard = self.state.lock().map_err(|_| ClientError::Protocol)?;
         let Some(s) = guard.as_mut() else {
             return Ok(false);
@@ -87,8 +125,6 @@ impl Shared {
                 return Ok(true);
             }
             if codecs::notice(s, &n)? {
-                drop(guard);
-                self.changed.notify_waiters();
                 return Ok(true);
             }
             let selected = match &s.selected {
@@ -121,8 +157,7 @@ impl Shared {
             if s.selected.is_some() && !s.suspended && s.controls.admits(&n) {
                 s.active.insert(key, n);
             }
-            drop(guard);
-            self.changed.notify_waiters();
+            self.publish(s);
             return Ok(true);
         }
         let own_root = frame.scope(Scope::Conversation) == s.scope.conversation_id.as_deref()
@@ -135,8 +170,7 @@ impl Shared {
             s.ended = true;
             s.active.clear();
             s.version = s.version.wrapping_add(1);
-            drop(guard);
-            self.changed.notify_waiters();
+            self.publish(s);
             return Ok(false);
         }
         if !s.ended
@@ -146,8 +180,7 @@ impl Shared {
         {
             codecs::observe(s, frame)?;
             controls::observe(s, frame)?;
-            drop(guard);
-            self.changed.notify_waiters();
+            self.publish(s);
             return Ok(false);
         }
         if !s.ended
@@ -214,8 +247,7 @@ impl Shared {
         let mut guard = self.state.lock().map_err(|_| ClientError::Protocol)?;
         let s = guard.as_mut().ok_or(ClientError::Protocol)?;
         if s.selected.is_some() && codecs::written(s)? {
-            drop(guard);
-            self.changed.notify_waiters();
+            self.publish(s);
             return Ok(());
         }
         if s.ended || s.selected.is_some() || s.callback.is_none() {
@@ -226,8 +258,7 @@ impl Shared {
         if !s.suspended {
             s.active = s.notices.clone();
         }
-        drop(guard);
-        self.changed.notify_waiters();
+        self.publish(s);
         Ok(())
     }
     // A new local control invalidates already captured hints before any await.
@@ -275,10 +306,9 @@ impl Shared {
             Some("stream.subscribe") => {
                 s.version = s.version.wrapping_add(1);
             }
-            _ => (),
+            _ => return Ok(()),
         }
-        drop(guard);
-        self.changed.notify_waiters();
+        self.publish(s);
         Ok(())
     }
 }
@@ -297,4 +327,5 @@ pub(crate) mod tests;
 mod codecs;
 mod controls;
 pub(super) mod io;
+mod publication;
 pub use io::{NativeVideoDatagram, NativeVideoDatagrams};
