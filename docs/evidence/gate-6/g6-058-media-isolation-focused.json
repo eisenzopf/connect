@@ -284,6 +284,37 @@
       63.5
     ],
     "chrome_av_sync_p95_limit_ms": 120,
-    "chromium_round_trip_failure": "Original signed operation and target completion timed out."
+    "chromium_round_trip_failure": "Original signed operation and target completion timed out.",
+    "chrome_clock_observation": {
+      "failing_direction": {
+        "ordered_marker_ordinals_over_limit": [
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22
+        ],
+        "initial_reported_mean_audio_jitter_buffer_ms": 404.8,
+        "reported_initial_target_ms": 80,
+        "interval_audio_jitter_buffer_ms_after_2_seconds": 320,
+        "interval_audio_jitter_buffer_ms_after_5_seconds": 207,
+        "interval_audio_jitter_buffer_ms_after_9_seconds": 95,
+        "removed_samples_for_acceleration_at_window_start": 6253,
+        "removed_samples_for_acceleration_at_9_seconds": 20570,
+        "no_video_packet_loss_in_observation": true
+      },
+      "earlier_passing_direction": {
+        "initial_reported_mean_audio_jitter_buffer_ms": 134,
+        "interval_audio_jitter_buffer_ms_after_2_seconds": 99,
+        "interval_audio_jitter_buffer_ms_after_5_seconds": 100,
+        "interval_audio_jitter_buffer_ms_after_9_seconds": 98
+      },
+      "interpretation": "The measured startup skew follows the receiver audio delay and acceleration as the buffer drains. The data identify local playout behavior. They do not establish what filled the buffer."
+    }
   }
 }
