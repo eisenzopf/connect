@@ -829,6 +829,14 @@
         "capture": "066557ff4fb3d151d122a86212392367d84e1141b08a5578f250c8df090ca156"
       },
       "ledger_sha256": "41904461f2a856fdd7067e38f44176d8313d663aa22a98e78c565568919d3961",
+      "verified_source": {
+        "base_commit": "fc314e0f954610390ee40314259fdd5cb900e986",
+        "directory": ".local/gate-6/v223-rca/mp05-firefox-mixed/verified-673-source-pin",
+        "source_index_sha256": "5b6e604956c788a0670706421aea17a4401a014787f7b6c84b736c1cc24c116d",
+        "patch_sha256": "eda0ce2b2b9bc96bbba470589c109c01f3a41305b05b34bbd157722f02a37917",
+        "files_pin_checked": 572,
+        "patch_files": 75
+      },
       "original_preparation_elapsed_us": 2875959,
       "matrix_cells_run": 0
     }
