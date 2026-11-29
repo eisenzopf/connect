@@ -184,5 +184,61 @@
       "log_sha256": "a89e064abdc3d72dafe771d235f998e4cd6f2925e3719b426b4729930ee61035",
       "corrected_observer_only": true
     }
+  },
+  "original_receive_receipt_isolation": {
+    "status": "Focused Store regression verified. Awaiting combined real SIP/native test with atomic mapping observation.",
+    "host": "macOS arm64, local loopback for hosted evidence",
+    "hosted_671_control": {
+      "binary_sha256": "d16edcf381bdcc159ccd59d76925b7175b4f6ccd3fa263a0bf42b31cedeee39e",
+      "selector": "production_initial_sip_and_native_duplex_while_route_registration_is_held",
+      "attempts": 2,
+      "sip_to_native_marked": [
+        1,
+        1
+      ],
+      "required_more_than": 10,
+      "registration_hold_watchdog_seconds": 15,
+      "original_child_receipt": {
+        "external_read_only": true,
+        "distinct_child": true,
+        "before_after_connection_revisions": [
+          1,
+          2,
+          2
+        ],
+        "signed_subscription": "completed",
+        "first_observed_ms": 23801
+      },
+      "expected_original_fixture_duration_seconds": [
+        17.38,
+        39.45
+      ],
+      "log_sha256": [
+        "676b4594aa97a5bb03b238830f4662203c23b050928fb5740d8d0011b3d58ec4",
+        "fa7f3d700dc64a6739b4d1daa8afcf461934d327108db20f3b2c997a96732205"
+      ]
+    },
+    "root_cause": "The initial subscription was already installed in Core. Recording its child operation receipt requested write custody of the conversation and all active identities, overlapping admitted SIP packet readers. A shared conversation reader reproduced the refusal without a SIP adapter or network.",
+    "change": "Keep shared scene and identity reads and exclusive custody of the exact child Record. After validating the actual connected SIP leg and immutable receipt, permit only the complete connection-readiness and child-operation row transitions; replay is idempotent under current authorization.",
+    "store": {
+      "files": {
+        "crates/connect-store/src/authority_writer_boundary/phase_ledger/not_submitted.rs": "b982d5b0102c690468d41f677c683bce7d819b3279170cb9368d702c7649467c",
+        "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped.rs": "ef904b4e29b8d306e4fd4fb311a7913502a6072345e59a565198f5a00a7b0650",
+        "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped/initial_receive.rs": "b47cfa346749f9ec35b70195b63c6f2b6a2f5b7649c3e7e1512f79b2282653c3",
+        "crates/connect-store/src/transitions/effects.rs": "3271503d0cc5889bb784300f16c7d8d17b6a50d56d068d8e9acd72ed49d0b3a4",
+        "crates/connect-store/src/transitions/initial_telephone/media/routing.rs": "5d95c2ca3f38688ed836433f4071ae5b0be8448eedd614378f7cbcff523e2daa",
+        "crates/connect-store/src/transitions/initial_telephone/tests/signal/snapshots.rs": "558aee609871e9aa954369b6491162f07739726d7a2da332fb05eaba496ab069"
+      },
+      "selector": "original_receive_receipt_preserves_admitted_audio_and_respects_real_revocation",
+      "red": {
+        "binary": "db42dc2fb03b589863c5d4f741e5895d61efaaffe1b8b120076535ad63dada5c",
+        "log": "46eca5ae8585b1a0ddd3ad39d761991e0453c60ef22ba633e96b3ac84fabf834"
+      },
+      "green": {
+        "binary": "57e20e69196796eb044fc94ce4dcfb2a5c7725ab8ef85eab0eaa4efcb6d37112",
+        "log": "f07c588ecf82454bc91371ca44f8e4439db07672f952c69170a4c6b87d326012"
+      }
+    },
+    "watcher": "An independent 25 ms control poll also waited on the SIP adapter mapping writer. Its successor is being verified separately on the same hosted fixture."
   }
 }
