@@ -138,5 +138,35 @@
       }
     },
     "failed_control_reason": "Both signal-only fixtures tried to change credential permissions with a separate SQLite connection. SQLite rejected the write because the Store writer-guard function was absent. Neither fixture reached its media-revocation assertion. The updated setup uses the actual Store writer and awaits local verification."
+  },
+  "combined_mac_controls": {
+    "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+    "cases": {
+      "production_initial_sip_and_native_duplex_while_route_registration_is_held": {
+        "passed": false,
+        "returncode": 101,
+        "log_sha256": "bacbef02f05e9593ceafdba2f96303cbe4680842ddc26706675edb1cf23accd4"
+      },
+      "production_initial_sip_received_signal_only_and_current_direction_permissions_preserve_call_without_media": {
+        "passed": true,
+        "returncode": 0,
+        "log_sha256": "cbd1a6fc554743d6fda3a910e97328b0d904700c587c41a42dc1ab51eb83705d"
+      },
+      "production_native_to_initial_sip_signal_only_authority_keeps_call_and_dtmf_without_rtp": {
+        "passed": true,
+        "returncode": 0,
+        "log_sha256": "34d796470519ac89e2e89d89187515f2c03a61171d18a9c6bfdfa24c01300f30"
+      },
+      "production_initial_telephone_public_end_confirms_original_cleanup_after_generation_fence": {
+        "passed": true,
+        "returncode": 0,
+        "log_sha256": "30b1d83761abba29c868d3d525c0c7d64e30bddda888f22cd662b46917705a99"
+      }
+    },
+    "held_duplex": {
+      "marked_sip_to_native": 30,
+      "marked_native_to_sip": 100,
+      "follow_up": "The test polled the telephone child operation for the signed invitation parent\u2019s ID. The corrected query checks the exact parent-to-child relation and the child connection revision. Current durable row verification is pending."
+    }
   }
 }

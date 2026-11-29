@@ -57,7 +57,7 @@
         "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
       }
     },
-    "status": "six focused lower checks passed; awaiting joint hosted evidence"
+    "status": "six focused lower checks and combined hosted held-mapping duplex passed"
   },
   "store_checks": {
     "original retry and revocation": {
@@ -76,7 +76,31 @@
   "store_test_binary_sha256": "6e073edb4a4144699132bd74adf58a4457d17549273c2377f2990eb7d7dc23d2",
   "store_test_build": "Focused Rust test binary using the locally prepared Cargo dependencies and flags. The related 62 include the two publication controls.",
   "store_test_source_sha256": "d9b7a85a5c0b11ac201ae336bbf5abf9e4ef33cc6127104e3cf3cc3c1a7ac906",
-  "hosted_checks": [],
+  "hosted_checks": [
+    {
+      "case": "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss",
+      "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+      "passed": true,
+      "returncode": 0,
+      "log_sha256": "17621b281cdcb968be70e263bdb1b3a5c2b6f65eecf6fd94126f5885a55909ce",
+      "marked_duplex_frames": {
+        "telephone-after-compound-move": {
+          "sip-to-native": 31,
+          "native-to-sip": 101
+        },
+        "telephone-independent-of-old-authority": {
+          "sip-to-native": 30,
+          "native-to-sip": 98
+        },
+        "telephone-after-original-preparation-expiry": {
+          "sip-to-native": 30,
+          "native-to-sip": 100
+        }
+      },
+      "single_marker_result": "The first unique post-Completed programme packet in each direction decoded while the cold service registration and actual SIP mapping writer were held together. These two assertions precede the sustained duplex counters.",
+      "runtime_s": 21.82
+    }
+  ],
   "intermediate_mac_build": {
     "state": "superseded at repeated unboxed coroutine obligations, before test executable or dispatch",
     "old_rustc_elapsed": "20:03",
@@ -195,5 +219,9 @@
       "limitation": "The historical fixture stops immediately on signed Unknown. It exited before the scheduled restoration. Post-restoration behavior and actual audio at that point were not observed."
     }
   },
-  "status": "awaiting current combined Mac build and hosted verification"
+  "status": "verified on the focused Mac scope",
+  "hosted_binary": {
+    "sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+    "upstream_lock_sha256": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
+  }
 }

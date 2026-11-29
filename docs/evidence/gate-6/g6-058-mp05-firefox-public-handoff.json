@@ -123,5 +123,22 @@
     "green_sha256": "4569c258bc7e9fcf4786d8e529bb92fc9d6b703a8e09c3f940ed04520e6aeb90",
     "green_selectors": 5,
     "matrix": false
+  },
+  "combined_mac_overlap": {
+    "forward": {
+      "passed": false,
+      "binary": "3065af9258a9d25558597b1e80505140f2f55bd9a9f784e1b1ae3436a6eafb17",
+      "summary": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 45.36s",
+      "log_sha": "b5f32b6fafe712f92c1922975bf067ca6b1b3734069289fe892a8e3df7178307",
+      "prepared_source_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
+    },
+    "reverse": {
+      "passed": false,
+      "binary": "3065af9258a9d25558597b1e80505140f2f55bd9a9f784e1b1ae3436a6eafb17",
+      "summary": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 33.32s",
+      "log_sha": "b1f530337af47b9986feaaeb8d8ee10097e97ecf23c5420a555b4c2e1d69d2bb",
+      "prepared_source_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
+    },
+    "finding": "Held Ready passed in the forward fixture, with three decoded VP8 frames and 3,840 audio samples on each original endpoint. Both fixtures durably reached Completed revision 16. Signed observation remained at revision 15 because the UCTP schema requires an optional bridge snapshot when the exact final frame release is present."
   }
 }
