@@ -1,10 +1,15 @@
 //! Explicit synthetic-lane diagnostics. No per-packet console or file writes.
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{self, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+        Arc,
+    },
+    thread::JoinHandle,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tracing::{field::Visit, Event, Subscriber};
@@ -12,22 +17,29 @@ use tracing_subscriber::{
     filter::{filter_fn, LevelFilter},
     layer::{Context, SubscriberExt},
     util::SubscriberInitExt,
-    Layer,
+    EnvFilter, Layer,
 };
 
 const MAX_EVENTS: usize = 65_536;
+const MEDIA_ADMISSION_TARGET: &str = "connect_service::original_replacement_terminal";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const TARGETS: &[&str] = &[
     "rvoip_webrtc_stack::owned_rtp",
     "rvoip_core::audio_path",
+    "rvoip_core::managed_audio_cut_timing",
     "rvoip_webrtc::audio_timing",
     "rvoip_webrtc::canonical::media",
     "connect_service::canonical_packet",
+    MEDIA_ADMISSION_TARGET,
     "connect_store::sql_custody",
 ];
 const FIELDS: &[&str] = &[
     "log.target",
     "connection",
+    "logical_id",
+    "connection_generation",
+    "leaf",
+    "sending",
     "error",
     "role",
     "detail",
@@ -72,29 +84,38 @@ const FIELDS: &[&str] = &[
     "codec",
     "received_us",
     "original_age_us",
+    "selected_rtp",
+    "selected_to_commit_us",
+    "private_prefix_quanta",
+    "original_rtp",
+    "followup_sampled_unix_us",
+    "armed_to_original_us",
+    "original_to_commit_us",
+    "commit_to_followup_us",
 ];
 
-struct State {
-    rows: Vec<Vec<u8>>,
-    bytes: usize,
-    omitted: u64,
-    suppressed_successes: u64,
-    max_events: usize,
-    max_bytes: usize,
+// The subscriber runs on the thread emitting the media event. Only the collector
+// owns retained rows, serializes JSON, or writes the private artifact.
+struct Observation {
+    at: u128,
+    target: &'static str,
+    level: &'static str,
+    fields: Fields,
+}
+enum Message {
+    Event(Observation),
+    Finish,
+}
+#[derive(Default)]
+struct Counts {
+    overflow: AtomicU64,
+    successes: AtomicU64,
+    console_omissions: AtomicU64,
 }
 #[derive(Clone)]
-struct Capture(Arc<Mutex<State>>);
-impl Capture {
-    fn new(max_events: usize, max_bytes: usize) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            rows: Vec::new(),
-            bytes: 0,
-            omitted: 0,
-            suppressed_successes: 0,
-            max_events,
-            max_bytes,
-        })))
-    }
+struct Capture {
+    sender: SyncSender<Message>,
+    counts: Arc<Counts>,
 }
 #[derive(Default)]
 struct Fields(BTreeMap<String, serde_json::Value>);
@@ -145,6 +166,17 @@ impl<S: Subscriber> Layer<S> for Capture {
         } else {
             event.metadata().target()
         };
+        if target == MEDIA_ADMISSION_TARGET
+            && !matches!(
+                fields.0.get("leaf").and_then(serde_json::Value::as_str),
+                Some(
+                    "controller-state-before-policy-would-block"
+                        | "controller-state-after-policy-would-block"
+                )
+            )
+        {
+            return;
+        }
         if target == "rvoip_webrtc_stack::owned_rtp" {
             let refusal = fields
                 .0
@@ -168,40 +200,58 @@ impl<S: Subscriber> Layer<S> for Capture {
                 == Some(&serde_json::json!("Current native packet authority"))
             && !fields.0.contains_key("problem")
         {
-            let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-            state.suppressed_successes = state.suppressed_successes.saturating_add(1);
+            self.counts.successes.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let row = serde_json::json!({
-            "unix_nanos":at.as_nanos(), "target":target,
-            "level":event.metadata().level().as_str(), "fields":fields.0,
-        });
-        let Ok(bytes) = serde_json::to_vec(&row) else {
-            let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-            state.omitted = state.omitted.saturating_add(1);
-            return;
+        let observation = Observation {
+            at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            target,
+            level: event.metadata().level().as_str(),
+            fields,
         };
-        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if state.rows.len() >= state.max_events
-            || bytes.len() > state.max_bytes.saturating_sub(state.bytes)
+        if let Err(mpsc::TrySendError::Full(_)) = self.sender.try_send(Message::Event(observation))
         {
-            state.omitted = state.omitted.saturating_add(1);
-            return;
+            self.counts.overflow.fetch_add(1, Ordering::Relaxed);
         }
-        state.bytes += bytes.len();
-        state.rows.push(bytes);
+    }
+}
+
+// The formatting layer gives the writer one complete event. Keep the limits
+// independent of timeline storage so a blocked terminal cannot evict evidence.
+#[derive(Clone)]
+struct ConsoleWriter {
+    sender: SyncSender<Option<Vec<u8>>>,
+    counts: Arc<Counts>,
+}
+impl Write for ConsoleWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > 8192 || self.sender.try_send(Some(bytes.to_vec())).is_err() {
+            self.counts
+                .console_omissions
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
 pub(super) struct TraceGuard {
-    file: Option<File>,
     capture: Capture,
+    worker: Option<JoinHandle<io::Result<()>>>,
+    console: Option<(ConsoleWriter, JoinHandle<io::Result<()>>)>,
 }
 impl TraceGuard {
-    fn open(allowed: &Path, directory: &Path, capture: Capture) -> io::Result<Self> {
+    fn open(
+        allowed: &Path,
+        directory: &Path,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> io::Result<Self> {
         let allowed = allowed.canonicalize()?;
         let directory = directory.canonicalize()?;
         if !directory.starts_with(allowed) {
@@ -217,35 +267,113 @@ impl TraceGuard {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        let file = options.open(directory.join("core-audio-timeline.json"))?;
+        let (sender, receiver) = mpsc::sync_channel(max_events.clamp(1, 256));
+        let counts = Arc::new(Counts::default());
+        let capture = Capture {
+            sender,
+            counts: counts.clone(),
+        };
+        let worker = std::thread::Builder::new()
+            .name("audio-trace".into())
+            .spawn(move || collect(file, receiver, &counts, max_events, max_bytes))?;
         Ok(Self {
-            file: Some(options.open(directory.join("core-audio-timeline.json"))?),
             capture,
+            worker: Some(worker),
+            console: None,
         })
     }
+    fn console_writer(
+        &mut self,
+        mut sink: impl Write + Send + 'static,
+    ) -> io::Result<ConsoleWriter> {
+        let (sender, receiver) = mpsc::sync_channel::<Option<Vec<u8>>>(128);
+        let writer = ConsoleWriter {
+            sender,
+            counts: self.capture.counts.clone(),
+        };
+        let worker = std::thread::Builder::new()
+            .name("audio-trace-console".into())
+            .spawn(move || {
+                while let Ok(Some(bytes)) = receiver.recv() {
+                    sink.write_all(&bytes)?;
+                }
+                sink.flush()
+            })?;
+        self.console = Some((writer.clone(), worker));
+        Ok(writer)
+    }
     fn flush(&mut self) -> io::Result<()> {
-        let Some(mut file) = self.file.take() else {
+        let console_result = self
+            .console
+            .take()
+            .map(|(writer, worker)| {
+                let _ = writer.sender.send(None);
+                worker
+                    .join()
+                    .map_err(|_| io::Error::other("console writer panicked"))?
+            })
+            .transpose();
+        let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        let state = self.capture.0.lock().unwrap_or_else(|p| p.into_inner());
-        let header = serde_json::json!({
-            "scope":"Bounded numeric synthetic-lane source/mixer/publication/write diagnostics; not a normal-profile qualification",
-            "maximum_events":state.max_events, "maximum_event_bytes":state.max_bytes,
-            "captured_event_bytes":state.bytes, "omitted_events":state.omitted,
-            "suppressed_known_successes":state.suppressed_successes,
-            "selection":"Only repeated successful Current native packet authority events are suppressed; refusals and source/mixer/publication/write timing remain selected",
-        });
-        let mut prefix = serde_json::to_vec(&header)?;
-        prefix.pop();
-        file.write_all(&prefix)?;
-        file.write_all(b",\"events\":[")?;
-        for (i, row) in state.rows.iter().enumerate() {
-            if i != 0 {
-                file.write_all(b",")?;
-            }
-            file.write_all(row)?;
-        }
-        file.write_all(b"]}\n")
+        // Only the fixture teardown waits for the evidence writer.
+        let _ = self.capture.sender.send(Message::Finish);
+        worker
+            .join()
+            .map_err(|_| io::Error::other("audio trace collector panicked"))??;
+        console_result.map(|_| ())
     }
+}
+
+fn collect(
+    mut file: impl Write,
+    receiver: Receiver<Message>,
+    counts: &Counts,
+    max_events: usize,
+    max_bytes: usize,
+) -> io::Result<()> {
+    let mut rows = Vec::new();
+    let mut size = 0;
+    let mut omitted = 0u64;
+    while let Ok(Message::Event(event)) = receiver.recv() {
+        if rows.len() >= max_events {
+            omitted += 1;
+            continue;
+        }
+        let row = serde_json::to_vec(&serde_json::json!({
+            "unix_nanos":event.at, "target":event.target, "level":event.level,
+            "fields":event.fields.0,
+        }))?;
+        if row.len() > max_bytes.saturating_sub(size) {
+            omitted += 1;
+            continue;
+        }
+        size += row.len();
+        rows.push(row);
+    }
+    drop(receiver);
+    let overflow = counts.overflow.load(Ordering::Relaxed);
+    let header = serde_json::json!({
+        "scope":"Bounded numeric synthetic-lane source/mixer/publication/write diagnostics; not a normal-profile qualification",
+        "maximum_events":max_events, "maximum_event_bytes":max_bytes,
+        "captured_event_bytes":size, "omitted_events":omitted + overflow,
+        "queue_overflow_events":overflow,
+        "omitted_console_writes":counts.console_omissions.load(Ordering::Relaxed),
+        "suppressed_known_successes":counts.successes.load(Ordering::Relaxed),
+        "selection":"Repeated successful Current native packet authority events are suppressed",
+    });
+    let mut prefix = serde_json::to_vec(&header)?;
+    prefix.pop();
+    file.write_all(&prefix)?;
+    file.write_all(b",\"events\":[")?;
+    for (i, row) in rows.iter().enumerate() {
+        if i != 0 {
+            file.write_all(b",")?;
+        }
+        file.write_all(row)?;
+    }
+    file.write_all(b"]}\n")
 }
 impl Drop for TraceGuard {
     fn drop(&mut self) {
@@ -256,18 +384,41 @@ impl Drop for TraceGuard {
     }
 }
 
-pub(super) fn install(root: &Path) -> Option<TraceGuard> {
+pub(super) fn install(root: &Path, console_filter: Option<&str>) -> Option<TraceGuard> {
     let directory = std::env::var_os("CONNECT_GATE6_CANONICAL_AUDIO_TRACE")?;
-    let capture = Capture::new(MAX_EVENTS, MAX_BYTES);
-    let guard = TraceGuard::open(&root.join(".local"), Path::new(&directory), capture.clone())
-        .expect("explicit private audio timeline destination");
-    tracing_subscriber::registry()
-        .with(capture.with_filter(filter_fn(|meta| {
+    let mut guard = TraceGuard::open(
+        &root.join(".local"),
+        Path::new(&directory),
+        MAX_EVENTS,
+        MAX_BYTES,
+    )
+    .expect("explicit private audio timeline destination");
+    let subscriber =
+        tracing_subscriber::registry().with(guard.capture.clone().with_filter(filter_fn(|meta| {
             TARGETS.contains(&meta.target()) || meta.target() == "log"
-        })))
-        .with(tracing_subscriber::fmt::layer().with_filter(LevelFilter::WARN))
-        .try_init()
-        .expect("audio timeline subscriber must be the original test subscriber");
+        })));
+    let console = guard
+        .console_writer(std::io::stderr())
+        .expect("private audio console writer");
+    match console_filter {
+        Some(filter) => subscriber
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_timer(tracing_subscriber::fmt::time::uptime())
+                    .with_writer(move || console.clone())
+                    .with_filter(EnvFilter::new(filter)),
+            )
+            .try_init(),
+        None => subscriber
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(move || console.clone())
+                    .with_filter(LevelFilter::WARN),
+            )
+            .try_init(),
+    }
+    .expect("audio timeline subscriber must be the original test subscriber");
     Some(guard)
 }
 
@@ -275,10 +426,58 @@ pub(super) fn install(root: &Path) -> Option<TraceGuard> {
 mod tests {
     use super::*;
     #[test]
+    fn stalled_console_counts_omissions_and_never_blocks_the_emitter() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let counts = Arc::new(Counts::default());
+        let mut writer = ConsoleWriter {
+            sender,
+            counts: counts.clone(),
+        };
+        writer.write_all(b"first").unwrap();
+        writer.write_all(b"still emitting").unwrap();
+        writer.write_all(&[0; 8193]).unwrap();
+        assert_eq!(counts.console_omissions.load(Ordering::Relaxed), 2);
+        assert_eq!(receiver.try_recv().unwrap().unwrap(), b"first");
+    }
+    #[test]
+    fn stalled_trace_collector_leaves_the_emitter_running_and_counts_overflow() {
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let counts = Arc::new(Counts::default());
+        let capture = Capture {
+            sender,
+            counts: counts.clone(),
+        };
+        // The receiver stays alive and deliberately consumes nothing until
+        // the worker that emitted all four events confirms it has returned.
+        let (done, completed) = mpsc::channel();
+        let emitter = std::thread::spawn(move || {
+            let subscriber = tracing_subscriber::registry().with(capture);
+            tracing::subscriber::with_default(subscriber, || {
+                for count in 0..4u64 {
+                    tracing::trace!(target:"rvoip_core::audio_path", count);
+                }
+            });
+            done.send(()).unwrap();
+        });
+        completed
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        emitter.join().unwrap();
+        let mut bytes = Vec::new();
+        collect(&mut bytes, receiver, &counts, 10, 4096).unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["events"].as_array().unwrap().len(), 2);
+        assert_eq!(result["queue_overflow_events"], 2);
+        assert_eq!(result["omitted_events"], 2);
+        assert_eq!(result["events"][0]["fields"]["count"], 0);
+        assert_eq!(result["events"][1]["fields"]["count"], 1);
+    }
+
+    #[test]
     fn native_log_bridge_keeps_only_owned_writer_stage_and_error() {
         let root = tempfile::tempdir().unwrap();
-        let capture = Capture::new(4, 4096);
-        let guard = TraceGuard::open(root.path(), root.path(), capture.clone()).unwrap();
+        let guard = TraceGuard::open(root.path(), root.path(), 4, 4096).unwrap();
+        let capture = guard.capture.clone();
         let subscriber = tracing_subscriber::registry().with(capture);
         tracing::subscriber::with_default(subscriber, || {
             tracing::trace!(target:"log", { "log.target" = "foreign" }, "synthetic-offlist-secret");
@@ -303,10 +502,9 @@ mod tests {
     #[test]
     fn private_timeline_bounds_actual_events_whitelists_fields_and_flushes_on_unwind() {
         let root = tempfile::tempdir().unwrap();
-        let capture = Capture::new(3, 4096);
-        let guard = TraceGuard::open(root.path(), root.path(), capture.clone()).unwrap();
         let result = std::panic::catch_unwind(|| {
-            let subscriber = tracing_subscriber::registry().with(capture.clone());
+            let guard = TraceGuard::open(root.path(), root.path(), 3, 4096).unwrap();
+            let subscriber = tracing_subscriber::registry().with(guard.capture.clone());
             tracing::subscriber::with_default(subscriber, || {
                 for count in 0..6u64 {
                     tracing::trace!(target:"rvoip_core::audio_path", count, source="fixture", stage="mixer-target", ignored_secret="synthetic-not-a-key");
@@ -330,7 +528,7 @@ mod tests {
                 0o600
             );
         }
-        assert!(TraceGuard::open(root.path(), root.path(), capture).is_err());
+        assert!(TraceGuard::open(root.path(), root.path(), 3, 4096).is_err());
         assert_eq!(
             std::fs::read_to_string(root.path().join("core-audio-timeline.json")).unwrap(),
             text
@@ -340,15 +538,15 @@ mod tests {
     fn timeline_refuses_escaped_paths_and_records_byte_budget_omissions() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let capture = Capture::new(10, 1);
-        assert!(TraceGuard::open(root.path(), outside.path(), capture.clone()).is_err());
+        assert!(TraceGuard::open(root.path(), outside.path(), 10, 1).is_err());
         #[cfg(unix)]
         {
             let link = root.path().join("outside");
             std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-            assert!(TraceGuard::open(root.path(), &link, capture.clone()).is_err());
+            assert!(TraceGuard::open(root.path(), &link, 10, 1).is_err());
         }
-        let guard = TraceGuard::open(root.path(), root.path(), capture.clone()).unwrap();
+        let guard = TraceGuard::open(root.path(), root.path(), 10, 1).unwrap();
+        let capture = guard.capture.clone();
         let subscriber = tracing_subscriber::registry().with(capture);
         tracing::subscriber::with_default(subscriber, || {
             tracing::trace!(target:"rvoip_core::audio_path", count=1u64);
@@ -365,8 +563,8 @@ mod tests {
     #[test]
     fn repeated_successes_do_not_spend_the_refusal_timeline_budget() {
         let root = tempfile::tempdir().unwrap();
-        let capture = Capture::new(1, 4096);
-        let guard = TraceGuard::open(root.path(), root.path(), capture.clone()).unwrap();
+        let guard = TraceGuard::open(root.path(), root.path(), 1, 4096).unwrap();
+        let capture = guard.capture.clone();
         let subscriber = tracing_subscriber::registry().with(capture);
         tracing::subscriber::with_default(subscriber, || {
             for _ in 0..2 {
@@ -388,8 +586,8 @@ mod tests {
     #[test]
     fn sql_custody_capture_keeps_bounded_timing_fields_without_query_text() {
         let root = tempfile::tempdir().unwrap();
-        let capture = Capture::new(4, 4096);
-        let guard = TraceGuard::open(root.path(), root.path(), capture.clone()).unwrap();
+        let guard = TraceGuard::open(root.path(), root.path(), 4, 4096).unwrap();
+        let capture = guard.capture.clone();
         let subscriber = tracing_subscriber::registry()
             .with(capture.with_filter(filter_fn(|metadata| TARGETS.contains(&metadata.target()))));
         tracing::subscriber::with_default(subscriber, || {
