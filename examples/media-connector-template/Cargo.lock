@@ -1839,6 +1839,7 @@ dependencies = [
 name = "rvoip-core-traits"
 version = "0.3.12"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "bytes",
  "chrono",
