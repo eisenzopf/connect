@@ -1,0 +1,71 @@
+{
+  "gate": "G6-058",
+  "runner": "Local Mac Studio arm64, focused cases executed serially.",
+  "scope": "Initial SIP dialog and selected native peer. The physical controls exercise a signed native QUIC session, local UDP SIP, media permission withdrawal, and negotiated DTMF.",
+  "diagnosis": {
+    "watcher": "The original ordinary and private-candidate watchers acquired the adapter-wide mapping mutex synchronously to observe one retained SIP dialog. They now read the exact retained route\u2019s published admission and terminal state. Retirement marks the original before erasing its map entries. The new observation grants neither media nor signaling permission.",
+    "receive_receipt": "The original child-subscription receipt used a conversation-wide writer, which interrupted an already admitted media grant. The separate Store fix records the installed selection under its original child record writer and read-only authority scopes.",
+    "evidence_scope": "The two production fixes are exercised together in the hosted cohort. The upstream route and Store component tests isolate the two boundaries individually."
+  },
+  "historical_671": {
+    "binary_sha256": "d16edcf381bdcc159ccd59d76925b7175b4f6ccd3fa263a0bf42b31cedeee39e",
+    "cases": {
+      "production_initial_sip_and_native_duplex_while_route_registration_is_held": {
+        "passed": false,
+        "returncode": 101,
+        "log_sha256": "676b4594aa97a5bb03b238830f4662203c23b050928fb5740d8d0011b3d58ec4"
+      }
+    },
+    "observed": "The original route registration and SIP mapping writers were held. One marked SIP-to-native PCMU packet reached its decoder. The holder timed out after 15 seconds; the fixture required at least ten marked packets in that direction."
+  },
+  "store_controls": "docs/evidence/gate-6/g6-058-mp04-initial-sip-projection.json",
+  "isolated_source_lock_sha256": "8943c3720777a95d853eb7fe0d5619c51a328b3b93a945d2d41c28b4bbdf2a1f",
+  "published_patch": {
+    "commit": "a4ad8866",
+    "canonical_source_lock_sha256": "48b8a4e62734e6d8a0ba2ad8832b1ff8d566708230abb64fcd126fa72316caec",
+    "path": "patches/rvoip/connect-observe-admitted-sip-dialog-lifetime.patch",
+    "sha256": "8ff272e11993497f3c79db31afe858e46601592177cedf31060df7fe7b4e2809"
+  },
+  "isolated_input_manifest_sha256": "481a545ca18af42a50089db11a10e96921d73bbf6c34b31106cb7a5f5053badb",
+  "inputs": {
+    "dependencies/source-lock.json": "8943c3720777a95d853eb7fe0d5619c51a328b3b93a945d2d41c28b4bbdf2a1f",
+    "crates/connect-service/src/lib.rs": "fb9df0324d03a9bdba8d6db304fb3e02bde8da8c89bc38d328377f091717b1a4",
+    "crates/connect-service/src/initial_telephone.rs": "8d1fe098b44f5feb746768ec8b28ccbff03c9f489c47c587c313ddb55ba4e391",
+    "crates/connect-service/src/initial_telephone/policy.rs": "4be235f3c8e65b74a36e50f7938c4ae8057848117b55cf826a80fdc4155a817b",
+    "crates/connect-service/src/initial_telephone/private_candidate.rs": "2c99d769c63962c80a0863a4aa58a72c97ff87bcbcfbc0e7265da5b2f74db30b",
+    "crates/connect-service/src/initial_telephone/policy/snapshots.rs": "ce5eafc2dd06e3305fb350472e844772c5d5f6dfdfd3e830c9a26169b394e233",
+    "crates/connect-service/src/canonical_media/route_enrollment_fixture.rs": "eef4beb748517b3b1abd47eb1f78c96df38cb44ed97d2789108a9f1fd868b7ce",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "f80091afd6b5ceb03829cd15916d7e4dcda4d212bc9e450b5d6b7e3cc69a0793",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": "8fbbe1171099798c15380fdded56d6a613219882ba700ccf92b8316d717636f1",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/subscriptions.rs": "1d6ffd4e5ceb7895085966c2de1237b8e7001427ae77cf92b48ca7a247568cfa",
+    "crates/connect-store/src/authority_writer_boundary/phase_ledger/not_submitted.rs": "b982d5b0102c690468d41f677c683bce7d819b3279170cb9368d702c7649467c",
+    "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped.rs": "ef904b4e29b8d306e4fd4fb311a7913502a6072345e59a565198f5a00a7b0650",
+    "crates/connect-store/src/authority_writer_boundary/phase_ledger/scoped/initial_receive.rs": "b47cfa346749f9ec35b70195b63c6f2b6a2f5b7649c3e7e1512f79b2282653c3",
+    "crates/connect-store/src/transitions/effects.rs": "3271503d0cc5889bb784300f16c7d8d17b6a50d56d068d8e9acd72ed49d0b3a4",
+    "crates/connect-store/src/transitions/initial_telephone/media/routing.rs": "5d95c2ca3f38688ed836433f4071ae5b0be8448eedd614378f7cbcff523e2daa",
+    "crates/connect-store/src/transitions/initial_telephone/tests/signal/snapshots.rs": "558aee609871e9aa954369b6491162f07739726d7a2da332fb05eaba496ab069",
+    "patches/rvoip/connect-observe-admitted-sip-dialog-lifetime.patch": "8ff272e11993497f3c79db31afe858e46601592177cedf31060df7fe7b4e2809"
+  },
+  "tests": {
+    "unit": [
+      {
+        "selector": "adapter::device_replacement::final_route::tests::admitted_sip_dialog_survives_no_audio_and_fences_exact_epoch_removal",
+        "returncode": 0,
+        "passed": true,
+        "binary_sha256": "be741d08f36755ccde0af3e61e7fb013ccf74cb72f605ad26ac7eeb73b2a2554",
+        "source_lock": "8943c3720777a95d853eb7fe0d5619c51a328b3b93a945d2d41c28b4bbdf2a1f",
+        "receipt_sha256": "481a545ca18af42a50089db11a10e96921d73bbf6c34b31106cb7a5f5053badb",
+        "seconds": 0.14,
+        "markers": [],
+        "assertions": [],
+        "log_sha256": "b1530fc1684b4a3aee18dfb906d38d823fb2664a170c44cac4402518f0bcdb33"
+      }
+    ],
+    "duplex": {
+      "status": "Pending local focused runtime"
+    },
+    "signal": {
+      "status": "Pending local focused runtime"
+    }
+  }
+}
