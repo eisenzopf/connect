@@ -37,5 +37,22 @@
       "capture": "cf67eb7b234e523407b07b4ca030b0b637e668b86e4182ebaee01b7f8ceb7ee9"
     },
     "observed": "During overlap the incoming Native target decoded private audio and video. The incumbent Firefox continued to decode three frames and 2,880 PCM samples. The signed cut closed the old peer connection and capture. The new Native endpoint then decoded four public frames and 6,720 public PCM samples."
+  },
+  "focused_overlap_components": {
+    "controlled_store_ledger": {
+      "passed": 36,
+      "failed": 0,
+      "log_sha256": "65f2e8633927f8b08412196d3033aaaa78f223c5ade49470d0cb95357b540795"
+    },
+    "core_egress_and_strict_controls": {
+      "passed": 8,
+      "failed": 0,
+      "log_sha256": "a0e28c32843c7f3962a158de1386b18ec58409215091e731aaa5c3d42662931d"
+    },
+    "browser_sdk_lifecycle": {
+      "passed": 35,
+      "failed": 0,
+      "log_sha256": "eb910c52952febba80f1802590db014613f40826793fd7eb6977fc904b2473bc"
+    }
   }
 }
