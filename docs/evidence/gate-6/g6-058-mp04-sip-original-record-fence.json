@@ -149,6 +149,39 @@
       "The first public joined appearance is recorded under live successor readers in an Accepted Session. An existing joined appearance remains singular.",
       "The successful projection replay leaves the same grant and generation current. Route credential revocation fences the captured epoch."
     ],
-    "remaining": "Physical G.711 callback continuity across the held projection and end-to-end predecessor/successor revocation require the integrated Service and the real SIP and Native packet fixtures."
+    "remaining": "Physical G.711 callback continuity across the held projection and end-to-end predecessor/successor revocation require the integrated Service and the real SIP and Native packet fixtures.",
+    "scoped_preparation_and_lifecycle": {
+      "verified": [
+        "The incumbent media reader remains live across private telephone effect reservation and receipt recording.",
+        "An original Record reader blocks the same logical action before DML; its release permits exactly one attempt within the original cutoff.",
+        "Lifecycle projection writes the first observed participant appearance without invalidating the programme grant."
+      ],
+      "mac_store_suite": {
+        "selector": "replacement_sources::telephone::",
+        "passed": 122,
+        "failed": 0,
+        "seconds": 161.48,
+        "binary_sha256": "7d50e2ab0277be95897902367d9fe682ffb45a51c4af533b5c68f4d97caeff45",
+        "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-scoped-suite.log",
+        "log_sha256": "302b111096d4256d3cb763fce0443aa6aba1c130e766b76582137a8179fbdb9e"
+      },
+      "arm_store_focused": {
+        "platform": "local ARM Linux VM",
+        "passed": 4,
+        "failed": 0,
+        "binary_sha256": "a3493d655ad1b706e7abe311eefce9b00d522441d7f0c60d738be57b96f1998c",
+        "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-store.log",
+        "log_sha256": "89d1d3e444893d1b9cad7f5a7b12117b15c1cd51d68bc88d3965566624891397"
+      },
+      "arm_store_suite": {
+        "selector": "replacement_sources::telephone::",
+        "passed": 122,
+        "failed": 0,
+        "seconds": 70.74,
+        "binary_sha256": "a3493d655ad1b706e7abe311eefce9b00d522441d7f0c60d738be57b96f1998c",
+        "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-store-suite.log",
+        "log_sha256": "329fc8863002e5529fbe9a3d308b4e9176a0b5cdc53a56450eefd20c2040836c"
+      }
+    }
   }
 }
