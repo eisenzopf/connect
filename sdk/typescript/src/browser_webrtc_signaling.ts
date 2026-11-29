@@ -10,7 +10,7 @@ import {
     BrowserIceRestart,
     type WebRtcIceRestartReceipt,
 } from "./browser_webrtc_restart.js";
-import { BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserClient, publishBrowserMediaOwner, type RequestOptions } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 import {
     canonicalJson,
@@ -539,6 +539,10 @@ export class CanonicalWebRtcSignaling {
             this.remoteApplied = true;
             for (const frame of frames) this.receive(frame);
             await bound(this.drain());
+            this.check();
+            publishBrowserMediaOwner(this.client, this, streams.some((stream) =>
+                jsonObject(stream) && (stream.kind === "audio" || stream.kind === "video") &&
+                stream.direction !== "inactive"));
         } catch (error) {
             this.die(error);
             throw this.failure ?? error;
@@ -613,6 +617,7 @@ export class CanonicalWebRtcSignaling {
         this.rejectFinished(this.failure);
     }
     private retire(): void {
+        publishBrowserMediaOwner(this.client, this, false);
         this.stopped = true;
         this.restartStop.abort();
         this.peer.removeEventListener(

@@ -215,6 +215,7 @@ for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} public capture wrapp
     const clientTrust=trust({...signing,key:clientKeys.publicKey}),server=trust({...serverSigning,key:serverKeys.publicKey});
     const originals=['WebSocket','WebTransport','isSecureContext','RTCPeerConnection','MediaStream'].map(k=>[k,Object.getOwnPropertyDescriptor(globalThis,k)]);
     const sent=[],tasks=[];let socket;
+    let delayedRead;
     class Socket extends EventTarget{
         static CONNECTING=0;static OPEN=1;readyState=0;bufferedAmount=0;
         constructor(){super();socket=this;queueMicrotask(()=>{this.readyState=1;this.dispatchEvent(new Event('open'));});}
@@ -229,6 +230,10 @@ for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} public capture wrapp
                 await respond('connection.ice-candidate',ice().payload,scope());await respond('connection.answer',answer().payload,scope());
             }else if(frame.type==='connection.end')await respond('ack',{}, {...scope(),operation_id:'original-end'});
             else if(frame.type==='operation.get'){
+                if (frame.payload.operation_id === 'delayed-read') {
+                    delayedRead = frame;
+                    return;
+                }
                 assert.equal(frame.payload.operation_id,'original-end');
                 await respond('operation.updated',{operation_id:'original-end',state:'completed'},{cid:'conversation'});await respond('ack',{});
             }else throw Error('unexpected extra control command');
@@ -248,8 +253,17 @@ for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} public capture wrapp
         assert.equal(receiver.jitterBufferTarget,80);assert.equal(peer.ice.length,1);assert.equal(peer.remoteDescription.sdp,sdp);assert.equal(sent.filter(f=>f.type==='connection.offer').length,1);
         assert.ok(sent.every(f=>!['offer-ready','answer','ready'].includes(f.type)));assert.ok(sent.find(f=>f.type==='connection.offer').signature);
         assert.equal(owner.savedOffer.scope.operation_id,'original-offer');
+        await assert.rejects(client.operationStatus('conversation','delayed-read',{timeoutMs:150}), {code:'timeout'});
+        assert.ok(delayedRead, 'signed read reached the server');
+        assert.equal(client.closed,false);
+        assert.equal(peer.closed,0);
+        assert.equal(trackStops,0);
+        const late=[];
+        const stop=client.onEvent(f=>{ if (f.in_reply_to===delayedRead.id) late.push(f); });
+        await socket.emit(envelope('ack',{}, {cid:'conversation',in_reply_to:delayedRead.id}));
         const ending=owner.end('original-end',1);assert.equal(ending,owner.end('original-end',1));await ending;
-        assert.equal(sent.filter(f=>f.type==='connection.end').length,1);assert.equal(sent.filter(f=>f.type==='operation.get').length,1);
+        assert.equal(sent.filter(f=>f.type==='connection.end').length,1);assert.equal(sent.filter(f=>f.type==='operation.get').length,2);
+        stop();assert.deepEqual(late,[]);
         assert.equal(owner.savedEnd.scope.expected_revision,1);assert.equal(trackStops,1);assert.equal(peer.closed,1);
         await owner.close();assert.equal(client.closed,false);client.close();await Promise.all(tasks);
     }finally{await owner?.close();client?.close();socket?.close();for(const[k,d]of originals)if(d)Object.defineProperty(globalThis,k,d);else delete globalThis[k];}

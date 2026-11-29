@@ -367,13 +367,14 @@ enum RelayRefusal {
 }
 
 async fn run(algorithm: &str, browser_kind: &str, forced_fallback: bool) {
-    Box::pin(run_profile(
+    Box::pin(run_configured_profile(
         algorithm,
         browser_kind,
-        forced_fallback,
-        false,
-        false,
-        false,
+        Profile {
+            forced_fallback,
+            hold_signed_read: !forced_fallback,
+            ..Profile::default()
+        },
     ))
     .await;
 }
@@ -398,6 +399,7 @@ async fn run_profile(
 }
 #[derive(Default)]
 struct Profile {
+    hold_signed_read: bool,
     forced_fallback: bool,
     transition_control: bool,
     transport_recovery: bool,
@@ -421,6 +423,7 @@ async fn run_full_profile(
         algorithm,
         browser_kind,
         Profile {
+            hold_signed_read: false,
             forced_fallback,
             transition_control,
             transport_recovery,
@@ -436,6 +439,7 @@ async fn run_full_profile(
 
 async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Profile) {
     let Profile {
+        hold_signed_read,
         forced_fallback,
         transition_control,
         transport_recovery,
@@ -471,7 +475,7 @@ async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Pr
         .join("../..")
         .canonicalize()
         .unwrap();
-    let _audio_trace = audio_trace::install(&root);
+    let _audio_trace = audio_trace::install(&root, None);
     if _audio_trace.is_none() {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(
@@ -811,6 +815,7 @@ async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Pr
         }
     }
     let mut spec = json!({"browser":browser_kind,"root":root,"assetPort":asset_port,"debugPort":debug_port,"seconds":60,"profileMode":"clean","sourceIds":[0,1],"sourceToneHz":[440,660],"expectedToneHz":[660,440],"participants":participants,"terminal":{"operationId":"browser-session-end","expectedRevision":accepted.session.topology_revision}});
+    spec["holdSignedRead"] = json!(hold_signed_read);
     if let Some(network) = &network {
         network.configure(&mut spec);
     }
@@ -1081,6 +1086,15 @@ async fn run_configured_profile(algorithm: &str, browser_kind: &str, profile: Pr
     let report: Value =
         serde_json::from_slice(&std::fs::read(output.join("browser-result.jsonl")).unwrap())
             .unwrap();
+    if hold_signed_read {
+        let peers = report["held_status_media"].as_array().expect("held read media evidence");
+        assert_eq!(peers.len(), 2);
+        for peer in peers {
+            assert!(peer["rendered_video_frames"].as_u64().is_some_and(|n| n > 0));
+            assert!(peer["identified_audio_samples"].as_u64().is_some_and(|n| n > 0));
+            assert_eq!(peer["original_status"], "completed");
+        }
+    }
     assert_eq!(report["status"], "passed");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

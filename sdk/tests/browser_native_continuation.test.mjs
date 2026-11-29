@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BrowserClient} from '../typescript/dist/browser_client.js';
+import {BrowserClient, publishBrowserMediaOwner} from '../typescript/dist/browser_client.js';
 import {BrowserTransportClient} from '../typescript/dist/browser_transport_client.js';
 import {BrowserMediaPeer} from '../typescript/dist/browser_media.js';
 import {ConnectError} from '../typescript/dist/errors.js';
@@ -208,4 +208,43 @@ test('original status cancellation during an actual pending write still retires 
   // until after the abort assertions; no error reply or retry delay is faked.
   entered();await held;return true;
  }});
+});
+
+test('an expired sibling read leaves an admitted media owner and the original signed writer live', async () => {
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    await fixture(async f => {
+        const client = await BrowserClient.open({
+            ...f.options, transport: 'webtransport', url: 'https://fixture.invalid/connect'
+        });
+        const media = {};
+        publishBrowserMediaOwner(client, media, true);
+        try {
+            const first = client.request('operation.get', {operation_id:'first'}, {cid:'room'}, {timeoutMs:2000});
+            await started;
+            await assert.rejects(
+                client.request('operation.get', {operation_id:'expired'}, {cid:'room'}, {timeoutMs:80}),
+                {code:'timeout'}
+            );
+            assert.equal(client.closed, false);
+            release();
+            await first;
+            await client.request('operation.get', {operation_id:'next'}, {cid:'room'}, {timeoutMs:500});
+            assert.deepEqual(f.sent.filter(frame => frame.type === 'operation.get')
+                .map(frame => frame.payload.operation_id), ['first','next']);
+        } finally {
+            release();
+            publishBrowserMediaOwner(client, media, false);
+            await client.shutdown();
+        }
+    }, {wtMode:'ok', handler: async ({peer, frame}) => {
+        if (frame.type !== 'operation.get') return false;
+        if (frame.payload.operation_id === 'first') {
+            entered();
+            await held;
+        }
+        await peer.emit('ack', {}, frame.id, frame);
+        return true;
+    }});
 });

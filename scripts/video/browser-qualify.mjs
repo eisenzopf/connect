@@ -16,6 +16,7 @@ import { combineAudioEnvelopeSync } from "./audio_envelope.mjs";
 import { acceptancePolicy, audioVideoAcceptance } from "./acceptance_policy.mjs";
 import { motionObservation } from "./motion_observation.mjs";
 import { workerPipeline } from "./encoded_worker_observation.mjs";
+import { installMediaControlHold, observeMediaDuringControlHold } from "./browser-media-control-hold.mjs";
 import { installPeerDiagnostics, installControlDiagnostics, browserFailure } from "./browser_failure.mjs";
 import { installIceOwnership, restartOriginalBrowsers } from "./browser_ice_restart.mjs";
 import { refusedRelay } from "./browser_relay_expiry.mjs";
@@ -154,6 +155,8 @@ try {
         await page.addInitScript(installPeerDiagnostics);
         if(spec.ownedContainerBridge)await page.addInitScript(installBridgeObserver);
         await page.addInitScript(installControlDiagnostics);
+        if (spec.holdSignedRead === true)
+            await page.addInitScript(installMediaControlHold);
         if(spec.ownedMediaProxy)await page.addInitScript(installNetworkProxyProof);
         if(spec.iceRestart)await page.addInitScript(installIceOwnership);
         await page.goto(spec.baseURL + "/examples/conversation-client/");
@@ -394,6 +397,11 @@ try {
     const proxyBefore=spec.ownedMediaProxy?await observedProxyPaths(pages,spec.ownedMediaProxy):undefined;
     const iceRestarts=spec.iceRestart?await restartOriginalBrowsers(pages,spec.participants,process.env.CONNECT_GATE6_CANONICAL_BROWSER_ARTIFACTS,spec.expectedToneHz):undefined;
     const relayAfter=spec.requireRelay?await relayPath():undefined;
+    let heldStatusMedia;
+    if (spec.holdSignedRead === true) {
+        heldStatusMedia = await Promise.all(pages.map((page, index) =>
+            observeMediaDuringControlHold(page, spec.expectedToneHz?.[index] ?? (index === 0 ? 660 : 440))));
+    }
     const initial = await Promise.all(pages.map(page=>page.evaluate(async()=>({
         stats:await window.videoFixture.session.diagnostics(),rendered:window.videoFixture.observation.rendered,
         rtpFeedback:await globalThis.connectPeerMediaDiagnostics(),
@@ -622,7 +630,7 @@ try {
             &&o.native_decoded_observer.retirement?.joined&&!o.native_decoded_observer.retirement.failed)
         &&o.av_sync.audio_envelope?.status==="observer-valid"&&o.av_acceptance.status==="passed"
         &&o.recovery.every(item=>item.status==="passed"))&&teardown<5&&ended.every(Boolean)&&pairedTermination.status!=="failed";
-    console.log(JSON.stringify({status:passed?"passed":"failed",profile:"connect-video-vp8/1",acceptance_policy:acceptancePolicy,
+    console.log(JSON.stringify({status:passed?"passed":"failed",profile:"connect-video-vp8/1",held_status_media:heldStatusMedia,acceptance_policy:acceptancePolicy,
         browser:browser.version(),video_observer:videoObserver,fallback,observations,ice_restarts:iceRestarts,
         relay_path:spec.requireRelay?{before:relayBefore,after:relayAfter,final:relayFinal}:undefined,
         owned_media_proxy:spec.ownedMediaProxy?{before:proxyBefore,final:proxyFinal}:undefined,

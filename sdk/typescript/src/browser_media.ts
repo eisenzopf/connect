@@ -31,7 +31,7 @@ import {
 } from "./browser_video_order.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { BrowserTasks } from "./browser_tasks.js";
-import { BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserClient, publishBrowserMediaOwner, type RequestOptions } from "./browser_client.js";
 import {
     BrowserOpusCodec,
     BrowserVp8Codec,
@@ -1158,6 +1158,7 @@ export class BrowserMediaPeer {
         state.received = plan.received;
         state.revision = plan.revision;
         state.connectionGeneration = plan.connectionGeneration;
+        publishBrowserMediaOwner(this.client, state, current.size > 0);
     }
     private async drain(): Promise<void> {
         if (this.sending || this.stopped) return;
@@ -2808,6 +2809,7 @@ export class BrowserMediaPeer {
     private retire(id: string): void {
         const state = this.connections.get(id);
         if (!state) return;
+        publishBrowserMediaOwner(this.client, state, false);
         state.nativeReadiness?.close();
         for (const route of state.routes.values()) this.remove(route);
         this.connections.delete(id);
