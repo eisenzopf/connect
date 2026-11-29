@@ -1,0 +1,326 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/original_ingress_custody.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/original_ingress_custody.rs
+@@ -50,17 +50,12 @@
+         ));
+         assert!(input.try_recv().is_err());
+         drop(f.policy.0.try_write().expect("busy receive kept authority"));
+-        // The original model generation is also preserved through a definite
+-        // nonblocking model mutex collision, with no authority retained.
++        // The resolved policy allows the same original to cross a held model reader.
+         mode.store(0, Ordering::SeqCst);
+         let held = f.a.state.lock().unwrap();
+-        assert!(matches!(
+-            original.try_publish_clocked(|_| None),
+-            Err(StreamControlError::MetadataBusy)
+-        ));
++        original.try_publish_clocked(|_| None).unwrap();
++        let packet = input.try_recv().expect("published before control reader released");
+         drop(held);
+-        original.try_publish_clocked(|_| None).unwrap();
+-        let packet = receive(&mut input).await;
+         assert_eq!(packet.frame.timestamp_rtp, frame.timestamp_rtp);
+         assert_eq!(packet.frame.payload, frame.payload);
+         assert_eq!(packet.admitted_at, at);
+@@ -182,7 +177,6 @@
+ 
+ #[tokio::test]
+ async fn original_ingress_initial_model_exclusion_preserves_original_without_waiting() {
+-    let mut observations = Vec::new();
+     for medium in [Medium::Audio, Medium::Video] {
+         let (f, mode) = fixture().await;
+         mode.store(0, Ordering::SeqCst);
+@@ -190,52 +184,20 @@
+         let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+         let at = Instant::now();
+         let original_frame = frame(&port, 160);
+-        // An actual controller metadata reader excludes this initial snapshot.
+-        // Holding it on this thread requires capture to return without waiting;
+-        // the outer exact-test deadline catches a blocking implementation.
+         let held = f.a.state.lock().unwrap();
+-        let capture = port.retain_original_ingress(original_frame.clone(), at);
+-        let captured = matches!(&capture, Ok(Some(_)));
+-        let mut original = capture.ok().flatten();
+-        let deferred = original.as_mut().is_some_and(|original| {
+-            matches!(
+-                original.try_publish_clocked(|_| None),
+-                Err(StreamControlError::MetadataBusy)
+-            )
+-        });
++        let mut original = port.retain_original_ingress(original_frame.clone(), at).unwrap().unwrap();
++        original.try_publish_clocked(|_| None).unwrap();
++        let packet = input.try_recv().expect("original must cross the held State reader");
++        assert_eq!(packet.frame.payload, original_frame.payload);
++        assert_eq!(packet.frame.timestamp_rtp, 160);
++        assert_eq!(packet.admitted_at, at);
++        assert!(matches!(original.try_publish_clocked(|_| None), Err(StreamControlError::Cancelled)));
+         assert!(input.try_recv().is_err());
+         drop(held);
+-        drop(
+-            f.policy
+-                .0
+-                .try_write()
+-                .expect("initial exclusion retained authority"),
+-        );
+-        let recovered = original
+-            .as_mut()
+-            .is_some_and(|original| original.try_publish_clocked(|_| None).is_ok());
+-        let exact = if recovered {
+-            let packet = receive(&mut input).await;
+-            packet.frame.payload == original_frame.payload
+-                && packet.frame.timestamp_rtp == 160
+-                && packet.admitted_at == at
+-        } else {
+-            false
+-        };
+-        assert!(input.try_recv().is_err());
+-        // A distinct ordinary fresh original still traverses the existing path.
+-        port.try_publish_clocked(&frame(&port, 320), |_| None)
+-            .unwrap();
+-        let fresh = receive(&mut input).await.frame.timestamp_rtp == 320;
+-        println!(
+-            "initial_model_exclusion medium={medium:?} captured={captured} deferred={deferred} recovered={recovered} exact={exact} fresh={fresh}"
+-        );
+-        observations.push(captured && deferred && recovered && exact && fresh);
+-    }
+-    assert!(
+-        observations.into_iter().all(|v| v),
+-        "initial model exclusion discarded the original before bounded custody"
+-    );
++        drop(f.policy.0.try_write().expect("queue retained authority"));
++        port.try_publish_clocked(&frame(&port, 320), |_| None).unwrap();
++        assert_eq!(receive(&mut input).await.frame.timestamp_rtp, 320);
++    }
+ }
+ 
+ #[tokio::test]
+@@ -243,7 +205,8 @@
+     for medium in [Medium::Audio, Medium::Video] {
+         for action in 0..10 {
+             let (f, mode) = fixture().await;
+-            mode.store(0, Ordering::SeqCst);
++            // Keep original custody pending on the fixture policy until permission is published.
++        mode.store(1, Ordering::SeqCst);
+             let port = f.aa.port(medium);
+             let id = desired(medium).logical_id;
+             let mut input = f.a.take_ingress(&id).unwrap();
+@@ -258,6 +221,7 @@
+                 Err(StreamControlError::MetadataBusy)
+             ));
+             drop(held);
++        mode.store(0, Ordering::SeqCst);
+             let mut consumer = None;
+             let mut scene = None;
+             match action {
+@@ -373,8 +337,8 @@
+         assert!(input.try_recv().is_err());
+         drop((consumer, scene));
+     }
+-    // A packet received while already muted cannot be rescued by a later
+-    // unmute, even when initial model exclusion prevented reading that mute.
++    // The published direction refuses a packet captured during mute even while
++    // another thread owns the model. A later unmute admits only fresh input.
+     let (f, mode) = fixture().await;
+     mode.store(0, Ordering::SeqCst);
+     let port = f.aa.port(Medium::Audio);
+@@ -385,15 +349,11 @@
+         .await
+         .unwrap();
+     let held = f.a.state.lock().unwrap();
+-    let mut original = port
+-        .retain_original_ingress(frame(&port, 160), Instant::now())
+-        .unwrap()
+-        .unwrap();
++    assert!(matches!(port.retain_original_ingress(frame(&port, 160), Instant::now()), Err(StreamControlError::NotReady)));
+     drop(held);
+     f.a.set_media_gate(f.a.revision(), &ids, StreamGateAction::Unmute, deadline())
+         .await
+         .unwrap();
+-    assert!(original.try_publish_clocked(|_| None).is_err());
+     assert!(input.try_recv().is_err());
+ }
+ 
+@@ -401,7 +361,8 @@
+ async fn original_ingress_initial_exclusion_keeps_exact_activation_instant() {
+     for audio in [true, false] {
+         let (f, mode) = fixture().await;
+-        mode.store(0, Ordering::SeqCst);
++        // Keep original custody pending on the fixture policy until permission is published.
++        mode.store(1, Ordering::SeqCst);
+         let port = f.aa.port(Medium::Audio);
+         let mut input =
+             f.a.take_ingress(&desired(Medium::Audio).logical_id)
+@@ -425,6 +386,7 @@
+             Err(StreamControlError::MetadataBusy)
+         ));
+         drop(held);
++        mode.store(0, Ordering::SeqCst);
+         // Same object/ticket, later readiness observation: original activation
+         // metadata must not be silently refreshed by a retry.
+         if audio {
+@@ -649,6 +611,12 @@
+         f.start(&[medium]).await;
+         let port = f.aa.port(medium);
+         let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
++        // On the expiry branch reserve all real ingress capacity so the original
++        // remains in custody across its first, shorter policy grant.
++        let mut capacity = Vec::new();
++        if expire_before_retry {
++            while let Ok(slot) = port.0.ingress.clone().try_reserve_owned() { capacity.push(slot); }
++        }
+         let at = Instant::now();
+         let original_frame = frame(&port, 320);
+         let mut original = port.retain_original_ingress(original_frame.clone(), at).unwrap().unwrap();
+@@ -684,17 +652,17 @@
+         let (mut original, refused) = worker.join().unwrap();
+         assert!(holder_released);
+         assert!(completed.is_ok(), "original physical receive waited on post-policy Controller State {medium:?}");
+-        assert!(matches!(refused, Err(StreamControlError::MetadataBusy)), "{refused:?}");
+-        assert!(input.try_recv().is_err());
+-        drop(f.policy.0.try_write().expect("metadata refusal retained current authority"));
++        drop(f.policy.0.try_write().expect("original retained authority between callbacks"));
+         if expire_before_retry {
++            assert!(matches!(refused, Err(StreamControlError::Backpressure)), "{refused:?}");
++            assert!(input.try_recv().is_err());
++            drop(capacity);
+             tokio::time::sleep(Duration::from_millis(100)).await;
+-            assert!(matches!(original.try_publish_clocked(|_| None), Err(StreamControlError::Deadline)),
+-                "post-policy Busy forgot its observed shorter grant");
++            assert!(matches!(original.try_publish_clocked(|_| None), Err(StreamControlError::Deadline)));
+             assert!(input.try_recv().is_err());
+             continue;
+         }
+-        original.try_publish_clocked(|_| None).unwrap();
++        refused.expect("cold State reader interrupted post-policy admission");
+         let packet = receive(&mut input).await;
+         assert_eq!(packet.frame.payload, original_frame.payload);
+         assert_eq!(packet.frame.timestamp_rtp, original_frame.timestamp_rtp);
+@@ -806,6 +774,11 @@
+                 let actual = packet.custody.active().unwrap().downcast::<QueuedForwardRead>().ok().unwrap();
+                 assert!(Arc::ptr_eq(&actual, &read), "source queue changed original live context identity");
+                 drop(actual);
++                let mut capacity = Vec::new();
++                let egress = f.ba.port(medium).0.egress.clone();
++                if outcome != "resume" {
++                    while let Ok(permit) = egress.clone().try_reserve_owned() { capacity.push(permit); }
++                }
+                 let before_calls = packet_calls.load(Ordering::Acquire);
+                 let (request, requested) = std::sync::mpsc::sync_channel(1);
+                 let (acquired, acquisition) = std::sync::mpsc::sync_channel(1);
+@@ -813,9 +786,8 @@
+                 let holder = if held_source {
+                     None
+                 } else {
+-                    // Source policy runs after early target lookup. Audio's
+-                    // OrdinaryForward target is intentionally non-detached;
+-                    // its later acquisition must refuse instead of waiting.
++                    // Pin the actual target State reader after source admission. The later
++                    // target admission must complete against its original published route.
+                     *hook.lock().unwrap() = Some((request, acquisition));
+                     let target = f.b.clone();
+                     Some(std::thread::spawn(move || {
+@@ -844,10 +816,17 @@
+                 let holder_released = holder.map_or(true, |owner| owner.join().unwrap());
+                 let (packet, refused) = worker.join().unwrap();
+                 assert!(completed.is_ok() && holder_released, "actual queued forward waited on metadata {medium:?} held_source={held_source}");
+-                assert!(matches!(refused, Err(StreamControlError::NotReady)), "{refused:?}");
+-                assert_eq!(packet_calls.load(Ordering::Acquire) - before_calls, if held_source { 0 } else { 1 });
++                assert!(packet_calls.load(Ordering::Acquire) > before_calls);
+                 assert_eq!(packet.frame.payload, original.payload);
+-                assert!(output.try_recv().is_err());
++                if outcome == "resume" {
++                    refused.expect("forwarding must complete while either control reader is held");
++                    let queued = output.try_recv().expect("same original queued output");
++                    queued.deliver(move |frame| async move { assert_eq!(frame.payload, original.payload); Ok(()) }).await.unwrap();
++                } else {
++                    assert!(matches!(refused, Err(StreamControlError::Backpressure)), "{refused:?}");
++                    assert!(output.try_recv().is_err());
++                }
++                drop(capacity);
+                 drop(f.policy.0.try_write().expect("metadata refusal retained a source/recipient permission"));
+                 assert!(fence.clone().try_write_owned().is_err(), "test's real original fence reader died before paired retry");
+                 match outcome {
+@@ -874,12 +853,8 @@
+                     _ => {}
+                 }
+                 assert!(packet.admitted_at.elapsed() < Duration::from_millis(200), "test no longer isolates original grant from packet age");
+-                let result = packet.try_forward_to(&f.b, &logical);
+-                if outcome == "resume" {
+-                    result.unwrap();
+-                    let queued = output.try_recv().expect("same original queued output");
+-                    queued.deliver(move |frame| async move { assert_eq!(frame.payload, original.payload); Ok(()) }).await.unwrap();
+-                } else {
++                if outcome != "resume" {
++                    let result = packet.try_forward_to(&f.b, &logical);
+                     if outcome == "expired" { assert!(matches!(result, Err(StreamControlError::Deadline)), "{result:?}"); }
+                     else { assert!(matches!(result, Err(StreamControlError::Authority)), "{result:?}"); }
+                     assert!(output.try_recv().is_err(), "context identity/expiry/current deny was bypassed");
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
+@@ -273,21 +273,24 @@
+     for stage in [1, 2] {
+         let (s, full, mut out_a, mut out_c) = model_state_audio_scene(stage).await;
+         let before = s.mixer.audio_queue_state_for_test(&s.controllers[0].connection).unwrap();
+-        s.publish_at(1, 1000, 160);
+         let mut owner = ModelStateAudioTick::start(&s);
+         let after = owner.returned_while_held.then(|| s.mixer.audio_queue_state_for_test(&s.controllers[0].connection).unwrap());
+         let healthy = if owner.returned_while_held { record_healthy_audio(&mut out_c).await } else { (false, Vec::new()) };
+         let no_idle_grant = s.policy.0.try_write().is_ok();
++        s.publish_at(1, 1000, 160);
++        s.mixer.tick();
++        let next = record_healthy_audio(&mut out_c).await;
+         let joined = owner.close();
+         assert!(owner.inflight_was_free && owner.returned_while_held && joined, "actual State exclusion stalled the mixer");
+         let after = after.unwrap();
+-        assert_eq!((after.0, after.1, after.2), (before.0, before.1, before.2));
++        assert_eq!((after.0, after.1, after.2), (0, false, 0), "source did not drain under the State reader");
+         assert!(after.3 >= before.3, "Busy erased original receiver PCM");
+         assert!(healthy.0 && no_idle_grant, "unrelated IO stalled or a permission reader survived");
+-        assert_healthy_audio(&healthy.1, 1000);
++        assert_healthy_audio(&healthy.1, 1800);
++        assert!(next.0);
++        assert_healthy_audio(&next.1, 1000);
+         drop(full);
+         s.mixer.tick();
+-        heard(out_c.try_recv().expect("same original source PCM lost"), 1800).await;
+         heard(out_a.try_recv().expect("same original receiver quantum lost"), 900).await;
+         heard(out_a.try_recv().expect("next receiver quantum lost"), 1000).await;
+         s.mixer.tick();
+@@ -299,6 +302,11 @@
+ async fn guarded_mixer_actual_model_state_busy_rechecks_revocation_without_replaying_original_audio() {
+     for stage in [1, 2] {
+         let (s, full, mut out_a, mut out_c) = model_state_audio_scene(stage).await;
++        // Hold actual receiver capacity so a queued original remains subject
++        // to the later revoke/expiry even though State readers allow progress.
++        let egress = s.port(2).0.egress.clone();
++        let mut pending = Vec::new();
++        while let Ok(permit) = egress.clone().try_reserve_owned() { pending.push(permit); }
+         let mut owner = ModelStateAudioTick::start(&s);
+         let revoked_without_reader = match s.policy.0.try_write() {
+             Ok(mut policy) => { policy.revoked.insert("alice".into()); true },
+@@ -306,6 +314,7 @@
+         };
+         let joined = owner.close();
+         assert!(owner.returned_while_held && joined && revoked_without_reader);
++        drop(pending);
+         drop(full);
+         s.mixer.tick();
+         assert!(out_c.try_recv().is_err() && out_a.try_recv().is_err(), "revoked original reached IO");
+@@ -322,12 +331,18 @@
+ async fn guarded_mixer_actual_model_state_busy_keeps_original_expiry_and_accepts_only_fresh_audio() {
+     for stage in [1, 2] {
+         let (s, full, mut out_a, mut out_c) = model_state_audio_scene(stage).await;
++        // Hold actual receiver capacity so a queued original remains subject
++        // to the later revoke/expiry even though State readers allow progress.
++        let egress = s.port(2).0.egress.clone();
++        let mut pending = Vec::new();
++        while let Ok(permit) = egress.clone().try_reserve_owned() { pending.push(permit); }
+         let mut owner = ModelStateAudioTick::start(&s);
+         // The SAME existing200ms original age expires; Busy never renews it.
+         tokio::time::sleep(Duration::from_millis(210)).await;
+         let no_idle_grant = s.policy.0.try_write().is_ok();
+         let joined = owner.close();
+         assert!(owner.returned_while_held && joined && no_idle_grant);
++        drop(pending);
+         drop(full);
+         s.mixer.tick();
+         assert!(out_c.try_recv().is_err() && out_a.try_recv().is_err(), "expired original audio escaped");

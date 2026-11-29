@@ -1,0 +1,130 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
+@@ -89,6 +89,25 @@
+         withdrawal:&crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal,
+         held:&(dyn Any+Send+Sync),
+     )->ControlResult<crate::staged_streams::direct_subscriptions::PublicVideoWarmPreparation> {
++        self.public_video_bridge_conversion_attempt(plan,withdrawal,held,false)?
++            .ok_or(ParticipantControlError::Media(StreamControlError::NotReady))
++    }
++
++    /// A deferral preserves the same suspended original route. Core returns
++    /// None only before claiming the one-shot warm owner or moving its seal.
++    pub fn try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(
++        self:&Arc<Self>,plan:&ManagedAudioDeviceReplacementPlan,
++        withdrawal:&crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal,
++        held:&(dyn Any+Send+Sync),
++    )->ControlResult<Option<crate::staged_streams::direct_subscriptions::PublicVideoWarmPreparation>> {
++        self.public_video_bridge_conversion_attempt(plan,withdrawal,held,true)
++    }
++
++    fn public_video_bridge_conversion_attempt(
++        self:&Arc<Self>,plan:&ManagedAudioDeviceReplacementPlan,
++        withdrawal:&crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal,
++        held:&(dyn Any+Send+Sync),defer_metadata:bool,
++    )->ControlResult<Option<crate::staged_streams::direct_subscriptions::PublicVideoWarmPreparation>> {
+         let p=&plan.preparation;self.owns_replacement(p)?;p.check()?;
+         let _flight=p.flight.clone().try_acquire_owned().map_err(|_|ParticipantTransitionError::Conflict)?;
+         if !withdrawal.bridge().matches_original_plan(&plan.media)||!withdrawal.is_current() {return Err(ParticipantControlError::Authority);}
+@@ -98,7 +117,13 @@
+             check_authority(&request,&control.current(&request).map_err(handoff::media_error)?).map_err(handoff::media_error)
+         };
+         validate()?;let scene=p.runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
+-        Ok(scene.prepare_public_video_bridge_conversion(&plan.media,p.preparation_identity(),withdrawal,
+-            deadline_for(&p.principal,p.deadline.min(control.deadline)),p.cancellation.clone(),held,&validate)?)
++        let result=scene.prepare_public_video_bridge_conversion(&plan.media,p.preparation_identity(),withdrawal,
++            deadline_for(&p.principal,p.deadline.min(control.deadline)),p.cancellation.clone(),held,&validate);
++        if defer_metadata && matches!(&result,Err(StreamControlError::MetadataBusy))
++            && scene.public_video_bridge_conversion_unstarted(&plan.media,withdrawal) {
++            self.owns_replacement(p)?;p.check()?;
++            return Ok(None);
++        }
++        Ok(Some(result?))
+     }
+ }
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
+@@ -2,6 +2,16 @@
+ //! starts native IO, reacquires a queue or infers readiness from pre-F work.
+ use super::*;
+ impl media_scene::GuardedMediaScene {
++    pub(crate) fn public_video_bridge_conversion_unstarted(
++        &self,plan:&device_replacement::AudioDeviceReplacementPlan,withdrawal:&PreCutPublicVideoBridgeWithdrawal,
++    )->bool {
++        let audience=plan.audience();
++        audience.scene==self.id && withdrawal.bridge().matches_original_plan(plan) && withdrawal.is_current()
++            && audience.replacement.as_ref().is_some_and(|intent|
++                !intent.public_video_warm_started.load(Ordering::Acquire)
++                && !intent.public_video_bridge_converted.load(Ordering::Acquire))
++    }
++
+     pub(crate) fn prepare_public_video_bridge_conversion(
+         &self,plan:&device_replacement::AudioDeviceReplacementPlan,
+         identity:ReplacementPreparationIdentity,withdrawal:&PreCutPublicVideoBridgeWithdrawal,
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_conversion_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_conversion_controls.rs
+@@ -30,7 +30,18 @@
+         let pre_repair=pre.deliver_video_with_repair(|_,_|async {family.record_potential(point.frame_realm());Ok(())}).await.unwrap();
+         let(packet,next)=video_packet(&room.nodes[&source],48000,None);publish_packet(&room.nodes[&source],packet,next).await;let retained=outgoing(&mut output).await;
+         let frozen=withdraw(&room,&ready,&bridge).await;let f=frozen.frontier().ordinal();assert_eq!(f,point.frame_realm().unwrap().ordinal());
+-        let warm=room.orch.prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&frozen,&held).unwrap();
++        let controller=&room.nodes[&target].controller;
++        let flight=controller.inflight.clone().try_acquire_owned().unwrap();
++        assert!(matches!(room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&frozen,&held),Ok(None)));
++        drop(flight);
++        let busy=controller.direct_subscriptions.with_routing_exclusion_for_test(|| {
++            room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&frozen,&held)
++        });
++        assert!(matches!(busy,Ok(None)));
++        assert!(frozen.is_current()&&!bridge.cancellation().is_cancelled()&&!coverage.mark_escaped());
++        let warm=room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&frozen,&held).unwrap().unwrap();
++        assert!(room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&frozen,&held).is_err(),
++            "the same withdrawal cannot create another warm owner after conversion");
+         assert!(warm.matches_original_plan(&ready.plan)&&warm.is_current()&&!coverage.mark_escaped());
+         assert!(std::ptr::eq(warm.scopes()[0].frontier(),frozen.frontier()));assert!(warm.scopes()[0].successful_keyframe_submission().is_none(),"pre-F callback is not relabeled as a post-F receipt");
+         drop(frozen);assert!(!bridge.cancellation().is_cancelled(),"one returned observation cannot destroy transferred custody");
+@@ -77,3 +88,30 @@
+         let cleanup=room.close_originals().await;assert!(cleanup.into_iter().all(|done|done));if let Err(e)=result {resume_unwind(e)}
+     }
+ }
++
++#[tokio::test]
++async fn managed_bridge_conversion_busy_after_claim_is_never_a_deferral() {
++    let mut room=ManagedRoom::with_video(true).await;
++    let result=catch_original(async {
++        let(alice,old,source)=actors(&mut room).await;
++        let ready=prepared(&mut room,&alice,&old,&source).await;
++        let held=Command::Audience {root:ready.grant.clone(),plan:ready.plan.media().audience().clone()};
++        let owned=Arc::new(room.orch.prepare_staged_public_video_bridge_ownership_with_held(&ready.plan,&ready.grant).unwrap());
++        room.world.warm_allowed.store(true,Ordering::Release);
++        let bridge=room.orch.prepare_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&owned,&held).unwrap();
++        let withdrawn=withdraw(&room,&ready,&bridge).await;
++        // The original seal guard is attempted after claiming the one-shot warm
++        // flag. The exact same error must remain terminal at this boundary.
++        let late=owned.with_conversion_seal_exclusion_for_test(|| {
++            room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&withdrawn,&held)
++        });
++        assert!(matches!(late,Err(ParticipantControlError::Media(StreamControlError::MetadataBusy))));
++        assert!(room.orch.try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(&ready.plan,&withdrawn,&held).is_err());
++        assert!(!ready.root.is_committed());
++        drop(withdrawn);
++        assert!(bridge.cancellation().is_cancelled());
++    }).await;
++    let cleanup=room.close_originals().await;
++    assert!(cleanup.into_iter().all(|done|done));
++    if let Err(error)=result {resume_unwind(error)}
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/public_video_reservation/bridge_ownership.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/public_video_reservation/bridge_ownership.rs
+@@ -70,6 +70,11 @@
+         Ok(owned.take().ok_or(StreamControlError::NotReady)?)
+     }
+     pub(in crate::staged_streams) fn original_witness(&self)->super::super::physical_video_exposure::PhysicalVideoSealWitness {self.original.witness.clone()}
++    #[cfg(test)]
++    pub(crate) fn with_conversion_seal_exclusion_for_test<T>(&self, blocked: impl FnOnce() -> T) -> T {
++        let _exclusive = self.seal.lock().unwrap();
++        blocked()
++    }
+     pub fn target(&self)->&PublicVideoWarmTarget {&self.original.target}
+     pub fn realm_incarnation(&self)->u128 {self.original.realm}
+     pub fn matches_original_preparation(&self,p:&Arc<DeviceReplacementPreparation>)->bool {

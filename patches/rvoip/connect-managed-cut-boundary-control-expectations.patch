@@ -1,0 +1,13 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -340,7 +340,8 @@
+             let refused=room.orch.try_commit_prepared_managed_cut(prepared,foreign.grant(&role,&held,&cancel));
+             drop(held);drop(role);drop(witness);drop(foreign);
+             let ManagedCutAttempt::Refused {post,..}=refused else {panic!("stale purpose/attempt must be a no-effect refusal")};
+-            assert_eq!(post.failure_boundary(), Some("invocation"));
++            let boundary = if revoke { "final-readback" } else { "invocation" };
++            assert_eq!(post.failure_boundary(), Some(boundary), "revoked={revoke}");
+             assert!(!ready.root.is_committed());assert_eq!(room.orch.participant_revision(&room.session).unwrap(),before);
+             room.orch.finish_managed_cut_publication(post).await.unwrap();
+             room.world.allowed.store(true,Ordering::Release);

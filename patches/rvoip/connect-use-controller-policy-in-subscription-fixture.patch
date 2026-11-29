@@ -1,0 +1,11 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -441,7 +441,7 @@
+     let (f, actions) = callback_fixture(CallbackLane::Control);
+     f.start_unsubscribed(&[Medium::Audio, Medium::Video]).await;
+     let scene = GuardedMediaScene::new(
+-        f.a.conversation.clone(), f.a.session.clone(), f.policy.clone(), 8000,
++        f.a.conversation.clone(), f.a.session.clone(), f.a.policy.clone(), 8000,
+     );
+     for controller in [&f.a, &f.b] {
+         let mut member = scene.prepare(controller.clone()).unwrap();

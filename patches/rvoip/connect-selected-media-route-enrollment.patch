@@ -1,0 +1,77 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -517,6 +517,27 @@
+ }
+ 
+ impl GuardedMediaScene {
++    /// The control owner uses these exact currently selected pairs to enroll
++    /// media snapshot handles. No route or authority is installed by this read.
++    pub(crate) fn media_route_preparation_hints(
++        &self,
++        connection: &ConnectionId,
++    ) -> ControlResult<BTreeSet<(ConnectionId, Option<ConnectionId>)>> {
++        let mut routes = self.audio_route_preparation_hints(connection)?;
++        let members = super::control_metadata::try_lock(&self.members)?;
++        for (id, member) in members.iter() {
++            for route in member.controller.direct_subscriptions.try_saved_selections()? {
++                if (id == connection || &route.source.connection == connection)
++                    && route.publisher().is_some()
++                {
++                    routes.insert((route.source.connection.clone(), None));
++                    routes.insert((id.clone(), Some(route.source.connection)));
++                }
++            }
++        }
++        Ok(routes)
++    }
++
+     /// Current selection hints touching one actual live endpoint. This returns
+     /// owned IDs only, never permission. No Core lock survives the call and the
+     /// host must acquire fresh Store/physical admission for every hinted route.
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -1115,6 +1115,16 @@
+         }
+         Ok(result)
+     }
++    /// Exact current audio and direct-media endpoint IDs for off-media
++    /// enrollment. Selection grants no packet permission.
++    pub fn staged_media_route_preparation_hints(
++        &self, session: &SessionId, connection: &ConnectionId,
++    ) -> ControlResult<std::collections::BTreeSet<(ConnectionId, Option<ConnectionId>)>> {
++        let runtime = self.try_participant_runtime(session)?.ok_or(ParticipantControlError::Unsupported)?;
++        let scene = runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
++        Ok(scene.media_route_preparation_hints(connection)?)
++    }
++
+     /// Exact currently selected audio route hints touching this endpoint.
+     /// Metadata only: all scene/controller locks end before host SQL work.
+     pub fn staged_audio_route_preparation_hints(
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -15,6 +15,25 @@
+ async fn receive_alice_video(s:&Scene,target:&Arc<StreamController>) {
+     s.scene.change_direct_subscriptions(&target.connection,target.revision(),DirectSubscriptionChange::Subscribe(vec![DirectSubscription::new(&s.f.a,desired(Medium::Video).logical_id.clone(),desired(Medium::Video).logical_id)]),deadline(),CancellationToken::new(),None).await.unwrap();
+ }
++#[tokio::test]
++async fn route_enrollment_sees_only_selected_direct_pairs_from_either_endpoint() {
++    let s = Scene::new(&[Medium::Video]).await;
++    let target = s.f.b.connection.clone();
++    let source = s.f.a.connection.clone();
++    let pair = (target.clone(), Some(source.clone()));
++    assert!(!s.scene.media_route_preparation_hints(&target).unwrap().contains(&pair));
++    receive_alice_video(&s, &s.f.b).await;
++    for id in [&target, &source] {
++        let routes = s.scene.media_route_preparation_hints(id).unwrap();
++        assert!(routes.contains(&pair));
++        assert!(routes.contains(&(source.clone(), None)));
++        assert!(!routes.contains(&(source.clone(), Some(target.clone()))));
++    }
++    s.scene.change_direct_subscriptions(&target, s.f.b.revision(),
++        DirectSubscriptionChange::Clear, deadline(), CancellationToken::new(), None).await.unwrap();
++    assert!(!s.scene.media_route_preparation_hints(&source).unwrap().contains(&pair));
++}
++
+ fn observe(controller:&Arc<StreamController>)->std::sync::mpsc::Receiver<&'static str> {
+     let (send,receive)=std::sync::mpsc::sync_channel(256);
+     *controller.control_metadata_observer.lock().unwrap()=Some(send);receive

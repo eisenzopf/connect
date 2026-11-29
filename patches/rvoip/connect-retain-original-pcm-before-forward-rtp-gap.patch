@@ -1,0 +1,55 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -917,16 +917,46 @@
+     fn retain_decoded(&mut self, packet: MediaPacket, decoded: DecodedAudio) {
+         // Distinct contiguous source-clock intervals are original audio, not
+         // a replay. Preserve their order when multiple packets arrive in one
+-        // tick. Overlapping/discontinuous input keeps the existing newest-input
+-        // rule, including replacement of an older packet's remaining samples.
+-        if self.next_input_timestamp != Some(packet.frame.timestamp_rtp) {
+-            if self.next_input_timestamp.is_some() {
++        // tick. A bounded forward gap on the same source can coexist with
++        // already decoded original quanta. Keep them only as full mixer
++        // quanta so a packet on either side cannot be spliced into the gap.
++        if let Some(expected) = self.next_input_timestamp {
++            let gap = packet.frame.timestamp_rtp.wrapping_sub(expected);
++            if gap != 0 {
++                let clock_quantum = self.codecs.info.clock_rate_hz / 50;
++                let mix_quantum = (self.consumer.mix_rate / 50) as usize;
++                let same_original_clock = |chunk: &Chunk| {
++                    Arc::ptr_eq(&chunk.packet.source, &packet.source)
++                        && chunk.packet.ticket.same_generation(&packet.ticket)
++                        && matches!(
++                            (&chunk.packet.frame.source_clock, &packet.frame.source_clock),
++                            (Some(prior), Some(current))
++                                if prior.source_id == current.source_id
++                                    && prior.generation == current.generation
++                                    && prior.supported == current.supported
++                                    && prior.rtp_offset == current.rtp_offset
++                        )
++                };
++                let preserve = clock_quantum != 0
++                    && gap <= self.codecs.info.clock_rate_hz / 5
++                    && gap % clock_quantum == 0
++                    && decoded.clock_samples == clock_quantum
++                    && decoded.samples.len() == mix_quantum
++                    && self.pending.iter().all(|chunk| {
++                        chunk.consumed == 0
++                            && chunk.samples.len() == mix_quantum
++                            && same_original_clock(chunk)
++                    });
+                 self.observations.note(
+                     AudioStage::InputDiscontinuity,
+                     Some(packet.frame.timestamp_rtp),
+-                    self.pending.iter().map(|c| c.samples.len()).sum(),
++                    if preserve { 0 } else { self.pending.iter().map(|c| c.samples.len()).sum() },
+                 );
+-            }
++                if !preserve {
++                    self.pending.clear();
++                }
++            }
++        } else {
+             self.pending.clear();
+         }
+         self.next_input_timestamp = Some(

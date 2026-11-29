@@ -1,0 +1,317 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -741,90 +741,142 @@
+     assert!(dropped, "completed admission retained a policy reader");
+ }
+ 
+-// Queued realtime recovery owns no policy reader while metadata is unavailable.
+-async fn queued_realtime_for_recovery(f: &Fixture, medium: Medium) -> QueuedMedia {
++// Preserve the actual adapter queue and the original RTP for every assertion.
++async fn queued_realtime_egress(
++    f: &Fixture,
++    medium: Medium,
++) -> (mpsc::Receiver<QueuedMedia>, MediaFrame) {
+     let source = f.aa.port(medium);
+     let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-    let mut output = f.ba.port(medium).take_egress().unwrap();
+-    source.try_publish(&frame(&source, 160)).unwrap();
++    let output = f.ba.port(medium).take_egress().unwrap();
++    let original = frame(&source, 160);
++    source.try_publish(&original).unwrap();
+     receive(&mut input)
+         .await
+         .try_forward_to(&f.b, &desired(medium).logical_id)
+         .unwrap();
+-    outgoing(&mut output).await
+-}
+-async fn queued_realtime_collision(target: bool, changed: u8) {
++    (output, original)
++}
++
++// Poll once without transferring ownership or creating another IO attempt.
++async fn poll_queued_io<F: std::future::Future>(
++    mut io: std::pin::Pin<&mut F>,
++) -> std::task::Poll<F::Output> {
++    std::future::poll_fn(|cx| std::task::Poll::Ready(io.as_mut().poll(cx))).await
++}
++
++async fn queued_realtime_under_writer(target: bool) {
+     for medium in [Medium::Audio, Medium::Video] {
+         let (f, _) = fixture();
+         f.start(&[medium]).await;
+-        let packet = queued_realtime_for_recovery(&f, medium).await;
+-        let calls = Arc::new(AtomicUsize::new(0));
+-        let count = calls.clone();
+-        let sending = packet.deliver(move |frame| async move {
++        let (mut output, original) = queued_realtime_egress(&f, medium).await;
++        let packet = outgoing(&mut output).await;
++        let (wire, mut peer) = mpsc::channel(1);
++        let sentinel = frame(&f.aa.port(medium), 80);
++        wire.try_send(sentinel).unwrap();
++        let calls = AtomicUsize::new(0);
++        let count = &calls;
++        let io = packet.deliver(move |actual| async move {
+             count.fetch_add(1, Ordering::AcqRel);
+-            assert_eq!(frame.timestamp_rtp, 160);
++            wire.send(actual).await.unwrap();
+             Ok(())
+         });
+-        tokio::pin!(sending);
+-        let controller = if target { f.b.clone() } else { f.a.clone() };
++        tokio::pin!(io);
++        let controller = if target { &f.b } else { &f.a };
+         let held = controller.state.lock().unwrap();
+-        let first = std::future::poll_fn(|cx| {
+-            std::task::Poll::Ready(std::future::Future::poll(sending.as_mut(), cx))
+-        })
+-        .await;
+-        let reader_free = f.policy.0.try_write().is_ok();
+-        match changed {
+-            0 => (),
+-            1 => tokio::time::sleep(Duration::from_millis(205)).await,
+-            2 => {
+-                f.policy.0.try_write().unwrap().revoked.insert("alice".into());
+-            }
+-            3 => f.a.shutdown.cancel(),
+-            _ => unreachable!(),
+-        }
++        assert!(controller.state.try_lock().is_err());
++        assert!(poll_queued_io(io.as_mut()).await.is_pending());
++        assert_eq!(
++            calls.load(Ordering::Acquire),
++            1,
++            "only the full transport may defer IO"
++        );
++        assert_eq!(peer.try_recv().unwrap().timestamp_rtp, 80);
++        io.await.unwrap();
++        let received = peer
++            .try_recv()
++            .expect("original crossed IO during the model hold");
++        assert_eq!(received.timestamp_rtp, original.timestamp_rtp);
++        assert_eq!(received.payload, original.payload);
++        assert_eq!(received.captured_at, original.captured_at);
++        assert!(peer.try_recv().is_err());
++        assert_eq!(calls.load(Ordering::Acquire), 1);
+         drop(held);
+-        assert!(
+-            first.is_pending(),
+-            "queued metadata refusal discarded original: {medium:?}"
+-        );
+-        assert!(
+-            reader_free,
+-            "queued metadata wait retained authority: {medium:?}"
+-        );
+-        assert_eq!(calls.load(Ordering::Acquire), 0);
+-        let result = sending.await;
+-        if changed == 0 {
+-            result.unwrap();
+-            assert_eq!(calls.load(Ordering::Acquire), 1);
+-        } else {
+-            assert!(result.is_err(), "changed={changed} medium={medium:?}");
+-            if changed == 1 {
+-                assert!(matches!(result, Err(StreamControlError::Deadline)));
+-            }
+-            assert_eq!(calls.load(Ordering::Acquire), 0);
+-        }
+         assert!(f.policy.0.try_write().is_ok());
+     }
+ }
+ #[tokio::test]
+-async fn queued_realtime_source_metadata_collision_recovers_one_original_without_idle_authority() {
+-    queued_realtime_collision(false, 0).await;
+-}
+-#[tokio::test]
+-async fn queued_realtime_target_metadata_collision_recovers_one_original_without_idle_authority() {
+-    queued_realtime_collision(true, 0).await;
+-}
+-#[tokio::test]
+-async fn queued_realtime_metadata_wait_never_renews_original_packet_age() {
+-    queued_realtime_collision(false, 1).await;
+-}
+-#[tokio::test]
+-async fn queued_realtime_metadata_wait_rechecks_revocation_before_polling_original_io() {
+-    queued_realtime_collision(false, 2).await;
+-}
+-#[tokio::test]
+-async fn queued_realtime_metadata_wait_rechecks_shutdown_before_polling_original_io() {
+-    queued_realtime_collision(false, 3).await;
++async fn queued_realtime_source_writer_preserves_one_original_across_bounded_egress() {
++    queued_realtime_under_writer(false).await;
++}
++#[tokio::test]
++async fn queued_realtime_target_writer_preserves_one_original_across_bounded_egress() {
++    queued_realtime_under_writer(true).await;
++}
++#[tokio::test]
++async fn queued_realtime_egress_age_never_renews_the_original_deadline() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, _) = fixture();
++        f.start(&[medium]).await;
++        let (mut output, _) = queued_realtime_egress(&f, medium).await;
++        assert_eq!(output.len(), 1);
++        // Keep the original in the real adapter queue beyond its 200 ms age.
++        tokio::time::sleep(Duration::from_millis(205)).await;
++        let packet = outgoing(&mut output).await;
++        assert!(Instant::now() >= packet.original_realtime_deadline().unwrap());
++        let result = packet
++            .deliver(|_| async { panic!("aged original entered transport IO") })
++            .await;
++        assert!(matches!(result, Err(StreamControlError::Deadline)));
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn queued_realtime_egress_revocation_prevents_original_io() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, _) = fixture();
++        f.start(&[medium]).await;
++        let (mut output, _) = queued_realtime_egress(&f, medium).await;
++        assert_eq!(output.len(), 1);
++        f.policy
++            .0
++            .try_write()
++            .unwrap()
++            .revoked
++            .insert("alice".into());
++        let packet = outgoing(&mut output).await;
++        let result = packet
++            .deliver(|_| async { panic!("revoked original entered transport IO") })
++            .await;
++        assert!(matches!(result, Err(StreamControlError::Authority)));
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn queued_realtime_shutdown_cancels_blocked_egress_before_submission() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, _) = fixture();
++        f.start(&[medium]).await;
++        let (mut output, _) = queued_realtime_egress(&f, medium).await;
++        let packet = outgoing(&mut output).await;
++        let (wire, mut peer) = mpsc::channel(1);
++        wire.try_send(frame(&f.aa.port(medium), 80)).unwrap();
++        let entered = AtomicBool::new(false);
++        let saw = &entered;
++        let io = packet.deliver(move |actual| async move {
++            saw.store(true, Ordering::Release);
++            wire.send(actual).await.unwrap();
++            Ok(())
++        });
++        tokio::pin!(io);
++        assert!(poll_queued_io(io.as_mut()).await.is_pending());
++        assert!(entered.load(Ordering::Acquire));
++        f.a.shutdown.cancel();
++        assert!(matches!(io.await, Err(StreamControlError::Cancelled)));
++        assert_eq!(peer.try_recv().unwrap().timestamp_rtp, 80);
++        assert!(peer.try_recv().is_err());
++        assert!(f.policy.0.try_write().is_ok());
++    }
+ }
+ struct QueuedShortLease {
+     inner: Box<dyn MediaAuthorityLease>,
+@@ -862,78 +914,45 @@
+     }
+ }
+ #[tokio::test]
+-async fn queued_realtime_metadata_retry_preserves_first_policy_expiry_without_polling_io() {
++async fn queued_realtime_bounded_egress_honors_first_authority_lease_expiry() {
+     for medium in [Medium::Audio, Medium::Video] {
+-        let actions: Actions = Arc::new(Mutex::new(None));
+-        let target = Arc::new(Mutex::new(Weak::new()));
+         let armed = Arc::new(AtomicBool::new(false));
+         let f = Fixture::with_policy(
+             8,
+             Some(Box::new({
+-                let actions = actions.clone();
+-                let target = target.clone();
+                 let armed = armed.clone();
+-                move |inner| {
+-                    Arc::new(QueuedExpiryPolicy {
+-                        inner: Arc::new(CallbackPolicy {
+-                            inner,
+-                            target,
+-                            actions,
+-                            lane: CallbackLane::Publish,
+-                        }),
+-                        armed,
+-                    })
+-                }
++                move |inner| Arc::new(QueuedExpiryPolicy { inner, armed })
+             })),
+         );
+-        *target.lock().unwrap() = Arc::downgrade(&f.a);
+         f.start(&[medium]).await;
+-        let packet = queued_realtime_for_recovery(&f, medium).await;
+-        let (release, released) = std::sync::mpsc::channel();
+-        let worker = Arc::new(Mutex::new(None));
+-        *actions.lock().unwrap() = Some(Box::new({
+-            let worker = worker.clone();
+-            move |controller| {
+-                let controller = controller.clone();
+-                let (ready, waiting) = std::sync::mpsc::channel();
+-                *worker.lock().unwrap() = Some(std::thread::spawn(move || {
+-                    let held = controller.state.lock().unwrap();
+-                    ready.send(()).unwrap();
+-                    let _ = released.recv_timeout(Duration::from_secs(1));
+-                    drop(held);
+-                }));
+-                waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+-            }
+-        }));
++        let (mut output, _) = queued_realtime_egress(&f, medium).await;
++        let packet = outgoing(&mut output).await;
++        let age_limit =
++            tokio::time::Instant::from_std(packet.original_realtime_deadline().unwrap());
++        let (wire, mut peer) = mpsc::channel(1);
++        wire.try_send(frame(&f.aa.port(medium), 80)).unwrap();
+         armed.store(true, Ordering::Release);
+-        let calls = Arc::new(AtomicUsize::new(0));
+-        let count = calls.clone();
+-        let sending = packet.deliver(move |_| async move {
+-            count.fetch_add(1, Ordering::AcqRel);
++        let entered = AtomicBool::new(false);
++        let saw = &entered;
++        let io = packet.deliver(move |actual| async move {
++            saw.store(true, Ordering::Release);
++            wire.send(actual).await.unwrap();
+             Ok(())
+         });
+-        tokio::pin!(sending);
+-        let first = std::future::poll_fn(|cx| {
+-            std::task::Poll::Ready(std::future::Future::poll(sending.as_mut(), cx))
+-        })
+-        .await;
+-        let reader_free = f.policy.0.try_write().is_ok();
+-        tokio::time::sleep(Duration::from_millis(80)).await;
+-        let _ = release.send(());
+-        if let Some(worker) = worker.lock().unwrap().take() {
+-            worker.join().unwrap();
+-        }
+-        assert!(
+-            first.is_pending(),
+-            "queued metadata refusal discarded original: {medium:?}"
+-        );
+-        assert!(reader_free, "queued expiry wait retained policy reader");
+-        let result = sending.await;
+-        assert!(
+-            matches!(result, Err(StreamControlError::Deadline)),
+-            "queued retry renewed original policy expiry: {medium:?}"
+-        );
+-        assert_eq!(calls.load(Ordering::Acquire), 0);
++        tokio::pin!(io);
++        assert!(poll_queued_io(io.as_mut()).await.is_pending());
++        assert!(
++            !armed.load(Ordering::Acquire),
++            "first original must capture the 50 ms lease"
++        );
++        assert!(entered.load(Ordering::Acquire));
++        // The short captured lease expires before the original's 200 ms age.
++        let result = tokio::time::timeout_at(age_limit - Duration::from_millis(20), io)
++            .await
++            .expect("capture expiry was silently extended to the age limit");
++        assert!(matches!(result, Err(StreamControlError::Deadline)));
++        assert_eq!(peer.try_recv().unwrap().timestamp_rtp, 80);
++        assert!(peer.try_recv().is_err());
+         assert!(f.policy.0.try_write().is_ok());
+     }
+ }

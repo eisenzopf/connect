@@ -1,0 +1,1008 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index a839bf9..f2cfb4f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1757,7 +1757,7 @@ impl GuardedMediaScene {
+         // may reserve one untouched successor on its usual cadence.
+         if let (Some(owner), Some(replacement)) = (&successor_ingress, &plan.replacement) {
+             let target = &members[&replacement.request.admitted].controller;
+-            if target.origin_endpoint.transport() == crate::connection::Transport::Quic {
++            if owner.requires_warmup() || target.origin_endpoint.transport() == crate::connection::Transport::Quic {
+                 owner.wait_for_claim(&target.shutdown).await?;
+             }
+         }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs b/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
+index 1aeeb58..a222100 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
+@@ -126,6 +126,28 @@ impl Probe {
+         port: &Arc<Port>,
+         frame: &MediaFrame,
+     ) -> Option<ControlResult<()>> {
++        self.check_original(controller, port, frame, true)
++            .map(|result| result.map(|_| ()))
++    }
++
++    /// Check the exact muted input grant and its original expiry. This frame
++    /// belongs to a new managed cut and never advances preparation readiness.
++    pub(super) fn qualify_candidate_audio(
++        &self,
++        controller: &Arc<StreamController>,
++        port: &Arc<Port>,
++        frame: &MediaFrame,
++    ) -> Option<ControlResult<tokio::time::Instant>> {
++        self.check_original(controller, port, frame, false)
++    }
++
++    fn check_original(
++        &self,
++        controller: &Arc<StreamController>,
++        port: &Arc<Port>,
++        frame: &MediaFrame,
++        record_readiness: bool,
++    ) -> Option<ControlResult<tokio::time::Instant>> {
+         if self.cancel.is_cancelled() || self.group.endpoint_probe_retired.load(Ordering::Acquire) {
+             return None;
+         }
+@@ -156,14 +178,16 @@ impl Probe {
+         // Registry identity is frozen by this Probe; never retain its coarse
+         // mutex while external policy or the original decoder runs.
+         drop(registry);
+-        Some(self.decode(controller, port, frame))
++        Some(self.check_frame(controller, port, frame, record_readiness))
+     }
+-    fn decode(
++
++    fn check_frame(
+         &self,
+         controller: &Arc<StreamController>,
+         port: &Arc<Port>,
+         frame: &MediaFrame,
+-    ) -> ControlResult<()> {
++        record_readiness: bool,
++    ) -> ControlResult<tokio::time::Instant> {
+         if !Weak::ptr_eq(&self.controller, &Arc::downgrade(controller))
+             || !Weak::ptr_eq(&self.port, &Arc::downgrade(port))
+             || self.cancel.is_cancelled()
+@@ -261,18 +285,14 @@ impl Probe {
+         )?;
+         // Port/consumer/scene delivery guards pin this exact activation while
+         // the discard-only codec runs. They hold no controller or Store mutex.
+-        let samples = self
+-            .decoder
+-            .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?
+-            .decode(frame)?
+-            .samples;
+-        if samples.is_empty()
+-            || tokio::time::Instant::now() >= deadline
+-            || self.cancel.is_cancelled()
++        if record_readiness && self.decoder.try_lock()
++            .map_err(|_| MediaTransitionError::Conflict)?.decode(frame)?.samples.is_empty()
+         {
+             return Err(StreamControlError::NotReady);
+         }
++        if tokio::time::Instant::now() >= deadline || self.cancel.is_cancelled() {
++            return Err(StreamControlError::NotReady);
++        }
+         let state = controller
+             .state
+             .try_lock()
+@@ -327,21 +347,23 @@ impl Probe {
+         if tokio::time::Instant::now() >= deadline || self.cancel.is_cancelled() {
+             return Err(StreamControlError::NotReady);
+         }
+-        self.consumer.observed_preparation(
+-            &MediaPacket {
+-                frame: frame.clone(),
+-                original_video_frame: None,
+-                data: None,
+-                source: port.clone(),
+-                ticket,
+-                admitted_at,
+-                audio_deadline: Some(deadline),
+-                consumer: Some(stamp),
+-                scene,
+-                custody: PacketCustody::default(),
+-            },
+-            self.cancel.clone(),
+-        );
+-        Ok(())
++        if record_readiness {
++            self.consumer.observed_preparation(
++                &MediaPacket {
++                    frame: frame.clone(),
++                    original_video_frame: None,
++                    data: None,
++                    source: port.clone(),
++                    ticket,
++                    admitted_at,
++                    audio_deadline: Some(deadline),
++                    consumer: Some(stamp),
++                    scene,
++                    custody: PacketCustody::default(),
++                },
++                self.cancel.clone(),
++            );
++        }
++        Ok(deadline)
+     }
+ }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index d9dd1e9..201d3ec 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -13,10 +13,10 @@ use pending_target::PendingAudioQuantum;
+ 
+ pub(super) struct DecodedAudio {
+     pub(super) samples: Vec<i16>,
+-    clock_samples: u32,
++    pub(super) clock_samples: u32,
+ }
+ 
+-struct InputDecoder {
++pub(super) struct InputDecoder {
+     codec: Box<dyn rvoip_media_core::codec::audio::common::AudioCodec>,
+     // The tag's lifetime follows the physical decoder, including moves.
+     #[cfg(feature = "test-support")]
+@@ -27,6 +27,11 @@ struct InputDecoder {
+ }
+ 
+ impl InputDecoder {
++    pub(super) fn prepare(format: &MediaFormat, payload_type: u8, mix_rate: u32) -> ControlResult<Self> {
++        let (info, selector) = Codecs::select(format, payload_type)?;
++        Self::new(&info, selector, mix_rate)
++    }
++
+     fn new(info: &CodecInfo, selector: u8, mix_rate: u32) -> ControlResult<Self> {
+         Ok(Self {
+             codec: Codecs::negotiated_codec(info, selector)?,
+@@ -38,7 +43,7 @@ impl InputDecoder {
+         })
+     }
+ 
+-    fn decode(&mut self, frame: &MediaFrame) -> ControlResult<DecodedAudio> {
++    pub(super) fn decode(&mut self, frame: &MediaFrame) -> ControlResult<DecodedAudio> {
+         let decoded = self
+             .codec
+             .decode(&frame.payload)
+@@ -94,6 +99,24 @@ impl Codecs {
+         payload_type: u8,
+         mix_rate: u32,
+     ) -> ControlResult<Self> {
++        let (info, selector) = Self::select(format, payload_type)?;
++        let input = InputDecoder::new(&info, selector, mix_rate)?;
++        let encoder = Self::output_codec(&info, selector)?;
++        let from_mix = Self::resampler(mix_rate, info.clock_rate_hz)?;
++        Ok(Self {
++            info,
++            selector,
++            input,
++            encoder,
++            #[cfg(feature = "test-support")]
++            encoder_lifetime: Arc::new(()),
++            from_mix,
++            #[cfg(feature = "memory-diagnostics")]
++            _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new("core.audio_codec_pair", 0),
++        })
++    }
++
++    fn select(format: &MediaFormat, payload_type: u8) -> ControlResult<(CodecInfo, u8)> {
+         let MediaFormat::Encoded {
+             name,
+             clock_rate_hz,
+@@ -131,19 +154,7 @@ impl Codecs {
+             fmtp: fmtp.clone(),
+             payload_type: Some(payload_type),
+         };
+-        let input = InputDecoder::new(&info, selector, mix_rate)?;
+-        let encoder = Self::output_codec(&info, selector)?;
+-        Ok(Self {
+-            info,
+-            selector,
+-            input,
+-            encoder,
+-            #[cfg(feature = "test-support")]
+-            encoder_lifetime: Arc::new(()),
+-            from_mix: Self::resampler(mix_rate, *clock_rate_hz)?,
+-            #[cfg(feature = "memory-diagnostics")]
+-            _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new("core.audio_codec_pair", 0),
+-        })
++        Ok((info, selector))
+     }
+     fn negotiated_codec(
+         info: &CodecInfo,
+@@ -1111,7 +1122,15 @@ impl AudioMember {
+                     continue;
+                 }
+             };
+-            let Ok(decoded) = self.codecs.decode(&packet.frame) else {
++            let warm = packet.custody.0.successor.get()
++                .and_then(|proof| proof.take_warmed_input(&self.controller, &packet));
++            let decoded = if let Some((decoder, decoded)) = warm {
++                self.codecs.input = decoder;
++                Ok(decoded)
++            } else {
++                self.codecs.decode(&packet.frame)
++            };
++            let Ok(decoded) = decoded else {
+                 self.observations.note(
+                     AudioStage::DecodeRefused,
+                     Some(packet.frame.timestamp_rtp),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+index c9ed83c..7c13dbe 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -136,10 +136,30 @@ impl AdapterMediaPort {
+         &self,
+         frame: MediaFrame,
+         received_at: Instant,
++    ) -> ControlResult<Option<OriginalIngress>> {
++        self.retain_original_ingress_with_sequence(frame, received_at, None)
++    }
++
++    /// The ordered WebRTC driver supplies its original packet sequence along
++    /// with the original authenticated capture clock carried by the frame.
++    pub fn retain_original_webrtc_audio_ingress(
++        &self,
++        frame: MediaFrame,
++        received_at: Instant,
++        sequence: u16,
++    ) -> ControlResult<Option<OriginalIngress>> {
++        self.retain_original_ingress_with_sequence(frame, received_at, Some(sequence))
++    }
++
++    fn retain_original_ingress_with_sequence(
++        &self,
++        frame: MediaFrame,
++        received_at: Instant,
++        sequence: Option<u16>,
+     ) -> ControlResult<Option<OriginalIngress>> {
+         #[cfg(feature = "test-support")]
+         let observation = audio_diagnostic::original_frame(&self.0, &frame);
+-        let result = self.retain_original_ingress_actual(frame, received_at);
++        let result = self.retain_original_ingress_actual(frame, received_at, sequence);
+         #[cfg(feature = "test-support")]
+         if let Some(observation) = observation {
+             let stage = if matches!(&result, Ok(None)) {
+@@ -171,6 +191,7 @@ impl AdapterMediaPort {
+         &self,
+         frame: MediaFrame,
+         received_at: Instant,
++        sequence: Option<u16>,
+     ) -> ControlResult<Option<OriginalIngress>> {
+         if self.0.kind() == StreamKind::Data {
+             return Err(StreamControlError::Unsupported);
+@@ -192,11 +213,13 @@ impl AdapterMediaPort {
+             .upgrade()
+             .ok_or(StreamControlError::Cancelled)?;
+         if self.0.kind() == StreamKind::Audio {
+-            // Arm is installed only after actual private readiness/cold plans.
+-            // Capture BEFORE Probe::observe: these bytes were never decoded by
+-            // that private observer and can never serve its Ready evidence.
+-            if let Some(claim) = super::successor_ingress::Claim::capture(&owner, &self.0, received_at)? {
+-                return Ok(Some(OriginalIngress {
++            // The exact managed plan can now own a fresh source warmup.
++            // Neither the private probe's old decoder nor its PCM is retained.
++            use super::successor_ingress::{Capture, Claim};
++            match Claim::capture(&owner, &self.0, &frame, received_at, sequence)? {
++                Capture::Ordinary => {}
++                Capture::DecoderOnly => return Ok(None),
++                Capture::Reserved(claim) => return Ok(Some(OriginalIngress {
+                     port: self.clone(), frame, original_video_frame: None,
+                     ticket: self.0.ticket(TicketSide::Ingress),
+                     stamp: OriginalStamp { successor: None, audio_programme: None,
+@@ -205,7 +228,7 @@ impl AdapterMediaPort {
+                     successor: Some(claim), webrtc_audio_followups: 0, received_at,
+                     deadline: (received_at + Duration::from_millis(200)).into(), finished: false,
+                     #[cfg(feature = "test-support")] native_wire: None,
+-                }));
++                })),
+             }
+             let probe = super::control_metadata::try_lock(&owner.audio_preparation)?
+                 .as_ref()
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+index b842252..ebf8e1f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -6,6 +6,8 @@ use audio_consumer::{ConsumerCutGuards, ConsumerStamp};
+ use audio_subscriptions::{AudioCommit, AudioPlan, SubscriptionStamp};
+ use std::sync::atomic::AtomicU8;
+ 
++mod warm;
++
+ const ARMED: u8 = 0;
+ const HELD: u8 = 1;
+ const RELEASED: u8 = 2;
+@@ -17,6 +19,12 @@ const FINAL_TURN_HEADROOM: Duration = Duration::from_millis(20);
+ pub(super) struct Registration(Weak<Slot>);
+ pub(super) struct Owner(Arc<Slot>);
+ pub(super) struct Claim(Arc<Slot>);
++
++pub(super) enum Capture {
++    Ordinary,
++    DecoderOnly,
++    Reserved(Claim),
++}
+ struct Slot {
+     controller: Weak<StreamController>,
+     port: Weak<Port>,
+@@ -26,6 +34,7 @@ struct Slot {
+     deadline: tokio::time::Instant,
+     cancellation: CancellationToken,
+     phase: AtomicU8,
++    warm: Option<warm::WarmCut>,
+     claimed: tokio::sync::Notify,
+     released: std::sync::OnceLock<Arc<Provenance>>,
+     #[cfg(feature="test-support")]
+@@ -43,6 +52,7 @@ pub(super) struct Provenance {
+     pub(super) programme: SubscriptionStamp,
+     pub(super) ticket: PeerRouteTicket,
+     targets: Vec<Target>,
++    warm: Option<Arc<warm::ReadyInput>>,
+     #[cfg(feature="test-support")]
+     observation: Arc<SuccessorObservation>,
+     committed_at: Instant,
+@@ -86,7 +96,8 @@ impl Owner {
+         {
+             return Err(StreamControlError::Authority);
+         }
+-        Self::arm_exact(controller, port, credential, scene, deadline, cancellation)
++        let warm = warm::WarmCut::for_source(controller, port)?;
++        Self::arm_exact(controller, port, credential, scene, deadline, cancellation, warm)
+     }
+     fn arm_exact(
+         controller: &Arc<StreamController>,
+@@ -95,6 +106,7 @@ impl Owner {
+         scene: Option<scene_consumer::SceneStamp>,
+         deadline: tokio::time::Instant,
+         cancellation: &CancellationToken,
++        warm: Option<warm::WarmCut>,
+     ) -> ControlResult<Self> {
+         if !matches!(
+             controller.origin_endpoint.transport(),
+@@ -126,6 +138,7 @@ impl Owner {
+             deadline,
+             cancellation: cancellation.clone(),
+             phase: AtomicU8::new(ARMED),
++            warm,
+             claimed: tokio::sync::Notify::new(),
+             released: std::sync::OnceLock::new(),
+             #[cfg(feature="test-support")]
+@@ -146,6 +159,10 @@ impl Owner {
+         Ok(Self(slot))
+     }
+ 
++    pub(super) fn requires_warmup(&self) -> bool {
++        self.0.warm.is_some()
++    }
++
+     /// Give native cadence one chance to claim this unchanged slot before
+     /// final publication. An empty slot is still a valid cold cut.
+     pub(super) async fn wait_for_claim(&self, target_shutdown: &CancellationToken) -> ControlResult<()> {
+@@ -157,6 +174,19 @@ impl Owner {
+         if now >= slot.deadline {
+             return Err(StreamControlError::Deadline);
+         }
++        if self.requires_warmup() {
++            tokio::select! {
++                biased;
++                _ = slot.cancellation.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = target_shutdown.cancelled() => return Err(StreamControlError::Cancelled),
++                _ = tokio::time::sleep_until(slot.deadline) => return Err(StreamControlError::Deadline),
++                _ = slot.claimed.notified() => {},
++            }
++            if slot.phase.load(Ordering::Acquire) != HELD {
++                return Err(StreamControlError::Cancelled);
++            }
++            return Ok(());
++        }
+         if slot.phase.load(Ordering::Acquire) != ARMED
+             || slot.deadline - now < CLAIM_WAIT + FINAL_TURN_HEADROOM
+         {
+@@ -190,6 +220,7 @@ impl Owner {
+             controller.current_scene_stamp()?,
+             deadline,
+             cancellation,
++            None,
+         )
+     }
+     #[cfg(test)]
+@@ -223,6 +254,7 @@ impl Owner {
+                     ticket: port.ticket(TicketSide::Egress),
+                 })
+                 .collect(),
++            warm: None,
+             committed_at: Instant::now(),
+             armed_at: self.0.armed_at,
+             deadline: self.0.deadline,
+@@ -247,6 +279,14 @@ impl Owner {
+         )>,
+     ) -> ControlResult<Arc<Provenance>> {
+         let port = self.0.port.upgrade().ok_or(StreamControlError::NotReady)?;
++        let warm = self.0.warm.as_ref().map(|warm| {
++            if self.0.phase.load(Ordering::Acquire) != HELD {
++                return Err(StreamControlError::NotReady);
++            }
++            warm.ready.get().filter(|ready| ready.current()).cloned()
++                .ok_or(StreamControlError::Deadline)
++        }).transpose()?;
++        let deadline = warm.as_ref().map_or(self.0.deadline, |ready| self.0.deadline.min(ready.deadline()));
+         Ok(Arc::new(Provenance {
+             controller: self.0.controller.clone(),
+             port: self.0.port.clone(),
+@@ -267,9 +307,10 @@ impl Owner {
+                     ticket: port.ticket(TicketSide::Egress),
+                 })
+                 .collect(),
++            warm,
+             committed_at: Instant::now(),
+             armed_at: self.0.armed_at,
+-            deadline: self.0.deadline,
++            deadline,
+             cancellation: self.0.cancellation.clone(),
+         }))
+     }
+@@ -313,23 +354,25 @@ impl Claim {
+     pub(super) fn capture(
+         controller: &Arc<StreamController>,
+         port: &Arc<Port>,
++        frame: &MediaFrame,
+         received_at: Instant,
+-    ) -> ControlResult<Option<Self>> {
++        sequence: Option<u16>,
++    ) -> ControlResult<Capture> {
+         let Some(slot) = controller
+             .successor_ingress
+             .load_full()
+             .and_then(|r| r.0.upgrade())
+         else {
+-            return Ok(None);
++            return Ok(Capture::Ordinary);
+         };
+         let phase = slot.phase.load(Ordering::Acquire);
+         if phase >= QUEUED {
+-            return Ok(None);
++            return Ok(Capture::Ordinary);
+         }
+         if !Weak::ptr_eq(&slot.controller, &Arc::downgrade(controller))
+             || !Weak::ptr_eq(&slot.port, &Arc::downgrade(port))
+         {
+-            return Ok(None);
++            return Ok(Capture::Ordinary);
+         }
+         if phase != ARMED {
+             return Err(StreamControlError::MetadataBusy);
+@@ -342,11 +385,18 @@ impl Claim {
+             return Err(StreamControlError::Cancelled);
+         }
+         controller.check_credential_snapshot(&slot.credential)?;
++        if let Some(warming) = &slot.warm {
++            let sequence = sequence.ok_or(StreamControlError::Authority)?;
++            let Some(ready) = warming.observe(controller, port, frame, sequence, received_at, slot.deadline)? else {
++                return Ok(Capture::DecoderOnly);
++            };
++            warming.ready.set(ready).map_err(|_| StreamControlError::NotReady)?;
++        }
+         slot.phase
+             .compare_exchange(ARMED, HELD, Ordering::AcqRel, Ordering::Acquire)
+             .map_err(|_| StreamControlError::MetadataBusy)?;
+         slot.claimed.notify_one();
+-        Ok(Some(Self(slot)))
++        Ok(Capture::Reserved(Self(slot)))
+     }
+     pub(super) fn ready(&self, received_at: Instant) -> ControlResult<Arc<Provenance>> {
+         if self.0.cancellation.is_cancelled() || tokio::time::Instant::now() >= self.0.deadline {
+@@ -420,6 +470,15 @@ impl Provenance {
+             && self.controller.as_ptr() == controller as *const StreamController
+             && Weak::ptr_eq(&self.port, &Arc::downgrade(port))
+     }
++    pub(super) fn take_warmed_input(&self, controller: &StreamController, packet: &MediaPacket)
++        -> Option<(guarded_audio::InputDecoder, guarded_audio::DecodedAudio)>
++    {
++        if !self.source_matches(controller, &packet.source) || !packet.ticket.same_generation(&self.ticket) {
++            return None;
++        }
++        self.warm.as_ref()?.take(&packet.frame, packet.admitted_at)
++    }
++
+     pub(super) fn source_consumer_matches(
+         &self,
+         port: &Arc<Port>,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+new file mode 100644
+index 0000000..74b3afd
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -0,0 +1,417 @@
++//! Decoder-only overlap for the exact armed public WebRTC successor.
++use super::*;
++use crate::staged_streams::guarded_audio::{DecodedAudio, InputDecoder};
++use bytes::Bytes;
++
++const QUANTUM: u32 = 960;
++const MAX_AGE: Duration = Duration::from_millis(200);
++
++struct Original {
++    sequence: u16,
++    timestamp: u32,
++    clock: crate::stream::MediaSourceClock,
++    received_at: Instant,
++}
++
++impl Original {
++    fn same_clock(&self, current: &crate::stream::MediaSourceClock) -> bool {
++        self.clock.source_id == current.source_id
++            && self.clock.generation == current.generation
++            && self.clock.rtp_offset == current.rtp_offset
++            && self.clock.supported
++            && current.supported
++            && (self.clock.is_current)()
++            && (current.is_current)()
++    }
++}
++
++struct History {
++    last: Option<Original>,
++    first_received: Option<Instant>,
++    deadline: Option<tokio::time::Instant>,
++    count: u8,
++    decoder: Option<InputDecoder>,
++}
++
++pub(super) struct WarmCut {
++    probe: Weak<endpoint_preparation::Probe>,
++    format: MediaFormat,
++    payload_type: u8,
++    mix_rate: u32,
++    history: Mutex<History>,
++    pub(super) ready: std::sync::OnceLock<Arc<ReadyInput>>,
++}
++
++pub(super) struct ReadyInput {
++    original: Original,
++    payload: Bytes,
++    first_received: Instant,
++    deadline: tokio::time::Instant,
++    output: Mutex<Option<(InputDecoder, DecodedAudio)>>,
++}
++
++impl WarmCut {
++    pub(super) fn for_source(
++        owner: &Arc<StreamController>,
++        port: &Arc<Port>,
++    ) -> ControlResult<Option<Self>> {
++        let format = &port.binding.negotiated.format;
++        if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc
++            || !matches!(format, MediaFormat::Encoded { name, clock_rate_hz: 48000, .. }
++                if name.eq_ignore_ascii_case("opus"))
++        {
++            return Ok(None);
++        }
++        let probe = super::super::control_metadata::try_lock(&owner.audio_preparation)?
++            .as_ref()
++            .and_then(Weak::upgrade);
++        let Some(probe) = probe.filter(|probe| Weak::ptr_eq(&probe.port, &Arc::downgrade(port)))
++        else {
++            // An ordinary generic Core client can replace a fully public
++            // endpoint without managing Connect's closed readiness probe.
++            return Ok(None);
++        };
++        let payload_type = super::super::control_metadata::try_lock(&port.state)?
++            .payload_type
++            .ok_or(StreamControlError::NotReady)?;
++        Ok(Some(Self {
++            probe: Arc::downgrade(&probe),
++            format: format.clone(),
++            payload_type,
++            mix_rate: probe.consumer.mix_rate,
++            history: Mutex::new(History {
++                last: None,
++                first_received: None,
++                deadline: None,
++                count: 0,
++                decoder: None,
++            }),
++            ready: std::sync::OnceLock::new(),
++        }))
++    }
++
++    pub(super) fn observe(
++        &self,
++        controller: &Arc<StreamController>,
++        port: &Arc<Port>,
++        frame: &MediaFrame,
++        sequence: u16,
++        received_at: Instant,
++        deadline: tokio::time::Instant,
++    ) -> ControlResult<Option<Arc<ReadyInput>>> {
++        let clock = frame
++            .source_clock
++            .as_ref()
++            .filter(|clock| clock.supported && (clock.is_current)())
++            .ok_or(StreamControlError::NotReady)?;
++        if frame.payload_type != Some(self.payload_type) {
++            return Err(StreamControlError::Authority);
++        }
++        let probe = self.probe.upgrade().ok_or(StreamControlError::Cancelled)?;
++        // Qualify this cutover input using the same muted endpoint grant,
++        // while keeping its bytes and facts out of earlier readiness.
++        let grant_cutoff = probe
++            .qualify_candidate_audio(controller, port, frame)
++            .ok_or(StreamControlError::NotReady)??;
++        self.decode_authorized(
++            frame,
++            clock,
++            sequence,
++            received_at,
++            deadline.min(grant_cutoff),
++            &probe.cancel,
++        )
++    }
++
++    fn decode_authorized(
++        &self,
++        frame: &MediaFrame,
++        clock: &crate::stream::MediaSourceClock,
++        sequence: u16,
++        received_at: Instant,
++        deadline: tokio::time::Instant,
++        cancellation: &CancellationToken,
++    ) -> ControlResult<Option<Arc<ReadyInput>>> {
++        let mut history = super::super::control_metadata::try_lock(&self.history)?;
++        if history.last.as_ref().is_some_and(|last| {
++            received_at <= last.received_at
++                || (last.same_clock(clock)
++                    && (sequence == last.sequence || sequence.wrapping_sub(last.sequence) >= 32768))
++        }) {
++            return Err(StreamControlError::Authority);
++        }
++        let contiguous = history.last.as_ref().is_some_and(|last| {
++            last.same_clock(clock)
++                && last.sequence.wrapping_add(1) == sequence
++                && last.timestamp.wrapping_add(QUANTUM) == frame.timestamp_rtp
++                && history
++                    .first_received
++                    .is_some_and(|at| at.elapsed() < MAX_AGE)
++        });
++        if !contiguous {
++            // In particular, none of the muted endpoint's earlier decoder,
++            // resampler, audio samples or frame timings seed this new codec.
++            history.decoder = Some(InputDecoder::prepare(
++                &self.format,
++                self.payload_type,
++                self.mix_rate,
++            )?);
++            history.first_received = Some(received_at);
++            history.deadline = Some(deadline);
++            history.count = 0;
++        }
++        let deadline = history
++            .deadline
++            .map_or(deadline, |original| original.min(deadline));
++        history.deadline = Some(deadline);
++        let decoded = history
++            .decoder
++            .as_mut()
++            .ok_or(StreamControlError::NotReady)?
++            .decode(frame);
++        let decoded = match decoded {
++            Ok(decoded) if decoded.clock_samples == QUANTUM && !decoded.samples.is_empty() => {
++                decoded
++            }
++            _ => {
++                history.last = None;
++                history.first_received = None;
++                history.deadline = None;
++                history.count = 0;
++                history.decoder = None;
++                return Err(StreamControlError::NotReady);
++            }
++        };
++        if tokio::time::Instant::now() >= deadline
++            || received_at.elapsed() >= MAX_AGE
++            || cancellation.is_cancelled()
++            || !(clock.is_current)()
++        {
++            history.last = None;
++            history.first_received = None;
++            history.deadline = None;
++            history.count = 0;
++            history.decoder = None;
++            return Err(StreamControlError::Deadline);
++        }
++        let original = Original {
++            sequence,
++            timestamp: frame.timestamp_rtp,
++            clock: clock.clone(),
++            received_at,
++        };
++        history.count += 1;
++        if history.count < 3 {
++            history.last = Some(original);
++            return Ok(None);
++        }
++        let decoder = history.decoder.take().expect("same decoded original");
++        let first_received = history.first_received.take().expect("original warmup age");
++        history.last = None;
++        history.count = 0;
++        Ok(Some(Arc::new(ReadyInput {
++            original,
++            payload: frame.payload.clone(),
++            first_received,
++            deadline,
++            output: Mutex::new(Some((decoder, decoded))),
++        })))
++    }
++}
++
++impl ReadyInput {
++    pub(super) fn current(&self) -> bool {
++        self.first_received.elapsed() < MAX_AGE
++            && tokio::time::Instant::now() < self.deadline
++            && (self.original.clock.is_current)()
++    }
++
++    pub(super) fn deadline(&self) -> tokio::time::Instant {
++        self.deadline
++    }
++
++    pub(in crate::staged_streams) fn take(
++        &self,
++        frame: &MediaFrame,
++        received_at: Instant,
++    ) -> Option<(InputDecoder, DecodedAudio)> {
++        if self.original.timestamp != frame.timestamp_rtp
++            || self.original.received_at != received_at
++            || self.payload != frame.payload
++            || !self.current()
++            || frame
++                .source_clock
++                .as_ref()
++                .is_none_or(|clock| !self.original.same_clock(clock))
++        {
++            return None;
++        }
++        self.output.try_lock().ok()?.take()
++    }
++}
++
++#[cfg(all(test, feature = "opus"))]
++mod tests {
++    use super::*;
++    use rvoip_media_core::{AudioFrame, codec::factory::CodecFactory};
++    use std::sync::atomic::AtomicBool;
++
++    fn lane() -> (WarmCut, Vec<MediaFrame>, Arc<AtomicBool>) {
++        let format = MediaFormat::Encoded {
++            name: "opus".into(),
++            clock_rate_hz: 48000,
++            channels: 1,
++            fmtp: None,
++        };
++        let stage = WarmCut {
++            probe: Weak::new(),
++            format,
++            payload_type: 109,
++            mix_rate: 48000,
++            history: Mutex::new(History {
++                last: None,
++                first_received: None,
++                deadline: None,
++                count: 0,
++                decoder: None,
++            }),
++            ready: std::sync::OnceLock::new(),
++        };
++        let mut encoder = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++        let live = Arc::new(AtomicBool::new(true));
++        let clock = crate::stream::MediaSourceClock {
++            source_id: 12,
++            generation: 77,
++            anchor: None,
++            supported: true,
++            rtp_offset: 0,
++            is_current: {
++                let live = live.clone();
++                Arc::new(move || live.load(Ordering::Acquire))
++            },
++        };
++        let frames = (0..5)
++            .map(|index| {
++                let timestamp = (u32::MAX - QUANTUM).wrapping_add(index * QUANTUM);
++                let samples = (0..QUANTUM)
++                    .map(|i| {
++                        let at = f64::from(index * QUANTUM + i);
++                        (9000.0 * (at * 0.081).sin()).round() as i16
++                    })
++                    .collect();
++                let bytes = encoder
++                    .encode(&AudioFrame {
++                        samples,
++                        sample_rate: 48000,
++                        channels: 1,
++                        duration: Duration::from_millis(20),
++                        timestamp,
++                    })
++                    .unwrap();
++                MediaFrame {
++                    stream_id: StreamId::from_string("controlled-opus"),
++                    kind: StreamKind::Audio,
++                    payload: bytes.into(),
++                    timestamp_rtp: timestamp,
++                    captured_at: chrono::Utc::now(),
++                    payload_type: Some(109),
++                    source_clock: Some(clock.clone()),
++                }
++            })
++            .collect();
++        (stage, frames, live)
++    }
++
++    #[test]
++    fn third_original_moves_sample_exact_decoder_once_without_earlier_pcm() {
++        let (stage, frames, _) = lane();
++        let before = Instant::now() - Duration::from_millis(65);
++        let cancel = CancellationToken::new();
++        let until = tokio::time::Instant::now() + MAX_AGE;
++        let mut model = InputDecoder::prepare(&stage.format, 109, 48000).unwrap();
++        let mut stamps = Vec::new();
++        let mut authorized = None;
++        for (i, frame) in frames.iter().take(3).enumerate() {
++            let at = before + Duration::from_millis(20 * i as u64);
++            stamps.push(at);
++            authorized = stage
++                .decode_authorized(
++                    frame,
++                    frame.source_clock.as_ref().unwrap(),
++                    (u16::MAX - 1).wrapping_add(i as u16),
++                    at,
++                    until,
++                    &cancel,
++                )
++                .unwrap();
++            let decoded = model.decode(frame).unwrap();
++            if let Some(ready) = authorized.as_ref() {
++                assert_eq!(i, 2);
++                let mut foreign = frame.clone();
++                foreign.payload = Bytes::from_static(b"different original");
++                assert!(ready.take(&foreign, at).is_none());
++                assert!(ready.take(frame, stamps[1]).is_none());
++                let (mut warmed, first) = ready.take(frame, at).unwrap();
++                assert_eq!(decoded.samples, first.samples);
++                assert!(ready.take(frame, at).is_none());
++                assert_eq!(
++                    warmed.decode(&frames[3]).unwrap().samples,
++                    model.decode(&frames[3]).unwrap().samples
++                );
++            }
++        }
++        assert!(authorized.is_some());
++    }
++
++    #[test]
++    fn missing_packet_invalidates_history_and_retired_clock_blocks_adoption() {
++        let (stage, frames, live) = lane();
++        let before = Instant::now() - Duration::from_millis(90);
++        let cancel = CancellationToken::new();
++        let until = tokio::time::Instant::now() + MAX_AGE;
++        let mut last = None;
++        for i in [0, 2, 3, 4] {
++            let frame = &frames[i];
++            let at = before + Duration::from_millis(20 * i as u64);
++            last = stage
++                .decode_authorized(
++                    frame,
++                    frame.source_clock.as_ref().unwrap(),
++                    i as u16,
++                    at,
++                    until,
++                    &cancel,
++                )
++                .unwrap()
++                .map(|ready| (ready, at));
++            assert_eq!(last.is_some(), i == 4);
++        }
++        let (ready, at) = last.unwrap();
++        live.store(false, Ordering::Release);
++        assert!(!ready.current());
++        assert!(ready.take(&frames[4], at).is_none());
++    }
++    #[test]
++    fn first_shorter_qualification_deadline_bounds_the_third_packet() {
++        let (stage, frames, _) = lane();
++        let start = Instant::now() - Duration::from_millis(65);
++        let cancel = CancellationToken::new();
++        let first = tokio::time::Instant::now() + Duration::from_millis(100);
++        let later = first + Duration::from_secs(1);
++        let mut ready = None;
++        for (i, frame) in frames.iter().take(3).enumerate() {
++            let at = start + Duration::from_millis(20 * i as u64);
++            ready = stage
++                .decode_authorized(
++                    frame,
++                    frame.source_clock.as_ref().unwrap(),
++                    i as u16,
++                    at,
++                    if i == 0 { first } else { later },
++                    &cancel,
++                )
++                .unwrap();
++        }
++        assert_eq!(ready.unwrap().deadline(), first);
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
+index 35c6b4f..ccc14d6 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
+@@ -1066,3 +1066,24 @@ async fn endpoint_install_revalidates_original_owners_generations_activation_and
+             .is_none());
+     }
+ }
++
++#[tokio::test]
++async fn candidate_cut_qualification_keeps_original_private_readiness_decoder_unused() {
++    let target = Target::new(true).await;
++    let probe = target.preparation.probe.clone();
++    let node = &target.room.nodes["fresh"];
++    let port = node.adapter.port(Medium::Audio);
++    let since = Instant::now();
++    let decoder = probe.decoder.lock().unwrap();
++    let cutoff = probe
++        .qualify_candidate_audio(&node.controller, &port.0, &frame(&port, 806))
++        .unwrap()
++        .unwrap();
++    assert!(cutoff > tokio::time::Instant::now());
++    assert!(!probe.consumer.decoded_since(&node.controller, since));
++    assert!(!target.preparation.has_duplex_io());
++    drop(decoder);
++
++    observe_preparation(&target, 807).unwrap();
++    assert!(probe.consumer.decoded_since(&node.controller, since));
++}
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index d271999..e5e33d5 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1342,7 +1342,7 @@ async fn ingress(
+         let Some(port) = port.upgrade() else {
+             return Ok(());
+         };
+-        let frame = MediaFrame {
++        let mut frame = MediaFrame {
+             stream_id: port.binding().transport_id.clone(),
+             kind: if source.medium == Medium::Audio {
+                 StreamKind::Audio
+@@ -1389,6 +1389,9 @@ async fn ingress(
+             );
+             continue;
+         }
++        if source.medium == Medium::Audio {
++            frame.source_clock = clock.clone();
++        }
+         // Capture may yield BEFORE acquiring an original or consuming private
+         // preparation. Retain exactly this frame/clock/receipt/capsule; never
+         // manufacture a new observation or renew age on metadata contention.
+@@ -1418,11 +1421,16 @@ async fn ingress(
+             if let Some(retained) = retained_followup.take() {
+                 break retained;
+             }
+-            match port.retain_original_video_ingress(
+-                frame.clone(),
+-                received.at,
+-                received.original_video_frame.clone(),
+-            ) {
++            let captured = if source.medium == Medium::Audio {
++                port.retain_original_webrtc_audio_ingress(
++                    frame.clone(), received.at, received.packet.header.sequence_number,
++                )
++            } else {
++                port.retain_original_video_ingress(
++                    frame.clone(), received.at, received.original_video_frame.clone(),
++                )
++            };
++            match captured {
+                 Ok(Some(original)) => break original,
+                 Ok(None) => continue 'input, // Separately authorized preparation consumed it ONCE.
+                 Err(StreamControlError::MetadataBusy) => {

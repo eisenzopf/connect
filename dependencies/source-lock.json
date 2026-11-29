@@ -3101,6 +3101,406 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-reject-stale-video-cut-before-metadata.patch",
       "sha256": "528e3efe13dc2ec19d48bb3c9a9a7b9432b6d609dc0a0cb2996f3e63c9fc0bd0"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-subscription-resource-scene-metadata-wait.patch",
+      "sha256": "2376d52e34649e9857ef0be379c7942464f2cfdc0c43d4ef7c0a916ce6520167"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-queued-data-policy-outside-model.patch",
+      "sha256": "94afd5860ca5c5facfd24080a4ba6d9b0e7cef9049354852be45cffa1edbc5a4"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-owned-reliable-data-scene-worker.patch",
+      "sha256": "fb0de25365bca8b5cf89ebd2cf2319e5c54c411eddf76b7e210b19011d25f3bc"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-bridge-warm-metadata-deferral.patch",
+      "sha256": "920dcfda8b3a42c8df8efbaefc0262fa46c01f9f48642d9d87c63d531a2dd511"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-video-handoff-pacing.patch",
+      "sha256": "64c27f92c4f7f6a82e6986ae17a52fb45dff53796f8cd11b848f4abb59fc0e57"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-ordinary-mixed-audio-egress-clock.patch",
+      "sha256": "7d55478ae38806abd8823d9c73e41e7898e96ce9a97c1bad397dc18317d74157"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-successor-claim-wait.patch",
+      "sha256": "015f508f4cefa8e727de2a4ee47225a2432bcc3b362055a6ee9a7756773aa79c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-typed-data-policy-outside-state.patch",
+      "sha256": "7e354c506f43655204c9d1bfc1b71e653f9bede1e16dff28d3f38d732cc1d104"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-bridge-withdrawal-deferral.patch",
+      "sha256": "b551494366f5d936e9778e4c3c6734e8b41deac6aa8d32cc97ea7466bb8d5ccd"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-successor-audio-fifo-followup.patch",
+      "sha256": "28372bbdc61649373f685d2e1830cb1112217dfddb6f8bd8d8653b1e91458989"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-original-audio-across-forward-gap.patch",
+      "sha256": "13428780e3edeb2f1685ba08c929fc502af180ec0b5a55fc63009511b56aebd9"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retain-original-pcm-before-forward-rtp-gap.patch",
+      "sha256": "1867f33d210c20b61ae51e97307f55bfe80aba1c82c0aa8c802e58afb2c77945"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-audio-ticket-delivery-regression.patch",
+      "sha256": "7b057e43e89ec04460f3f20d48c9d146d5f4e4eb7c761fcf1c27310e32d74571"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-route-delivery-backpressure.patch",
+      "sha256": "eaf4c595ffe506112746a44debf0ea55c3dc298dd625f23c52adb9837beda19d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-media-reader-separated.patch",
+      "sha256": "fbbb8cd3410d7999269da82eb7e8eadef3b3181d4ae8f423d72b73e8716e04c6"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-guarded-mixer-mono-opus-low-delay.patch",
+      "sha256": "6edc8256eb9b8c2727659dae44c33b624a2d1d658dea769f90ec6f319057d09d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-scope-ready-audio-batches-to-session.patch",
+      "sha256": "565ef4bd7311b007ff0d09b77d4490e0239e54666b5651bd2b7e1ad3ecaf2539"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-publish-without-media-locks.patch",
+      "sha256": "79671c7190bbfca1d2567dfd2b367e14c57e9f185918ae0be24f0ad7f83cafbd"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-opus-independent-restart-packet.patch",
+      "sha256": "57f179da46f0a835fe952b811ae566150619864c38b8c26689cbd739436eefd3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-owned-media-io.patch",
+      "sha256": "c1503c142f2e548e5fd76e735cc89fd77b4fce08d1227c8b13fda466ea44b566"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-rtc-terminal-off-media-io.patch",
+      "sha256": "76597fef3b1712e221bd87460d92ab3f097ccfbb4ec76ff606d1fa0140788dcf"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-rtc-scheduler-isolation.patch",
+      "sha256": "fa9b4d73f7294d5821f51cbc9544a9c00d420d9ffa7be7aff00921da31a23e04"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-successor-audio-fifo-train.patch",
+      "sha256": "8bf4d8abe9863a6803448aca174a1a08487eff3e5cc1f2826a1ab13567149f19"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-native-egress-off-signaling.patch",
+      "sha256": "9e79e7a49a86c6944e232f76963b36ace6ede3912ed802fb0065778354f6d99c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-restart-mixer-egress-codec-only.patch",
+      "sha256": "27410e32c390593854bce009367e689f419de7f651ac01a6ac8fe7279e2abf7d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-staged-core-retirement-and-opus-fixtures.patch",
+      "sha256": "7c59680fcc56b6a6b953d2166893d700e36499e22751032ec4de09c8e1ec8dd3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-probe-successor-opus-first-ordinary-regression.patch",
+      "sha256": "fe68f6b3c9244a47f539418eef888f43e5e5a2b5cb89e5b1deb2e98173ab149e"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-split-guarded-audio-input-decoder.patch",
+      "sha256": "665ea6fabfeacdb752a0dc28e93692ca978ec54bc3ee9b1140754dc01b9a24ee"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-opus-source-built-before-public-cut.patch",
+      "sha256": "a1c88f04accb31aa113538c370e873d391124e4c226fa482c1e7129598651d35"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-opus-warm-variable-packet-duration.patch",
+      "sha256": "42bcf3622f75d80eb5f23ca1f3795681627370f6998eb06e1513d815b441fad7"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-opus-warm-retry-original-qualification.patch",
+      "sha256": "749bfe9b48a0850adf6cc81d6cc45c7088f579df9866e2f8011b8517de5c0178"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-opus-warm-ready-packet-age.patch",
+      "sha256": "27da2cfdbc8742004cf89c8c64d8878d60a2e94cff0c85f5e7442f532c300721"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-preserve-mixer-original-span-custody.patch",
+      "sha256": "618a8b64effd58d4ac9598763ce6d105cbcdb100428251be66a91f20de057a02"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-combined-managed-audio-overlap-paced.patch",
+      "sha256": "a9cb647beab8fef31f72f6e76842d953c9141289ed09604c97321cc3ee67eee8"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-enable-managed-audio-cut-release-trace.patch",
+      "sha256": "49f68cd2318d8d895d9556a5ed92c60fda81b13aba0bd081654243efeb2cca70"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-cut-failure-boundaries.patch",
+      "sha256": "fac573b976a82e4c6c9c2a1bf17d4cc0785405154714f5dee5d17bf7d04a3beb"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-managed-cut-boundary-control-expectations.patch",
+      "sha256": "f2bf8a343f366f2114e9a80e4df8ee6e2e3d89a81db590fc4e340e9f6f561bb2"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-refresh-expired-webrtc-cut-input.patch",
+      "sha256": "8f0fe0d087a00e4b0cb7483a96517d716be6b57c7eabfd59b1e6abcff1553f6d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/control-policy-audio-regression.patch",
+      "sha256": "b9fd29928483dd1f2b4adad2226c42b0040a12f9e91001d7b4c4b0f08d3f0979"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/control-policy-audio-isolation.patch",
+      "sha256": "7ef7d8ee51844bc6c6e3fb75ae2ac0e03c23403a06fed4541074f0f4c0b24d41"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/video-control-policy-audio-regression.patch",
+      "sha256": "c3acc47cf863057a2cdcb0bcf3a377471753e2e4ff4dae1dbda6bc773b6218e2"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/video-control-policy-audio-isolation.patch",
+      "sha256": "c9a376a5963b310e774c3f1b8a96ccdfaaa21ddf7aed947fbf8f1a9906cdce4a"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/stream-final-control-policy-audio-regression.patch",
+      "sha256": "84ec137873a4f29de69a4c1346df9cb075ebabb7cc87c24a2b64ee77fb374dee"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/stream-final-control-policy-audio-isolation.patch",
+      "sha256": "7c026b018a7cf12d219b2f371c8d33d2f94b308c2bdb74e977fe8a1746afeddb"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/subscription-owner-policy-read-regression.patch",
+      "sha256": "d20c565161b8a8073d76d446e3b9d15888e84acdd54fbfc6e6135859c946f1fc"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/subscription-owner-policy-read-isolation.patch",
+      "sha256": "2ef2de749fe673a3d19092ba3ba84197061d6e744d0e28f6e2b0439de95336c0"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/scene-media-directory-regression.patch",
+      "sha256": "ccc8ec7c2053aab7bde1340fb2ed2bd779f3fc5450d7948e9693bb7266c2410b"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/scene-media-directory-production.patch",
+      "sha256": "9bebe1c438a2fd2a28e4376313ecae4ba4381d41195dab2958bfe72d9319894f"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/scene-consumer-publication-regression.patch",
+      "sha256": "fe73cab773565e91a929b50ceb86d140e03a2ba2992b990e0f64413036c3427e"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/scene-consumer-publication-production.patch",
+      "sha256": "c558b118519b066fcc768bd90717f906953c55909028433ea9e813d461b3d7ca"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/controller-port-publication-regression.patch",
+      "sha256": "8e90374766071c4b8e6cc9b78c80fc2905f3a5d63d4dcf2f97d09fdd8e72315c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/controller-port-publication-production.patch",
+      "sha256": "d16c4f154f12dba5345f14a10835c58cf7951fb7c79385d9bbe555cca65b9f2d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/controller-port-publication-updated-controls.patch",
+      "sha256": "be3c31e385e8b9317165083ba58744399d8ccf5688ccb7778bb6019681107fac"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/directional-media-publication-regression.patch",
+      "sha256": "3c4c4dd37cee87974c74c5cab5698ad367749fd27d716d07ba6df50aa38b8c4c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/directional-media-publication-production.patch",
+      "sha256": "e3edda4869649454e71fbab29c453dde3a33ca9dec48133444e1954ca14a25b1"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-bound-media-writer.patch",
+      "sha256": "e6928c88e568d17cf7badd33f79230a31db4b2de145ff7cef9cd6a6f35992eea"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-verify-bound-writer-rtp.patch",
+      "sha256": "3cac8b209a3584e9b710dc3b967fb7a4fc498fd6b42e4d850dc2b02dceea91d0"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-selected-media-route-enrollment.patch",
+      "sha256": "8a6fbe13967c6c26b7b832f566d01a1fb9e3b79a375730758e26f0c1026816b7"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-reproduce-peer-ticket-control-exclusion.patch",
+      "sha256": "b4c981fc4c3b04885f8664210d2bba42ef674c5593c9356225dfdc2f4a09fbdb"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-peer-ticket-admission.patch",
+      "sha256": "057e5f7f0219fc61af90da6f78e95fccdbad51a461a7fbe2065b046ff379b41a"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-reproduce-stalled-graph-observer.patch",
+      "sha256": "cf317ea3a805bcbf67f655afca0dda984d5fdbb2fa7ba00f8710f88845c29473"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-isolate-media-graph-observers.patch",
+      "sha256": "eed26d85e3adf87f8700acf00f99457034b91625d406a76b8f4555ab28c5c86f"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-repair-core-regression-compilation.patch",
+      "sha256": "7e52d24f3a9c6db452d5acc5a4a3040cc0528442e3ad00975523703dea65bdac"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-use-controller-policy-in-subscription-fixture.patch",
+      "sha256": "645c9669ed487a4cbe27ec19744e62cfb031ef3fb60649eea3f71b39dc42c153"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bound-graph-observer-regression.patch",
+      "sha256": "1171e385cf12ba7d7167d93a0a5b86400557fa837adece061441071987ec0b1d"
+    },
+    {
+      "path": "patches/rvoip/mp03-diagnostic-send.patch",
+      "target": "rvoip",
+      "sha256": "63abf4d3a483add0cb969a57d5861340412635d16a3dc3005f3a8dac12ad4a2c"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-rebound-media-tickets.patch",
+      "sha256": "796f3a04d0f5906191eb685af6b8ac57cb585f0707ed856be994f6077c2b00cf"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-webrtc-auto-trait-recursion-budget.patch",
+      "sha256": "1fc36c141f81a875a71fb04c99cda21d9c671450410781d2a964e3c17375db77"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-reproduce-media-subscription-and-mixer-contender.patch",
+      "sha256": "3295b19082ab0724152fbd8313c35aa6c41e597a5845c3669395b705f0c2b071"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-reproduce-physical-media-port-contention.patch",
+      "sha256": "65f54bdd00760077b76cc0a3dc18f88178e515c82825660bec5c274d4c072bd0"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-individual-media-writers.patch",
+      "sha256": "121a5d976ee7df045fdb4708e891e1f8167563aea4a01e4513ec0a1de36e3022"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-isolated-core-media-routes.patch",
+      "sha256": "1b7dc0793585dc81421d89c6e988d2ef54aefe67877146e023f47d9ad0838343"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-reproduce-private-audio-control-contention.patch",
+      "sha256": "8c3a48fe480409ea7c7ae7925e66ab8716f7c8a6d98d1eae66dfe7a2aa087499"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-update-media-adoption-regression.patch",
+      "sha256": "2a844f9e3f9773645f5b15662fc75366fc86aba12000d16936eaabbb62067ec3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-real-bridge-ticket-preflights.patch",
+      "sha256": "858d098172b2908a547a695b6ea895db14ddc20eeab9d1f3ceaa9b106f81f404"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-retained-custody-after-media-isolation.patch",
+      "sha256": "2d83f5bec4804b5962f237febdde4263b5038ef1c74b6a07e1c94f5222c102ff"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-admission-against-published-controls.patch",
+      "sha256": "60fe0ae4d59d6aca653877a311e86c7766080bc0642d6a39657a33d73ed46314"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-queued-realtime-egress-isolation.patch",
+      "sha256": "5b50c5c962a8141329e5d6bb1482bbb443c5b14297270a7657bf297ff918f5bb"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-fresh-ingress-state-transitions.patch",
+      "sha256": "9381f4aae8691038720d68ee3eaa3731cd9cfd95649b1371e5532e53e6532aeb"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-queued-and-private-media-through-signaling.patch",
+      "sha256": "5d642c2e36ce4855bb9497a9efb0f79beb125b1a7e2e37f803c327b54e1319c6"
     }
   ]
 }

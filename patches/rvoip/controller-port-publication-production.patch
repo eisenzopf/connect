@@ -1,0 +1,366 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -1134,13 +1134,15 @@
+             return Ok(false);
+         }
+         state.active.remove(logical);
+-        Ok(state.model.observe_ended(
++        let ended = state.model.observe_ended(
+             logical,
+             &self.0.binding.transport_id,
+             self.0.binding.stream_local_id,
+             self.0.binding.generation,
+             self.0.binding.connection_generation,
+-        )?)
++        );
++        owner.publish_media_ports(&state);
++        Ok(ended?)
+     }
+ }
+ 
+@@ -2476,6 +2478,9 @@
+     handles: Arc<StreamHandleAllocator>,
+     slots: Arc<Semaphore>,
+     state: Mutex<State>,
++    // A committed physical-port directory for packet workers. Control retains
++    // exclusive ownership of the mutable model and its preparation records.
++    media_ports: arc_swap::ArcSwap<BTreeMap<StreamId, Arc<Port>>>,
+     audio_consumer: Mutex<Option<Weak<audio_consumer::AudioConsumer>>>,
+     audio_preparation: Mutex<Option<Weak<endpoint_preparation::Probe>>>,
+     successor_ingress: arc_swap::ArcSwapOption<successor_ingress::Registration>,
+@@ -2935,6 +2940,7 @@
+             adapter,
+             handles,
+             slots: Arc::new(Semaphore::new(maximum_ports)),
++            media_ports: arc_swap::ArcSwap::from_pointee(BTreeMap::new()),
+             state: Mutex::new(State {
+                 model,
+                 opened_ports: 0,
+@@ -3784,6 +3790,17 @@
+         }
+         Ok((lease, admission, deadline))
+     }
++    // Call with the original State writer after publishing the actual
++    // port effects. Readers cannot discover a staged or superseded Port.
++    fn publish_media_ports(&self, state: &State) {
++        let original = self.media_ports.load();
++        if original.len() != state.active.len() || state.active.iter().any(|(logical, port)| {
++            original.get(logical).is_none_or(|previous| !Arc::ptr_eq(previous, port))
++        }) {
++            self.media_ports.store(Arc::new(state.active.clone()));
++        }
++    }
++
+     pub async fn change(
+         self: &Arc<Self>,
+         expected: u64,
+@@ -4638,6 +4655,7 @@
+                         if let (Some(routes), Some(commit)) = (&routes, route_commit.as_mut()) {
+                             commit.commit(routes);
+                         }
++                        self.publish_media_ports(&state);
+                         candidate.committed = true;
+                         if let Some(observation) = observation {
+                             observation.publish(
+@@ -5101,6 +5119,7 @@
+                 if let (Some(selection),Some(guard))=(&audio_selection,audio_commit.as_mut()) {selection.commit(guard);}
+                 port.retire_locked(&mut port_state);
+                 state.active.remove(logical);
++                self.publish_media_ports(state);
+                 Ok(())
+             },
+         ).await?;
+@@ -5246,6 +5265,7 @@
+                 port.retire();
+             }
+             state.active.clear();
++            self.publish_media_ports(&state);
+         }
+         self.notify_selection_change();
+     }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1637,6 +1637,7 @@
+                     target.controller.shutdown.cancel();state.closed=true;
+                     for port in state.active.values() {ports.retire(port,&mut routes);}
+                     state.active.clear();
++                    target.controller.publish_media_ports(state);
+                 }
+             }
+             if let Some(freeze)=&frozen {freeze.mark_committed();}
+@@ -3029,6 +3030,7 @@
+                             port.retire();
+                         }
+                         state.active.clear();
++                        target.controller.publish_media_ports(state);
+                     }
+                 }
+             }
+@@ -3044,6 +3046,7 @@
+                         port.retire();
+                     }
+                     state.active.clear();
++                    target.controller.publish_media_ports(state);
+                 }
+             }
+             if let Some(replacement) = &plan.replacement {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -40,16 +40,11 @@
+     let port = match egress.get(logical).and_then(Weak::upgrade) {
+         Some(port) => port,
+         None => {
+-            // A committed receiver may precede its first scene adoption while
+-            // another control owns inflight. Read only its current weak-cache
+-            // candidate; the ORIGINAL packet still rejects any later commit.
+-            let state = match target.state.try_lock() {
+-                Ok(state) => state,
+-                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+-                Err(std::sync::TryLockError::Poisoned(_)) => return Err(()),
+-            };
+-            if state.closed || target.shutdown.is_cancelled() { return Err(()); }
+-            let Some(port) = state.active.get(logical).cloned() else { return Ok(None); };
++            // A committed receiver may precede its first scene adoption. The
++            // original packet still rejects a port committed after admission.
++            if target.shutdown.is_cancelled() { return Err(()); }
++            let ports = target.media_ports.load();
++            let Some(port) = ports.get(logical).cloned() else { return Ok(None); };
+             port
+         }
+     };
+@@ -1301,35 +1296,26 @@
+             if member.consumer.cancel.is_cancelled() {
+                 continue;
+             }
+-            // Contended controller metadata only defers discovery of newly
+-            // committed ports. The existing inputs and routes stay usable.
+-            let Ok(_flight) = member.controller.inflight.clone().try_acquire_owned() else {
+-                continue;
+-            };
+             let Some(mut visual) = try_visual_inputs(member) else {
+                 continue;
+             };
+-            let state = match member.controller.state.try_lock() {
+-                Ok(state) => state,
+-                Err(std::sync::TryLockError::WouldBlock) => continue,
+-                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+-            };
++            let ports = member.controller.media_ports.load();
+             let routes = member.routes.load();
+-            if state.closed || member.controller.shutdown.is_cancelled() {
++            if member.controller.shutdown.is_cancelled() {
+                 visual.clear();
+                 if !routes.data.is_empty() || !routes.egress.is_empty() {
+                     member.routes.store(Arc::new(MediaRoutes::default()));
+                 }
+                 continue;
+             }
+-            let egress_changed = routes.egress.len() != state.active.len()
+-                || state.active.iter().any(|(logical, port)| {
++            let egress_changed = routes.egress.len() != ports.len()
++                || ports.iter().any(|(logical, port)| {
+                     routes.egress.get(logical).is_none_or(|cached| {
+                         !Weak::ptr_eq(cached, &Arc::downgrade(port))
+                     })
+                 });
+             let current_input = |logical, original: &Arc<Port>| {
+-                state.active.get(logical).is_some_and(|port| Arc::ptr_eq(port, original))
++                ports.get(logical).is_some_and(|port| Arc::ptr_eq(port, original))
+             };
+             visual.retain(|logical, input| current_input(logical, &input.port));
+             // Reuse the immutable Data and egress directory on ordinary
+@@ -1342,7 +1328,7 @@
+                     .map(|(logical, input)| (logical.clone(), input.clone()))
+                     .collect::<BTreeMap<_, _>>()
+             });
+-            for (logical, port) in state.active.iter()
++            for (logical, port) in ports.iter()
+                 .filter(|(_, p)| p.binding.negotiated.requested.medium != Medium::Audio)
+             {
+                 let current_data = data.as_ref().unwrap_or(&routes.data);
+@@ -1369,7 +1355,7 @@
+             }
+             if egress_changed || data.is_some() {
+                 let egress = if egress_changed {
+-                    Arc::new(state.active.iter().map(|(id, port)| (id.clone(), Arc::downgrade(port))).collect())
++                    Arc::new(ports.iter().map(|(id, port)| (id.clone(), Arc::downgrade(port))).collect())
+                 } else {
+                     routes.egress.clone()
+                 };
+@@ -1381,8 +1367,8 @@
+             let has_audio = member
+                 .audio_consumer
+                 .logical()
+-                .is_some_and(|logical| state.active.contains_key(&logical));
+-            drop(state);
++                .is_some_and(|logical| ports.contains_key(&logical));
++            drop(ports);
+             drop(visual);
+             self.audio.reconcile_scene_member(
+                 id, &member.controller, &member.audio_consumer, &member.consumer.cancel, has_audio,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -978,22 +978,11 @@
+     }
+     fn refresh(&mut self) -> ControlResult<()> {
+         let logical = self.consumer.logical().ok_or(StreamControlError::NotReady)?;
+-        let port = {
+-            // The audio member map must not wait behind a model metadata reader.
+-            let state = match self.controller.state.try_lock() {
+-                Ok(state) => state,
+-                Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::Backpressure),
+-                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+-            };
+-            if state.closed || self.controller.shutdown.is_cancelled() {
+-                return Err(StreamControlError::Cancelled);
+-            }
+-            state
+-                .active
+-                .get(&logical)
+-                .cloned()
+-                .ok_or(StreamControlError::NotReady)?
+-        };
++        if self.controller.shutdown.is_cancelled() {
++            return Err(StreamControlError::Cancelled);
++        }
++        let port = self.controller.media_ports.load().get(&logical)
++            .cloned().ok_or(StreamControlError::NotReady)?;
+         let stamp = self.consumer.stamp();
+         let changed = !Arc::ptr_eq(&port, &self.port);
+         let epoch = !self.ticket.is_current() || !self.stamp.is_current();
+@@ -1009,8 +998,27 @@
+         } else {
+             None
+         };
+-        self.logical = logical;
+         if let Some(pt) = payload_type {
++            let ticket = port.ticket_snapshot();
++            let target_started = ticket.committed_at()
++                .ok_or(StreamControlError::NotReady)?
++                .max(stamp.started)
++                .max(self.subscriptions.stamp().started);
++            let codecs = Codecs::new(&port.binding.negotiated.format, pt, self.consumer.mix_rate)?;
++            let input = if changed {
++                let mut input = match port.input.try_lock() {
++                    Ok(input) => input,
++                    Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::Backpressure),
++                    Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++                };
++                Some(input.take().ok_or(MediaTransitionError::Conflict)?)
++            } else {
++                None
++            };
++            if let Some(input) = input {
++                self.inverted_physical_clock = None;
++                self.input = input;
++            }
+             self.observations.note(
+                 AudioStage::RefreshReset,
+                 self.next_input_timestamp,
+@@ -1019,18 +1027,8 @@
+             self.clock_route = crate::clock_route::ClockRouteLease::new();
+             self.clock_source = uuid::Uuid::new_v4().as_u128();
+             self.source_timeline = None;
+-            let codecs = Codecs::new(&port.binding.negotiated.format, pt, self.consumer.mix_rate)?;
+-            if changed {
+-                self.inverted_physical_clock = None;
+-                self.input = port
+-                    .input
+-                    .lock()
+-                    .unwrap_or_else(|p| p.into_inner())
+-                    .take()
+-                    .ok_or(MediaTransitionError::Conflict)?;
+-            }
+             self.port = port;
+-            self.ticket = self.port.ticket_snapshot();
++            self.ticket = ticket;
+             self.stamp = stamp;
+             self.codecs = codecs;
+             self.pending.clear();
+@@ -1039,13 +1037,9 @@
+             self.next_input_timestamp = None;
+             self.waiting = None;
+             self.previous_sources.clear();
+-            self.target_started = self
+-                .ticket
+-                .committed_at()
+-                .ok_or(StreamControlError::NotReady)?
+-                .max(self.stamp.started)
+-                .max(self.subscriptions.stamp().started);
+-        }
++            self.target_started = target_started;
++        }
++        self.logical = logical;
+         Ok(())
+     }
+     fn collect(&mut self) {
+@@ -1521,8 +1515,8 @@
+     ) -> ControlResult<AudioMember> {
+         self.prepare_registered_inner(controller, consumer, false)
+     }
+-    // Tick adoption never waits for controller or port metadata. Ordinary
+-    // control preparation retains its existing blocking admission path.
++    // Tick adoption uses the published port and never waits for port
++    // metadata. Ordinary control preparation retains its existing path.
+     pub(super) fn try_prepare_registered(
+         &self,
+         controller: Arc<StreamController>,
+@@ -1537,23 +1531,14 @@
+         nonblocking: bool,
+     ) -> ControlResult<AudioMember> {
+         let logical = consumer.logical().ok_or(StreamControlError::NotReady)?;
+-        let state = if nonblocking {
+-            match controller.state.try_lock() {
+-                Ok(state) => state,
+-                Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::Backpressure),
+-                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+-            }
+-        } else {
+-            controller.state.lock().unwrap_or_else(|p| p.into_inner())
+-        };
+-        if state.closed || controller.shutdown.is_cancelled() {
++        let state = (!nonblocking).then(|| controller.state.lock().unwrap_or_else(|p| p.into_inner()));
++        if controller.shutdown.is_cancelled() || state.as_ref().is_some_and(|state| state.closed) {
+             return Err(StreamControlError::Cancelled);
+         }
+-        let port = state
+-            .active
+-            .get(&logical)
+-            .cloned()
+-            .ok_or(StreamControlError::NotReady)?;
++        let port = match &state {
++            Some(state) => state.active.get(&logical).cloned(),
++            None => controller.media_ports.load().get(&logical).cloned(),
++        }.ok_or(StreamControlError::NotReady)?;
+         if port.binding.negotiated.requested.medium != Medium::Audio {
+             return Err(StreamControlError::Unsupported);
+         }
+@@ -1573,12 +1558,18 @@
+             p.payload_type.ok_or(StreamControlError::NotReady)?
+         };
+         let codecs = Codecs::new(&port.binding.negotiated.format, pt, self.rate)?;
+-        let input = port
+-            .input
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .take()
+-            .ok_or(MediaTransitionError::Conflict)?;
++        let input = {
++            let mut input = if nonblocking {
++                match port.input.try_lock() {
++                    Ok(input) => input,
++                    Err(std::sync::TryLockError::WouldBlock) => return Err(StreamControlError::Backpressure),
++                    Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++                }
++            } else {
++                port.input.lock().unwrap_or_else(|p| p.into_inner())
++            };
++            input.take().ok_or(MediaTransitionError::Conflict)?
++        };
+         let stamp = consumer.stamp();
+         drop(state);
+         Ok(AudioMember {

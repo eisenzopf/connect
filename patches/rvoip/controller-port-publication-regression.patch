@@ -1,0 +1,42 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -190,6 +190,38 @@
+     entered.recv_timeout(Duration::from_secs(3)).unwrap();
+     (RetirementHold {release:Some(release),joined:Some(joined)},consumer)
+ }
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn scene_adopts_a_committed_video_port_while_controller_state_is_held() {
++    let s = Scene::new(&[Medium::Audio]).await;
++    let logical = desired(Medium::Video).logical_id;
++    assert_eq!(s.scene.cached_egress_contains_for_test(&s.f.b.connection, &logical), Some(false));
++    for controller in [&s.f.a, &s.f.b] {
++        controller.change(
++            controller.revision(), &[desired(Medium::Audio), desired(Medium::Video)],
++            &BTreeSet::new(), deadline(), CancellationToken::new(),
++        ).await.unwrap();
++    }
++    let held = s.f.b.state.lock().unwrap();
++    let (tick, done) = tick_thread(s.scene.clone());
++    let processed = done.recv_timeout(Duration::from_millis(500)).is_ok();
++    let adopted = s.scene.cached_egress_contains_for_test(&s.f.b.connection, &logical);
++    drop(held);
++    tick.join().unwrap();
++    assert!(processed && adopted == Some(true),
++        "scene adoption depended on controller State: tick={processed} egress={adopted:?}");
++
++    receive_alice_video(&s, &s.f.b).await;
++    let mut video = s.f.ba.port(Medium::Video).take_egress().unwrap();
++    publication(&s, Medium::Video, 95000).unwrap();
++    s.scene.tick_media();
++    let (delivered, frame) = actual_video(Some(outgoing(&mut video).await)).await;
++    assert!(delivered && frame.is_some_and(|frame| frame.timestamp_rtp == 95000));
++    s.f.b.end_stream(&logical, s.f.b.revision(), deadline()).await.unwrap();
++    s.scene.tick_media();
++    assert_eq!(s.scene.cached_egress_contains_for_test(&s.f.b.connection, &logical), Some(false));
++    assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn established_video_delivers_while_the_target_scene_writer_is_held() {
+     let s = Scene::new(&[Medium::Video]).await;

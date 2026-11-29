@@ -1,0 +1,498 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -3,6 +3,7 @@
+ use super::guarded_audio::{AudioMember, GuardedAudioMixer};
+ use super::scene_consumer::SceneConsumer;
+ use super::*;
++use arc_swap::ArcSwap;
+ use rvoip_core_traits::peer_switch::PeerQuiescenceGuard;
+ use std::collections::{HashMap, VecDeque};
+ use std::sync::atomic::AtomicU64;
+@@ -409,16 +410,38 @@
+     }
+ }
+ 
++// The signaling registry publishes member identities at commit. Packet
++// workers keep their queue state separately and never acquire that registry.
++#[derive(Default)]
++struct MediaRoutes {
++    data: BTreeMap<StreamId, Arc<DataInput>>,
++    egress: Arc<BTreeMap<StreamId, Weak<Port>>>,
++}
++
++struct MediaMember {
++    controller: Arc<StreamController>,
++    consumer: Arc<SceneConsumer>,
++    audio_consumer: Arc<AudioConsumer>,
++    visual: Mutex<BTreeMap<StreamId, Input>>,
++    routes: ArcSwap<MediaRoutes>,
++}
++
++type MediaMembers = Vec<(ConnectionId, Arc<MediaMember>)>;
++
++fn try_visual_inputs(member: &MediaMember) -> Option<std::sync::MutexGuard<'_, BTreeMap<StreamId, Input>>> {
++    match member.visual.try_lock() {
++        Ok(visual) => Some(visual),
++        Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
++        Err(std::sync::TryLockError::WouldBlock) => None,
++    }
++}
++
+ pub(crate) struct SceneMember {
+     pub(super) controller: Arc<StreamController>,
+     consumer: Arc<SceneConsumer>,
+     pub(super) audio_consumer: Arc<AudioConsumer>,
+     audio: Option<AudioMember>,
+-    inputs: BTreeMap<StreamId, Input>,
+-    data_inputs: BTreeMap<StreamId, Arc<DataInput>>,
+-    // Metadata only. Capturing a pending realtime destination never waits on
+-    // target State or borrows a receiver generation newer than its packet.
+-    egress: Arc<BTreeMap<StreamId, Weak<Port>>>,
++    media: Arc<MediaMember>,
+     ports: Vec<Arc<Port>>,
+     flight: Option<OwnedSemaphorePermit>,
+     prepared: Option<Vec<PeerQuiescenceGuard>>,
+@@ -598,6 +621,7 @@
+         Mutex<BTreeMap<ConnectionId, Arc<super::selection_intent::SelectionProgram>>>,
+     pub(super) selection_changed: Arc<super::subscription_plan::SelectionChangeSignal>,
+     pub(super) members: Mutex<HashMap<ConnectionId, SceneMember>>,
++    media_members: ArcSwap<MediaMembers>,
+     pub(super) audiences: Arc<Mutex<super::audience::AudienceState>>,
+     // Any committed audience or member change bounds delayed physical input.
+     pub(super) disclosure_changed_at: Mutex<std::time::Instant>,
+@@ -618,8 +642,9 @@
+         connection: &ConnectionId,
+         logical: &StreamId,
+     ) -> Option<bool> {
+-        self.members.lock().unwrap().get(connection)
+-            .map(|member| member.egress.contains_key(logical))
++        self.media_members.load().iter()
++            .find(|(id, _)| id == connection)
++            .map(|(_, member)| member.routes.load().egress.contains_key(logical))
+     }
+     #[cfg(all(test, feature = "opus"))]
+     pub(super) fn collect_original_pcm_for_cut_test(
+@@ -697,6 +722,7 @@
+             selections: Mutex::new(BTreeMap::new()),
+             selection_changed: Arc::new(super::subscription_plan::SelectionChangeSignal::default()),
+             members: Mutex::new(HashMap::new()),
++            media_members: ArcSwap::from_pointee(Vec::new()),
+             audiences: Arc::new(Mutex::new(super::audience::AudienceState::default())),
+             disclosure_changed_at: Mutex::new(std::time::Instant::now()),
+         })
+@@ -866,20 +892,33 @@
+                     .prepare_registered(controller.clone(), audio_consumer.clone())?,
+             )
+         };
++        let media = Arc::new(MediaMember {
++            controller: controller.clone(),
++            consumer: consumer.clone(),
++            audio_consumer: audio_consumer.clone(),
++            visual: Mutex::new(inputs),
++            routes: ArcSwap::from_pointee(MediaRoutes { data: data_inputs, egress }),
++        });
+         Ok(SceneMember {
+             controller,
+             consumer,
+             audio_consumer,
+             audio,
+-            inputs,
+-            data_inputs,
+-            egress,
++            media,
+             ports,
+             flight: Some(flight),
+             prepared: None,
+             private_preparation,
+         })
+     }
++    // Writers serialize with the existing membership commit. Cancellation
++    // fences packets on any older snapshot before retiring an incarnation.
++    fn publish_media_members(&self, members: &HashMap<ConnectionId, SceneMember>) {
++        self.media_members.store(Arc::new(members.iter()
++            .map(|(id, member)| (id.clone(), member.media.clone()))
++            .collect()));
++    }
++
+     pub(crate) fn insert(&self, id: ConnectionId, mut member: SceneMember, speaks: bool) {
+         assert!(
+             member.prepared.is_some(),
+@@ -926,6 +965,7 @@
+             .disclosure_changed_at
+             .lock()
+             .unwrap_or_else(|p| p.into_inner()) = std::time::Instant::now();
++        self.publish_media_members(&members);
+         self.selection_changed.notify_waiters();
+     }
+     /// Post-cut cleanup keeps the exact original incarnation. Every shared
+@@ -985,6 +1025,9 @@
+             }
+             for operation in obsolete {if let Some(group)=audiences.groups.remove(&operation) {retired_groups.push(group);}}
+             *disclosure=std::time::Instant::now();
++            if !removed.is_empty() {
++                self.publish_media_members(&members);
++            }
+         }
+         // ALL Scene/Audio/Audience/Selection guards are gone before these
+         // original retire hooks or field destructors can acquire metadata.
+@@ -1053,6 +1096,9 @@
+             audiences=(std::mem::take(&mut audience.groups),std::mem::take(&mut audience.restorable),std::mem::take(&mut audience.preparations),std::mem::take(&mut audience.pending));
+             selections=std::mem::take(&mut *selected);
+             *disclosure=std::time::Instant::now();
++            if !removed.is_empty() {
++                self.publish_media_members(&members);
++            }
+         }
+         for member in removed.values() {member.begin_retirement();}
+         for member in removed.values() {member.consumer.retire();member.audio_consumer.retire();}
+@@ -1167,14 +1213,15 @@
+         logical: &StreamId,
+     ) -> (usize, usize, u64, u64) {
+         let count = |pending: &VecDeque<Pending>| (pending.len(), pending.iter().map(|p| p.remaining.len()).sum());
+-        let members = self.members.lock().unwrap();
+-        let member = &members[source];
+-        let (packets, recipients) = if let Some(input) = member.inputs.get(logical) {
++        let members = self.media_members.load();
++        let (_, member) = members.iter().find(|(id, _)| id == source).unwrap();
++        let visual = member.visual.lock().unwrap();
++        let (packets, recipients) = if let Some(input) = visual.get(logical) {
+             count(&input.pending)
+         } else {
+-            let input = member.data_inputs[logical].clone();
+-            drop(members);
+-            let input = input.input.lock().unwrap();
++            drop(visual);
++            let routes = member.routes.load();
++            let input = routes.data[logical].input.lock().unwrap();
+             count(&input.pending)
+         };
+         (
+@@ -1205,144 +1252,159 @@
+     }
+ 
+     pub(crate) fn tick_data(&self) {
+-        let (controllers, inputs) = {
+-            let members = match self.members.try_lock() {
+-                Ok(members) => members,
+-                Err(std::sync::TryLockError::WouldBlock) => return,
+-                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+-            };
+-            let controllers = members.values()
+-                .map(|member| (member.controller.clone(), member.egress.clone()))
+-                .collect::<Vec<_>>();
+-            let inputs = members.values().flat_map(|member| {
+-                member.data_inputs.iter().map(|(logical, input)| {
+-                    (member.controller.clone(), member.consumer.clone(), logical.clone(), input.clone())
+-                })
+-            }).collect::<Vec<_>>();
+-            (controllers, inputs)
+-        };
+-        for (controller, consumer, logical, input) in inputs {
+-            let mut input = input.input.lock().unwrap_or_else(|p| p.into_inner());
+-            // Retain exactly the original one-packet FIFO for this input.
+-            for _ in 0..32 {
+-                if consumer.cancel.is_cancelled() || controller.shutdown.is_cancelled() {
+-                    break;
+-                }
+-                if input.pending.is_empty() {
+-                    let Ok(packet) = input.receiver.try_recv() else { break };
+-                    input.pending.push_back(Pending::capture(packet, &controllers, &controller, &logical));
+-                }
+-                let pending = input.pending.front_mut().unwrap();
+-                if !pending.source_current(&controller, &consumer) {
+-                    input.pending.pop_front();
+-                    continue;
+-                }
+-                pending.forward(&controller, &logical, &mut Vec::new(), &controllers);
+-                if !pending.remaining.is_empty() {
+-                    break;
+-                }
++        let members = self.media_members.load();
++        let controllers = members.iter()
++            .map(|(_, member)| (member.controller.clone(), member.routes.load().egress.clone()))
++            .collect::<Vec<_>>();
++        for (_, member) in members.iter() {
++            let routes = member.routes.load();
++            for (logical, input) in &routes.data {
++                Self::forward_data(member, logical, input, &controllers);
++            }
++        }
++    }
++
++    fn forward_data(
++        member: &MediaMember,
++        logical: &StreamId,
++        input: &DataInput,
++        controllers: &[(Arc<StreamController>, Arc<BTreeMap<StreamId, Weak<Port>>>)],
++    ) {
++        let mut input = input.input.lock().unwrap_or_else(|p| p.into_inner());
++        // Retain exactly the original one-packet FIFO for this input.
++        for _ in 0..32 {
++            if member.consumer.cancel.is_cancelled() || member.controller.shutdown.is_cancelled() {
++                break;
++            }
++            if input.pending.is_empty() {
++                let Ok(packet) = input.receiver.try_recv() else { break };
++                input.pending.push_back(Pending::capture(packet, controllers, &member.controller, logical));
++            }
++            let pending = input.pending.front_mut().unwrap();
++            if !pending.source_current(&member.controller, &member.consumer) {
+                 input.pending.pop_front();
+-            }
++                continue;
++            }
++            pending.forward(&member.controller, logical, &mut Vec::new(), controllers);
++            if !pending.remaining.is_empty() {
++                break;
++            }
++            input.pending.pop_front();
+         }
+     }
+ 
+     pub(crate) fn tick_media(&self) {
+         let woke = Instant::now();
+-        let mut members = self.members.lock().unwrap_or_else(|p| p.into_inner());
++        let members = self.media_members.load();
+         let acquired = Instant::now();
+-        for (id, member) in &mut *members {
+-            // A control operation may be suspended with its in-flight permit.
+-            // Adoption never reenters that invocation or takes an idle grant.
++        for (id, member) in members.iter() {
++            if member.consumer.cancel.is_cancelled() {
++                continue;
++            }
++            // Contended controller metadata only defers discovery of newly
++            // committed ports. The existing inputs and routes stay usable.
+             let Ok(_flight) = member.controller.inflight.clone().try_acquire_owned() else {
++                continue;
++            };
++            let Some(mut visual) = try_visual_inputs(member) else {
+                 continue;
+             };
+             let state = match member.controller.state.try_lock() {
+                 Ok(state) => state,
+-                // Public metadata readers need not own the control permit.
+-                // Preserve this member's original inputs/pending; never hold
+-                // the whole scene registry while waiting for its metadata.
+                 Err(std::sync::TryLockError::WouldBlock) => continue,
+                 Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+             };
++            let routes = member.routes.load();
+             if state.closed || member.controller.shutdown.is_cancelled() {
+-                member.inputs.clear();
+-                member.data_inputs.clear();
+-                if !member.egress.is_empty() { member.egress = Arc::new(BTreeMap::new()); }
++                visual.clear();
++                if !routes.data.is_empty() || !routes.egress.is_empty() {
++                    member.routes.store(Arc::new(MediaRoutes::default()));
++                }
+                 continue;
+             }
+-            // Replace the entire weak snapshot only after this ORIGINAL
+-            // adoption read succeeded. Metadata Busy leaves the old map intact.
+-            if member.egress.len() != state.active.len() || state.active.iter().any(|(logical, port)| {
+-                member.egress.get(logical).is_none_or(|cached| !Weak::ptr_eq(cached, &Arc::downgrade(port)))
+-            }) {
+-                member.egress = Arc::new(state.active.iter().map(|(logical, port)| (logical.clone(), Arc::downgrade(port))).collect());
+-            }
+-            member.inputs.retain(|logical, input| {
+-                state
+-                    .active
+-                    .get(logical)
+-                    .is_some_and(|p| Arc::ptr_eq(p, &input.port))
++            let egress_changed = routes.egress.len() != state.active.len()
++                || state.active.iter().any(|(logical, port)| {
++                    routes.egress.get(logical).is_none_or(|cached| {
++                        !Weak::ptr_eq(cached, &Arc::downgrade(port))
++                    })
++                });
++            let current_input = |logical, original: &Arc<Port>| {
++                state.active.get(logical).is_some_and(|port| Arc::ptr_eq(port, original))
++            };
++            visual.retain(|logical, input| current_input(logical, &input.port));
++            // Reuse the immutable Data and egress directory on ordinary
++            // ticks. Reliable Data never touches the visual input lock.
++            let data_changed = routes.data.iter()
++                .any(|(logical, input)| !current_input(logical, &input.port));
++            let mut data = data_changed.then(|| {
++                routes.data.iter()
++                    .filter(|(logical, input)| current_input(logical, &input.port))
++                    .map(|(logical, input)| (logical.clone(), input.clone()))
++                    .collect::<BTreeMap<_, _>>()
+             });
+-            member.data_inputs.retain(|logical, input| {
+-                state.active.get(logical).is_some_and(|port| Arc::ptr_eq(port, &input.port))
+-            });
+-            for (logical, port) in state
+-                .active
+-                .iter()
++            for (logical, port) in state.active.iter()
+                 .filter(|(_, p)| p.binding.negotiated.requested.medium != Medium::Audio)
+             {
+-                if !member.inputs.contains_key(logical) && !member.data_inputs.contains_key(logical) {
+-                    if let Some(receiver) =
+-                        port.input.lock().unwrap_or_else(|p| p.into_inner()).take()
+-                    {
+-                        let input = Input { port: port.clone(), receiver, pending: VecDeque::new() };
+-                        if port.kind() == StreamKind::Data {
+-                            member.data_inputs.insert(logical.clone(), Arc::new(DataInput {
+-                                port: port.clone(),
+-                                input: Mutex::new(input),
+-                            }));
+-                        } else {
+-                            member.inputs.insert(logical.clone(), input);
+-                        }
+-                    }
+-                }
++                let current_data = data.as_ref().unwrap_or(&routes.data);
++                if visual.contains_key(logical) || current_data.contains_key(logical) {
++                    continue;
++                }
++                let mut input_slot = match port.input.try_lock() {
++                    Ok(input) => input,
++                    Err(std::sync::TryLockError::WouldBlock) => continue,
++                    Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++                };
++                let Some(receiver) = input_slot.take() else {
++                    continue;
++                };
++                drop(input_slot);
++                let input = Input { port: port.clone(), receiver, pending: VecDeque::new() };
++                if port.kind() == StreamKind::Data {
++                    data.get_or_insert_with(|| routes.data.clone()).insert(
++                        logical.clone(), Arc::new(DataInput { port: port.clone(), input: Mutex::new(input) }),
++                    );
++                } else {
++                    visual.insert(logical.clone(), input);
++                }
++            }
++            if egress_changed || data.is_some() {
++                let egress = if egress_changed {
++                    Arc::new(state.active.iter().map(|(id, port)| (id.clone(), Arc::downgrade(port))).collect())
++                } else {
++                    routes.egress.clone()
++                };
++                member.routes.store(Arc::new(MediaRoutes {
++                    data: data.unwrap_or_else(|| routes.data.clone()),
++                    egress,
++                }));
+             }
+             let has_audio = member
+                 .audio_consumer
+                 .logical()
+                 .is_some_and(|logical| state.active.contains_key(&logical));
+             drop(state);
+-            if !has_audio {
+-                self.audio.detach(id);
+-            } else if !self.audio.contains(id) {
+-                if let Ok(audio) = self
+-                    .audio
+-                    .try_prepare_registered(member.controller.clone(), member.audio_consumer.clone())
+-                {
+-                    self.audio.insert_registered(id.clone(), audio);
+-                }
+-            }
+-        }
++            drop(visual);
++            self.audio.reconcile_scene_member(
++                id, &member.controller, &member.audio_consumer, &member.consumer.cancel, has_audio,
++            );
++        }
++        drop(members);
+         let audio_started = Instant::now();
+-        // Audio owns a separate member map and current consumer/port tickets.
+-        // Avoid excluding private decoder preparation while audio reacquires
+-        // its independent source and target authority. Removal retires both
+-        // consumers before waiting for the audio map, so its old PCM cannot
+-        // gain eligibility during this unlocked interval.
+-        drop(members);
+         self.audio.tick();
+         let audio_ended = Instant::now();
+-        let mut members = self.members.lock().unwrap_or_else(|p| p.into_inner());
++        let members = self.media_members.load();
+         let direct_started = Instant::now();
+-        // Membership may change while audio runs; never use pre-audio owners
+-        // to construct new direct destinations after reacquisition.
+-        let controllers = members
+-            .values()
+-            .map(|m| (m.controller.clone(), m.egress.clone()))
++        // Membership may change while audio runs. Use the current published
++        // scene for new destinations, with the original packet fences intact.
++        let controllers = members.iter()
++            .map(|(_, member)| (member.controller.clone(), member.routes.load().egress.clone()))
+             .collect::<Vec<_>>();
+         let mut capacity_drops = (0u64, 0u64);
+-        for member in members.values_mut() {
+-            for (logical, input) in &mut member.inputs {
++        for (_, member) in members.iter() {
++            let Some(mut visual) = try_visual_inputs(member) else {
++                continue;
++            };
++            for (logical, input) in visual.iter_mut() {
+                 // Give every original retained packet its normal attempt
+                 // BEFORE new ingress can compete for the shared capacity.
+                 let mut blocked = Vec::new();
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -1521,8 +1521,8 @@
+     ) -> ControlResult<AudioMember> {
+         self.prepare_registered_inner(controller, consumer, false)
+     }
+-    // Tick adoption already holds scene members. Ordinary control preparation
+-    // retains its existing blocking admission path above.
++    // Tick adoption never waits for controller or port metadata. Ordinary
++    // control preparation retains its existing blocking admission path.
+     pub(super) fn try_prepare_registered(
+         &self,
+         controller: Arc<StreamController>,
+@@ -1615,16 +1615,38 @@
+             .unwrap_or_else(|p| p.into_inner())
+             .insert(id, member);
+     }
+-    pub(super) fn contains(&self, id: &ConnectionId) -> bool {
+-        self.members
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .contains_key(id)
+-    }
+-    pub(super) fn detach(&self, id: &ConnectionId) {
+-        let removed={self.members.lock().unwrap_or_else(|p|p.into_inner()).remove(id)};
+-        // AudioMember owns pending packets/codecs. Their destructors cannot
+-        // run beneath the shared healthy audio-member registry.
++    pub(super) fn reconcile_scene_member(
++        &self,
++        id: &ConnectionId,
++        controller: &Arc<StreamController>,
++        consumer: &Arc<AudioConsumer>,
++        scene_cancel: &CancellationToken,
++        has_audio: bool,
++    ) {
++        let removed = {
++            let mut members = match self.members.try_lock() {
++                Ok(members) => members,
++                Err(std::sync::TryLockError::WouldBlock) => return,
++                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++            };
++            // Removal cancels the exact scene consumer under this same mixer
++            // guard. A media worker can hold an older directory during removal.
++            if scene_cancel.is_cancelled() {
++                return;
++            }
++            match members.get(id) {
++                Some(existing) if !has_audio && existing.belongs_to_consumer(controller, consumer) => {
++                    members.remove(id)
++                }
++                None if has_audio => {
++                    if let Ok(member) = self.try_prepare_registered(controller.clone(), consumer.clone()) {
++                        members.insert(id.clone(), member);
++                    }
++                    None
++                }
++                _ => None,
++            }
++        };
+         drop(removed);
+     }
+     #[cfg(test)]

@@ -1,0 +1,94 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -287,6 +287,90 @@
+         attempt(&f.a, &source.0, &source.0.ticket(TicketSide::Ingress)),
+         Err(StreamControlError::Authority)
+     ));
++}
++
++#[derive(Clone, Copy, Debug)]
++enum UnrelatedVideoControl {
++    Gate,
++    Pause,
++    End,
++}
++
++async fn observe_audio_during_video_policy(
++    video_control: UnrelatedVideoControl,
++    final_read: bool,
++) -> (ControlResult<()>, bool) {
++    let (f, actions) = callback_fixture(CallbackLane::Control);
++    f.start(&[Medium::Audio, Medium::Video]).await;
++    let source = f.aa.port(Medium::Audio);
++    let mut input = f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let mut output = f.ba.port(Medium::Audio).take_egress().unwrap();
++    let packet = queued(&f, &source, &mut input, &mut output, 160).await;
++    let expected = f.a.revision();
++    let (entered, wait_for_policy) = tokio::sync::oneshot::channel();
++    let (release, released) = std::sync::mpsc::channel();
++    let hold: Action = Box::new(move |_| {
++        entered.send(()).unwrap();
++        let _ = released.recv_timeout(Duration::from_secs(2));
++    });
++    let action = if final_read {
++        let actions = actions.clone();
++        Box::new(move |_: &Arc<StreamController>| {
++            *actions.lock().unwrap() = Some(hold);
++        }) as Action
++    } else {
++        hold
++    };
++    *actions.lock().unwrap() = Some(action);
++    let controller = f.a.clone();
++    let runtime = tokio::runtime::Handle::current();
++    let change = tokio::task::spawn_blocking(move || runtime.block_on(async move {
++        let video = desired(Medium::Video).logical_id;
++        match video_control {
++            UnrelatedVideoControl::Gate => controller
++                .set_media_gate(expected, &BTreeSet::from([video]), StreamGateAction::Pause, deadline())
++                .await.map(|_| ()),
++            UnrelatedVideoControl::Pause => controller
++                .set_paused(&video, expected, true, deadline()).await,
++            UnrelatedVideoControl::End => controller.end_stream(&video, expected, deadline()).await,
++        }
++    }));
++    tokio::time::timeout(Duration::from_secs(1), wait_for_policy).await.unwrap().unwrap();
++    let ingress = attempt(&f.a, &source.0, &source.0.ticket(TicketSide::Ingress));
++    let written = AtomicBool::new(false);
++    let delivered = tokio::time::timeout(
++        Duration::from_millis(100),
++        packet.deliver(|_| async { written.store(true, Ordering::Release); Ok(()) }),
++    ).await;
++    let sent_while_policy_pending =
++        matches!(delivered, Ok(Ok(()))) && written.load(Ordering::Acquire) && !change.is_finished();
++    release.send(()).unwrap();
++    change.await.unwrap().unwrap();
++    let state = f.a.state.lock().unwrap();
++    let audio = &state.model.streams()[&desired(Medium::Audio).logical_id];
++    let video = &state.model.streams()[&desired(Medium::Video).logical_id];
++    assert!(audio.permits(false) && audio.permits(true) && state.model.revision() > expected);
++    let expected_video = if matches!(video_control, UnrelatedVideoControl::End) {
++        LogicalStreamState::Ended
++    } else {
++        LogicalStreamState::Paused
++    };
++    assert_eq!(video.state, expected_video);
++    (ingress, sent_while_policy_pending)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn unrelated_video_controls_keep_audio_eligible_at_each_policy_read() {
++    let mut failures = Vec::new();
++    for control in [UnrelatedVideoControl::Gate, UnrelatedVideoControl::Pause, UnrelatedVideoControl::End] {
++        for final_read in [false, true] {
++            let (ingress, delivered) = observe_audio_during_video_policy(control, final_read).await;
++            if ingress.is_err() || !delivered {
++                failures.push(format!("{control:?} final={final_read} ingress={ingress:?} delivered={delivered}"));
++            }
++        }
++    }
++    assert!(failures.is_empty(), "control policy interrupted established audio: {failures:?}");
+ }
+ 
+ // The same retained-packet contract applies to video. These are guarded IO

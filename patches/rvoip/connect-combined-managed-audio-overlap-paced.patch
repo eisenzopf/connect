@@ -1,0 +1,1136 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 5af1b73..33bb8d9 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -1417,6 +1417,7 @@ impl MediaPacket {
+             let enqueued = target
+                 .enqueue_egress(QueuedMedia {
+                     frame,
++                    phase_reference: None,
+                     audio_timing: None,
+                     authorization_epochs: _target_lease.packet_epoch().into_iter().collect(),
+                     data: self.data.clone(),
+@@ -1497,6 +1498,7 @@ pub struct QueuedMedia {
+     frame: MediaFrame,
+     authorization_epochs: Vec<Arc<dyn PacketEpoch>>,
+     audio_timing: Option<audio_egress_clock::AudioProducerTiming>,
++    phase_reference: Option<guarded_audio::phase_cut::Reference>,
+     data: Option<reliable_data::StagedData>,
+     local: Option<local_audio::LocalAudioStamp>,
+     sources: Vec<Contribution>,
+@@ -1651,6 +1653,9 @@ impl QueuedMedia {
+             && !tokens.iter().any(CancellationToken::is_cancelled)
+             && tokio::time::Instant::now() < deadline
+         {
++            if let Some(reference) = &self.phase_reference {
++                reference.delivered(&self.target);
++            }
+             #[cfg(feature="test-support")]
+             for source in &self.sources {
+                 if let Some(proof)=source.custody.0.successor.get() {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index f2cfb4f..be3a2ff 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1713,16 +1713,22 @@ impl GuardedMediaScene {
+         }
+         let successor_ingress = if let Some(replacement) = &plan.replacement {
+             let target = &members[&replacement.request.admitted];
++            let mut audio_receivers = prepared.iter().filter(|receiver| {
++                let id = &receiver.controller.connection;
++                receiver.controller.origin_member.participant() != target.controller.origin_member.participant()
++                    && id != &replacement.request.source && plan.request.receivers.contains_key(id)
++                    && receiver.audio.prepared_selects_source(&target.controller, &replacement.new_logical)
++                    && members.get(id).is_some_and(|member| member.view().current_logical()
++                        .and_then(|logical| member.state.active.get(&logical))
++                        .is_some_and(|port| port.kind() == StreamKind::Audio))
++            });
++            let receiver = audio_receivers.next();
++            let phase_receiver = receiver.filter(|_| audio_receivers.next().is_none())
++                .map(|receiver| (&receiver.controller.connection, &members[&receiver.controller.connection].audio_consumer))
++                .filter(|_| members[&replacement.request.source].controller.origin_member.participant()
++                    == target.controller.origin_member.participant());
+             if replacement.restoration.is_none() && replacement.old_speaks && plan.group.origins.is_empty()
+-                && prepared.iter().any(|receiver| {
+-                    let id = &receiver.controller.connection;
+-                    receiver.controller.origin_member.participant() != target.controller.origin_member.participant()
+-                        && id != &replacement.request.source && plan.request.receivers.contains_key(id)
+-                        && receiver.audio.prepared_selects_source(&target.controller, &replacement.new_logical)
+-                        && members.get(id).is_some_and(|member| member.view().current_logical()
+-                            .and_then(|logical| member.state.active.get(&logical))
+-                            .is_some_and(|port| port.kind() == StreamKind::Audio))
+-                })
++                && receiver.is_some()
+                 && matches!(target.controller.origin_endpoint.transport(),
+                     crate::connection::Transport::Quic | crate::connection::Transport::WebTransport
+                         | crate::connection::Transport::WebRtc)
+@@ -1743,7 +1749,7 @@ impl GuardedMediaScene {
+                         .ok_or(StreamControlError::Authority)?.credential;
+                     loop {
+                         match super::successor_ingress::Owner::arm(&plan, &target.controller, port,
+-                            credential, scene.clone(), deadline, &cancellation) {
++                            credential, scene.clone(), deadline, &cancellation, phase_receiver) {
+                             Err(StreamControlError::MetadataBusy) => super::media_subscriptions::metadata_wait(
+                                 target.controller.shutdown.clone(), cancellation.clone(), cancellation.clone(), deadline).await?,
+                             result => break Some(result?),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs b/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
+index f8bb1d0..a15697a 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
+@@ -16,6 +16,7 @@ pub(crate) struct AudioConsumer {
+     cancellation: CancellationToken,
+     decoded: Mutex<Option<DecodedAudio>>,
+     delivered: Mutex<Option<DeliveredAudio>>,
++    pub(super) phase_watch: arc_swap::ArcSwapOption<Weak<super::guarded_audio::phase_cut::Watch>>,
+     pub(super) decoded_changed: tokio::sync::Notify,
+ }
+ #[derive(Clone)]
+@@ -531,6 +532,7 @@ impl AudioConsumer {
+             cancellation: CancellationToken::new(),
+             decoded: Mutex::new(None),
+             delivered: Mutex::new(None),
++            phase_watch: arc_swap::ArcSwapOption::empty(),
+             decoded_changed: tokio::sync::Notify::new(),
+         })
+     }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index 201d3ec..033ac64 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -8,8 +8,10 @@ use rvoip_media_core::{
+ };
+ use std::collections::{HashMap, VecDeque};
+ 
++mod cut_frontier;
+ mod pending_target;
+-use pending_target::PendingAudioQuantum;
++pub(super) mod phase_cut;
++use pending_target::{OutputCadence, PendingAudioQuantum};
+ 
+ pub(super) struct DecodedAudio {
+     pub(super) samples: Vec<i16>,
+@@ -668,6 +670,7 @@ struct Chunk {
+ }
+ struct Segment {
+     offset: usize,
++    began_after_private_overlap: bool,
+     samples: Vec<i16>,
+     clock: ClockPoint,
+     origin: Contribution,
+@@ -946,8 +949,10 @@ pub(crate) struct AudioMember {
+     codecs: Codecs,
+     pending: VecDeque<Chunk>,
+     target_pending: VecDeque<PendingAudioQuantum>,
++    output_cadence: OutputCadence,
+     fallback_slots: FallbackSlots,
+     next_input_timestamp: Option<u32>,
++    inverted_physical_clock: Option<(u128, u64, u32)>,
+     ticks: u64,
+     target_started: Instant,
+     previous_sources: Vec<Contribution>,
+@@ -966,6 +971,7 @@ impl AudioMember {
+     }
+     pub(crate) fn activate(&mut self, speaks: bool) {
+         self.target_pending.clear();
++        self.output_cadence = OutputCadence::default();
+         self.consumer.activate(speaks);
+         self.stamp = self.consumer.stamp();
+         self.target_started = self.stamp.started;
+@@ -1015,6 +1021,7 @@ impl AudioMember {
+             self.source_timeline = None;
+             let codecs = Codecs::new(&port.binding.negotiated.format, pt, self.consumer.mix_rate)?;
+             if changed {
++                self.inverted_physical_clock = None;
+                 self.input = port
+                     .input
+                     .lock()
+@@ -1028,6 +1035,7 @@ impl AudioMember {
+             self.codecs = codecs;
+             self.pending.clear();
+             self.target_pending.clear();
++            self.output_cadence = OutputCadence::default();
+             self.next_input_timestamp = None;
+             self.waiting = None;
+             self.previous_sources.clear();
+@@ -1122,15 +1130,21 @@ impl AudioMember {
+                     continue;
+                 }
+             };
+-            let warm = packet.custody.0.successor.get()
+-                .and_then(|proof| proof.take_warmed_input(&self.controller, &packet));
++            let proof = packet.custody.0.successor.get();
++            let clock = packet.frame.source_clock.as_ref().filter(|clock| clock.supported);
++            let physical = clock.map(|clock| (clock.source_id, clock.generation, clock.rtp_offset));
++            if self.inverted_physical_clock.is_some() && self.inverted_physical_clock != physical {
++                self.inverted_physical_clock = None;
++            }
++            let warm = proof.and_then(|proof| proof.take_warmed_input(&self.controller, &packet));
+             let decoded = if let Some((decoder, decoded)) = warm {
+                 self.codecs.input = decoder;
++                self.inverted_physical_clock = None;
+                 Ok(decoded)
+             } else {
+                 self.codecs.decode(&packet.frame)
+             };
+-            let Ok(decoded) = decoded else {
++            let Ok(mut decoded) = decoded else {
+                 self.observations.note(
+                     AudioStage::DecodeRefused,
+                     Some(packet.frame.timestamp_rtp),
+@@ -1148,6 +1162,11 @@ impl AudioMember {
+                 );
+                 continue;
+             }
++            if self.inverted_physical_clock.is_some() {
++                for sample in &mut decoded.samples {
++                    *sample = sample.saturating_neg();
++                }
++            }
+             if !decoded.samples.is_empty() {
+                 self.observations.note_pcm(PcmStage::DecodedSource,
+                     Some(packet.frame.timestamp_rtp), &decoded.samples, self.consumer.mix_rate);
+@@ -1277,8 +1296,11 @@ impl AudioMember {
+     ) -> Vec<Segment> {
+         let mut segments = Vec::new();
+         let mut offset = 0;
++        let mut prepared = self.initial_successor_frontier(size);
++        let mut frontier = prepared.as_ref().map_or(0, |(_, index)| *index);
+         while offset < size {
+-            let Some(chunk) = self.pending.front_mut() else {
++            let index = std::mem::take(&mut frontier);
++            let Some(chunk) = self.pending.get_mut(index) else {
+                 break;
+             };
+             if chunk.packet.admitted_at.elapsed() > Duration::from_millis(200)
+@@ -1292,7 +1314,9 @@ impl AudioMember {
+                     Some(chunk.packet.frame.timestamp_rtp),
+                     chunk.samples.len(),
+                 );
+-                self.pending.pop_front();
++                if index == 0 {
++                    self.pending.pop_front();
++                }
+                 continue;
+             }
+             let age_bound = tokio::time::Instant::from_std(
+@@ -1317,6 +1341,9 @@ impl AudioMember {
+             }
+             let (lease, admission, deadline) = match attempt {
+                 Ok(admitted) => admitted,
++                // The older original remains privately available until the
++                // chosen original itself passes ordinary current admission.
++                Err(_) if index != 0 => continue,
+                 Err(StreamControlError::NotReady | StreamControlError::MetadataBusy)
+                     if chunk.packet.ticket.is_current()
+                         && chunk
+@@ -1350,6 +1377,10 @@ impl AudioMember {
+             };
+             let deadline = deadline.min(bound);
+             chunk.packet.audio_deadline = Some(deadline);
++            if let Some((proof, _)) = prepared.take() {
++                self.align_prepared_source_phase(&proof, index);
++            }
++            let chunk = &mut self.pending[index];
+             let descriptor = MediaSource {
+                 conversation: self.controller.conversation.clone(),
+                 session: self.controller.session.clone(),
+@@ -1374,6 +1405,7 @@ impl AudioMember {
+             let samples = chunk.samples.drain(..amount).collect();
+             segments.push(Segment {
+                 offset,
++                began_after_private_overlap: index != 0,
+                 samples,
+                 clock,
+                 origin: Contribution {
+@@ -1392,7 +1424,10 @@ impl AudioMember {
+             leases.push(lease);
+             admissions.push(admission);
+             offset += amount;
+-            if chunk.samples.is_empty() {
++            let exhausted = chunk.samples.is_empty();
++            if index != 0 {
++                self.pending.drain(..index + usize::from(exhausted));
++            } else if exhausted {
+                 self.pending.pop_front();
+             }
+         }
+@@ -1563,8 +1598,10 @@ impl GuardedAudioMixer {
+             codecs,
+             pending: VecDeque::new(),
+             target_pending: VecDeque::new(),
++            output_cadence: OutputCadence::default(),
+             fallback_slots: FallbackSlots::default(),
+             next_input_timestamp: None,
++            inverted_physical_clock: None,
+             ticks: 0,
+             previous_sources: Vec::new(),
+             clock_route: crate::clock_route::ClockRouteLease::new(),
+@@ -1595,6 +1632,11 @@ impl GuardedAudioMixer {
+         *self.test_tick_now.lock().unwrap() = Some(now);
+         self.cadence.lock().unwrap().next = Some(next);
+     }
++    #[cfg(test)]
++    pub(super) fn pace_audio_cut_for_test(&self, connection: &ConnectionId, until: tokio::time::Instant) {
++        self.members.lock().unwrap().get_mut(connection).unwrap().output_cadence.cover_private_overlap(until);
++    }
++
+     #[cfg(test)]
+     pub(super) fn set_slots_for_test(&self, slots: u64) {
+         for member in self.members.lock().unwrap().values_mut() {
+@@ -1698,7 +1740,7 @@ impl GuardedAudioMixer {
+         let mut outputs = Vec::new();
+         for member in members.values_mut() {
+             member.prune_target_pending();
+-            outputs.extend(member.prepare_target_outputs(self.rate));
++            outputs.extend(member.prepare_target_outputs(self.rate, quanta));
+         }
+         for (permit, queued) in outputs {
+             permit.send(queued);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+new file mode 100644
+index 0000000..47a47ed
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+@@ -0,0 +1,181 @@
++//! An already-decoded successor's private prefix can overlap the incumbent.
++use super::*;
++use crate::staged_streams::successor_ingress::Provenance;
++
++impl AudioMember {
++    pub(super) fn initial_successor_frontier(
++        &self,
++        size: usize,
++    ) -> Option<(Arc<Provenance>, usize)> {
++        let first = self.pending.front()?;
++        if first.started || first.consumed != 0 || first.samples.len() != size {
++            return None;
++        }
++        let proof = first.packet.custody.0.successor.get()?;
++        if !proof.is_prepared_original(&first.packet) {
++            return None;
++        }
++        let clock = first.packet.frame.source_clock.as_ref()?;
++        let Some(delivered_at) = proof.predecessor_delivered_at() else {
++            // With no actual incumbent delivery on this physical recipient,
++            // keep the original successor audio available to cover a hole.
++            return Some((proof.clone(), 0));
++        };
++        let now = tokio::time::Instant::now();
++        // A full fresh packet already admitted to this EXACT prepared programme
++        // can start the receiver's next slot. Normal post-cut input, partially
++        // used PCM and different source clocks do not move this boundary.
++        let input = self.pending.iter().map(|chunk| {
++            let packet = &chunk.packet;
++            let eligible = !chunk.started
++                && chunk.consumed == 0
++                && chunk.samples.len() == size
++                && Arc::ptr_eq(&packet.source, &first.packet.source)
++                && packet
++                    .custody
++                    .0
++                    .successor
++                    .get()
++                    .is_some_and(|owner| Arc::ptr_eq(owner, proof))
++                && packet
++                    .custody
++                    .0
++                    .epoch
++                    .get()
++                    .is_some_and(|epoch| epoch.current())
++                && packet.ticket.is_current()
++                && packet.audio_deadline.is_some_and(|deadline| now < deadline)
++                && packet.frame.source_clock.as_ref().is_some_and(|candidate| {
++                    candidate.source_id == clock.source_id
++                        && candidate.generation == clock.generation
++                        && candidate.rtp_offset == clock.rtp_offset
++                        && candidate.supported
++                        && (candidate.is_current)()
++                });
++            (packet.admitted_at, packet.frame.timestamp_rtp, eligible)
++        });
++        let index = latest_contiguous_original(
++            input,
++            proof.committed_at(),
++            delivered_at,
++            self.codecs.info.clock_rate_hz / 50,
++        );
++        Some((proof.clone(), index))
++    }
++
++    pub(super) fn align_prepared_source_phase(&mut self, proof: &Provenance, index: usize) {
++        let chunk = &mut self.pending[index];
++        let Some(clock) = chunk
++            .packet
++            .frame
++            .source_clock
++            .as_ref()
++            .filter(|clock| clock.supported)
++        else {
++            return;
++        };
++        #[cfg(feature = "test-support")]
++        tracing::trace!(target: "rvoip_core::managed_audio_cut_timing",
++            connection = %self.controller.connection,
++            selected_rtp = chunk.packet.frame.timestamp_rtp.wrapping_sub(clock.rtp_offset),
++            private_prefix_quanta = index,
++            selected_to_commit_us = proof.committed_at().saturating_duration_since(chunk.packet.admitted_at).as_micros() as u64,
++            "Managed WebRTC audio selected a current successor original");
++        if !proof.invert_warmed_input_phase(chunk.samples.make_contiguous()) {
++            return;
++        }
++        let physical = (clock.source_id, clock.generation, clock.rtp_offset);
++        self.inverted_physical_clock = Some(physical);
++        tracing::debug!(target: "rvoip_core::audio_summary",
++            connection = %self.controller.connection,
++            original_timestamp = chunk.packet.frame.timestamp_rtp.wrapping_sub(clock.rtp_offset),
++            "Managed audio cut inverted an opposite waveform");
++        for chunk in self.pending.iter_mut().skip(index) {
++            let same_clock = chunk
++                .packet
++                .frame
++                .source_clock
++                .as_ref()
++                .is_some_and(|clock| {
++                    clock.supported
++                        && (clock.source_id, clock.generation, clock.rtp_offset) == physical
++                });
++            if !same_clock {
++                break;
++            }
++            for sample in &mut chunk.samples {
++                *sample = sample.saturating_neg();
++            }
++        }
++    }
++}
++
++fn latest_contiguous_original(
++    input: impl IntoIterator<Item = (Instant, u32, bool)>,
++    commit: Instant,
++    delivered_at: Instant,
++    quantum: u32,
++) -> usize {
++    let mut frontier = 0;
++    let mut previous: Option<(Instant, u32)> = None;
++    for (index, (receipt, stamp, eligible)) in input.into_iter().enumerate() {
++        if !eligible
++            || receipt > commit
++            || previous.is_some_and(|(time, old)| {
++                time > delivered_at || receipt <= time || stamp != old.wrapping_add(quantum)
++            })
++        {
++            break;
++        }
++        frontier = index;
++        previous = Some((receipt, stamp));
++    }
++    frontier
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn choose_freshest_contiguous_full_original_before_public_commit() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let original = [
++            (at(0), u32::MAX - 959, true),
++            (at(20), 0, true),
++            (at(40), 960, true),
++            (at(60), 1920, true),
++        ];
++        assert_eq!(latest_contiguous_original(original, at(58), at(49), 960), 2);
++        assert_eq!(latest_contiguous_original(original, at(40), at(39), 960), 2);
++        assert_eq!(latest_contiguous_original(original, at(19), at(15), 960), 0);
++        assert_eq!(latest_contiguous_original(original, at(58), at(5), 960), 1);
++        assert_eq!(
++            latest_contiguous_original(original, at(58), start - Duration::from_millis(1), 960),
++            0,
++            "preparation cannot consume time from an undelivered incumbent"
++        );
++        assert_eq!(
++            latest_contiguous_original(original[..1].iter().copied(), at(58), at(49), 960),
++            0
++        );
++    }
++
++    #[test]
++    fn reject_gaps_expired_foreign_or_partly_consumed_originals() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        for second in [
++            (at(20), 960, false),
++            (at(20), 1920, true),
++            (at(0), 960, true),
++        ] {
++            let originals = [(at(0), 0, true), second, (at(40), 1920, true)];
++            assert_eq!(
++                latest_contiguous_original(originals, at(58), at(49), 960),
++                0
++            );
++        }
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+index fdba627..37aa396 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -6,6 +6,47 @@ use super::*;
+ const MAX_PENDING_QUANTA: usize = 10;
+ const MAX_RECOVERY_ATTEMPTS: usize = 2;
+ 
++// Receiver-local handoff cadence. A demonstrated private overlap carries no
++// receiver playout debt. Ordinary startup and genuinely delayed programmes
++// keep their original bounded catch-up.
++#[derive(Default)]
++pub(super) struct OutputCadence {
++    next: Option<u64>,
++    private_overlap_until: Option<tokio::time::Instant>,
++}
++impl OutputCadence {
++    pub(super) fn cover_private_overlap(&mut self, until: tokio::time::Instant) {
++        self.private_overlap_until = Some(self.private_overlap_until.map_or(until, |old| old.max(until)));
++    }
++
++    fn covers_private_overlap(&self) -> bool {
++        self.private_overlap_until.is_some_and(|until| tokio::time::Instant::now() < until)
++    }
++
++    fn available(&mut self, elapsed_slot: u64, elapsed_quanta: u64) -> usize {
++        let window = MAX_PENDING_QUANTA as u64;
++        let first = elapsed_slot.wrapping_sub(elapsed_quanta.min(window).saturating_sub(1));
++        let next = match self.next {
++            // A receiver coming back after a full idle window starts at the
++            // current wake. Unused time from the old programme cannot be spent.
++            Some(next) if next == elapsed_slot.wrapping_add(1) => return 0,
++            Some(next) if elapsed_slot.wrapping_sub(next) < window => next,
++            _ => first,
++        };
++        self.next = Some(next);
++        (elapsed_slot.wrapping_sub(next) as usize + 1).min(MAX_RECOVERY_ATTEMPTS)
++    }
++
++    fn published(&mut self, elapsed_slot: u64, paced: bool) {
++        self.next = if paced {
++            self.next.map(|slot| slot.wrapping_add(1))
++        } else {
++            // The next managed boundary can draw only on elapsed slots.
++            Some(elapsed_slot.wrapping_add(1))
++        };
++    }
++}
++
+ struct PendingSource {
+     origin: Contribution,
+     admitted_at: Instant,
+@@ -50,16 +91,19 @@ impl PendingAudioQuantum {
+         let mut sources = Vec::<PendingSource>::new();
+         let mut oldest = Instant::now();
+         let mut bound = tokio::time::Instant::now() + Duration::from_millis(200);
++        let mut covered_overlap = None;
+         for (participant, segments) in inputs.values() {
+             if participant == &member.participant {
+                 continue;
+             }
+             for segment in segments {
+-                if segment.admitted_at < member.target_started.max(subscription.started)
+-                    && !segment.origin.custody.0.successor.get().is_some_and(|proof|
+-                        proof.target_matches(&member.controller, &member.port, &member.stamp,
+-                            &subscription, &target_ticket, &segment.origin.source))
+-                {
++                let before_start = segment.admitted_at < member.target_started.max(subscription.started);
++                let cut = (before_start || segment.began_after_private_overlap)
++                    .then(|| segment.origin.custody.0.successor.get())
++                    .flatten()
++                    .filter(|proof| proof.target_matches(&member.controller, &member.port, &member.stamp,
++                        &subscription, &target_ticket, &segment.origin.source));
++                if before_start && cut.is_none() {
+                     member.observations.note(
+                         AudioStage::TargetBeforeStart,
+                         None,
+@@ -97,6 +141,11 @@ impl PendingAudioQuantum {
+                 for (index, sample) in segment.samples.iter().enumerate() {
+                     total[segment.offset + index] += i32::from(*sample);
+                 }
++                if segment.began_after_private_overlap {
++                    if let Some(proof) = cut {
++                        covered_overlap = Some((&segment.origin.source, proof.deadline()));
++                    }
++                }
+                 clocks.push(segment.clock.clone());
+                 oldest = oldest.min(segment.admitted_at);
+                 bound = bound.min(segment.deadline);
+@@ -157,6 +206,11 @@ impl PendingAudioQuantum {
+         };
+         let current = quantum.current(&member.controller, &member.port);
+         if current {
++            if let Some((source, until)) = covered_overlap {
++                if quantum.sources.iter().all(|part| Arc::ptr_eq(&part.origin.source, source)) {
++                    member.output_cadence.cover_private_overlap(until);
++                }
++            }
+             // This is captured target PCM before final admission/encoding, not
+             // a claim that these samples reached a transport or renderer.
+             member
+@@ -349,11 +403,21 @@ impl AudioMember {
+     pub(super) fn prepare_target_outputs(
+         &mut self,
+         rate: u32,
++        elapsed_quanta: u64,
+     ) -> Vec<(mpsc::OwnedPermit<QueuedMedia>, QueuedMedia)> {
+         let mut outputs = Vec::new();
+-        // Two attempts provide bounded catch-up under continuous input. A busy
+-        // original immediately stops this recipient; no retry spin or wait.
+-        for _ in 0..MAX_RECOVERY_ATTEMPTS {
++        if self.target_pending.is_empty() {
++            return outputs;
++        }
++        let paced = self.output_cadence.covers_private_overlap();
++        let available = if paced {
++            self.output_cadence.available(self.ticks, elapsed_quanta)
++        } else {
++            MAX_RECOVERY_ATTEMPTS
++        };
++        // A busy original immediately stops this recipient. A slot is spent
++        // only when an output is queued and still carries its original deadline.
++        for _ in 0..available {
+             let Some(mut quantum) = self.target_pending.pop_front() else {
+                 break;
+             };
+@@ -430,6 +494,7 @@ impl AudioMember {
+                     self.observations
+                         .note(AudioStage::TargetRecovered, Some(timestamp), samples);
+                 }
++                self.output_cadence.published(self.ticks, paced);
+                 outputs.push((permit, queued));
+             }
+         }
+@@ -505,6 +570,15 @@ impl AudioMember {
+             timestamp,
+             &mut self.source_timeline,
+         );
++        // Retain a waveform only for an armed receiver and an actual
++        // single-source output from its selected predecessor.
++        let phase_reference = self.consumer.phase_watch.load().as_ref()
++            .and_then(|watch| watch.upgrade())
++            .filter(|watch| rate == 48000 && provenance.iter().all(|part| {
++                part.descriptor.connection == watch.predecessor
++                    && Arc::ptr_eq(&part.source, &provenance[0].source)
++            }))
++            .and_then(|watch| phase_cut::Reference::capture(&watch, &samples));
+         let Ok(mut frame) = self.codecs.encode(samples, timestamp) else {
+             self.observations
+                 .note(AudioStage::EncodeRefused, Some(timestamp), 0);
+@@ -560,6 +634,7 @@ impl AudioMember {
+         Some(QueuedMedia {
+             authorization_epochs: authorization_epochs.into_iter().flatten().collect(),
+             frame,
++            phase_reference,
+             audio_timing: Some(audio_egress_clock::AudioProducerTiming::mixed(
+                 self.clock_source,
+                 capture_epoch,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
+new file mode 100644
+index 0000000..548ee1c
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/phase_cut.rs
+@@ -0,0 +1,154 @@
++//! A short, actually delivered predecessor reference for a managed audio cut.
++use super::*;
++use arc_swap::ArcSwapOption;
++
++pub(in crate::staged_streams) const MONO_QUANTUM: usize = 960;
++const MATCH_WINDOW: usize = 240;
++const LATEST_REFERENCE_AGE: Duration = Duration::from_millis(60);
++
++pub(in crate::staged_streams) struct Watch {
++    pub(in crate::staged_streams) predecessor: ConnectionId,
++    pub(in crate::staged_streams) recipient: ConnectionId,
++    latest: ArcSwapOption<Delivered>,
++}
++
++struct Delivered {
++    port: Weak<Port>,
++    at: Instant,
++    samples: Arc<[i16; MONO_QUANTUM]>,
++}
++
++pub(in crate::staged_streams) struct Reference {
++    watch: Weak<Watch>,
++    samples: Arc<[i16; MONO_QUANTUM]>,
++}
++
++impl Watch {
++    pub(in crate::staged_streams) fn new(
++        predecessor: ConnectionId,
++        recipient: ConnectionId,
++    ) -> Self {
++        Self {
++            predecessor,
++            recipient,
++            latest: ArcSwapOption::empty(),
++        }
++    }
++
++    pub(in crate::staged_streams) fn may_invert(
++        &self,
++        target: &Weak<Port>,
++        samples: &[i16],
++    ) -> bool {
++        self.recent_delivery(target)
++            .is_some_and(|old| opposite_periodic_phase(&old.samples[..], samples))
++    }
++
++    pub(in crate::staged_streams) fn delivered_at(&self, target: &Weak<Port>) -> Option<Instant> {
++        self.recent_delivery(target).map(|old| old.at)
++    }
++
++    fn recent_delivery(&self, target: &Weak<Port>) -> Option<Arc<Delivered>> {
++        self.latest.load_full().filter(|old| {
++            Weak::ptr_eq(target, &old.port) && old.at.elapsed() <= LATEST_REFERENCE_AGE
++        })
++    }
++
++    #[cfg(test)]
++    pub(in crate::staged_streams) fn observed_for_test(&self, port: &Arc<Port>) -> bool {
++        self.latest
++            .load()
++            .as_ref()
++            .is_some_and(|old| Weak::ptr_eq(&old.port, &Arc::downgrade(port)))
++    }
++}
++
++impl Reference {
++    pub(in crate::staged_streams) fn capture(watch: &Arc<Watch>, samples: &[i16]) -> Option<Self> {
++        Some(Self {
++            watch: Arc::downgrade(watch),
++            samples: Arc::new(<[i16; MONO_QUANTUM]>::try_from(samples).ok()?),
++        })
++    }
++
++    /// Called under the ordinary, still-current successful delivery guards.
++    pub(in crate::staged_streams) fn delivered(&self, port: &Arc<Port>) {
++        if let Some(watch) = self.watch.upgrade() {
++            watch.latest.store(Some(Arc::new(Delivered {
++                port: Arc::downgrade(port),
++                at: Instant::now(),
++                samples: self.samples.clone(),
++            })));
++        }
++    }
++}
++
++fn correlation(a: &[i16], b: &[i16]) -> f64 {
++    let (mut xy, mut xx, mut yy) = (0_i64, 0_i64, 0_i64);
++    for (&a, &b) in a.iter().zip(b) {
++        let (a, b) = (i64::from(a), i64::from(b));
++        xy += a * b;
++        xx += a * a;
++        yy += b * b;
++    }
++    if xx.min(yy) <= (a.len() * 64) as i64 {
++        0.0
++    } else {
++        xy as f64 / (xx as f64 * yy as f64).sqrt()
++    }
++}
++
++fn opposite_periodic_phase(old: &[i16], new: &[i16]) -> bool {
++    if old.len() != MONO_QUANTUM || new.len() != MONO_QUANTUM {
++        return false;
++    }
++    let start = MONO_QUANTUM - MATCH_WINDOW;
++    let tail = &old[start..];
++    let score = |lag| correlation(tail, &old[start - lag..MONO_QUANTUM - lag]);
++    let Some(period) = (33..384).find(|&lag| {
++        let value = score(lag);
++        value >= 0.98 && score(lag - 1) <= value && value > score(lag + 1)
++    }) else {
++        return false;
++    };
++    let predicted: [i16; MONO_QUANTUM] =
++        std::array::from_fn(|i| old[MONO_QUANTUM - period + i % period]);
++    correlation(&predicted[..MATCH_WINDOW], &new[..MATCH_WINDOW]) <= -0.80
++        && predicted
++            .chunks_exact(MATCH_WINDOW)
++            .zip(new.chunks_exact(MATCH_WINDOW))
++            .all(|(expected, observed)| correlation(expected, observed) <= -0.70)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_a_verified_periodic_phase_reversal_selects_polarity() {
++        fn tone(hz: f64, start: usize, sign: i16) -> Vec<i16> {
++            (start..start + MONO_QUANTUM)
++                .map(|i| {
++                    sign * (2000.0 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as i16
++                })
++                .collect()
++        }
++        let old = tone(440.0, 0, 1);
++        assert!(opposite_periodic_phase(
++            &old,
++            &tone(440.0, MONO_QUANTUM, -1)
++        ));
++        assert!(!opposite_periodic_phase(
++            &old,
++            &tone(440.0, MONO_QUANTUM, 1)
++        ));
++        assert!(!opposite_periodic_phase(
++            &old,
++            &tone(660.0, MONO_QUANTUM, -1)
++        ));
++        assert!(!opposite_periodic_phase(&old, &[0; MONO_QUANTUM]));
++        let mut mixed = tone(440.0, MONO_QUANTUM, -1);
++        mixed[MATCH_WINDOW..].copy_from_slice(&tone(660.0, MONO_QUANTUM, -1)[MATCH_WINDOW..]);
++        assert!(!opposite_periodic_phase(&old, &mixed));
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/local_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/local_audio.rs
+index e4b0c25..7ed5d09 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/local_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/local_audio.rs
+@@ -249,6 +249,7 @@ impl StreamController {
+             authorization_epochs: _lease.packet_epoch().into_iter().collect(),
+             frame,
+             audio_timing,
++            phase_reference: None,
+             data: None,
+             local: Some(LocalAudioStamp {
+                 purpose,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+index b780569..7f34115 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -1189,6 +1189,11 @@ impl GuardedMediaScene {
+     pub(crate) fn observe_audio_tick_for_test(&self, now: Instant, next: Instant) {
+         self.audio.observe_tick_for_test(now, next);
+     }
++    #[cfg(test)]
++    pub(super) fn pace_audio_cut_for_test(&self, connection: &ConnectionId, until: tokio::time::Instant) {
++        self.audio.pace_audio_cut_for_test(connection, until);
++    }
++
+     #[cfg(test)]
+     pub(super) fn set_audio_slots_for_test(&self, slots: u64) {
+         self.audio.set_slots_for_test(slots);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+index 7c13dbe..0d06a58 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -332,6 +332,10 @@ impl OriginalIngress {
+             if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
+                 return None;
+             }
++            #[cfg(feature = "test-support")]
++            if let Some(claim) = self.successor.as_ref() {
++                claim.note_webrtc_cut_timing_for_test(&owner, self.frame.timestamp_rtp, self.received_at);
++            }
+             self.successor.take();
+             MAX_WEBRTC_AUDIO_FOLLOWUPS
+         } else {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+index ebf8e1f..42127b0 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -35,6 +35,7 @@ struct Slot {
+     cancellation: CancellationToken,
+     phase: AtomicU8,
+     warm: Option<warm::WarmCut>,
++    phase_watch: Option<Arc<guarded_audio::phase_cut::Watch>>,
+     claimed: tokio::sync::Notify,
+     released: std::sync::OnceLock<Arc<Provenance>>,
+     #[cfg(feature="test-support")]
+@@ -53,6 +54,7 @@ pub(super) struct Provenance {
+     pub(super) ticket: PeerRouteTicket,
+     targets: Vec<Target>,
+     warm: Option<Arc<warm::ReadyInput>>,
++    phase_watch: Option<Arc<guarded_audio::phase_cut::Watch>>,
+     #[cfg(feature="test-support")]
+     observation: Arc<SuccessorObservation>,
+     committed_at: Instant,
+@@ -77,6 +79,7 @@ impl Owner {
+         scene: Option<scene_consumer::SceneStamp>,
+         deadline: tokio::time::Instant,
+         cancellation: &CancellationToken,
++        phase_receiver: Option<(&ConnectionId, &Arc<audio_consumer::AudioConsumer>)>,
+     ) -> ControlResult<Self> {
+         let replacement = plan
+             .replacement
+@@ -97,7 +100,18 @@ impl Owner {
+             return Err(StreamControlError::Authority);
+         }
+         let warm = warm::WarmCut::for_source(controller, port)?;
+-        Self::arm_exact(controller, port, credential, scene, deadline, cancellation, warm)
++        let watched = phase_receiver.filter(|(_, receiver)| {
++            receiver.mix_rate == 48000 && warm.is_some()
++                && matches!(&port.binding.negotiated.format, MediaFormat::Encoded { channels: 1, .. })
++        });
++        let phase = watched.map(|(recipient, _)| Arc::new(guarded_audio::phase_cut::Watch::new(
++            replacement.request.source.clone(), recipient.clone(),
++        )));
++        let owner = Self::arm_exact(controller, port, credential, scene, deadline, cancellation, warm, phase.clone())?;
++        if let (Some((_, receiver)), Some(watch)) = (watched, phase) {
++            receiver.phase_watch.store(Some(Arc::new(Arc::downgrade(&watch))));
++        }
++        Ok(owner)
+     }
+     fn arm_exact(
+         controller: &Arc<StreamController>,
+@@ -107,6 +121,7 @@ impl Owner {
+         deadline: tokio::time::Instant,
+         cancellation: &CancellationToken,
+         warm: Option<warm::WarmCut>,
++        phase_watch: Option<Arc<guarded_audio::phase_cut::Watch>>,
+     ) -> ControlResult<Self> {
+         if !matches!(
+             controller.origin_endpoint.transport(),
+@@ -139,6 +154,7 @@ impl Owner {
+             cancellation: cancellation.clone(),
+             phase: AtomicU8::new(ARMED),
+             warm,
++            phase_watch,
+             claimed: tokio::sync::Notify::new(),
+             released: std::sync::OnceLock::new(),
+             #[cfg(feature="test-support")]
+@@ -221,6 +237,7 @@ impl Owner {
+             deadline,
+             cancellation,
+             None,
++            None,
+         )
+     }
+     #[cfg(test)]
+@@ -255,6 +272,7 @@ impl Owner {
+                 })
+                 .collect(),
+             warm: None,
++            phase_watch: None,
+             committed_at: Instant::now(),
+             armed_at: self.0.armed_at,
+             deadline: self.0.deadline,
+@@ -287,6 +305,9 @@ impl Owner {
+                 .ok_or(StreamControlError::Deadline)
+         }).transpose()?;
+         let deadline = warm.as_ref().map_or(self.0.deadline, |ready| self.0.deadline.min(ready.deadline()));
++        let phase_watch = self.0.phase_watch.as_ref().filter(|watch| {
++            targets.len() == 1 && watch.recipient == targets[0].0.connection
++        }).cloned();
+         Ok(Arc::new(Provenance {
+             controller: self.0.controller.clone(),
+             port: self.0.port.clone(),
+@@ -308,6 +329,7 @@ impl Owner {
+                 })
+                 .collect(),
+             warm,
++            phase_watch,
+             committed_at: Instant::now(),
+             armed_at: self.0.armed_at,
+             deadline,
+@@ -470,6 +492,11 @@ impl Provenance {
+             && self.controller.as_ptr() == controller as *const StreamController
+             && Weak::ptr_eq(&self.port, &Arc::downgrade(port))
+     }
++    pub(super) fn is_prepared_original(&self, packet: &MediaPacket) -> bool {
++        self.current()
++            && self.warm.as_ref().is_some_and(|ready| ready.matches(&packet.frame, packet.admitted_at))
++    }
++
+     pub(super) fn take_warmed_input(&self, controller: &StreamController, packet: &MediaPacket)
+         -> Option<(guarded_audio::InputDecoder, guarded_audio::DecodedAudio)>
+     {
+@@ -479,6 +506,17 @@ impl Provenance {
+         self.warm.as_ref()?.take(&packet.frame, packet.admitted_at)
+     }
+ 
++    pub(super) fn predecessor_delivered_at(&self) -> Option<Instant> {
++        let target = self.targets.first()?;
++        self.phase_watch.as_ref()?.delivered_at(&target.port)
++    }
++
++    pub(super) fn invert_warmed_input_phase(&self, samples: &[i16]) -> bool {
++        self.phase_watch.as_ref().is_some_and(|watch| {
++            self.targets.first().is_some_and(|target| watch.may_invert(&target.port, samples))
++        })
++    }
++
+     pub(super) fn source_consumer_matches(
+         &self,
+         port: &Arc<Port>,
+@@ -585,6 +623,36 @@ impl StreamController {
+ }
+ #[cfg(feature="test-support")]
+ impl Claim {
++    /// Called by the adapter after a successful original queue operation and
++    /// after its policy guards were released. This adds no work to final commit.
++    pub(super) fn note_webrtc_cut_timing_for_test(
++        &self,
++        owner: &StreamController,
++        original_rtp: u32,
++        received_at: Instant,
++    ) {
++        if self.0.warm.is_none()
++            || !tracing::enabled!(target: "rvoip_core::managed_audio_cut_timing", tracing::Level::TRACE)
++        {
++            return;
++        }
++        let Some(proof) = self.0.released.get() else {
++            return;
++        };
++        let now = Instant::now();
++        let wall = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .unwrap_or_default();
++        tracing::trace!(target: "rvoip_core::managed_audio_cut_timing",
++            connection = %owner.connection,
++            original_rtp,
++            followup_sampled_unix_us = wall.as_micros() as u64,
++            armed_to_original_us = received_at.saturating_duration_since(self.0.armed_at).as_micros() as u64,
++            original_to_commit_us = proof.committed_at.saturating_duration_since(received_at).as_micros() as u64,
++            commit_to_followup_us = now.saturating_duration_since(proof.committed_at).as_micros() as u64,
++            "Managed WebRTC audio original cut timing"
++        );
++    }
+     pub(super) fn note_native_for_test(&self,wire:&super::original_ingress::native_observation::Frame,payload:&[u8]) {
+         let exact=self.0.controller.upgrade().is_some_and(|c|wire.matches(&c.original_ingress_owner_for_test(),&c.connection,
+             wire.stream_local_id,wire.sequence,wire.ssrc,wire.timestamp));
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+index 147e67d..402379f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -243,19 +243,19 @@ impl ReadyInput {
+         frame: &MediaFrame,
+         received_at: Instant,
+     ) -> Option<(InputDecoder, DecodedAudio)> {
+-        if self.original.timestamp != frame.timestamp_rtp
+-            || self.original.received_at != received_at
+-            || self.payload != frame.payload
+-            || !self.current()
+-            || frame
+-                .source_clock
+-                .as_ref()
+-                .is_none_or(|clock| !self.original.same_clock(clock))
+-        {
++        if !self.matches(frame, received_at) {
+             return None;
+         }
+         self.output.try_lock().ok()?.take()
+     }
++
++    pub(super) fn matches(&self, frame: &MediaFrame, received_at: Instant) -> bool {
++        self.original.timestamp == frame.timestamp_rtp
++            && self.original.received_at == received_at
++            && self.payload == frame.payload
++            && self.current()
++            && frame.source_clock.as_ref().is_some_and(|clock| self.original.same_clock(clock))
++    }
+ }
+ 
+ #[cfg(all(test, feature = "opus"))]
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
+index 67fb73c..97836a3 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
+@@ -452,3 +452,46 @@ async fn forward_original_audio_gap_keeps_healthy_prefix_and_exact_missing_slot(
+     assert_eq!(received.windows(2).map(|w|w[1].wrapping_sub(w[0])).collect::<Vec<_>>(),
+         [160, 160, 160, 320], "the actual missing source slot was compacted");
+ }
++
++// The receiver's previous output used its current 20 ms slot. A source burst
++// can fill private lookahead without creating a second elapsed output slot.
++#[tokio::test]
++async fn source_lookahead_cannot_advance_continuous_receiver_output() {
++    let s = pair().await;
++    let mut out = s.port(1).take_egress().unwrap();
++    let mut previous = None;
++    for n in 0..4 {
++        if n == 1 {
++            s.mixer.pace_audio_cut_for_test(
++                &s.controllers[1].connection,
++                tokio::time::Instant::now() + Duration::from_millis(200),
++            );
++        }
++        let ready: &[(u32, i16)] = match n {
++            0 => &[(0, 1000)],
++            1 => &[(1, 2000), (2, 3000)],
++            2 => &[(3, 4000)],
++            _ => &[],
++        };
++        for &(ordinal, value) in ready {
++            publish(&s, 0, ordinal, value, true);
++        }
++        cadence(&s, 1);
++        s.mixer.tick();
++        let frame = frame_value(
++            out.try_recv().expect("original missing from its output slot"),
++            1000 + n as i16 * 1000,
++            Some(n),
++        )
++        .await;
++        if let Some(previous) = previous {
++            assert_eq!(frame.timestamp_rtp.wrapping_sub(previous), 160);
++        }
++        previous = Some(frame.timestamp_rtp);
++        assert!(
++            out.try_recv().is_err(),
++            "ingress lookahead spent an unelapsed receiver output slot"
++        );
++        drop(s.policy.0.try_write().expect("output wait retained authority"));
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs
+index ee09057..47b604c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/lookahead.rs
+@@ -1,5 +1,34 @@
+ use super::*;
+ 
++#[tokio::test]
++async fn phase_reference_requires_an_actual_successful_delivery_to_the_original_receiver() {
++    let s = Scene::new(&four()[..2], 48000).await;
++    s.bind(0, true).await;
++    s.bind(1, false).await;
++    let target = s.port(1);
++    let mut output = target.take_egress().unwrap();
++    let consumer = s.controllers[1].audio_consumer.lock().unwrap()
++        .as_ref().and_then(Weak::upgrade).unwrap();
++    let watch = Arc::new(crate::staged_streams::guarded_audio::phase_cut::Watch::new(
++        s.controllers[0].connection.clone(), s.controllers[1].connection.clone(),
++    ));
++    consumer.phase_watch.store(Some(Arc::new(Arc::downgrade(&watch))));
++    s.publish_at(0, 1800, 0);
++    s.mixer.tick();
++    let refused = output.try_recv().unwrap();
++    assert!(!watch.observed_for_test(&target.0));
++    assert!(matches!(
++        refused.deliver(|_| async { Err(StreamControlError::Backpressure) }).await,
++        Err(StreamControlError::Backpressure)
++    ));
++    assert!(!watch.observed_for_test(&target.0));
++    s.publish_at(0, 1800, 160);
++    s.mixer.tick();
++    output.try_recv().unwrap().deliver(|_| async { Ok(()) }).await.unwrap();
++    assert!(watch.observed_for_test(&target.0));
++    assert!(!watch.observed_for_test(&s.port(0).0));
++}
++
+ struct OriginalSpanEpoch(AtomicBool);
+ 
+ impl PacketEpoch for OriginalSpanEpoch {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/video_repair.rs b/crates/foundation/rvoip-core/src/staged_streams/video_repair.rs
+index ef54c6b..507189c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/video_repair.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/video_repair.rs
+@@ -65,6 +65,7 @@ impl QueuedMedia {
+             authorization_epochs: self.authorization_epochs.clone(),
+             // Video repair never participates in the audio producer clock.
+             audio_timing: None,
++            phase_reference: None,
+             data: None,
+             local: None,
+             sources: self.sources.clone(),

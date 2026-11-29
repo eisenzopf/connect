@@ -1,0 +1,470 @@
+--- a/crates/foundation/rvoip-core/src/conference/task_owner.rs
++++ b/crates/foundation/rvoip-core/src/conference/task_owner.rs
+@@ -1,66 +1,54 @@
+-//! Custody of the one original mixer task through cancelled/concurrent ends.
++//! Custody of original Conference workers through cancelled/concurrent ends.
+ use crate::error::{Result, RvoipError};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use tokio::sync::Mutex;
+ use tokio::task::{AbortHandle, JoinHandle};
+ 
+ struct JoinState {
+-    original: Option<JoinHandle<()>>,
+-    completed: Option<bool>,
++    originals: Vec<JoinHandle<()>>,
++    passed: bool,
+ }
+ pub(crate) struct ConferenceTask {
+-    abort: AbortHandle,
++    abort: Vec<AbortHandle>,
+     stop_requested: AtomicBool,
+     state: Mutex<JoinState>,
+     #[cfg(test)]
+     original_id: tokio::task::Id,
+ }
+ impl ConferenceTask {
+-    pub(super) fn new(original: JoinHandle<()>) -> Self {
++    pub(super) fn new(original: JoinHandle<()>, data: Option<JoinHandle<()>>) -> Self {
++        #[cfg(test)]
++        let original_id = original.id();
++        let originals: Vec<_> = data.into_iter().chain(std::iter::once(original)).collect();
+         Self {
+-            abort: original.abort_handle(),
++            abort: originals.iter().map(JoinHandle::abort_handle).collect(),
+             stop_requested: AtomicBool::new(false),
+             #[cfg(test)]
+-            original_id: original.id(),
+-            state: Mutex::new(JoinState {
+-                original: Some(original),
+-                completed: None,
+-            }),
++            original_id,
++            state: Mutex::new(JoinState { originals, passed: true }),
+         }
+     }
+     /// Fence synchronously before the first cleanup await, as before.
+     pub(crate) fn abort(&self) {
+         self.stop_requested.store(true, Ordering::Release);
+-        self.abort.abort();
++        for worker in &self.abort { worker.abort(); }
+     }
+     pub(crate) async fn join(&self) -> Result<()> {
+         let mut state = self.state.lock().await;
+-        let completed = match state.completed {
+-            Some(completed) => completed,
+-            None => {
+-                // Borrow in place: dropping this caller cannot detach or lose
+-                // the original handle. Another caller resumes this same join.
+-                let result = state
+-                    .original
+-                    .as_mut()
+-                    .expect("original mixer task custody")
+-                    .await;
+-                let completed = match result {
+-                    Ok(()) => true,
+-                    Err(error) => {
+-                        error.is_cancelled() && self.stop_requested.load(Ordering::Acquire)
+-                    }
+-                };
+-                state.original.take();
+-                state.completed = Some(completed);
+-                completed
+-            }
+-        };
+-        if completed {
++        // Borrow each original in place so a cancelled join cannot detach it.
++        while let Some(original) = state.originals.last_mut() {
++            let result = original.await;
++            state.passed &= match result {
++                Ok(()) => true,
++                Err(error) => error.is_cancelled() && self.stop_requested.load(Ordering::Acquire),
++            };
++            state.originals.pop();
++        }
++        if state.passed {
+             Ok(())
+         } else {
+             Err(RvoipError::InvalidState(
+-                "original conference mixer task failed during retirement",
++                "original conference worker failed during retirement",
+             ))
+         }
+     }
+@@ -71,7 +59,7 @@
+     #[cfg(test)]
+     pub(crate) async fn joined_and_released_for_test(&self) -> bool {
+         let state = self.state.lock().await;
+-        state.original.is_none() && state.completed == Some(true)
++        state.originals.is_empty() && state.passed
+     }
+ }
+ impl Drop for ConferenceTask {
+@@ -137,3 +125,29 @@
+         release: Some(release),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::Duration;
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn cancelled_join_retains_original_data_worker_after_media_worker_joins() {
++        let media = tokio::spawn(std::future::pending());
++        let (entered, started) = tokio::sync::oneshot::channel();
++        let (release, held) = std::sync::mpsc::channel();
++        let data = tokio::spawn(async move {
++            let _ = entered.send(());
++            let _ = held.recv_timeout(Duration::from_secs(2));
++            std::future::pending::<()>().await;
++        });
++        let task = ConferenceTask::new(media, Some(data));
++        tokio::time::timeout(Duration::from_secs(1), started).await.unwrap().unwrap();
++        task.abort();
++        let early = tokio::time::timeout(Duration::from_millis(50), task.join()).await;
++        let _ = release.send(());
++        tokio::time::timeout(Duration::from_secs(1), task.join()).await.unwrap().unwrap();
++        assert!(early.is_err(), "media worker join proved completion while original Data work was live");
++        assert!(task.joined_and_released_for_test().await);
++    }
++}
+--- a/crates/foundation/rvoip-core/src/conference.rs
++++ b/crates/foundation/rvoip-core/src/conference.rs
+@@ -312,7 +312,7 @@
+                 } else { None };
+                 timing.begin(scheduled, std::time::Instant::now());
+                 if let Some(staged) = &task_staged {
+-                    staged.tick();
++                    staged.tick_media();
+                     timing.finish(std::time::Instant::now());
+                     #[cfg(test)]
+                     if let Some(tick) = controlled_tick { tick.complete(); }
+@@ -327,11 +327,19 @@
+                 timing.finish(std::time::Instant::now());
+             }
+         });
++        let data_task = staged.clone().map(|scene| tokio::spawn(async move {
++            let mut ticker = tokio::time::interval(MIX_INTERVAL);
++            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++            loop {
++                ticker.tick().await;
++                scene.tick_data();
++            }
++        }));
+         Self {
+             members,
+             mix_rate_hz,
+             staged,
+-            task: ConferenceTask::new(task),
++            task: ConferenceTask::new(task, data_task),
+             #[cfg(test)]
+             future_owner_for_test,
+             #[cfg(test)]
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -68,6 +68,11 @@
+     port: Arc<Port>,
+     receiver: mpsc::Receiver<MediaPacket>,
+     pending: VecDeque<Pending>,
++}
++
++struct DataInput {
++    port: Arc<Port>,
++    input: Mutex<Input>,
+ }
+ 
+ const VISUAL_RETAINED_PACKETS: usize = 64;
+@@ -410,6 +415,7 @@
+     pub(super) audio_consumer: Arc<AudioConsumer>,
+     audio: Option<AudioMember>,
+     inputs: BTreeMap<StreamId, Input>,
++    data_inputs: BTreeMap<StreamId, Arc<DataInput>>,
+     // Metadata only. Capturing a pending realtime destination never waits on
+     // target State or borrows a receiver generation newer than its packet.
+     egress: Arc<BTreeMap<StreamId, Weak<Port>>>,
+@@ -825,6 +831,7 @@
+         drop(scene_slot);
+         drop(audio_slot);
+         let mut inputs = BTreeMap::new();
++        let mut data_inputs = BTreeMap::new();
+         for p in ports
+             .iter()
+             .filter(|p| p.binding.negotiated.requested.medium != Medium::Audio)
+@@ -835,14 +842,13 @@
+                 .unwrap_or_else(|p| p.into_inner())
+                 .take()
+                 .ok_or(MediaTransitionError::Conflict)?;
+-            inputs.insert(
+-                p.binding.negotiated.requested.logical_id.clone(),
+-                Input {
+-                    port: p.clone(),
+-                    receiver,
+-                    pending: VecDeque::new(),
+-                },
+-            );
++            let logical = p.binding.negotiated.requested.logical_id.clone();
++            let input = Input { port: p.clone(), receiver, pending: VecDeque::new() };
++            if p.kind() == StreamKind::Data {
++                data_inputs.insert(logical, Arc::new(DataInput { port: p.clone(), input: Mutex::new(input) }));
++            } else {
++                inputs.insert(logical, input);
++            }
+         }
+         drop(state);
+         let audio = if audio_ports.is_empty() {
+@@ -859,6 +865,7 @@
+             audio_consumer,
+             audio,
+             inputs,
++            data_inputs,
+             egress,
+             ports,
+             flight: Some(flight),
+@@ -951,6 +958,11 @@
+                     || audio.get(id).is_some_and(|member|!original.matches_audio(member)) {continue;}
+                 // Missing originals are idempotent. A later keyed preparation
+                 // or selection is not owned merely because its ID is equal.
++                // Fence detached Data snapshots while the original member is
++                // still registered, before a successor can occupy this key.
++                if let Some(member)=members.get(id) {
++                    member.consumer.cancel.cancel();
++                }
+                 if let Some(member)=members.remove(id) {
+                     removed.push(member);
+                     if let Some(preparation)=audiences.preparations.remove(id) {preparations.push(preparation);}
+@@ -1027,6 +1039,9 @@
+             // All remaining keyed Arcs are exact originals, including orphan
+             // cold preparations. Missing originals are already drained. No
+             // newer same-ID bookkeeping can be removed by this terminal cut.
++            for member in members.values() {
++                member.consumer.cancel.cancel();
++            }
+             removed=std::mem::take(&mut *members);
+             audiences=(std::mem::take(&mut audience.groups),std::mem::take(&mut audience.restorable),std::mem::take(&mut audience.preparations),std::mem::take(&mut audience.pending));
+             selections=std::mem::take(&mut *selected);
+@@ -1144,11 +1159,20 @@
+         source: &ConnectionId,
+         logical: &StreamId,
+     ) -> (usize, usize, u64, u64) {
++        let count = |pending: &VecDeque<Pending>| (pending.len(), pending.iter().map(|p| p.remaining.len()).sum());
+         let members = self.members.lock().unwrap();
+-        let pending = &members[source].inputs[logical].pending;
++        let member = &members[source];
++        let (packets, recipients) = if let Some(input) = member.inputs.get(logical) {
++            count(&input.pending)
++        } else {
++            let input = member.data_inputs[logical].clone();
++            drop(members);
++            let input = input.input.lock().unwrap();
++            count(&input.pending)
++        };
+         (
+-            pending.len(),
+-            pending.iter().map(|p| p.remaining.len()).sum(),
++            packets,
++            recipients,
+             self.visual_capacity_dropped_packets.load(Ordering::Relaxed),
+             self.visual_capacity_dropped_recipients
+                 .load(Ordering::Relaxed),
+@@ -1162,7 +1186,55 @@
+     pub(super) fn set_audio_slots_for_test(&self, slots: u64) {
+         self.audio.set_slots_for_test(slots);
+     }
++    #[cfg(any(test, feature = "test-support"))]
+     pub(crate) fn tick(&self) {
++        self.tick_media();
++        self.tick_data();
++    }
++
++    pub(crate) fn tick_data(&self) {
++        let (controllers, inputs) = {
++            let members = match self.members.try_lock() {
++                Ok(members) => members,
++                Err(std::sync::TryLockError::WouldBlock) => return,
++                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++            };
++            let controllers = members.values()
++                .map(|member| (member.controller.clone(), member.egress.clone()))
++                .collect::<Vec<_>>();
++            let inputs = members.values().flat_map(|member| {
++                member.data_inputs.iter().map(|(logical, input)| {
++                    (member.controller.clone(), member.consumer.clone(), logical.clone(), input.clone())
++                })
++            }).collect::<Vec<_>>();
++            (controllers, inputs)
++        };
++        for (controller, consumer, logical, input) in inputs {
++            let mut input = input.input.lock().unwrap_or_else(|p| p.into_inner());
++            // Retain exactly the original one-packet FIFO for this input.
++            for _ in 0..32 {
++                if consumer.cancel.is_cancelled() || controller.shutdown.is_cancelled() {
++                    break;
++                }
++                if input.pending.is_empty() {
++                    let Ok(packet) = input.receiver.try_recv() else { break };
++                    input.pending.push_back(Pending::capture(packet, &controllers, &controller, &logical));
++                }
++                let pending = input.pending.front_mut().unwrap();
++                if !pending.source_current(&controller, &consumer) {
++                    input.pending.pop_front();
++                    continue;
++                }
++                pending.forward(&controller, &logical, &mut Vec::new(), &controllers);
++                if !pending.remaining.is_empty() {
++                    break;
++                }
++                input.pending.pop_front();
++            }
++        }
++    }
++
++    pub(crate) fn tick_media(&self) {
+         let woke = Instant::now();
+         let mut members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+         let acquired = Instant::now();
+@@ -1182,6 +1254,7 @@
+             };
+             if state.closed || member.controller.shutdown.is_cancelled() {
+                 member.inputs.clear();
++                member.data_inputs.clear();
+                 if !member.egress.is_empty() { member.egress = Arc::new(BTreeMap::new()); }
+                 continue;
+             }
+@@ -1198,23 +1271,27 @@
+                     .get(logical)
+                     .is_some_and(|p| Arc::ptr_eq(p, &input.port))
+             });
++            member.data_inputs.retain(|logical, input| {
++                state.active.get(logical).is_some_and(|port| Arc::ptr_eq(port, &input.port))
++            });
+             for (logical, port) in state
+                 .active
+                 .iter()
+                 .filter(|(_, p)| p.binding.negotiated.requested.medium != Medium::Audio)
+             {
+-                if !member.inputs.contains_key(logical) {
++                if !member.inputs.contains_key(logical) && !member.data_inputs.contains_key(logical) {
+                     if let Some(receiver) =
+                         port.input.lock().unwrap_or_else(|p| p.into_inner()).take()
+                     {
+-                        member.inputs.insert(
+-                            logical.clone(),
+-                            Input {
++                        let input = Input { port: port.clone(), receiver, pending: VecDeque::new() };
++                        if port.kind() == StreamKind::Data {
++                            member.data_inputs.insert(logical.clone(), Arc::new(DataInput {
+                                 port: port.clone(),
+-                                receiver,
+-                                pending: VecDeque::new(),
+-                            },
+-                        );
++                                input: Mutex::new(input),
++                            }));
++                        } else {
++                            member.inputs.insert(logical.clone(), input);
++                        }
+                     }
+                 }
+             }
+@@ -1254,36 +1331,6 @@
+         let mut capacity_drops = (0u64, 0u64);
+         for member in members.values_mut() {
+             for (logical, input) in &mut member.inputs {
+-                let data = input.port.kind() == StreamKind::Data;
+-                if data {
+-                    // Reliable Data retains exactly its original one-packet,
+-                    // ordered pending behavior, including refusal/backpressure.
+-                    for _ in 0..32 {
+-                        if input.pending.is_empty() {
+-                            let Ok(packet) = input.receiver.try_recv() else {
+-                                break;
+-                            };
+-                            input.pending.push_back(Pending::capture(
+-                                packet,
+-                                &controllers,
+-                                &member.controller,
+-                                logical,
+-                            ));
+-                        }
+-                        let pending = input.pending.front_mut().unwrap();
+-                        if !pending.source_current(&member.controller, &member.consumer) {
+-                            input.pending.pop_front();
+-                            continue;
+-                        }
+-                        pending.forward(&member.controller, logical, &mut Vec::new(), &controllers);
+-                        if pending.remaining.is_empty() {
+-                            input.pending.pop_front();
+-                        } else {
+-                            break;
+-                        }
+-                    }
+-                    continue;
+-                }
+                 // Give every original retained packet its normal attempt
+                 // BEFORE new ingress can compete for the shared capacity.
+                 let mut blocked = Vec::new();
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
+@@ -953,7 +953,7 @@
+     // Target State after early lookup; source/target PortState after the early
+     // messages_only probe. Each lock is actually acquired by a separate owner
+     // during the SAME source policy call, never a synthetic policy-Busy error.
+-    for kind in ["target-state", "source-port", "target-port"] {
++    for kind in ["target-state", "source-port", "target-port", "held-data-policy", "retired-data-policy"] {
+         let rendezvous = Arc::new(Mutex::new(None));
+         let source_owner = Arc::new(Mutex::new(Weak::new()));
+         let state_was_held = Arc::new(AtomicUsize::new(0));
+@@ -989,6 +989,52 @@
+         let (request, requested) = std::sync::mpsc::sync_channel(1);
+         let (acquired, acquisition) = std::sync::mpsc::sync_channel(1);
+         let (release, released) = std::sync::mpsc::sync_channel(1);
++        if matches!(kind, "held-data-policy" | "retired-data-policy") {
++            let next = message(202).with_operation_id("next-original").unwrap();
++            source.try_publish_data(&next, None).unwrap();
++            *rendezvous.lock().unwrap() = Some((request, acquisition));
++            let scene = s.clone();
++            let runtime = tokio::runtime::Handle::current();
++            let data_worker = std::thread::spawn(move || {
++                let _entered = runtime.enter();
++                scene.tick_data();
++            });
++            let entered = requested.recv_timeout(Duration::from_secs(2));
++            let scene = s.clone();
++            let (media_done, media_joined) = std::sync::mpsc::sync_channel(1);
++            let runtime = tokio::runtime::Handle::current();
++            let media_worker = std::thread::spawn(move || {
++                let _entered = runtime.enter();
++                scene.tick_media();
++                let _ = media_done.send(());
++            });
++            let media_progressed = media_joined.recv_timeout(Duration::from_millis(200)).is_ok();
++            let healthy = video.try_recv();
++            let data_waited = output.try_recv().is_err();
++            if kind == "retired-data-policy" {
++                s.remove(&f.a.connection);
++            }
++            let _ = acquired.send(());
++            media_worker.join().unwrap();
++            data_worker.join().unwrap();
++            entered.unwrap();
++            assert!(media_progressed, "typed Data callback excluded the actual media tick");
++            assert!(data_waited, "original Data escaped its pending policy decision");
++            if kind == "retired-data-policy" {
++                assert!(healthy.is_ok(), "original video queued while typed Data waited");
++                assert!(output.try_recv().is_err(), "retired Data snapshot reached the old recipient");
++                s.tick_data();
++                assert!(output.try_recv().is_err(), "retired Data FIFO was re-adopted");
++                continue;
++            }
++            healthy.expect("original video queued while typed Data waited").deliver(|frame| async move {
++                assert_eq!(rvoip_rtp_core::RtpPacket::parse(&frame.payload).unwrap().header.timestamp, 29000);
++                Ok(())
++            }).await.unwrap();
++            for message in [&original, &next] { metadata_deliver_original(&mut output, message).await; }
++            assert!(output.try_recv().is_err(), "recovery duplicated a typed Data message");
++            continue;
++        }
+         *rendezvous.lock().unwrap() = Some((request, acquisition));
+         let controller = f.b.clone(); let source_port = source.0.clone(); let target_port = target.0.clone();
+         let holder = std::thread::spawn(move || {

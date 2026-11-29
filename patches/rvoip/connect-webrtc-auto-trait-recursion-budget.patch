@@ -1,0 +1,7 @@
+--- a/crates/webrtc/rvoip-webrtc/src/lib.rs
++++ b/crates/webrtc/rvoip-webrtc/src/lib.rs
+@@ -1,3 +1,4 @@
++#![recursion_limit = "256"]
+ //! # rvoip-webrtc
+ //!
+ //! WebRTC **interop adapter** for [`rvoip_core::ConnectionAdapter`], built on

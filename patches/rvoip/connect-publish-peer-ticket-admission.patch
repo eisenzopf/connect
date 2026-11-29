@@ -1,0 +1,942 @@
+--- a/crates/foundation/rvoip-core-traits/Cargo.toml
++++ b/crates/foundation/rvoip-core-traits/Cargo.toml
+@@ -13,6 +13,7 @@
+ description = "Pure-data trait + type surface for the rvoip ecosystem. Holds ID newtypes and Identity data types so consumer crates (auth-core, vcon, harness, adapters) can depend on the type surface without pulling in rvoip-core's implementation. Carved out to break the rvoip-core → rvoip-vcon → rvoip-auth-core → rvoip-core dependency cycle (GAP_PLAN V2.A)."
+ 
+ [dependencies]
++arc-swap = "=1.9.2"
+ async-trait.workspace = true
+ bytes.workspace = true
+ chrono.workspace = true
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7043,6 +7043,7 @@
+ name = "rvoip-core-traits"
+ version = "0.3.12"
+ dependencies = [
++ "arc-swap",
+  "async-trait",
+  "bytes",
+  "chrono",
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -1,68 +1,84 @@
+ //! Shared channel-delivery boundary for staged bidirectional peer routes.
+-//! This does not replace transport buffers or commit bridge ownership.
+-use std::sync::{Arc, Mutex};
+-use tokio::sync::{mpsc, watch};
+-
++use arc_swap::ArcSwap;
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Arc, Mutex, MutexGuard,
++};
++use std::time::Instant;
++use tokio::sync::{mpsc, Notify};
++
++mod admission;
++use admission::{Admission, Reservation};
++
++#[derive(Clone)]
++struct Owner {
++    generation: u64,
++    committed_at: Instant,
++    retired: bool,
++    gate: Arc<Admission>,
++}
++impl Owner {
++    fn matches(&self, ticket: &PeerRouteTicket) -> bool {
++        !self.retired && self.generation == ticket.generation
++    }
++}
++
++/// All successors in a compound cut become visible on the same release store.
++struct Publication {
++    before: Owner,
++    after: Option<(Arc<AtomicBool>, Owner)>,
++}
++impl Publication {
++    fn visible(&self) -> &Owner {
++        match &self.after {
++            Some((done, after)) if done.load(Ordering::Acquire) => after,
++            _ => &self.before,
++        }
++    }
++}
++struct Route {
++    owner: ArcSwap<Publication>,
++    changed: Notify,
++}
+ struct State {
+-    current: u64,
+-    committed_at: std::time::Instant,
+-    retired: bool,
++    owner: Owner,
+     next: u64,
+-    deliveries: usize,
+     paused: bool,
+-    idle: watch::Sender<usize>,
+-    changes: watch::Sender<u64>,
+-}
+-
+-impl Default for State {
+-    fn default() -> Self {
+-        Self {
+-            current: 0,
+-            committed_at: std::time::Instant::now(),
+-            retired: false,
+-            next: 0,
+-            deliveries: 0,
+-            paused: false,
+-            idle: watch::channel(0).0,
+-            changes: watch::channel(0).0,
+-        }
+-    }
+-}
+-
+-/// Both directions of one speaking peer use clones of the same ticket.
++}
++
+ #[derive(Clone)]
+ pub struct PeerRouteTicket {
+     state: Arc<Mutex<State>>,
++    route: Arc<Route>,
++    gate: Arc<Admission>,
+     generation: u64,
+ }
+ 
+-/// A transport holds this guard through its awaited local send operation.
+-/// Dropping it only releases the commit fence; it does not cancel a send or
+-/// establish remote delivery. Do not detach work that outlives this guard.
++/// Pins this exact generation until the transport's real local send finishes.
+ #[must_use]
+ pub struct PeerDeliveryGuard {
+-    state: Arc<Mutex<State>>,
+-}
+-
++    gate: Arc<Admission>,
++}
+ impl Drop for PeerDeliveryGuard {
+     fn drop(&mut self) {
+-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        state.deliveries -= 1;
+-        if state.deliveries == 0 {
+-            state.idle.send_replace(0);
+-        }
+-    }
+-}
+-
+-/// Owns a temporary stop in delivery admission. Cancellation or dropping this
+-/// guard restores the old peer unless it has committed or retired meanwhile.
++        self.gate.end();
++    }
++}
++
+ #[must_use]
+ pub struct PeerQuiescenceGuard {
+     ticket: PeerRouteTicket,
+ }
+-
+-/// A final control turn could not acquire or fence the exact original switch.
+-/// These results never confer authority or create a replacement generation.
++impl Drop for PeerQuiescenceGuard {
++    fn drop(&mut self) {
++        let mut state = self.ticket.state.lock().unwrap_or_else(|e| e.into_inner());
++        if state.owner.matches(&self.ticket) {
++            state.paused = false;
++            self.ticket.gate.open();
++        }
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum PeerRouteGuardError {
+     MetadataBusy,
+@@ -73,375 +89,366 @@
+ }
+ 
+ struct HeldRouteState<'a> {
+-    identity: &'a Arc<Mutex<State>>,
+-    state: std::sync::MutexGuard<'a, State>,
+-    // Only a pause installed by THIS final turn may be undone by its Drop.
++    original: &'a PeerRouteTicket,
++    state: MutexGuard<'a, State>,
+     paused_here: Option<u64>,
+-}
+-
+-/// Try-only complete switch guard set for one synchronous final control turn.
+-///
+-/// Include every switch that the turn will inspect, commit or retire before
+-/// calling `try_quiesce`. The set borrows the caller's exact tickets, deduplicates
+-/// shared switch allocations and never stages a generation. Do not await or
+-/// invoke policy/adapter callbacks while holding this set. Ordinary ticket
+-/// methods acquire the same mutex and must not be called beneath it.
++    changed: bool,
++}
++impl<'a> HeldRouteState<'a> {
++    fn new(original: &'a PeerRouteTicket, state: MutexGuard<'a, State>) -> Self {
++        Self {
++            original,
++            state,
++            paused_here: None,
++            changed: false,
++        }
++    }
++}
++
++/// Serializes control writers only. Read-only preflight never closes admission.
++/// The successful quiescence decision covers every requested generation. Its
++/// original deliveries and compound publication use distinct atomic fences.
+ #[must_use]
+ pub struct PeerRouteGuardSet<'a> {
+     states: Vec<HeldRouteState<'a>>,
+ }
+-
+ impl<'a> PeerRouteGuardSet<'a> {
+     pub fn try_acquire(tickets: &'a [PeerRouteTicket]) -> Result<Self, PeerRouteGuardError> {
+-        let mut original = tickets.iter().collect::<Vec<_>>();
+-        original.sort_by_key(|ticket| Arc::as_ptr(&ticket.state) as usize);
+-        original.dedup_by(|a, b| Arc::ptr_eq(&a.state, &b.state));
+-        let mut states = Vec::with_capacity(original.len());
+-        for ticket in original {
+-            let state = match ticket.state.try_lock() {
+-                Ok(state) => state,
++        let mut order = tickets.iter().collect::<Vec<_>>();
++        order.sort_by_key(|t| Arc::as_ptr(&t.state) as usize);
++        order.dedup_by(|a, b| Arc::ptr_eq(&a.state, &b.state));
++        let mut states = Vec::with_capacity(order.len());
++        for original in order {
++            let guard = match original.state.try_lock() {
++                Ok(g) => g,
+                 Err(std::sync::TryLockError::WouldBlock) => {
+-                    return Err(PeerRouteGuardError::MetadataBusy);
++                    return Err(PeerRouteGuardError::MetadataBusy)
+                 }
+-                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
++                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+             };
+-            states.push(HeldRouteState {
+-                identity: &ticket.state,
+-                state,
+-                paused_here: None,
+-            });
++            states.push(HeldRouteState::new(original, guard));
+         }
+         Ok(Self { states })
+     }
+-
++    fn single(original: &'a PeerRouteTicket) -> Self {
++        let guard = original.state.lock().unwrap_or_else(|e| e.into_inner());
++        Self {
++            states: vec![HeldRouteState::new(original, guard)],
++        }
++    }
++    fn index(&self, ticket: &PeerRouteTicket) -> Result<usize, PeerRouteGuardError> {
++        self.states
++            .iter()
++            .position(|held| Arc::ptr_eq(&held.original.state, &ticket.state))
++            .ok_or(PeerRouteGuardError::ForeignState)
++    }
+     fn get(&self, ticket: &PeerRouteTicket) -> Result<&State, PeerRouteGuardError> {
+-        self.states.iter().find(|held| Arc::ptr_eq(held.identity, &ticket.state))
+-            .map(|held| &*held.state).ok_or(PeerRouteGuardError::ForeignState)
+-    }
+-
+-    fn get_mut(&mut self, ticket: &PeerRouteTicket) -> Result<&mut HeldRouteState<'a>, PeerRouteGuardError> {
+-        self.states.iter_mut().find(|held| Arc::ptr_eq(held.identity, &ticket.state))
+-            .ok_or(PeerRouteGuardError::ForeignState)
+-    }
+-
++        Ok(&self.states[self.index(ticket)?].state)
++    }
+     pub fn is_current(&self, ticket: &PeerRouteTicket) -> bool {
+-        self.get(ticket).is_ok_and(|state| !state.retired && state.current == ticket.generation)
+-    }
+-
+-    pub fn committed_at(&self, ticket: &PeerRouteTicket) -> Option<std::time::Instant> {
++        self.get(ticket).is_ok_and(|s| s.owner.matches(ticket))
++    }
++    pub fn committed_at(&self, ticket: &PeerRouteTicket) -> Option<Instant> {
+         let state = self.get(ticket).ok()?;
+-        (!state.retired && state.current == ticket.generation).then_some(state.committed_at)
+-    }
+-
+-    /// Pause only idle, currently unpaused original generations. Validate the
+-    /// WHOLE set before changing any admission bit, so a Busy later in the set
+-    /// cannot stop an unrelated peer. Existing owned freezes are not passed to
+-    /// this method and are never adopted or unpaused by this guard set.
++        state
++            .owner
++            .matches(ticket)
++            .then_some(state.owner.committed_at)
++    }
+     pub fn try_quiesce(&mut self, tickets: &[PeerRouteTicket]) -> Result<(), PeerRouteGuardError> {
++        let mut indices = Vec::with_capacity(tickets.len());
+         for ticket in tickets {
+-            let state = self.get(ticket)?;
+-            if state.retired || state.current != ticket.generation {
++            let index = self.index(ticket)?;
++            let state = &self.states[index].state;
++            if !state.owner.matches(ticket) {
+                 return Err(PeerRouteGuardError::Stale);
+             }
+             if state.paused {
+                 return Err(PeerRouteGuardError::AlreadyPaused);
+             }
+-            if state.deliveries != 0 {
++            if ticket.gate.count() != 0 {
+                 return Err(PeerRouteGuardError::DeliveryBusy);
+             }
+-        }
+-        for ticket in tickets {
+-            let held = self.get_mut(ticket)?;
+-            if held.paused_here.is_none() {
++            indices.push(index);
++        }
++        indices.sort_unstable();
++        indices.dedup();
++        let reservation = Arc::new(Reservation::default());
++        let mut idle = true;
++        for &index in &indices {
++            let held = &self.states[index];
++            // A successor already staged by this very turn is private until
++            // publication. Its gate starts closed and cannot own a delivery.
++            if !held.changed {
++                idle &= held.state.owner.gate.reserve(&reservation);
++            }
++        }
++        let committed = idle && reservation.commit();
++        for &index in &indices {
++            let held = &mut self.states[index];
++            if !held.changed {
++                held.state.owner.gate.finish_reservation(committed);
++            }
++            if committed {
+                 held.state.paused = true;
+-                held.paused_here = Some(ticket.generation);
+-                held.state.changes.send_replace(held.state.current);
+-            }
+-        }
+-        Ok(())
+-    }
+-
+-    /// Check the exact successor while keeping a live delivery distinct from
+-    /// an invalid reservation. A busy result leaves the old route active.
+-    pub fn check_commit(&self, next: &PeerRouteTicket, expected: &PeerRouteTicket) -> Result<(), PeerRouteGuardError> {
++                held.paused_here = Some(held.state.owner.generation);
++                held.original.route.changed.notify_waiters();
++            }
++        }
++        if committed {
++            Ok(())
++        } else {
++            Err(PeerRouteGuardError::DeliveryBusy)
++        }
++    }
++    pub fn check_commit(
++        &self,
++        next: &PeerRouteTicket,
++        expected: &PeerRouteTicket,
++    ) -> Result<(), PeerRouteGuardError> {
+         if !Arc::ptr_eq(&next.state, &expected.state) {
+             return Err(PeerRouteGuardError::ForeignState);
+         }
+-        let state = self.get(expected)?;
+-        if state.retired || state.current != expected.generation || next.generation <= state.current {
++        let held = &self.states[self.index(expected)?];
++        if !held.state.owner.matches(expected) || next.generation <= expected.generation {
+             return Err(PeerRouteGuardError::Stale);
+         }
+-        if state.deliveries != 0 {
++        // A successful compound reservation excluded every actual delivery.
++        // A cancelled tentative reader can still be unwinding its probe.
++        if held.paused_here != Some(expected.generation) && expected.gate.count() != 0 {
+             return Err(PeerRouteGuardError::DeliveryBusy);
+         }
+         Ok(())
+     }
+-
+     pub fn can_commit(&self, next: &PeerRouteTicket, expected: &PeerRouteTicket) -> bool {
+         self.check_commit(next, expected).is_ok()
+     }
+-
+-    /// Same generation transition as `commit_from`, using the already-held
+-    /// original switch. All fallible final preflight belongs before this call.
+     pub fn commit_from(&mut self, next: &PeerRouteTicket, expected: &PeerRouteTicket) -> bool {
+-        if !self.can_commit(next, expected) { return false; }
+-        let held = self.get_mut(expected).expect("preflighted exact route state");
+-        held.state.current = next.generation;
+-        held.state.committed_at = std::time::Instant::now();
++        if !self.can_commit(next, expected) {
++            return false;
++        }
++        let index = self.index(expected).expect("validated exact switch");
++        if !self.states[index].state.paused
++            && self.try_quiesce(std::slice::from_ref(expected)).is_err()
++        {
++            return false;
++        }
++        let held = &mut self.states[index];
++        held.state.owner = Owner {
++            generation: next.generation,
++            committed_at: Instant::now(),
++            retired: false,
++            gate: next.gate.clone(),
++        };
+         held.state.paused = false;
+-        held.state.changes.send_replace(next.generation);
++        held.changed = true;
+         true
+     }
+-
+-    /// Same permanent retirement rule as the ordinary method; an old ticket
+-    /// cannot retire its successor. No mutex is acquired after publication.
+     pub fn retire_if_current(&mut self, ticket: &PeerRouteTicket) -> bool {
+-        let Ok(held) = self.get_mut(ticket) else { return false; };
+-        if held.state.retired || held.state.current != ticket.generation { return false; }
+-        held.state.retired = true;
+-        held.state.idle.send_replace(held.state.deliveries);
+-        held.state.changes.send_replace(held.state.current);
++        let Ok(index) = self.index(ticket) else {
++            return false;
++        };
++        let held = &mut self.states[index];
++        if !held.state.owner.matches(ticket) {
++            return false;
++        }
++        held.state.owner.gate.close();
++        held.state.owner.retired = true;
++        held.changed = true;
+         true
+     }
+ }
+-
+ impl Drop for PeerRouteGuardSet<'_> {
+     fn drop(&mut self) {
++        if !self
++            .states
++            .iter()
++            .any(|s| s.paused_here.is_some() || s.changed)
++        {
++            return;
++        }
++        let published = Arc::new(AtomicBool::new(false));
+         for held in &mut self.states {
+-            if held.paused_here.is_some_and(|generation| {
+-                !held.state.retired && held.state.current == generation
+-            }) {
++            if held.changed {
++                let old = held.original.route.owner.load().visible().clone();
++                let next = held.state.owner.clone();
++                held.original.route.owner.store(Arc::new(Publication {
++                    before: old,
++                    after: Some((published.clone(), next.clone())),
++                }));
++                if !next.retired {
++                    next.gate.open();
++                }
++            }
++        }
++        published.store(true, Ordering::Release);
++        for held in &mut self.states {
++            if held.changed {
++                held.original.route.owner.store(Arc::new(Publication {
++                    before: held.state.owner.clone(),
++                    after: None,
++                }));
++                held.original.route.changed.notify_waiters();
++            }
++            if held.paused_here == Some(held.state.owner.generation) && !held.state.owner.retired {
+                 held.state.paused = false;
+-            }
+-        }
+-    }
+-}
+-
+-impl Drop for PeerQuiescenceGuard {
+-    fn drop(&mut self) {
+-        let mut state = self.ticket.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.current == self.ticket.generation && !state.retired {
+-            state.paused = false;
++                held.state.owner.gate.open();
++            }
+         }
+     }
+ }
+ 
+ impl PeerRouteTicket {
+-    /// Identity comparison only; this never admits delivery or pins a generation.
+     pub fn same_generation(&self, other: &Self) -> bool {
+-        Arc::ptr_eq(&self.state, &other.state) && self.generation == other.generation
+-    }
+-
+-    /// Create the initial active peer. Staged tickets do not forward media.
++        Arc::ptr_eq(&self.gate, &other.gate)
++    }
+     pub fn initial() -> Self {
++        let gate = Admission::new(true);
++        let owner = Owner {
++            generation: 0,
++            committed_at: Instant::now(),
++            retired: false,
++            gate: gate.clone(),
++        };
+         Self {
+-            state: Arc::new(Mutex::new(State::default())),
++            state: Arc::new(Mutex::new(State {
++                owner: owner.clone(),
++                next: 0,
++                paused: false,
++            })),
++            route: Arc::new(Route {
++                owner: ArcSwap::from_pointee(Publication {
++                    before: owner,
++                    after: None,
++                }),
++                changed: Notify::new(),
++            }),
+             generation: 0,
+-        }
+-    }
+-
+-    /// Whether this generation currently owns speaking delivery.
++            gate,
++        }
++    }
+     pub fn is_active(&self) -> bool {
+-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        !state.retired && !state.paused && state.current == self.generation
+-    }
+-
+-    /// Current ownership independent of a temporary delivery pause.
++        self.is_current() && self.gate.active()
++    }
+     pub fn is_current(&self) -> bool {
+-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        !state.retired && state.current == self.generation
+-    }
+-
+-    /// Actual local cutover time for this current generation. This is only a
+-    /// queue-age boundary; it grants no authority and proves no media readiness.
+-    pub fn committed_at(&self) -> Option<std::time::Instant> {
+-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        (!state.retired && state.current == self.generation).then_some(state.committed_at)
+-    }
+-
+-    /// Await permanent retirement or a successor. Temporary quiescence does
+-    /// not invalidate already-admitted IO; its sender may finish draining.
++        self.route.owner.load().visible().matches(self)
++    }
++    pub fn committed_at(&self) -> Option<Instant> {
++        let view = self.route.owner.load();
++        let owner = view.visible();
++        owner.matches(self).then_some(owner.committed_at)
++    }
+     pub async fn invalidated(&self) {
+-        let mut changes = self
+-            .state
+-            .lock()
+-            .unwrap_or_else(|e| e.into_inner())
+-            .changes
+-            .subscribe();
+         loop {
++            let change = self.route.changed.notified();
+             if !self.is_current() {
+                 return;
+             }
+-            if changes.changed().await.is_err() {
+-                return;
+-            }
+-        }
+-    }
+-
+-    /// Stop new delivery and await the existing send guards. Wrap this future
+-    /// in a caller-selected timeout; dropping it restores admission. No mutex
+-    /// is held over the wait. A competing pause or retired generation fails.
++            change.await;
++        }
++    }
+     pub async fn quiesce(&self) -> Option<PeerQuiescenceGuard> {
+-        let mut idle = {
++        {
+             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-            if state.retired || state.paused || state.current != self.generation {
++            if !state.owner.matches(self) || state.paused {
+                 return None;
+             }
++            self.gate.close();
+             state.paused = true;
+-            state.changes.send_replace(state.current);
+-            state.idle.subscribe()
+-        };
++            self.route.changed.notify_waiters();
++        }
+         let guard = PeerQuiescenceGuard {
+             ticket: self.clone(),
+         };
+         loop {
+-            {
+-                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-                if state.retired || state.current != self.generation {
+-                    return None;
+-                }
+-                if state.deliveries == 0 {
+-                    return Some(guard);
+-                }
+-            }
+-            if idle.changed().await.is_err() {
++            let idle = self.gate.idle.notified();
++            let changed = self.route.changed.notified();
++            if !self.is_current() {
+                 return None;
+             }
+-        }
+-    }
+-
+-    /// Admit one transport delivery only while this peer is current. Admission
+-    /// and commit use the same lock, so a successful commit cannot overlap an
+-    /// admitted old-peer send. Call only after dequeueing at the transport.
++            if self.gate.count() == 0 {
++                return Some(guard);
++            }
++            tokio::select! { _=idle=>{}, _=changed=>{} }
++        }
++    }
+     pub fn try_begin_delivery(&self) -> Option<PeerDeliveryGuard> {
+-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.retired || state.paused || state.current != self.generation {
++        if !self.is_current() || !self.gate.begin() {
+             return None;
+         }
+-        state.deliveries = state.deliveries.checked_add(1)?;
+         Some(PeerDeliveryGuard {
+-            state: Arc::clone(&self.state),
++            gate: self.gate.clone(),
+         })
+     }
+-
+-    /// Cold control reservation with the same inactive-generation semantics as
+-    /// stage(), but an actual contended switch is distinguishable for a caller
+-    /// that must release its guards and keep the ORIGINAL deadline/token.
+-    pub fn try_stage(&self) -> Result<Option<Self>, PeerRouteGuardError> {
+-        let mut state = match self.state.try_lock() {
+-            Ok(state)=>state,
+-            Err(std::sync::TryLockError::WouldBlock)=>return Err(PeerRouteGuardError::MetadataBusy),
+-            Err(std::sync::TryLockError::Poisoned(error))=>error.into_inner(),
+-        };
+-        if state.retired {return Ok(None);}
+-        let Some(next)=state.next.checked_add(1) else {return Ok(None);};
+-        state.next=next;
+-        Ok(Some(Self {state:self.state.clone(),generation:next}))
+-    }
+-
+-    /// Reserve a distinct inactive generation, without changing the live peer.
+-    pub fn stage(&self) -> Option<Self> {
+-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.retired {
++    fn reserve_generation(&self, state: &mut State) -> Option<Self> {
++        if state.owner.retired {
+             return None;
+         }
+         state.next = state.next.checked_add(1)?;
+         Some(Self {
+             state: self.state.clone(),
++            route: self.route.clone(),
+             generation: state.next,
++            gate: Admission::new(false),
+         })
+     }
+-
+-    /// Commit only if the expected peer still owns delivery. A stale or foreign
+-    /// ticket cannot switch media, and an old generation cannot be reactivated.
++    pub fn try_stage(&self) -> Result<Option<Self>, PeerRouteGuardError> {
++        let mut state = match self.state.try_lock() {
++            Ok(state) => state,
++            Err(std::sync::TryLockError::WouldBlock) => {
++                return Err(PeerRouteGuardError::MetadataBusy)
++            }
++            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
++        };
++        Ok(self.reserve_generation(&mut state))
++    }
++    pub fn stage(&self) -> Option<Self> {
++        self.reserve_generation(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
++    }
+     pub fn commit_from(&self, expected: &Self) -> bool {
+-        if !Arc::ptr_eq(&self.state, &expected.state) {
+-            return false;
+-        }
+-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.retired
+-            || state.deliveries != 0
+-            || state.current != expected.generation
+-            || self.generation <= state.current
+-        {
+-            return false;
+-        }
+-        state.current = self.generation;
+-        state.committed_at = std::time::Instant::now();
+-        state.paused = false;
+-        state.changes.send_replace(self.generation);
+-        true
+-    }
+-
+-    /// Permanently stop this switch only if this ticket is still authoritative.
+-    /// Cleanup of an old bridge after cutover must not retire its successor.
++        PeerRouteGuardSet::single(expected).commit_from(self, expected)
++    }
+     pub fn retire_if_current(&self) -> bool {
+-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.retired || state.current != self.generation {
+-            return false;
+-        }
+-        state.retired = true;
+-        state.idle.send_replace(state.deliveries);
+-        state.changes.send_replace(state.current);
+-        true
+-    }
+-
+-    /// Await already-admitted sends after permanent retirement. No new send
+-    /// can enter while this waits. Cleanup must use a bounded caller deadline.
++        PeerRouteGuardSet::single(self).retire_if_current(self)
++    }
+     pub async fn wait_retired_drained(&self) -> bool {
+-        let mut idle = {
+-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-            if !state.retired {
++        let gate = {
++            let owner = self.route.owner.load();
++            if !owner.visible().retired {
+                 return false;
+             }
+-            state.idle.subscribe()
++            owner.visible().gate.clone()
+         };
+         loop {
+-            if self
+-                .state
+-                .lock()
+-                .unwrap_or_else(|e| e.into_inner())
+-                .deliveries
+-                == 0
+-            {
++            let idle = gate.idle.notified();
++            if gate.count() == 0 {
+                 return true;
+             }
+-            if idle.changed().await.is_err() {
+-                return false;
+-            }
+-        }
+-    }
+-
+-    /// Forward only for this active generation. Capacity is reserved without
+-    /// holding the switch lock; the final check and channel send share the same
+-    /// lock as commit. Thus a send blocked before commit cannot publish later
+-    /// under the old peer. Frames already accepted by the transport are outside
+-    /// this channel boundary and still require transport-level cutoff handling.
++            idle.await;
++        }
++    }
++    /// Reserve capacity before acquiring the exact generation's delivery fence.
++    /// The fence spans the synchronous channel publication only.
+     pub async fn forward<T>(
+         &self,
+         target: &mpsc::Sender<T>,
+         frame: T,
+     ) -> Result<bool, mpsc::error::SendError<T>> {
+-        let mut changes = {
+-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-            if state.retired || state.paused || state.current != self.generation {
+-                return Ok(false);
+-            }
+-            state.changes.subscribe()
+-        };
+-        let capacity = tokio::select! {
+-            biased;
+-            _ = changes.changed() => return Ok(false),
+-            capacity = target.reserve() => capacity,
++        let changes = self.route.changed.notified();
++        if !self.is_active() {
++            return Ok(false);
++        }
++        let capacity = tokio::select! {biased;
++            _=changes=>return Ok(false),
++            capacity=target.reserve()=>capacity,
+         };
+         let permit = match capacity {
+-            Ok(permit) => permit,
++            Ok(p) => p,
+             Err(_) => return Err(mpsc::error::SendError(frame)),
+         };
+-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+-        if state.retired || state.paused || state.current != self.generation {
++        let Some(_guard) = self.try_begin_delivery() else {
+             return Ok(false);
+-        }
++        };
+         permit.send(frame);
+         Ok(true)
+     }
+--- /dev/null
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch/admission.rs
+@@ -0,0 +1,159 @@
++//! Per-generation admission. Only control installs reservations or changes CLOSED.
++//! A delivery racing a compound reservation can veto the entire reservation.
++use arc_swap::ArcSwapOption;
++use std::sync::{
++    atomic::{AtomicU8, AtomicUsize, Ordering},
++    Arc,
++};
++use tokio::sync::Notify;
++
++const CLOSED: usize = 1 << (usize::BITS - 1);
++const RESERVING: usize = CLOSED >> 1;
++const COUNT: usize = RESERVING - 1;
++
++const PREPARING: u8 = 0;
++const ABORTED: u8 = 1;
++const QUIESCED: u8 = 2;
++
++#[derive(Default)]
++pub(super) struct Reservation(AtomicU8);
++impl Reservation {
++    pub(super) fn commit(&self) -> bool {
++        self.0
++            .compare_exchange(PREPARING, QUIESCED, Ordering::AcqRel, Ordering::Acquire)
++            .is_ok()
++    }
++    fn let_delivery_proceed(&self) -> bool {
++        self.0
++            .compare_exchange(PREPARING, ABORTED, Ordering::AcqRel, Ordering::Acquire)
++            != Err(QUIESCED)
++    }
++    fn quiesced(&self) -> bool {
++        self.0.load(Ordering::Acquire) == QUIESCED
++    }
++}
++
++pub(super) struct Admission {
++    word: AtomicUsize,
++    reservation: ArcSwapOption<Reservation>,
++    pub(super) idle: Notify,
++}
++
++impl Admission {
++    pub(super) fn new(open: bool) -> Arc<Self> {
++        Arc::new(Self {
++            word: AtomicUsize::new(if open { 0 } else { CLOSED }),
++            reservation: ArcSwapOption::empty(),
++            idle: Notify::new(),
++        })
++    }
++    pub(super) fn count(&self) -> usize {
++        self.word.load(Ordering::Acquire) & COUNT
++    }
++    pub(super) fn active(&self) -> bool {
++        let word = self.word.load(Ordering::Acquire);
++        if word & CLOSED != 0 {
++            return false;
++        }
++        if word & RESERVING == 0 {
++            return true;
++        }
++        let reservation = self.reservation.load();
++        // The owner folds a successful reservation into CLOSED before removing it.
++        !reservation.as_ref().is_some_and(|cut| cut.quiesced())
++            && self.word.load(Ordering::Acquire) & CLOSED == 0
++    }
++    pub(super) fn begin(&self) -> bool {
++        let count = self
++            .word
++            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
++                (word & CLOSED == 0 && word & COUNT != COUNT).then(|| word + 1)
++            });
++        let Ok(previous) = count else {
++            return false;
++        };
++        if previous & RESERVING != 0 {
++            let reservation = self.reservation.load();
++            if reservation
++                .as_ref()
++                .is_some_and(|cut| !cut.let_delivery_proceed())
++                || self.word.load(Ordering::Acquire) & CLOSED != 0
++            {
++                self.end();
++                return false;
++            }
++        }
++        true
++    }
++    pub(super) fn end(&self) {
++        let previous = self.word.fetch_sub(1, Ordering::AcqRel);
++        debug_assert!(previous & COUNT != 0);
++        if previous & (CLOSED | COUNT) == CLOSED | 1 {
++            self.idle.notify_waiters();
++        }
++    }
++    pub(super) fn close(&self) {
++        self.word.fetch_or(CLOSED, Ordering::AcqRel);
++    }
++    pub(super) fn open(&self) {
++        self.word.fetch_and(!CLOSED, Ordering::AcqRel);
++    }
++    /// A media increment ordered before this RMW is visible in its count. An
++    /// increment ordered after it must inspect this group's shared decision.
++    pub(super) fn reserve(&self, cut: &Arc<Reservation>) -> bool {
++        self.reservation.store(Some(cut.clone()));
++        let previous = self.word.fetch_or(RESERVING, Ordering::AcqRel);
++        debug_assert_eq!(previous & (CLOSED | RESERVING), 0);
++        previous & COUNT == 0
++    }
++    pub(super) fn finish_reservation(&self, committed: bool) {
++        if committed {
++            self.close();
++        }
++        self.word.fetch_and(!RESERVING, Ordering::AcqRel);
++        self.reservation.store(None);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn media_arriving_between_two_reservations_aborts_the_entire_cut() {
++        let first = Admission::new(true);
++        let second = Admission::new(true);
++        let cut = Arc::new(Reservation::default());
++        assert!(first.reserve(&cut));
++        assert!(
++            first.active() && first.begin(),
++            "read-only preparation refused incumbent"
++        );
++        first.end();
++        assert!(second.reserve(&cut));
++        assert!(
++            !cut.commit(),
++            "the cut ignored a media admission after its first check"
++        );
++        assert!(first.begin() && second.begin());
++        first.end();
++        second.end();
++        first.finish_reservation(false);
++        second.finish_reservation(false);
++        assert!(first.active() && second.active());
++    }
++
++    #[test]
++    fn idle_group_closes_every_member_on_one_decision() {
++        let first = Admission::new(true);
++        let second = Admission::new(true);
++        let cut = Arc::new(Reservation::default());
++        assert!(first.reserve(&cut) && second.reserve(&cut));
++        assert!(first.active() && second.active());
++        assert!(cut.commit());
++        assert!(!first.active() && !second.active());
++        assert!(!first.begin() && !second.begin());
++        first.finish_reservation(true);
++        assert!(!first.begin() && !second.begin());
++        second.finish_reservation(true);
++    }
++}

@@ -1,0 +1,120 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs b/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
+index a222100..f398b8d 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs
+@@ -93,6 +93,13 @@ pub(super) struct Probe {
+     pub(super) decoder: Mutex<Codecs>,
+     pub(super) cancel: CancellationToken,
+ }
++fn probe_metadata_error<T>(record_readiness: bool, error: std::sync::TryLockError<T>) -> StreamControlError {
++    if !record_readiness && matches!(error, std::sync::TryLockError::WouldBlock) {
++        return StreamControlError::MetadataBusy;
++    }
++    MediaTransitionError::Conflict.into()
++}
++
+ impl Probe {
+     pub(super) fn output_scope(
+         &self,
+@@ -153,7 +160,7 @@ impl Probe {
+         }
+         let registry = match self.registry.try_lock() {
+             Ok(r) => r,
+-            Err(_) => {
++            Err(error) => {
+                 // The successful audience cut may have consumed this exact
+                 // probe after the first check. A still-active probe fails
+                 // closed as before; a retired one lends no ordinary authority.
+@@ -162,7 +169,7 @@ impl Probe {
+                 {
+                     None
+                 } else {
+-                    Some(Err(MediaTransitionError::Conflict.into()))
++                    Some(Err(probe_metadata_error(record_readiness, error)))
+                 };
+             }
+         };
+@@ -214,7 +221,7 @@ impl Probe {
+             let ps = port
+                 .state
+                 .try_lock()
+-                .map_err(|_| MediaTransitionError::Conflict)?;
++                .map_err(|error| probe_metadata_error(record_readiness, error))?;
+             if !ps.ready || ps.status != PortStatus::Active {
+                 return Err(StreamControlError::NotReady);
+             }
+@@ -223,7 +230,7 @@ impl Probe {
+         let state = controller
+             .state
+             .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?;
++            .map_err(|error| probe_metadata_error(record_readiness, error))?;
+         validate(&state)?;
+         let revision = state.model.revision();
+         let ticket = port.ticket(TicketSide::Ingress);
+@@ -248,7 +255,7 @@ impl Probe {
+         let state = controller
+             .state
+             .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?;
++            .map_err(|error| probe_metadata_error(record_readiness, error))?;
+         controller.check_credential_snapshot(&credential)?;
+         validate(&state)?;
+         if state.model.revision() != revision
+@@ -296,7 +303,7 @@ impl Probe {
+         let state = controller
+             .state
+             .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?;
++            .map_err(|error| probe_metadata_error(record_readiness, error))?;
+         controller.check_credential_snapshot(&credential)?;
+         validate(&state)?;
+         if state.model.revision() != revision
+@@ -309,7 +316,7 @@ impl Probe {
+         let registry = self
+             .registry
+             .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?;
++            .map_err(|error| probe_metadata_error(record_readiness, error))?;
+         if self.cancel.is_cancelled()
+             || self.group.origins.len() != 1
+             || !self.group.contains(controller)
+@@ -324,7 +331,7 @@ impl Probe {
+         let current_probe = controller
+             .audio_preparation
+             .try_lock()
+-            .map_err(|_| MediaTransitionError::Conflict)?
++            .map_err(|error| probe_metadata_error(record_readiness, error))?
+             .as_ref()
+             .and_then(Weak::upgrade)
+             .ok_or(StreamControlError::NotReady)?;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
+index ccc14d6..7d1da63 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
+@@ -1087,3 +1087,25 @@ async fn candidate_cut_qualification_keeps_original_private_readiness_decoder_un
+     observe_preparation(&target, 807).unwrap();
+     assert!(probe.consumer.decoded_since(&node.controller, since));
+ }
++
++#[tokio::test]
++async fn candidate_cut_retries_same_frame_after_definite_private_registry_contention() {
++    let target = Target::new(true).await;
++    let probe = target.preparation.probe.clone();
++    let node = &target.room.nodes["fresh"];
++    let port = node.adapter.port(Medium::Audio);
++    let packet = frame(&port, 808);
++    let since = Instant::now();
++    let occupied = probe.registry.lock().unwrap();
++    assert!(matches!(probe.qualify_candidate_audio(&node.controller, &port.0, &packet),
++        Some(Err(StreamControlError::MetadataBusy))));
++    drop(occupied);
++    assert!(matches!(probe.qualify_candidate_audio(&node.controller, &port.0, &packet),
++        Some(Ok(_))));
++    assert!(!probe.consumer.decoded_since(&node.controller, since));
++
++    target.room.domain.local_preparations.lock().unwrap()
++        .remove(&ConnectionId::from_string("fresh"));
++    assert!(matches!(probe.qualify_candidate_audio(&node.controller, &port.0, &packet),
++        Some(Err(StreamControlError::Unsupported))));
++}

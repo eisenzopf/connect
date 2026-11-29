@@ -1,0 +1,130 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4137,58 +4137,74 @@
+             .try_acquire_owned()
+             .map_err(|_| MediaTransitionError::Conflict)?;
+         self.check_credential_snapshot(&credential)?;
+-        let now = Instant::now();
+-        let ticket = {
+-            let state = &mut *self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            if state.closed {
+-                return Err(StreamControlError::Cancelled);
+-            }
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            let ticket = match selected {
+-                Some(selected) => state.model.prepare_selected(
+-                    &auth.current(),
+-                    expected,
+-                    &auth.local,
+-                    &auth.remote,
+-                    selected,
+-                    now,
+-                    deadline.into_std(),
+-                )?,
+-                None => state.model.prepare(
+-                    &auth.current(),
+-                    expected,
+-                    &auth.local,
+-                    &auth.remote,
+-                    desired,
+-                    now,
+-                    deadline.into_std(),
+-                )?,
+-            };
+-            if let Err(error) = self.validate_audio_consumer_plans(ticket.streams()) {
+-                state.model.abort(ticket)?;
+-                return Err(error);
+-            }
+-            let new_ports = ticket
+-                .streams()
+-                .iter()
+-                .filter(|plan| {
+-                    state
+-                        .active
+-                        .get(&plan.requested.logical_id)
+-                        .is_none_or(|old| {
+-                            old.binding.negotiated != **plan
+-                                || replace.contains(&plan.requested.logical_id)
+-                        })
+-                })
+-                .count();
+-            if state.opened_ports.saturating_add(new_ports) > state.model.opened_stream_limit() {
+-                state.model.abort(ticket)?;
+-                return Err(MediaTransitionError::Capacity.into());
+-            }
+-            ticket
++        let ticket = loop {
++            let prepared = (|| -> ControlResult<PreparedMediaChange> {
++                // Resolve current policy before taking the media controller State.
++                // A contended State drops this read before the next wait.
++                let scope = self.scope(&credential.principal, MediaPurpose::Control);
++                let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
++                let auth = lease.authority();
++                Self::check(&scope, auth)?;
++                let mut state = self.try_control_state("change-prepare-state")?;
++                self.check_credential_snapshot(&credential)?;
++                if state.closed || self.shutdown.is_cancelled() || cancellation.is_cancelled() || control_cancel.is_cancelled() {
++                    return Err(StreamControlError::Cancelled);
++                }
++                let now = Instant::now();
++                if now >= deadline.into_std() {
++                    return Err(StreamControlError::Deadline);
++                }
++                let ticket = match selected {
++                    Some(selected) => state.model.prepare_selected(
++                        &auth.current(),
++                        expected,
++                        &auth.local,
++                        &auth.remote,
++                        selected,
++                        now,
++                        deadline.into_std(),
++                    )?,
++                    None => state.model.prepare(
++                        &auth.current(),
++                        expected,
++                        &auth.local,
++                        &auth.remote,
++                        desired,
++                        now,
++                        deadline.into_std(),
++                    )?,
++                };
++                if let Err(error) = self.validate_audio_consumer_plans(ticket.streams()) {
++                    state.model.abort(ticket)?;
++                    return Err(error);
++                }
++                let new_ports = ticket
++                    .streams()
++                    .iter()
++                    .filter(|plan| {
++                        state
++                            .active
++                            .get(&plan.requested.logical_id)
++                            .is_none_or(|old| {
++                                old.binding.negotiated != **plan
++                                    || replace.contains(&plan.requested.logical_id)
++                            })
++                    })
++                    .count();
++                if state.opened_ports.saturating_add(new_ports) > state.model.opened_stream_limit() {
++                    state.model.abort(ticket)?;
++                    return Err(MediaTransitionError::Capacity.into());
++                }
++                Ok(ticket)
++            })();
++            match prepared {
++                Err(StreamControlError::MetadataBusy) => {
++                    media_subscriptions::metadata_wait(
++                        self.shutdown.clone(), cancellation.clone(), control_cancel.clone(), deadline,
++                    ).await?;
++                }
++                result => break result?,
++            }
+         };
+         let mut candidate = Candidate {
+             owner: self.clone(),

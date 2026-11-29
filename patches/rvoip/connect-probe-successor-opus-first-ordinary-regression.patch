@@ -1,0 +1,318 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index b358b8d..9547e12 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -1392,6 +1392,18 @@ pub(crate) struct GuardedAudioMixer {
+     _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard,
+ }
+ impl GuardedAudioMixer {
++    #[cfg(all(test, feature = "opus"))]
++    pub(super) fn collect_original_pcm_for_cut_test(
++        &self,
++        connection: &ConnectionId,
++    ) -> ControlResult<Vec<i16>> {
++        let mut members = self.members.lock().unwrap();
++        let member = members.get_mut(connection).ok_or(StreamControlError::NotReady)?;
++        member.refresh()?;
++        member.collect();
++        let first = member.pending.front().ok_or(StreamControlError::NotReady)?;
++        Ok(first.samples.iter().copied().collect())
++    }
+     // Read-only original queues for the adoption regression; no samples,
+     // identities, clock updates or authority can be supplied by this hook.
+     #[cfg(test)]
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+index 3a00bd7..b780569 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -621,6 +621,13 @@ impl GuardedMediaScene {
+         self.members.lock().unwrap().get(connection)
+             .map(|member| member.egress.contains_key(logical))
+     }
++    #[cfg(all(test, feature = "opus"))]
++    pub(super) fn collect_original_pcm_for_cut_test(
++        &self,
++        connection: &ConnectionId,
++    ) -> ControlResult<Vec<i16>> {
++        self.audio.collect_original_pcm_for_cut_test(connection)
++    }
+     #[cfg(test)]
+     pub(crate) fn audio_queue_state_for_test(
+         &self,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+index e291a17..3d1d994 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -668,6 +668,10 @@ impl Room {
+         resources: Option<PreparedParticipantReplacement>,
+         media: Vec<DesiredStream>,
+     ) {
++        let opus = o.local.send.iter().any(|media| {
++            media.medium == Medium::Audio
++                && matches!(media.formats.as_slice(), [MediaFormat::Encoded { name, .. }] if name == "opus")
++        });
+         self.domain
+             .base
+             .0
+@@ -676,6 +680,9 @@ impl Room {
+             .owners
+             .insert(name.into(), o);
+         let adapter = Adapter::new_with_physical_video(self.physical_video.get(name).cloned().unwrap_or_default());
++        if opus {
++            adapter.audio_pt.store(111, Ordering::Release);
++        }
+         let c = StreamController::new(
+             ConversationId::from_string("conversation"),
+             SessionId::from_string("session"),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs
+index af319e2..bfabde8 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement.rs
+@@ -155,6 +155,43 @@ impl Move {
+         confirmation:EndpointConfirmationPolicy,private_primary:bool,muted_preroll:bool,
+         physical_video:PhysicalVideoFixtures,
+     )->Self {
++        Self::with_replacement_audio_format(
++            closed, route_actor, logical, media, confirmation, private_primary,
++            muted_preroll, physical_video, None,
++        ).await
++    }
++
++    #[cfg(feature = "opus")]
++    async fn with_opus_replacement() -> Self {
++        Self::with_replacement_audio_format(
++            false,
++            "alice",
++            false,
++            vec![desired(Medium::Audio)],
++            EndpointConfirmationPolicy::AnsweredDtmf { digits: "7".into() },
++            false,
++            true,
++            BTreeMap::new(),
++            Some(MediaFormat::Encoded {
++                name: "opus".into(),
++                clock_rate_hz: 48000,
++                channels: 1,
++                fmtp: None,
++            }),
++        ).await
++    }
++
++    async fn with_replacement_audio_format(
++        closed: bool,
++        route_actor: &str,
++        logical: bool,
++        media: Vec<DesiredStream>,
++        confirmation: EndpointConfirmationPolicy,
++        private_primary: bool,
++        muted_preroll: bool,
++        physical_video: PhysicalVideoFixtures,
++        replacement_audio: Option<MediaFormat>,
++    ) -> Self {
+         let mut room = Room::new_with_kinds_and_physical_video(BTreeMap::new(),physical_video).await;
+         let source = room.domain.base.0.read().await.owners["alice"].clone();
+         let mut other = source.clone();
+@@ -337,6 +374,15 @@ impl Move {
+         owner.endpoint = ep;
+         owner.connection = pending.binding().clone();
+         owner.presence = pending.appearance().clone();
++        if let Some(format) = &replacement_audio {
++            for caps in [&mut owner.local, &mut owner.remote] {
++                for audio in caps.send.iter_mut().chain(&mut caps.receive)
++                    .filter(|entry| entry.medium == Medium::Audio)
++                {
++                    audio.formats = vec![format.clone()];
++                }
++            }
++        }
+         room.add_owned_with_media(
+             "device",
+             route_actor,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs
+index 262d8fc..f23b332 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum.rs
+@@ -443,3 +443,7 @@ async fn controlled_replacement_tick_distinguishes_fresh_ordinary_input_from_pri
+         );
+     }
+ }
++
++#[cfg(feature = "opus")]
++#[path = "adoption_quantum/opus_cut.rs"]
++mod opus_cut;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/opus_cut.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/opus_cut.rs
+new file mode 100644
+index 0000000..243dfa6
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/opus_cut.rs
+@@ -0,0 +1,170 @@
++//! A continuous Opus publisher changes eligibility at one real replacement cut.
++use super::*;
++use crate::staged_streams::guarded_audio::Codecs;
++use rvoip_media_core::{AudioFrame, codec::audio::AudioCodec, codec::factory::CodecFactory};
++
++fn encoded_original(
++    port: &AdapterMediaPort,
++    encoder: &mut dyn AudioCodec,
++    ordinal: u32,
++    hz: f64,
++) -> MediaFrame {
++    let timestamp_rtp = u32::MAX.wrapping_sub(1920).wrapping_add(ordinal * 960);
++    let samples = (0..960)
++        .map(|sample| {
++            let index = ordinal * 960 + sample;
++            let phase = f64::from(index) * hz * std::f64::consts::TAU / 48000.0;
++            (11000.0 * phase.sin()).round() as i16
++        })
++        .collect();
++    let payload = encoder
++        .encode(&AudioFrame {
++            samples,
++            sample_rate: 48000,
++            channels: 1,
++            duration: Duration::from_millis(20),
++            timestamp: timestamp_rtp,
++        })
++        .unwrap();
++    MediaFrame {
++        stream_id: port.binding().transport_id.clone(),
++        kind: StreamKind::Audio,
++        payload: payload.into(),
++        timestamp_rtp,
++        source_clock: None,
++        captured_at: chrono::Utc::now(),
++        payload_type: Some(111),
++    }
++}
++
++async fn drain_candidate_audio(f: &mut Move) {
++    let queue = outgoing(&mut f.room.nodes.get_mut("device").unwrap().out).await;
++    queue
++        .deliver(|frame| async move {
++            let mut decoder = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++            let decoded = decoder.decode(&frame.payload).unwrap();
++            assert!(!decoded.samples.is_empty());
++            Ok(())
++        })
++        .await
++        .unwrap();
++}
++
++#[tokio::test]
++async fn actual_preparation_to_ordinary_cut_cold_starts_the_opus_decoder() {
++    let mut f = Move::with_opus_replacement().await;
++    let work = catch_original(async {
++        let port = f.room.nodes["device"].adapter.port(Medium::Audio);
++        let format = &port.binding().negotiated.format;
++        assert!(matches!(format, MediaFormat::Encoded { name, .. } if name == "opus"));
++        let mut publisher = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++        let mut warm = Codecs::new(format, 111, f.room.scene.rate).unwrap();
++        let mut cold = Codecs::new(format, 111, f.room.scene.rate).unwrap();
++
++        for ordinal in 0..8 {
++            let frame = encoded_original(&port, publisher.as_mut(), ordinal, 900.0);
++            assert!(!warm.decode(&frame).unwrap().samples.is_empty());
++            assert!(
++                port.retain_original_ingress(frame, Instant::now())
++                    .unwrap()
++                    .is_none()
++            );
++        }
++        let mut prompt = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++        let local = encoded_original(&port, prompt.as_mut(), 0, 700.0);
++        f.room.nodes["device"]
++            .controller
++            .try_queue_local_audio(
++                &desired(Medium::Audio).logical_id,
++                local,
++                LocalAudioPurpose::EndpointPreparation {
++                    operation_id: f.local_preparation_operation().to_owned(),
++                },
++            )
++            .unwrap();
++        drain_candidate_audio(&mut f).await;
++        assert!(f._audio_probe.as_ref().unwrap().has_duplex_io());
++        f.confirm().await;
++        let prepared = prepare(&f, deadline(), CancellationToken::new()).await;
++        f.room.publish("bob", 6000).unwrap();
++        one_original_audio_tick(&f);
++        drain_candidate_audio(&mut f).await;
++        assert!(prepared.has_delivered_remote_audio());
++        drain_outputs(&mut f);
++
++        let old = ConnectionId::from_string("alice");
++        let successor = ConnectionId::from_string("device");
++        assert!(f.room.scene.contains_connection(&old));
++        assert_eq!(
++            f.room.scene.audio_queue_state_for_test(&successor),
++            Some((0, false, 0, 0))
++        );
++        f.room.publish("alice", 800).unwrap();
++        one_original_audio_tick(&f);
++        f.room.heard("bob", 800).await;
++
++        let owner = {
++            let read = f.room.domain.base.0.read().await;
++            f.room
++                .domain
++                .resource_owner(&read, read.owners["device"].clone())
++                .unwrap()
++        };
++        let logical = f
++            .model
++            .stage_replacement(
++                &owner.member,
++                &owner.member,
++                f.pending.intent().clone(),
++                &f.pending,
++                &owner.endpoint,
++            )
++            .unwrap();
++        let plan = f.plan().unwrap();
++        let _ = f.commit(plan).await.unwrap();
++        f.model.commit_replacement(logical);
++        f.model
++            .require_live_binding(&owner.member, &owner.connection)
++            .unwrap();
++        f.room
++            .domain
++            .base
++            .0
++            .write()
++            .await
++            .owners
++            .insert("device".into(), owner);
++        assert!(!f.room.scene.contains_connection(&old));
++        assert_eq!(
++            f.room.scene.audio_queue_state_for_test(&successor),
++            Some((0, false, 0, 0))
++        );
++
++        let first = encoded_original(&port, publisher.as_mut(), 8, 1700.0);
++        let expected_cold = cold.decode(&first).unwrap().samples;
++        let expected_warm = warm.decode(&first).unwrap().samples;
++        assert_ne!(expected_warm, expected_cold);
++        let mut original = port
++            .retain_original_ingress(first, Instant::now())
++            .unwrap()
++            .unwrap();
++        original.try_publish_clocked(|_| None).unwrap();
++        let actual = f
++            .room
++            .scene
++            .collect_original_pcm_for_cut_test(&successor)
++            .unwrap();
++        assert!(!actual.is_empty());
++        assert_eq!(actual, expected_cold);
++    })
++    .await;
++    let cleanup = close_originals(&f).await;
++    assert!(
++        cleanup
++            .iter()
++            .all(|(_, joined, ports)| *joined && *ports == 0)
++    );
++    if let Err(panic) = work {
++        resume_unwind(panic);
++    }
++}

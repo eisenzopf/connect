@@ -1,0 +1,54 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -42,6 +42,50 @@
+ }
+ async fn cleanup(controllers:&[Arc<StreamController>])->Vec<usize> {
+     let mut remaining=Vec::new();for controller in controllers {remaining.push(controller.shutdown(deadline()).await);}remaining
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn retained_audio_and_video_continue_while_the_scene_registry_is_held() {
++    let s = Scene::new(&[Medium::Audio, Medium::Video]).await;
++    receive_alice_video(&s, &s.f.b).await;
++    s.scene.change_subscriptions(
++        &s.f.b.connection, s.f.b.revision(),
++        AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Participant(
++            s.f.a.origin_member.participant().clone(),
++        )]),
++        deadline(), CancellationToken::new(), None,
++    ).await.unwrap();
++    let mut audio = s.f.ba.port(Medium::Audio).take_egress().unwrap();
++    let mut video = s.f.ba.port(Medium::Video).take_egress().unwrap();
++    publication(&s, Medium::Audio, 160).unwrap();
++    s.scene.tick();
++    assert_audio(outgoing(&mut audio).await).await;
++    tokio::time::sleep(Duration::from_millis(25)).await;
++    while audio.try_recv().is_ok() {}
++
++    let held = s.scene.members.lock().unwrap();
++    publication(&s, Medium::Audio, 320).unwrap();
++    publication(&s, Medium::Video, 31700).unwrap();
++    let (tick, done) = tick_thread(s.scene.clone());
++    let progressed = done.recv_timeout(Duration::from_millis(500)).is_ok();
++    let pending_audio = audio.try_recv().ok();
++    let pending_video = video.try_recv().ok();
++    drop(held);
++    tick.join().unwrap();
++    assert!(progressed && pending_audio.is_some() && pending_video.is_some(),
++        "held control registry stopped established media: tick={progressed} audio={} video={}",
++        pending_audio.is_some(), pending_video.is_some());
++    assert_audio(pending_audio.unwrap()).await;
++    let (delivered, frame) = actual_video(pending_video).await;
++    assert!(delivered && frame.is_some_and(|frame| frame.timestamp_rtp == 31700));
++    assert!(video.try_recv().is_err(), "the original publication must be delivered once");
++    publication(&s, Medium::Video, 31800).unwrap();
++    s.scene.tick();
++    let retired_packet = outgoing(&mut video).await;
++    s.scene.remove(&s.f.a.connection);
++    let (retired_delivered, retired_frame) = actual_video(Some(retired_packet)).await;
++    assert!(!retired_delivered && retired_frame.is_none());
++    assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
+ }
+ 
+ #[tokio::test(flavor="multi_thread",worker_threads=2)]

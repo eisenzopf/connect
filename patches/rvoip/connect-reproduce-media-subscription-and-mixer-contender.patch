@@ -1,0 +1,112 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -527,3 +527,66 @@
+     assert!(drained.is_ok()&&empty&&repeated.is_ok(),"terminal success must drain exact captured orphan keys too");
+     assert!(remaining.iter().all(|count|*count==0));
+ }
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn programme_audio_and_video_continue_during_mix_role_subscription_and_route_writers() {
++    let s = Scene::new(&[Medium::Audio, Medium::Video]).await;
++    receive_alice_video(&s, &s.f.b).await;
++    s.scene.change_subscriptions(
++        &s.f.b.connection, s.f.b.revision(),
++        AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Participant(
++            s.f.a.origin_member.participant().clone(),
++        )]),
++        deadline(), CancellationToken::new(), None,
++    ).await.unwrap();
++    let mut video = s.f.ba.port(Medium::Video).take_egress().unwrap();
++    let mut audio = s.f.ba.port(Medium::Audio).take_egress().unwrap();
++    let scene = s.scene.clone();
++    let camera = s.f.aa.port(Medium::Video);
++    let microphone = s.f.aa.port(Medium::Audio);
++    let role = s.f.b.audio_consumer.lock().unwrap().as_ref().unwrap().upgrade().unwrap();
++    let source = s.f.a.clone();
++    let target = s.f.b.clone();
++    let held_scene = scene.clone();
++    let (prepared, start) = std::sync::mpsc::sync_channel(1);
++    let (worker, done) = control_thread(move || async move {
++        start.recv_timeout(Duration::from_secs(3)).unwrap();
++        let audio_result = microphone.retain_original_ingress(frame(&microphone, 160), Instant::now())
++            .and_then(|original| original.ok_or(StreamControlError::NotReady))
++            .and_then(|mut original| original.try_publish_clocked(|_| None));
++        let video_result = camera.try_publish(&frame(&camera, 96500));
++        scene.tick_media();
++        let heard = if let Ok(packet) = audio.try_recv() {
++            assert_audio(packet).await;
++            true
++        } else {
++            false
++        };
++        let (shown, frame) = actual_video(video.try_recv().ok()).await;
++        Ok((audio_result, video_result, heard, shown, frame, audio, video))
++    });
++    let processed = held_scene.with_mixer_registry_for_test(|| {
++        let _source_slot = source.audio_consumer.lock().unwrap();
++        let _target_slot = target.audio_consumer.lock().unwrap();
++        role.with_control_writer_for_test(|| role.subscriptions.with_control_writer_for_test(|| {
++            target.direct_subscriptions.with_routing_exclusion_for_test(|| {
++                prepared.send(()).unwrap();
++                done.recv_timeout(Duration::from_millis(600)).is_ok()
++            })
++        }))
++    });
++    let (published_audio, published_video, heard, shown, frame, mut audio, mut video) = worker.join().unwrap().unwrap();
++    assert!(processed && published_audio.is_ok() && published_video.is_ok() && heard && shown,
++        "media waited on a cold mixer, role, selection or directory writer: tick={processed} ingress={published_audio:?}/{published_video:?} egress={heard}/{shown}");
++    assert!(frame.is_some_and(|frame| frame.timestamp_rtp == 96500));
++
++    let logical = desired(Medium::Audio).logical_id;
++    s.f.a.set_media_gate(s.f.a.revision(), &BTreeSet::from([logical]), StreamGateAction::Mute, deadline()).await.unwrap();
++    assert!(publication(&s, Medium::Audio, 320).is_err());
++    publication(&s, Medium::Video, 96800).unwrap();
++    s.scene.tick_media();
++    let (shown, frame) = actual_video(video.try_recv().ok()).await;
++    assert!(shown && frame.is_some_and(|frame| frame.timestamp_rtp == 96800));
++    assert!(audio.try_recv().is_err());
++    assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
++}
++
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
+@@ -821,3 +821,11 @@
+         }))
+     }
+ }
++
++#[cfg(test)]
++impl AudioConsumer {
++    pub(in crate::staged_streams) fn with_control_writer_for_test<T>(&self, exercise: impl FnOnce() -> T) -> T {
++        let _state = self.state.lock().unwrap();
++        exercise()
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -1391,3 +1391,12 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++impl SubscriptionGate {
++    pub(in crate::staged_streams) fn with_control_writer_for_test<T>(&self, exercise: impl FnOnce() -> T) -> T {
++        let _state = self.state.lock().unwrap();
++        let _preparation = self.preparation.lock().unwrap();
++        exercise()
++    }
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -1544,3 +1544,11 @@
+         Ok(lease)
+     }
+ }
++
++#[cfg(test)]
++impl GuardedMediaScene {
++    pub(in crate::staged_streams) fn with_mixer_registry_for_test<T>(&self, exercise: impl FnOnce() -> T) -> T {
++        let _held = self.audio.members.lock().unwrap();
++        exercise()
++    }
++}

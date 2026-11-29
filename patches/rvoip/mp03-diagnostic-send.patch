@@ -1,0 +1,110 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4819,7 +4819,7 @@
+     async fn with_current_control_state<T>(
+         &self,
+         credential: &CredentialSnapshot,
+-        control: Option<&MediaControl>,
++        control: &mut Option<MediaControl>,
+         cancelled: &CancellationToken,
+         deadline: tokio::time::Instant,
+         stage: &'static str,
+@@ -4834,7 +4834,7 @@
+             }
+             let result = (|| {
+                 let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-                let lease = control_read(self.policy.as_ref(), &scope, control)?;
++                let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+                 let auth = lease.authority();
+                 Self::check(&scope, auth)?;
+                 let mut state = self.try_control_state(stage)?;
+@@ -4845,7 +4845,7 @@
+                 if tokio::time::Instant::now() >= deadline {
+                     return Err(StreamControlError::Deadline);
+                 }
+-                if let Some(control) = control {
++                if let Some(control) = control.as_ref() {
+                     control.valid()?;
+                 }
+                 operation(&mut state, auth)
+@@ -4868,7 +4868,7 @@
+         action: StreamGateAction,
+         deadline: tokio::time::Instant,
+         credential: CredentialSnapshot,
+-        control: Option<MediaControl>,
++        mut control: Option<MediaControl>,
+     ) -> ControlResult<(u64, Vec<LogicalStream>)> {
+         let deadline = Self::command_deadline(&credential.principal, deadline)
+             .min(control.as_ref().map_or(deadline, |c| c.deadline));
+@@ -4891,7 +4891,7 @@
+         };
+         self.check_credential_snapshot(&credential)?;
+         let ports = self.with_current_control_state(
+-            &credential, control.as_ref(), &cancelled, deadline, "gate-prepare-state",
++            &credential, &mut control, &cancelled, deadline, "gate-prepare-state",
+             |state, auth| {
+                 if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+                     return Err(StreamControlError::Authority);
+@@ -4915,7 +4915,7 @@
+             }
+         }
+         let outcome = self.with_current_control_state(
+-            &credential, control.as_ref(), &cancelled, deadline, "gate-commit-state",
++            &credential, &mut control, &cancelled, deadline, "gate-commit-state",
+             |state, auth| {
+                 if state.closed || self.shutdown.is_cancelled() || cancelled.is_cancelled() {
+                     return Err(StreamControlError::Cancelled);
+@@ -4994,7 +4994,7 @@
+         paused: bool,
+         deadline: tokio::time::Instant,
+         credential: CredentialSnapshot,
+-        control: Option<MediaControl>,
++        mut control: Option<MediaControl>,
+     ) -> ControlResult<()> {
+         let control_cancel = control
+             .as_ref()
+@@ -5012,7 +5012,7 @@
+             .map_err(|_| MediaTransitionError::Conflict)?;
+         self.check_credential_snapshot(&credential)?;
+         let port = self.with_current_control_state(
+-            &credential, control.as_ref(), &control_cancel, deadline, "pause-prepare-state",
++            &credential, &mut control, &control_cancel, deadline, "pause-prepare-state",
+             |state, auth| {
+                 state.model.authorize_binding(&auth.current())?;
+                 if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+@@ -5034,7 +5034,7 @@
+             drained.push(tokio::select! {biased;_=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),_=self.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),result=tokio::time::timeout_at(deadline,old.quiesce())=>result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?});
+         }
+         self.with_current_control_state(
+-            &credential, control.as_ref(), &control_cancel, deadline, "pause-commit-state",
++            &credential, &mut control, &control_cancel, deadline, "pause-commit-state",
+             |state, auth| {
+                 if state.closed {
+                     return Err(StreamControlError::Cancelled);
+@@ -5092,7 +5092,7 @@
+         expected: u64,
+         deadline: tokio::time::Instant,
+         credential: CredentialSnapshot,
+-        control: Option<MediaControl>,
++        mut control: Option<MediaControl>,
+     ) -> ControlResult<()> {
+         let control_cancel = control
+             .as_ref()
+@@ -5110,7 +5110,7 @@
+             .map_err(|_| MediaTransitionError::Conflict)?;
+         self.check_credential_snapshot(&credential)?;
+         let port = self.with_current_control_state(
+-            &credential, control.as_ref(), &control_cancel, deadline, "end-stream-prepare-state",
++            &credential, &mut control, &control_cancel, deadline, "end-stream-prepare-state",
+             |state, auth| {
+                 state.model.authorize_binding(&auth.current())?;
+                 if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+@@ -5150,7 +5150,7 @@
+             drained.push(tokio::select! {biased;_=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),_=self.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),result=tokio::time::timeout_at(deadline,ticket.quiesce())=>result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?});
+         }
+         self.with_current_control_state(
+-            &credential, control.as_ref(), &control_cancel, deadline, "end-stream-state",
++            &credential, &mut control, &control_cancel, deadline, "end-stream-state",
+             |state, auth| {
+                 if state.closed || self.shutdown.is_cancelled() || control_cancel.is_cancelled() {return Err(StreamControlError::Cancelled);}
+                 if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}

@@ -1,0 +1,274 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1392,6 +1392,7 @@
+         logical: &mut dyn crate::orchestrator::participant_control::ManagedAudiencePublication,
+     ) -> AudienceCutAttempt {
+         let mut effect_possible=false;
++        let mut failure_boundary = "bridge-adoption";
+         // The original owned resources remain OUTSIDE the caught closure;
+         // unwinding final guards cannot destroy them under caller authority.
+         let mut published_post=None;
+@@ -1400,31 +1401,40 @@
+         let caught=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ControlResult<(AudioAudienceOutcome,AudioAudienceCommit,Instant)> {
+             let plan=&prepared.plan;
+             prepared.require_current_bridge_adoption()?;
++            failure_boundary = "scene-routing-metadata";
+             let members=super::control_metadata::try_lock(&self.members)?;
+             let mut registry=super::control_metadata::try_lock(&self.audiences)?;
+             let mut disclosure=super::control_metadata::try_lock(&self.disclosure_changed_at)?;
++            failure_boundary = "scene-members-and-revision";
+             if !exact_members(&members,plan)||registry.revision!=plan.request.expected_revision||registry.revision==u64::MAX {
+                 return Err(MediaTransitionError::Conflict.into());
+             }
++            failure_boundary = "old-video-freeze";
+             let frozen=prepared.freeze.as_ref().map(|facts|facts.try_lock()).transpose()?;
++            failure_boundary = "target-control-flights";
+             let _flights=prepared.targets.iter().filter(|target|!frozen.as_ref().is_some_and(|freeze|freeze.holds_controller(&target.controller)))
+                 .map(|target|target.controller.inflight.clone().try_acquire_owned().map_err(|_|StreamControlError::MetadataBusy))
+                 .collect::<ControlResult<Vec<_>>>()?;
+             // The bridge transfer takes the SAME target control flight. Recheck
+             // after all flights, before any Port/consumer/ticket cut resources.
++            failure_boundary = "bridge-adoption";
+             prepared.require_current_bridge_adoption()?;
++            failure_boundary = "target-model-locks";
+             let mut states=prepared.targets.iter().map(|target|super::control_metadata::try_lock(&target.controller.state)).collect::<ControlResult<Vec<_>>>()?;
++            failure_boundary = "captured-target-state";
+             for (target,state) in prepared.targets.iter().zip(&states) {
+                 let member=turn.members.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 let actual=members.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 if !member.matches(actual,state) {return Err(MediaTransitionError::Conflict.into());}
+             }
++            failure_boundary = "captured-direct-publisher";
+             let external=turn.direct_sources.iter().filter(|source|!prepared.targets.iter().any(|target|Arc::ptr_eq(&target.controller,&source.controller))).collect::<Vec<_>>();
+             let external_states=external.iter().map(|source|super::control_metadata::try_lock(&source.controller.state)).collect::<ControlResult<Vec<_>>>()?;
+             for (source,state) in external.iter().zip(&external_states) {source.validate_guarded(state)?;}
+             for source in &turn.direct_sources {
+                 if let Some(index)=prepared.targets.iter().position(|target|Arc::ptr_eq(&target.controller,&source.controller)) {source.validate_guarded(&states[index])?;}
+             }
++            failure_boundary = "physical-route-guards";
+             let (mut all_ports,mut all_consumers,mut all_tickets)=cut_resources(plan,&turn.members)?;
+             // Same-policy/session Direct publishers need not be scene members.
+             // Their exact selected physical Ports/tickets join the SAME final
+@@ -1465,9 +1475,11 @@
+             for (((target,state),audio_commit),direct_commit) in prepared.targets.iter().zip(&states).zip(&audio).zip(&direct) {
+                 if prepared.cancellation.is_cancelled()||target.controller.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+                 if tokio::time::Instant::now()>=turn.deadline.min(prepared.deadline).min(grant.deadline()) {return Err(StreamControlError::Deadline);}
++                failure_boundary = "target-credential";
+                 target.controller.check_credential_snapshot(&target.credential)?;
+                 let scope=target.controller.scope(&target.credential.principal,MediaPurpose::Control);
+                 let intent=if plan.replacement.is_some(){MediaControlIntent::DeviceReplacement{plan}}else{MediaControlIntent::Handoff{plan}};
++                failure_boundary = "target-grant-and-owner";
+                 grant.check_media_current(&target.controller,&scope,&intent)?;
+                 let control=turn.controls.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+                 control.valid()?;
+@@ -1475,22 +1487,31 @@
+                 // is a stale turn, never a policy callback beneath these gates.
+                 let owner=turn.reads.read(super::control_turn_reads::Key::owner(&scope),||Err(StreamControlError::Authority))?;
+                 StreamController::check(&scope,&owner)?;
++                failure_boundary = "target-routing-revision";
+                 state.model.check_routing(&owner.current(),plan.expected[&target.controller.connection])?;
+                 let member=&turn.members[&target.controller.connection];
++                failure_boundary = "target-audio-selection";
+                 target.audio.validate_with_reads(self,&turn.members,member,state,&scope,&owner,Some(control),None,&mut turn.reads)?;
++                failure_boundary = "target-direct-selection";
+                 if let Some(plan)=&target.direct {plan.validate_with_reads(&target.controller,state,&scope,control,&turn.direct_sources,&mut turn.reads)?;}
++                failure_boundary = "target-replacement-readiness";
+                 if let Some(replacement)=&plan.replacement {
+                     replacement.validate_target_cut(&target.controller,state,&consumers,&ports,&routes)?;
+                     frozen.as_ref().ok_or(StreamControlError::Authority)?.validate_target(replacement,&target.controller,state,&ports,&routes)?;
+                 }
++                failure_boundary = "target-handoff-readiness";
+                 if let Some(handoff)=&plan.handoff {handoff.validate_target_cut(&target.controller,state,&consumers,&ports,&routes)?;}
++                failure_boundary = "target-audio-ticket";
+                 audio_commit.validate_cut(&target.audio,&routes)?;
++                failure_boundary = "target-video-ticket";
+                 if let (Some(plan),Some(commit))=(&target.direct,direct_commit) {
+                     let adoption=prepared.public_adoptions.iter().find(|(controller,_)|Arc::ptr_eq(controller,&target.controller)).map(|(_,adoption)|adoption);
+                     commit.validate_cut(plan,&target.controller,&routes,adoption)?;
+                 }
++                failure_boundary = "target-port-ticket";
+                 for change in &target.ports {change.validate_cut(ports.get(&change.port)?,&routes)?;}
+                 let id=&target.controller.connection;
++                failure_boundary = "target-model-update";
+                 let mut next=state.model.routing_candidate(&owner.current(),plan.expected[id])?;
+                 let changed=target.audio.changed()||target.direct.as_ref().is_some_and(DirectPlan::changed);
+                 if !target.inherited_gates.is_empty() {
+@@ -1501,14 +1522,18 @@
+                 } else {next.commit_routing(&owner.current(),plan.expected[id],changed)?;}
+                 revisions.insert(id.clone(),next.revision());models.push(next);owners.push(owner);
+             }
++            failure_boundary = "captured-source-authority";
+             turn.reads.complete()?;
+             let final_intent=if plan.replacement.is_some(){MediaControlIntent::DeviceReplacement {plan}}else{MediaControlIntent::Handoff {plan}};
+             turn.reads.check_sources(grant,&final_intent)?;
++            failure_boundary = "audio-role-cut";
+             for (role,_) in &prepared.roles {consumers.validate_role(role,&routes)?;}
++            failure_boundary = "audio-adoption";
+             if let Some(adoption)=&prepared.audio_adoption {
+                 adoption.validate_slot(audio_adoption_slot.as_ref().ok_or(StreamControlError::Authority)?)?;
+                 adoption.validate_cut(&routes)?;
+             }
++            failure_boundary = "public-video-adoption";
+             for (((controller,adoption),protection),claim) in prepared.public_adoptions.iter().zip(&protections).zip(&claims) {
+                 let index=prepared.targets.iter().position(|target|Arc::ptr_eq(&target.controller,controller)).ok_or(StreamControlError::Authority)?;
+                 adoption.validate_commit(controller,&states[index],direct[index].as_ref().ok_or(StreamControlError::Authority)?,plan.replacement.as_ref().ok_or(StreamControlError::Authority)?,protection,claim,&routes)?;
+@@ -1525,7 +1550,9 @@
+             pause.retain(|ticket|!frozen.as_ref().is_some_and(|freeze|freeze.holds_ticket(ticket)));
+             // The complete actual state set is already held. This validates
+             // EVERY in-flight count before changing any new pause bit.
++            failure_boundary = "delivery-quiescence";
+             routes.try_quiesce(&pause).map_err(peer_guard_error)?;
++            failure_boundary = "final-target-authority";
+             for target in &prepared.targets {
+                 let scope=target.controller.scope(&target.credential.principal,MediaPurpose::Control);
+                 let intent=if plan.replacement.is_some(){MediaControlIntent::DeviceReplacement{plan}}else{MediaControlIntent::Handoff{plan}};
+@@ -1537,10 +1564,12 @@
+             }
+             logical.check(plan,&routes)?;
+             turn.reads.check_sources(grant,&final_intent)?;
++            failure_boundary = "native-activation-receipt";
+             let replacement_activation=plan.replacement.as_ref().map(|replacement| {
+                 let index=prepared.targets.iter().position(|target|target.controller.connection==replacement.request.admitted).ok_or(StreamControlError::Authority)?;
+                 native_activation::capture_cut(replacement,&prepared.targets[index].controller,&states[index],!plan.group.origins.is_empty(),&prepared.targets[index].inherited_gates,revisions[&replacement.request.admitted],turn.native_capabilities[&prepared.targets[index].controller.connection],&ports)
+             }).transpose()?;
++            failure_boundary = "successor-audio-ingress";
+             let successor_index = prepared.successor_ingress.as_ref().map(|_| {
+                 let replacement = plan.replacement.as_ref().ok_or(StreamControlError::Authority)?;
+                 prepared.targets.iter().position(|target| target.controller.connection == replacement.request.admitted)
+@@ -1575,6 +1604,7 @@
+                 Some(proof)
+             } else { None };
+             #[cfg(test)] if prepared.test_panic_at==Some(0) {panic!("actual managed audience before first effect");}
++            failure_boundary = "publication";
+             self.structural_epoch.invalidate_before_effect();
+             // No new lock, policy/adapter call, resource preparation or retry
+             // can occur after entering this original protection publication.
+@@ -1658,6 +1688,7 @@
+                 let committed=published_post.is_some()||logical.model_committed();
+                 let mut post=published_post.take().unwrap_or_else(||logical.empty_post());
+                 post.audience=Some(AudiencePostPublication {prepared:Some(prepared),committed,scene:if committed {Arc::downgrade(self)}else{Weak::new()}});
++                post.failure_boundary = Some(failure_boundary);
+                 if effect_possible {AudienceCutAttempt::EffectPossible {error,post}} else {AudienceCutAttempt::Refused {error,post}}
+             }
+         }
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -216,6 +216,7 @@
+     pub(crate) model_cleanup: Option<PreparedManagedModel>,
+     pub(crate) events: Vec<(broadcast::Sender<ParticipantRuntimeEvent>, ParticipantRuntimeEvent)>,
+     pub(crate) audience: Option<crate::staged_streams::audience::AudiencePostPublication>,
++    pub(crate) failure_boundary: Option<&'static str>,
+ }
+ 
+ /// Cold templates are not observed facts until the actual model commit takes
+@@ -234,7 +235,7 @@
+         // commit marks this SAME retained obligation under its final guards.
+         Box::new(ManagedCutPostPublication { cleanup:None, owner:self.owner,
+             #[cfg(feature = "vcon")] records:self.records,
+-            retiring:self.retiring, events:self.events, model_cleanup:None, audience:None })
++            retiring:self.retiring, events:self.events, model_cleanup:None, audience:None, failure_boundary:None })
+     }
+ }
+ 
+@@ -353,10 +354,16 @@
+     fn commit(&mut self,routes:&mut rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->(replacement::ManagedAudienceObservation,ManagedCutPostPublication) {match self {Self::Replacement(g)=>g.commit(routes),Self::Handoff(g)=>g.commit(routes)}}
+ }
+ impl ManagedCutPostPublication {
+-    fn refused(model:PreparedManagedModel,audience:crate::staged_streams::audience::PreparedAudienceCut,cleanup:ManagedCleanupReservation)->Self {
++    /// Diagnostic metadata captured by the original final cut. It adds no
++    /// authority and does not change retry or cleanup semantics.
++    pub fn failure_boundary(&self) -> Option<&'static str> {
++        self.failure_boundary
++    }
++
++    fn refused(model:PreparedManagedModel,audience:crate::staged_streams::audience::PreparedAudienceCut,cleanup:ManagedCleanupReservation,boundary:&'static str)->Self {
+         Self {cleanup:Some(cleanup),owner:Arc::downgrade(model.owner()),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:Some(model),audience:Some(audience.refusal_cleanup())}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:Some(model),audience:Some(audience.refusal_cleanup()),failure_boundary:Some(boundary)}
+     }
+ }
+ fn retryable_metadata(error:&StreamControlError)->bool {matches!(error,StreamControlError::MetadataBusy|StreamControlError::Backpressure)}
+@@ -402,15 +409,15 @@
+         let precheck=if !identity||!same_purpose {Err(StreamControlError::Authority)} else if grant.cancellation().is_cancelled(){Err(StreamControlError::Cancelled)} else if tokio::time::Instant::now()>=grant.deadline(){Err(StreamControlError::Deadline)} else {prepared.bind_attempt(grant.attempt(),&record)};
+         let scene=match (precheck,scene) {
+             (Ok(()),Ok(scene))=>scene,
+-            (Err(error),_)=>return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
+-            (_,Err(error))=>return ManagedCutAttempt::Refused {error,post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
++            (Err(error),_)=>return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup,"invocation")},
++            (_,Err(error))=>return ManagedCutAttempt::Refused {error,post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup,"scene")},
+         };
+-        if prepared.cleanup.sender.is_closed(){return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)};}
++        if prepared.cleanup.sender.is_closed(){return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup,"cleanup-reservation")};}
+         let turn=match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||scene.begin_audience_final_turn(&prepared.audience,&grant))) {
+             Ok(Ok(turn))=>turn,
+             Ok(Err(reason)) if retryable_metadata(&reason)=>return ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared,reason}),
+-            Ok(Err(error))=>return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
+-            Err(_)=>return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup)},
++            Ok(Err(error))=>return ManagedCutAttempt::Refused {error:error.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup,"final-readback")},
++            Err(_)=>return ManagedCutAttempt::Refused {error:StreamControlError::CleanupUnconfirmed.into(),post:ManagedCutPostPublication::refused(prepared.model,prepared.audience,prepared.cleanup,"final-readback")},
+         };
+         let PreparedManagedCut {cleanup,bound_attempt,mut model,audience}=prepared;
+         let attempt={
+@@ -426,7 +433,7 @@
+             Err((audience,turn,reason))=> {
+                 drop(turn);
+                 if retryable_metadata(&reason) {ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared:PreparedManagedCut {cleanup,bound_attempt,model,audience},reason})}
+-                else {ManagedCutAttempt::Refused {error:reason.into(),post:ManagedCutPostPublication::refused(model,audience,cleanup)}}
++                else {ManagedCutAttempt::Refused {error:reason.into(),post:ManagedCutPostPublication::refused(model,audience,cleanup,"participant-model")}}
+             }
+             Ok(crate::staged_streams::audience::AudienceCutAttempt::StillUnpublished {prepared:audience,reason})=>ManagedCutAttempt::StillUnpublished(StillUnpublishedManagedCut {prepared:PreparedManagedCut {cleanup,bound_attempt,model,audience},reason}),
+             Ok(crate::staged_streams::audience::AudienceCutAttempt::Published {outcome,handle,mut post})=> {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -2403,7 +2403,7 @@
+         if *self.model_committed{return *self.post.take().expect("actual model commit retained its prebuilt post");}
+         super::ManagedCutPostPublication {cleanup:None,owner:Arc::downgrade(self.owner),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None}
+     }
+     fn check(&self,plan:&AudioAudiencePlan,routes:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->std::result::Result<(),StreamControlError> {
+         let p=&self.plan.preparation;
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+@@ -504,7 +504,7 @@
+         if *self.model_committed{return *self.post.take().expect("actual handoff commit retained its prebuilt post");}
+         super::ManagedCutPostPublication {cleanup:None,owner:Arc::downgrade(self.owner),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None}
+     }
+     fn check(&self,plan:&AudioAudiencePlan,routes:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->std::result::Result<(),StreamControlError> {
+         if !self.plan.media.audience().same_intent(plan){return Err(StreamControlError::Authority);}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -308,6 +308,7 @@
+         drop(pending_send);
+         let ManagedCutPublished::Replacement { outcome, post, .. } = publish_ready(&room, &ready, prepared).await
+             else { panic!("wrong cut") };
++            assert_eq!(post.failure_boundary(), None);
+         assert_eq!(outcome.replaced, ready.old);
+         assert_eq!(outcome.admitted, ready.grant.intent.replacement);
+         assert_eq!(room.orch.participant_revision(&room.session).unwrap(), revision + 1);
+@@ -339,6 +340,7 @@
+             let refused=room.orch.try_commit_prepared_managed_cut(prepared,foreign.grant(&role,&held,&cancel));
+             drop(held);drop(role);drop(witness);drop(foreign);
+             let ManagedCutAttempt::Refused {post,..}=refused else {panic!("stale purpose/attempt must be a no-effect refusal")};
++            assert_eq!(post.failure_boundary(), Some("invocation"));
+             assert!(!ready.root.is_committed());assert_eq!(room.orch.participant_revision(&room.session).unwrap(),before);
+             room.orch.finish_managed_cut_publication(post).await.unwrap();
+             room.world.allowed.store(true,Ordering::Release);
+@@ -903,6 +905,7 @@
+             let role=authority(&ready);let held=command(&ready);let cancel=CancellationToken::new();
+             let result=room.orch.try_commit_prepared_managed_cut(prepared,witness.grant(&role,&held,&cancel));
+             let ManagedCutAttempt::EffectPossible {post,..}=result else {panic!("actual model publication unwind must consume retry custody")};
++            assert_eq!(post.failure_boundary(), Some("publication"));
+             // These are the actual semaphore permits and original route, not
+             // a copied observer bit. Final caller aliases still exist here.
+             assert_eq!(post.retained_model_resources_for_test(),(true,removed,true));

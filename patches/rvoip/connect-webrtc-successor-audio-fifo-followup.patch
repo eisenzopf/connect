@@ -1,0 +1,314 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -59,6 +59,66 @@
+     finished: bool,
+     #[cfg(feature = "test-support")]
+     native_wire: Option<native_observation::Frame>,
++}
++
++/// Move-only provenance for one original receipt queued behind a published
++/// WebRTC successor frame. It owns no packet or permission.
++pub struct OriginalWebRtcAudioFollowup {
++    proof: Arc<super::successor_ingress::Provenance>,
++    received_after: Instant,
++    deadline: tokio::time::Instant,
++}
++
++impl OriginalWebRtcAudioFollowup {
++    /// The ordered adapter offers only its next original observation. A
++    /// post-cut receipt takes the ordinary ingress path.
++    pub fn retain(
++        self,
++        port: &AdapterMediaPort,
++        frame: &MediaFrame,
++        received_at: Instant,
++    ) -> ControlResult<Option<OriginalIngress>> {
++        if received_at > self.proof.committed_at() {
++            return Ok(None);
++        }
++        let owner = port.0.owner.upgrade().ok_or(StreamControlError::Cancelled)?;
++        if received_at <= self.received_after
++            || frame.kind != StreamKind::Audio
++            || port.0.kind() != StreamKind::Audio
++            || frame.stream_id != port.0.binding.transport_id
++            || owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc
++            || !self.proof.source_matches(&owner, &port.0)
++            || !self.proof.ticket.is_current()
++        {
++            return Err(StreamControlError::Authority);
++        }
++        let deadline = self.deadline.min((received_at + Duration::from_millis(200)).into());
++        if tokio::time::Instant::now() >= deadline {
++            return Err(StreamControlError::Deadline);
++        }
++        Ok(Some(OriginalIngress {
++            port: port.clone(),
++            frame: frame.clone(),
++            original_video_frame: None,
++            ticket: self.proof.ticket.clone(),
++            stamp: OriginalStamp {
++                audio_programme: Some(self.proof.programme.clone()),
++                #[cfg(test)]
++                captured_revision: None,
++                received_at,
++                credential: self.proof.credential.clone(),
++                consumer: Some(self.proof.consumer.clone()),
++                scene: self.proof.scene.clone(),
++                successor: Some(self.proof),
++            },
++            successor: None,
++            received_at,
++            deadline,
++            finished: false,
++            #[cfg(feature = "test-support")]
++            native_wire: None,
++        }))
++    }
+ }
+ impl AdapterMediaPort {
+     /// Capture original active port/route/consumer/scene generations before
+@@ -232,6 +292,22 @@
+     }
+ }
+ impl OriginalIngress {
++    pub fn take_webrtc_audio_followup(&mut self) -> Option<OriginalWebRtcAudioFollowup> {
++        if !self.successor.as_ref()?.was_queued() {
++            return None;
++        }
++        let owner = self.port.0.owner.upgrade()?;
++        if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
++            return None;
++        }
++        let proof = self.stamp.successor.clone()?;
++        self.successor.take();
++        Some(OriginalWebRtcAudioFollowup {
++            proof,
++            received_after: self.received_at,
++            deadline: self.deadline,
++        })
++    }
+     #[cfg(feature = "test-support")]
+     pub fn note_native_wire_for_test(&mut self, sequence: u32, ssrc: u32, timestamp: u32) {
+         // Metadata only from THIS retained original and its original actual port.
+@@ -329,6 +405,14 @@
+         }
+         {
+             let state = super::control_metadata::try_lock(&self.port.0.state)?;
++            if self.successor.is_none() && self.stamp.successor.is_some() {
++                // This original bypassed preparation, not port validation.
++                // Keep it owned if the existing PortState try-lock is busy.
++                self.port.0.validate_with_state(&self.frame, Some(&state))?;
++                if state.messages_only {
++                    return Err(StreamControlError::Unsupported);
++                }
++            }
+             if !state.ready || state.status != PortStatus::Active {
+                 return Err(StreamControlError::NotReady);
+             }
+@@ -353,7 +437,7 @@
+         let custody = if self.port.0.kind() == StreamKind::Audio {
+             PacketCustody::from_lease(lease.as_ref())
+         } else { PacketCustody::default() };
+-        if self.successor.is_some() && custody.0.epoch.get().is_none_or(|epoch| !epoch.current()) {
++        if self.stamp.successor.is_some() && custody.0.epoch.get().is_none_or(|epoch| !epoch.current()) {
+             // This new transition mode requires actual queued packet custody;
+             // a control/private/default lease cannot authorize its raw input.
+             return Err(StreamControlError::Authority);
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -369,6 +369,9 @@
+                 .phase
+                 .compare_exchange(RELEASED, QUEUED, Ordering::AcqRel, Ordering::Acquire);
+     }
++    pub(super) fn was_queued(&self) -> bool {
++        self.0.phase.load(Ordering::Acquire) == QUEUED
++    }
+ }
+ impl Drop for Claim {
+     fn drop(&mut self) {
+@@ -381,6 +384,9 @@
+     }
+ }
+ impl Provenance {
++    pub(super) fn committed_at(&self) -> Instant {
++        self.committed_at
++    }
+     pub(super) fn update_source(
+         &mut self,
+         consumer: ConsumerStamp,
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+@@ -59,12 +59,15 @@
+     calls: Arc<AtomicUsize>,
+ }
+ async fn ready() -> Ready {
++    ready_for_transport(Transport::Quic).await
++}
++async fn ready_for_transport(transport: Transport) -> Ready {
+     let epoch = Arc::new(Epoch(AtomicBool::new(true)));
+     let busy = Arc::new(AtomicBool::new(false));
+     let no_epoch = Arc::new(AtomicBool::new(false));
+     let calls = Arc::new(AtomicUsize::new(0));
+     let capture = (epoch.clone(), busy.clone(), no_epoch.clone(), calls.clone());
+-    let f = Fixture::with_policy(
++    let f = Fixture::with_policy_and_transport(
+         8,
+         Some(Box::new(move |inner| {
+             Arc::new(Admission {
+@@ -75,6 +78,7 @@
+                 calls: capture.3,
+             })
+         })),
++        transport,
+     );
+     f.start(&[Medium::Audio]).await;
+     let source = AudioConsumer::optional(Some(desired(Medium::Audio).logical_id), 8000);
+@@ -92,6 +96,47 @@
+         no_epoch,
+         calls,
+     }
++}
++
++#[tokio::test]
++async fn webrtc_successor_followup_preserves_original_second_receipt_and_requires_fresh_custody() {
++    let r = ready_for_transport(Transport::WebRtc).await;
++    let port = r.f.aa.port(Medium::Audio);
++    let target = r.f.ba.port(Medium::Audio);
++    let cancel = CancellationToken::new();
++    let cut = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancel).unwrap();
++    let mut input = r.f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let mut first = port.retain_original_ingress(frame(&port, 160), Instant::now())
++        .unwrap().unwrap();
++    let second_frame = frame(&port, 320);
++    let second_received = Instant::now();
++    assert!(first.take_webrtc_audio_followup().is_none());
++    assert!(matches!(first.try_publish_clocked(|_| panic!("before release")), Err(StreamControlError::MetadataBusy)));
++    r.source.prepare_role(deadline(), cancel.clone()).await.unwrap().commit(true);
++    r.target.prepare_role(deadline(), cancel.clone()).await.unwrap().commit(true);
++    cut.release_for_test(&r.source, &[(&r.f.b, &target.0, &r.target)]);
++    r.busy.store(true, Ordering::Release);
++    assert!(matches!(first.try_publish_clocked(|_| panic!("policy busy")), Err(StreamControlError::MetadataBusy)));
++    assert!(first.take_webrtc_audio_followup().is_none());
++    r.busy.store(false, Ordering::Release);
++    first.try_publish_clocked(|_| None).unwrap();
++    let tail = first.take_webrtc_audio_followup().unwrap();
++    assert!(first.take_webrtc_audio_followup().is_none());
++    let mut second = tail.retain(&port, &second_frame, second_received).unwrap().unwrap();
++    r.busy.store(true, Ordering::Release);
++    assert!(matches!(second.try_publish_clocked(|_| panic!("policy busy")), Err(StreamControlError::MetadataBusy)));
++    r.busy.store(false, Ordering::Release);
++    second.try_publish_clocked(|_| None).unwrap();
++    assert!(second.take_webrtc_audio_followup().is_none());
++    let a = receive(&mut input).await;
++    let b = receive(&mut input).await;
++    assert_eq!(a.frame.timestamp_rtp, 160);
++    assert_eq!(b.frame.timestamp_rtp, 320);
++    assert_eq!(b.admitted_at, second_received);
++    assert_eq!(b.frame.payload, second_frame.payload);
++    assert!(Arc::ptr_eq(a.custody.0.successor.get().unwrap(), b.custody.0.successor.get().unwrap()));
++    assert!(matches!(second.try_publish_clocked(|_| None), Err(StreamControlError::Cancelled)));
++    assert!(input.try_recv().is_err());
+ }
+ 
+ #[tokio::test]
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests.rs
+@@ -80,6 +80,9 @@
+     }
+ }
+ fn owner(name: &str) -> MediaOwner {
++    owner_with_transport(name, Transport::Quic)
++}
++fn owner_with_transport(name: &str, transport: Transport) -> MediaOwner {
+     let principal = principal(name);
+     let identity = IdentityBinding::from_authenticated(
+         &principal,
+@@ -101,7 +104,7 @@
+         identity.clone(),
+         EndpointId::from_string(format!("endpoint-{name}")),
+         DeviceId::from_string(format!("device-{name}")),
+-        Transport::Quic,
++        transport,
+         "fixture-address".into(),
+     )
+     .unwrap();
+@@ -489,10 +492,17 @@
+         maximum: usize,
+         factory: Option<Box<dyn FnOnce(Arc<Policy>) -> Arc<dyn MediaPolicy>>>,
+     ) -> Self {
++        Self::with_policy_and_transport(maximum, factory, Transport::Quic)
++    }
++    fn with_policy_and_transport(
++        maximum: usize,
++        factory: Option<Box<dyn FnOnce(Arc<Policy>) -> Arc<dyn MediaPolicy>>>,
++        transport: Transport,
++    ) -> Self {
+         let policy = Arc::new(Policy(Arc::new(RwLock::new(PolicyState {
+             owners: [
+-                ("alice".into(), owner("alice")),
+-                ("bob".into(), owner("bob")),
++                ("alice".into(), owner_with_transport("alice", transport)),
++                ("bob".into(), owner_with_transport("bob", transport)),
+             ]
+             .into_iter()
+             .collect(),
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1314,8 +1314,11 @@
+     source: Arc<Source>,
+ ) -> ControlResult<()> {
+     let refused = AtomicU64::new(0);
++    use rvoip_core::staged_streams::original_ingress::OriginalWebRtcAudioFollowup;
++    let mut followup: Option<(u16, OriginalWebRtcAudioFollowup)> = None;
+     'input: loop {
+         let received = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),p=input.recv()=>match p{Some(p)=>p,None=>return Ok(())}};
++        let previous_followup = followup.take();
+         let Some(port) = port.upgrade() else {
+             return Ok(());
+         };
+@@ -1369,6 +1372,21 @@
+         // Capture may yield BEFORE acquiring an original or consuming private
+         // preparation. Retain exactly this frame/clock/receipt/capsule; never
+         // manufacture a new observation or renew age on metadata contention.
++        let mut retained_followup = match previous_followup {
++            Some((previous, tail))
++                if received.packet.header.sequence_number == previous.wrapping_add(1)
++                    && received.packet.header.ssrc == source.ssrc =>
++            {
++                match tail.retain(&port, &frame, received.at) {
++                    Ok(retained) => retained,
++                    Err(error) => {
++                        packet_refusal(&refused, source.medium, "core-original-followup", error);
++                        continue 'input;
++                    }
++                }
++            }
++            _ => None,
++        };
+         let mut original = loop {
+             if stop.is_cancelled() {
+                 return Ok(());
+@@ -1376,6 +1394,9 @@
+             if received.at.elapsed() >= Duration::from_millis(200) {
+                 packet_refusal(&refused, source.medium, "core-original-capture-age", "original 200ms bound");
+                 continue 'input;
++            }
++            if let Some(retained) = retained_followup.take() {
++                break retained;
+             }
+             match port.retain_original_video_ingress(
+                 frame.clone(),
+@@ -1435,7 +1456,12 @@
+                 }
+             }
+             match result {
+-                Ok(()) => break,
++                Ok(()) => {
++                    if let Some(tail) = original.take_webrtc_audio_followup() {
++                        followup = Some((received.packet.header.sequence_number, tail));
++                    }
++                    break;
++                }
+                 Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure) => {
+                     // One in-flight original plus the existing bounded ordered
+                     // input channel. No authority or replacement descriptor is

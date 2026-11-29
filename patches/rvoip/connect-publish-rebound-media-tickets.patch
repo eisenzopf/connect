@@ -1,0 +1,26 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/credential_rebind.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/credential_rebind.rs
+@@ -171,6 +171,9 @@
+                 principal: Arc::new(principal.clone()),
+                 revision: previous.revision + 1,
+             };
++            // New packets must observe the tickets committed with this credential.
++            // The old directional tickets already fence in-flight packets.
++            self.publish_media_ports(&state);
+         }
+         drop(drained);
+         self.notify_selection_change();
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -3472,6 +3472,11 @@
+                 None => self.published_port_permits(port, ticket, sending),
+             };
+             if !current || self.shutdown.is_cancelled() {
++                if published && !current {
++                    // A current ticket for the opposite direction is forbidden,
++                    // while a retired ticket is a stale route.
++                    port.require_ticket(if sending { TicketSide::Egress } else { TicketSide::Ingress }, ticket)?;
++                }
+                 return Err(StreamControlError::NotReady).inspect_err(|error| note_media_admission_refusal("controller-active-model-eligibility", error, Some(self), Some(port), Some(sending)));
+             }
+             Ok(())

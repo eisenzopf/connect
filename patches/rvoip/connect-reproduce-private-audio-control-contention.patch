@@ -1,0 +1,52 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/opus_cut.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/audio_preroll/adoption_quantum/opus_cut.rs
+@@ -168,3 +168,49 @@
+         resume_unwind(panic);
+     }
+ }
++
++#[tokio::test(flavor="multi_thread", worker_threads=2)]
++async fn muted_opus_probe_and_local_prompt_keep_distinct_decoded_receipts_during_control_reads() {
++    let mut f = Move::with_opus_replacement().await;
++    let controller = f.room.nodes["device"].controller.clone();
++    let port = f.room.nodes["device"].adapter.port(Medium::Audio);
++    let mut publisher = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++    let candidate = encoded_original(&port, publisher.as_mut(), 0, 900.0);
++    let prompt = encoded_original(&port, publisher.as_mut(), 1, 700.0);
++    let owner = controller.clone();
++    let original = port.clone();
++    let held_scene = f.room.scene.clone();
++    let (entered, acquired) = std::sync::mpsc::sync_channel(1);
++    let (release, leave) = std::sync::mpsc::sync_channel(1);
++    let holder = std::thread::spawn(move || {
++        let _model = owner.state.lock().unwrap();
++        let _physical = original.0.state.lock().unwrap();
++        let _registry = held_scene.audiences.lock().unwrap();
++        let _registration = owner.audio_preparation.lock().unwrap();
++        entered.send(()).unwrap();
++        leave.recv_timeout(Duration::from_millis(600)).is_ok()
++    });
++    acquired.recv_timeout(Duration::from_secs(2)).unwrap();
++    let capture = port.retain_original_ingress(candidate, Instant::now());
++    let queued = controller.try_queue_local_audio(
++        &desired(Medium::Audio).logical_id, prompt,
++        LocalAudioPurpose::EndpointPreparation {operation_id:f.local_preparation_operation().to_owned()},
++    );
++    let output = if queued.is_ok() {
++        f.room.nodes.get_mut("device").unwrap().out.try_recv().ok()
++    } else {None};
++    let mut decoded = false;
++    if let Some(packet) = output {
++        decoded = packet.deliver(|frame| async move {
++            let mut decoder = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++            assert!(decoder.decode(&frame.payload).unwrap().samples.iter().any(|sample| sample.unsigned_abs() > 500));
++            Ok(())
++        }).await.is_ok();
++    }
++    let _ = release.send(());
++    let done_under_control = holder.join().unwrap();
++    assert!(done_under_control && matches!(capture,Ok(None)) && queued.is_ok() && decoded,
++        "private input must be decoder-only and local prompt must reach the same receiver before releasing control");
++    assert!(f._audio_probe.as_ref().unwrap().has_duplex_io());
++    for node in f.room.nodes.values() { assert_eq!(node.controller.shutdown(deadline()).await,0); }
++}

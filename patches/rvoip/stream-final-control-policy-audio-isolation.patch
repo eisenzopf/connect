@@ -1,0 +1,153 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4443,6 +4443,7 @@
+         // The endpoint has already confirmed this exact prepared candidate.
+         // Retry only effect-free routing metadata validation, never adapter IO,
+         // handle allocation, offer/answer, quiescence, or the model commit.
++        let bindings = selected.iter().map(|port| port.port.0.binding.clone()).collect::<Vec<_>>();
+         let commit_started = tokio::time::Instant::now();
+         let mut metadata_turns = 0u32;
+         loop {
+@@ -4461,13 +4462,48 @@
+                     if let Some(control) = &control {
+                         control.valid()?;
+                     }
+-                    let members = routes.as_ref().map(|routes| {
+-                        routes
+-                            .scene()
+-                            .members
+-                            .lock()
+-                            .unwrap_or_else(|p| p.into_inner())
+-                    });
++                    let retry_metadata = media_subscriptions::PreparedCommitError::routing_validation;
++                    let initially_preparing = self
++                        .try_control_state("stream-final-phase-preview")
++                        .map_err(retry_metadata)?
++                        .model
++                        .is_initial_preparation();
++                    let prepared = if initially_preparing {
++                        if bindings.is_empty() {
++                            return Err(StreamControlError::NotReady.into());
++                        }
++                        for selected in &selected {
++                            let port = control_metadata::try_lock(&selected.port.0.state)
++                                .map_err(retry_metadata)?;
++                            if !port.ready || port.status != PortStatus::Prepared {
++                                return Err(StreamControlError::NotReady.into());
++                            }
++                        }
++                        Some(PreparedMediaObservation::new(
++                            self,
++                            expected,
++                            bindings.clone(),
++                            candidate.cancellation.clone(),
++                        ))
++                    } else {
++                        None
++                    };
++                    // Resolve the current owner without State or scene locks.
++                    // A retry retains the original candidate and never a lease.
++                    let scope = self.scope(&credential.principal, MediaPurpose::Control);
++                    let lease = match (control.as_ref(), prepared.as_ref()) {
++                        (Some(control), Some(prepared)) => {
++                            ControlRead::Held(control.prepared(prepared)?)
++                        }
++                        _ => control_read(self.policy.as_ref(), &scope, control.as_ref())?,
++                    };
++                    let auth = lease.authority();
++                    Self::check(&scope, auth)?;
++                    let members = routes
++                        .as_ref()
++                        .map(|routes| control_metadata::try_lock(&routes.scene().members))
++                        .transpose()
++                        .map_err(retry_metadata)?;
+                     let member = if let Some(members) = members.as_ref() {
+                         let target = members
+                             .get(&self.connection)
+@@ -4480,39 +4516,15 @@
+                         None
+                     };
+                     {
+-                        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-                        let bindings = selected
+-                            .iter()
+-                            .map(|p| p.port.0.binding.clone())
+-                            .collect::<Vec<_>>();
+-                        let prepared = if state.model.is_initial_preparation() {
+-                            if bindings.is_empty()
+-                                || selected.iter().any(|p| {
+-                                    let port =
+-                                        p.port.0.state.lock().unwrap_or_else(|p| p.into_inner());
+-                                    !port.ready || port.status != PortStatus::Prepared
+-                                })
+-                            {
+-                                return Err(StreamControlError::NotReady.into());
+-                            }
+-                            Some(PreparedMediaObservation::new(
+-                                self,
+-                                expected,
+-                                bindings.clone(),
+-                                candidate.cancellation.clone(),
+-                            ))
+-                        } else {
+-                            None
+-                        };
+-                        let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-                        let lease = match (control.as_ref(), prepared.as_ref()) {
+-                            (Some(control), Some(prepared)) => {
+-                                ControlRead::Held(control.prepared(prepared)?)
+-                            }
+-                            _ => control_read(self.policy.as_ref(), &scope, control.as_ref())?,
+-                        };
+-                        let auth = lease.authority();
+-                        Self::check(&scope, auth)?;
++                        let mut state = self.try_control_state("stream-final-state")
++                            .map_err(retry_metadata)?;
++                        self.check_credential_snapshot(&credential)?;
++                        if state.model.is_initial_preparation() != initially_preparing {
++                            return Err(MediaTransitionError::Conflict.into());
++                        }
++                        if let Some(control) = &control {
++                            control.valid()?;
++                        }
+                         if state.closed
+                             || cancellation.is_cancelled()
+                             || self.shutdown.is_cancelled()
+@@ -4522,14 +4534,16 @@
+                         if tokio::time::Instant::now() >= deadline {
+                             return Err(StreamControlError::Deadline.into());
+                         }
+-                        if selected.iter().any(|p| {
+-                            let s = p.port.0.state.lock().unwrap_or_else(|p| p.into_inner());
+-                            !s.ready
+-                                || (p.is_new && s.status != PortStatus::Prepared)
+-                                || (!p.is_new
+-                                    && !matches!(s.status, PortStatus::Active | PortStatus::Paused))
+-                        }) {
+-                            return Err(StreamControlError::NotReady.into());
++                        for selected in &selected {
++                            let port = control_metadata::try_lock(&selected.port.0.state)
++                                .map_err(retry_metadata)?;
++                            if !port.ready
++                                || (selected.is_new && port.status != PortStatus::Prepared)
++                                || (!selected.is_new
++                                    && !matches!(port.status, PortStatus::Active | PortStatus::Paused))
++                            {
++                                return Err(StreamControlError::NotReady.into());
++                            }
+                         }
+                         let mut route_commit = routes
+                             .as_ref()
+@@ -4566,7 +4580,10 @@
+                             && routes.as_ref().zip(route_commit.as_ref()).is_some_and(
+                                 |(routes, commit)| commit.av_unchanged(routes, &state, &bindings),
+                             );
+-                        let mut activating=candidate.ports.iter().map(|port|port.state.lock().unwrap_or_else(|p|p.into_inner())).collect::<Vec<_>>();
++                        let mut activating = candidate.ports.iter()
++                            .map(|port| control_metadata::try_lock(&port.state))
++                            .collect::<ControlResult<Vec<_>>>()
++                            .map_err(retry_metadata)?;
+                         if candidate.ports.iter().zip(&activating).any(|(port,status)| {
+                             !status.ready || status.status!=PortStatus::Prepared ||
+                             [TicketSide::Ingress,TicketSide::Egress].into_iter().any(|side| !port.baseline.ticket(side).is_current())

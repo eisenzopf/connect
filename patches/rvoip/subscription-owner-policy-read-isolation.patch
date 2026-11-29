@@ -1,0 +1,91 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+@@ -38,13 +38,19 @@
+     }
+ }
+ 
+-// Scene -> controller -> route gates is the same order as media admission.
+-// A removed/replaced member cannot acquire the old routing program at commit.
++// The actual owner lease is acquired before any scene/state lock. The
++// synchronous turn retains it through member validation and any eventual effect.
+ fn with_member<T>(
+     scene: Option<&GuardedMediaScene>,
+     controller: &Arc<StreamController>,
+-    f: impl FnOnce(Option<(&HashMap<ConnectionId, SceneMember>, &SceneMember)>) -> ControlResult<T>,
++    scope: &MediaScope<'_>,
++    control: Option<&MediaControl>,
++    f: impl FnOnce(Option<(&HashMap<ConnectionId, SceneMember>, &SceneMember)>, &ControlRead)
++        -> ControlResult<T>,
+ ) -> ControlResult<T> {
++    let lease = control_read(controller.policy.as_ref(), scope, control)?;
++    StreamController::check(scope, lease.authority())?;
++    // Scene -> controller -> route gates is the same order as media admission.
+     match scene {
+         Some(scene) => {
+             let members = super::control_metadata::try_lock(&scene.members)?;
+@@ -54,9 +60,9 @@
+             if !Arc::ptr_eq(&target.controller, controller) {
+                 return Err(MediaTransitionError::Conflict.into());
+             }
+-            f(Some((&members, target)))
+-        }
+-        None => f(None),
++            f(Some((&members, target)), &lease)
++        }
++        None => f(None, &lease),
+     }
+ }
+ fn validate_members(
+@@ -183,7 +189,7 @@
+             deadline,
+             &cancel,
+         )?;
+-        let prepared = with_member(scene, &controller, |member| {
++        let prepared = with_member(scene, &controller, &scope, control.as_ref(), |member, lease| {
+             validate_members(member, &change)?;
+             if let Some(selection) = &change.selection {
+                 selection.validate_scope(
+@@ -193,8 +199,7 @@
+                 )?;
+             }
+             let state = controller.try_control_state("subscription-prepare-state")?;
+-            let lease = control_read(controller.policy.as_ref(), &scope, control.as_ref())?;
+-            StreamController::check(&scope, lease.authority())?;
++            invocation(&controller, &credential, control.as_ref(), deadline, &cancel)?;
+             if state.closed {
+                 return Err(StreamControlError::Cancelled);
+             }
+@@ -295,11 +300,10 @@
+             deadline,
+             &cancel,
+         )?;
+-        let committed = with_member(scene, &controller, |member| {
++        let committed = with_member(scene, &controller, &scope, control.as_ref(), |member, lease| {
+             validate_members(member, &change)?;
+             let mut state = controller.try_control_state("subscription-commit-state")?;
+-            let lease = control_read(controller.policy.as_ref(), &scope, control.as_ref())?;
+-            StreamController::check(&scope, lease.authority())?;
++            invocation(&controller, &credential, control.as_ref(), deadline, &cancel)?;
+             if state.closed {
+                 return Err(StreamControlError::Cancelled);
+             }
+@@ -483,12 +487,14 @@
+             direct_subscriptions::validate(direct)?;
+         }
+         let scope = controller.scope(&credential.principal, MediaPurpose::Control);
+-        let (audio, direct) = with_member(Some(&scene), controller, |member| {
++        let (audio, direct) = with_member(Some(&scene), controller, &scope, control, |member, lease| {
+             validate_members(member, change)?;
+             let (members, target) = member.ok_or(StreamControlError::NotReady)?;
+-            let state = controller.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let lease = control_read(controller.policy.as_ref(), &scope, control)?;
+-            StreamController::check(&scope, lease.authority())?;
++            let state = controller.try_control_state("prepared-routes-owner-state")?;
++            controller.check_credential_snapshot(credential)?;
++            if let Some(control) = control {
++                control.valid()?;
++            }
+             if state.closed {
+                 return Err(StreamControlError::Cancelled);
+             }

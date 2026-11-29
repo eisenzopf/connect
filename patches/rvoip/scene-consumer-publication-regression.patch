@@ -1,0 +1,36 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -190,6 +190,32 @@
+     entered.recv_timeout(Duration::from_secs(3)).unwrap();
+     (RetirementHold {release:Some(release),joined:Some(joined)},consumer)
+ }
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn established_video_delivers_while_the_target_scene_writer_is_held() {
++    let s = Scene::new(&[Medium::Video]).await;
++    receive_alice_video(&s, &s.f.b).await;
++    let mut video = s.f.ba.port(Medium::Video).take_egress().unwrap();
++    publication(&s, Medium::Video, 93000).unwrap();
++    s.scene.tick();
++    assert!(actual_video(Some(outgoing(&mut video).await)).await.0);
++
++    let (held, consumer) = hold_retirement(&s.f.b);
++    publication(&s, Medium::Video, 94000).unwrap();
++    let scene = s.scene.clone();
++    let (worker, done) = control_thread(move || async move {
++        scene.tick_media();
++        Ok(actual_video(video.try_recv().ok()).await)
++    });
++    let progressed = done.recv_timeout(Duration::from_millis(500)).is_ok();
++    let still_admitted = !consumer.cancel.is_cancelled();
++    drop(held);
++    let (delivered, frame) = worker.join().unwrap().unwrap();
++    assert!(still_admitted && progressed && delivered,
++        "target scene control writer blocked admitted video: tick={progressed} delivery={delivered}");
++    assert!(frame.is_some_and(|frame| frame.timestamp_rtp == 94000));
++    assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
++}
++
+ #[tokio::test(flavor="multi_thread",worker_threads=2)]
+ async fn managed_scene_cleanup_waits_retirement_after_releasing_all_shared_registries() {
+     let s=Scene::new(&[Medium::Audio,Medium::Video]).await;

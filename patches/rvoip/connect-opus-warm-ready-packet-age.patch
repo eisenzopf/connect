@@ -1,0 +1,119 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -46,7 +46,6 @@
+ pub(super) struct ReadyInput {
+     original: Original,
+     payload: Bytes,
+-    first_received: Instant,
+     deadline: tokio::time::Instant,
+     output: Mutex<Option<(InputDecoder, DecodedAudio)>>,
+ }
+@@ -134,6 +133,8 @@
+         cancellation: &CancellationToken,
+     ) -> ControlResult<Option<Arc<ReadyInput>>> {
+         let mut history = super::super::control_metadata::try_lock(&self.history)?;
++        let now = tokio::time::Instant::now();
++        let capture_deadline = tokio::time::Instant::from_std(received_at + MAX_AGE);
+         if history.last.as_ref().is_some_and(|last| {
+             received_at <= last.received_at
+                 || (last.same_clock(clock)
+@@ -147,7 +148,7 @@
+                 && last.timestamp.wrapping_add(last.duration) == frame.timestamp_rtp
+                 && history
+                     .first_received
+-                    .is_some_and(|at| at.elapsed() < MAX_AGE)
++                    .is_some_and(|at| now < tokio::time::Instant::from_std(at + MAX_AGE))
+         });
+         if !contiguous {
+             // In particular, none of the muted endpoint's earlier decoder,
+@@ -181,8 +182,11 @@
+                 return Err(StreamControlError::NotReady);
+             }
+         };
+-        if tokio::time::Instant::now() >= deadline
+-            || received_at.elapsed() >= MAX_AGE
++        let now = tokio::time::Instant::now();
++        if now >= deadline.min(capture_deadline)
++            || history.first_received.is_none_or(|at| {
++                now >= tokio::time::Instant::from_std(at + MAX_AGE)
++            })
+             || cancellation.is_cancelled()
+             || !(clock.is_current)()
+         {
+@@ -206,14 +210,16 @@
+             return Ok(None);
+         }
+         let decoder = history.decoder.take().expect("same decoded original");
+-        let first_received = history.first_received.take().expect("original warmup age");
++        history.first_received = None;
+         history.last = None;
+         history.warm_clock_samples = 0;
+         Ok(Some(Arc::new(ReadyInput {
+             original,
+             payload: frame.payload.clone(),
+-            first_received,
+-            deadline,
++            // Earlier raw packets already met their capture bounds during
++            // decode. Only the exact ready packet can be published now.
++            // Every contributing authority deadline still bounds adoption.
++            deadline: deadline.min(capture_deadline),
+             output: Mutex::new(Some((decoder, decoded))),
+         })))
+     }
+@@ -221,9 +227,11 @@
+ 
+ impl ReadyInput {
+     pub(super) fn current(&self) -> bool {
+-        self.first_received.elapsed() < MAX_AGE
+-            && tokio::time::Instant::now() < self.deadline
+-            && (self.original.clock.is_current)()
++        self.current_at(tokio::time::Instant::now())
++    }
++
++    fn current_at(&self, now: tokio::time::Instant) -> bool {
++        now < self.deadline && (self.original.clock.is_current)()
+     }
+ 
+     pub(super) fn deadline(&self) -> tokio::time::Instant {
+@@ -405,6 +413,41 @@
+         assert!(ready.take(&frames[4], at).is_none());
+     }
+     #[test]
++    fn ready_original_keeps_warm_decoder_when_older_used_packets_age_out() {
++        let (stage, frames, _) = lane(20);
++        let first = Instant::now() - Duration::from_millis(88);
++        // The captured Firefox cut delivered its first two inputs about 19 ms
++        // apart, then its ready original about 56 ms after the first input.
++        let arrivals = [0, 19, 56].map(|ms| first + Duration::from_millis(ms));
++        let grants = tokio::time::Instant::from_std(first + Duration::from_millis(310));
++        let cancel = CancellationToken::new();
++        let mut ready = None;
++        for (i, (frame, at)) in frames.iter().zip(arrivals).enumerate() {
++            ready = stage
++                .decode_authorized(
++                    frame,
++                    frame.source_clock.as_ref().unwrap(),
++                    i as u16,
++                    at,
++                    grants,
++                    &cancel,
++                )
++                .unwrap();
++        }
++        let ready = ready.unwrap();
++        let at_mixer = tokio::time::Instant::from_std(first + Duration::from_millis(203));
++        assert!(at_mixer >= tokio::time::Instant::from_std(first + MAX_AGE));
++        assert!(ready.current_at(at_mixer));
++        assert_eq!(ready.deadline(), tokio::time::Instant::from_std(arrivals[2] + MAX_AGE));
++        assert!(!ready.current_at(ready.deadline()));
++        let (_, warmed) = ready.take(&frames[2], arrivals[2]).unwrap();
++        let mut uninterrupted = InputDecoder::prepare(&stage.format, 109, 48000).unwrap();
++        uninterrupted.decode(&frames[0]).unwrap();
++        uninterrupted.decode(&frames[1]).unwrap();
++        assert_eq!(warmed.samples, uninterrupted.decode(&frames[2]).unwrap().samples);
++    }
++
++    #[test]
+     fn first_shorter_qualification_deadline_bounds_the_third_packet() {
+         let (stage, frames, _) = lane(20);
+         let start = Instant::now() - Duration::from_millis(65);

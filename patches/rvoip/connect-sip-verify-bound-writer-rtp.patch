@@ -1,0 +1,97 @@
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -1725,6 +1725,94 @@
+         }
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn bound_writer_delivers_pcmu_rtp_while_sip_registry_is_held() {
++        use crate::adapters::media_adapter::MediaAdapter;
++        use crate::session_store::SessionStore;
++        use crate::state_table::types::Role;
++        use rvoip_media_core::relay::controller::MediaSessionController;
++        use rvoip_media_core::types::AudioFrame;
++        use std::time::Duration;
++
++        let store = Arc::new(SessionStore::new());
++        let controller = Arc::new(MediaSessionController::new());
++        let session = SessionId::from("bound-writer-loopback");
++        store
++            .create_session(session.clone(), Role::UAC, false)
++            .await
++            .unwrap();
++        let adapter = MediaAdapter::new(
++            controller.clone(),
++            store.clone(),
++            "127.0.0.1".parse().unwrap(),
++            23500,
++            23600,
++        );
++        adapter.start_session(&session).await.unwrap();
++        let handle = store.lifecycle_handle(&session).unwrap();
++        let media = store.registry().get_media_handle_exact(&handle).unwrap();
++        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let mut config = controller
++            .get_session_info(&media)
++            .await
++            .unwrap()
++            .config
++            .with_negotiated_audio_codec("PCMU", 0, 8000, 1);
++        config.remote_addr = Some(socket.local_addr().unwrap());
++        controller.update_media(media, config).await.unwrap();
++        let writer = adapter.bind_audio_writer(&handle).unwrap();
++        let registry = store.registry().clone();
++        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
++        let (release_tx, release_rx) = std::sync::mpsc::channel();
++        let holder = tokio::task::spawn_blocking(move || {
++            let _guard = registry.lock_state().unwrap();
++            held_tx.send(()).unwrap();
++            release_rx.recv_timeout(Duration::from_secs(5)).is_ok()
++        });
++        held_rx.await.unwrap();
++        let payload = |quantum: usize| {
++            (0..160)
++                .map(|i| if (i + quantum) % 2 == 0 { 4096 } else { -4096 })
++                .collect()
++        };
++        let observed = tokio::time::timeout(Duration::from_secs(2), async {
++            let mut previous: Option<u16> = None;
++            for quantum in 0..3 {
++                writer
++                    .send(AudioFrame::new(
++                        payload(quantum),
++                        8000,
++                        1,
++                        (quantum * 160) as u32,
++                    ))
++                    .await
++                    .unwrap();
++                let mut bytes = [0u8; 2048];
++                let (n, _) = socket.recv_from(&mut bytes).await.unwrap();
++                let packet = rvoip_rtp_core::packet::RtpPacket::parse(&bytes[..n]).unwrap();
++                assert_eq!(packet.header.payload_type, 0);
++                assert_eq!(packet.payload.len(), 160);
++                assert_ne!(
++                    packet.payload[0], packet.payload[1],
++                    "signed test waveform arrived as silence"
++                );
++                if let Some(sequence) = previous {
++                    assert_eq!(packet.header.sequence_number, sequence.wrapping_add(1));
++                }
++                previous = Some(packet.header.sequence_number);
++            }
++        })
++        .await;
++        let _ = release_tx.send(());
++        assert!(holder.await.unwrap(), "writer outlasted the registry hold");
++        observed.expect("outbound RTP stalled while the SIP control registry was held");
++        store.remove_session_exact(&handle).await.unwrap();
++        assert!(writer
++            .send(AudioFrame::new(payload(0), 8000, 1, 480))
++            .await
++            .is_err());
++    }
++
+     #[tokio::test]
+     async fn two_interleaved_calls_remain_isolated() {
+         let (fixture, keys) = Admitted::sessions(&["call-a", "call-b"]);

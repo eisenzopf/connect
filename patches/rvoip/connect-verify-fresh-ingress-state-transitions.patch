@@ -1,0 +1,444 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/fresh_metadata_recovery.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/fresh_metadata_recovery.rs
+@@ -1,41 +1,39 @@
+-//! The native datagram owner may drop capacity refusals. Transient model
+-//! contention recovers the same original, without any reader across the wait.
++//! Interleave a real control change between capture of ingress generations and
++//! the policy decision. A controller writer is not a reason to retry media.
+ use super::*;
+ use crate::staged_streams::{audio_consumer::AudioConsumer, scene_consumer::SceneConsumer};
++use std::sync::mpsc as sync_channel;
++
++type Expiry = chrono::DateTime<chrono::Utc>;
++const WATCHDOG: Duration = Duration::from_secs(2);
++
++struct PolicyBoundary {
++    entered: sync_channel::Sender<Option<Expiry>>,
++    resume: sync_channel::Receiver<()>,
++    expiring: bool,
++}
+ #[derive(Default)]
+ struct Probe {
+-    controller: Mutex<Weak<StreamController>>,
+-    action: AtomicUsize,
++    boundary: Mutex<Option<PolicyBoundary>>,
+     calls: AtomicUsize,
+-    dropped: AtomicBool,
+-    reader_free: AtomicBool,
+-    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+-    consumer: Mutex<Option<Arc<AudioConsumer>>>,
+-    scene: Mutex<Option<Arc<SceneConsumer>>>,
+ }
+ struct ObservedPolicy {
+     inner: Arc<Policy>,
+     probe: Arc<Probe>,
+ }
+-struct Lease {
++struct ExpiringLease {
+     inner: Box<dyn MediaAuthorityLease>,
+-    probe: Arc<Probe>,
+-    expiry: Option<chrono::DateTime<chrono::Utc>>,
+-}
+-impl MediaAuthorityLease for Lease {
++    expiry: Expiry,
++}
++impl MediaAuthorityLease for ExpiringLease {
+     fn authority(&self) -> &MediaOwner {
+         self.inner.authority()
+     }
+-    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+-        self.expiry.or_else(|| self.inner.expires_at())
++    fn expires_at(&self) -> Option<Expiry> {
++        Some(self.expiry)
+     }
+     fn packet_context(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+         self.inner.packet_context()
+-    }
+-}
+-impl Drop for Lease {
+-    fn drop(&mut self) {
+-        self.probe.dropped.store(true, Ordering::Release);
+     }
+ }
+ impl MediaPolicy for ObservedPolicy {
+@@ -44,70 +42,32 @@
+             return self.inner.current(scope);
+         }
+         self.probe.calls.fetch_add(1, Ordering::AcqRel);
+-        let action = self.probe.action.swap(0, Ordering::AcqRel);
+-        if action == 0 {
++        let boundary = self.probe.boundary.lock().unwrap().take();
++        let Some(boundary) = boundary else {
+             return self.inner.current(scope);
++        };
++        // For expiry, issue one real reader before waiting. Other changes
++        // linearize before acquiring the policy reader for this publication.
++        let lease = if boundary.expiring {
++            Some(ExpiringLease {
++                inner: self.inner.current(scope)?,
++                expiry: chrono::Utc::now() + chrono::Duration::milliseconds(15),
++            })
++        } else {
++            None
++        };
++        boundary
++            .entered
++            .send(lease.as_ref().map(|l| l.expiry))
++            .unwrap();
++        boundary
++            .resume
++            .recv_timeout(WATCHDOG)
++            .expect("control transition did not finish");
++        match lease {
++            Some(lease) => Ok(Box::new(lease)),
++            None => self.inner.current(scope),
+         }
+-        let probe = self.probe.clone();
+-        let inner = self.inner.clone();
+-        let controller = probe.controller.lock().unwrap().upgrade().unwrap();
+-        let ready = Arc::new(std::sync::Barrier::new(2));
+-        let signal = ready.clone();
+-        let worker = std::thread::spawn(move || {
+-            let mut state = controller.state.lock().unwrap();
+-            signal.wait();
+-            let until = Instant::now() + Duration::from_secs(1);
+-            while !probe.dropped.load(Ordering::Acquire) {
+-                assert!(Instant::now() < until, "refused lease was never released");
+-                std::thread::yield_now();
+-            }
+-            // Drop notification precedes the inner lease destructor. Observe
+-            // actual policy exclusion rather than trusting that notification.
+-            let mut writable = loop {
+-                match inner.0.try_write() {
+-                    Ok(w) => break w,
+-                    Err(_) => {
+-                        assert!(
+-                            Instant::now() < until,
+-                            "policy reader retained during model wait"
+-                        );
+-                        std::thread::yield_now();
+-                    }
+-                }
+-            };
+-            probe.reader_free.store(true, Ordering::Release);
+-            match action {
+-                1 => (),
+-                2 => std::thread::sleep(Duration::from_millis(5)),
+-                3 => state.closed = true,
+-                4 => {
+-                    let owner =
+-                        AudioConsumer::optional(Some(desired(Medium::Audio).logical_id), 8000);
+-                    owner.activate(true);
+-                    *controller.audio_consumer.lock().unwrap() = Some(Arc::downgrade(&owner));
+-                    *probe.consumer.lock().unwrap() = Some(owner);
+-                }
+-                5 => {
+-                    writable.revoked.insert("alice".into());
+-                }
+-                6 => {
+-                    let owner = SceneConsumer::new(42);
+-                    owner.activate();
+-                    *controller.scene_consumer.lock().unwrap() = Some(Arc::downgrade(&owner));
+-                    *probe.scene.lock().unwrap() = Some(owner);
+-                }
+-                _ => unreachable!(),
+-            }
+-            drop(writable);
+-            drop(state);
+-        });
+-        *self.probe.worker.lock().unwrap() = Some(worker);
+-        ready.wait();
+-        Ok(Box::new(Lease {
+-            inner: self.inner.current(scope)?,
+-            probe: self.probe.clone(),
+-            expiry: (action == 2).then(|| chrono::Utc::now() + chrono::Duration::milliseconds(1)),
+-        }))
+     }
+ }
+ async fn fixture() -> (Fixture, Arc<Probe>) {
+@@ -123,120 +83,191 @@
+         })),
+     );
+     f.start(&[Medium::Audio, Medium::Video]).await;
+-    *probe.controller.lock().unwrap() = Arc::downgrade(&f.a);
+     (f, probe)
+ }
+-fn join(probe: &Probe) {
+-    if let Some(worker) = probe.worker.lock().unwrap().take() {
+-        worker.join().unwrap();
+-    }
+-    assert!(probe.reader_free.load(Ordering::Acquire));
+-}
++
++fn publish_during<T>(
++    probe: &Probe,
++    port: &AdapterMediaPort,
++    frame: &MediaFrame,
++    expiring: bool,
++    change: impl FnOnce(Option<Expiry>) -> T,
++) -> ControlResult<()> {
++    let (entered, observed) = sync_channel::channel();
++    let (release, resume) = sync_channel::channel();
++    *probe.boundary.lock().unwrap() = Some(PolicyBoundary {
++        entered,
++        resume,
++        expiring,
++    });
++    let before = probe.calls.load(Ordering::Acquire);
++    std::thread::scope(|threads| {
++        let (done, finished) = sync_channel::channel();
++        threads.spawn(move || done.send(port.try_publish(frame)).unwrap());
++        let expiry = observed
++            .recv_timeout(WATCHDOG)
++            .expect("original never entered policy");
++        let state = change(expiry);
++        release.send(()).unwrap();
++        let result = finished.recv_timeout(WATCHDOG);
++        drop(state);
++        assert_eq!(
++            probe.calls.load(Ordering::Acquire) - before,
++            1,
++            "one admission for the original"
++        );
++        result.expect("admission waited on control state")
++    })
++}
++
+ #[tokio::test]
+ async fn fresh_initial_metadata_collision_preserves_original_instead_of_capacity_drop() {
+     for medium in [Medium::Audio, Medium::Video] {
+         let (f, _) = fixture().await;
+         let source = f.aa.port(medium);
+         let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-        let controller = f.a.clone();
+-        let ready = Arc::new(std::sync::Barrier::new(2));
+-        let signal = ready.clone();
+-        let worker = std::thread::spawn(move || {
+-            let _held = controller.state.lock().unwrap();
+-            signal.wait();
+-            std::thread::sleep(Duration::from_millis(2));
++        let original = frame(&source, 160);
++        let held = f.a.state.lock().unwrap();
++        std::thread::scope(|threads| {
++            let (done, finished) = sync_channel::channel();
++            let source = &source;
++            let original = &original;
++            threads.spawn(move || done.send(source.try_publish(original)).unwrap());
++            let result = finished.recv_timeout(WATCHDOG);
++            drop(held);
++            result
++                .expect("initial admission waited for the control writer")
++                .unwrap();
+         });
++        let received = input
++            .try_recv()
++            .expect("original must enter ingress while writer is held");
++        assert_eq!(received.frame.timestamp_rtp, original.timestamp_rtp);
++        assert_eq!(received.frame.payload, original.payload);
++        assert_eq!(received.frame.captured_at, original.captured_at);
++        assert!(input.try_recv().is_err());
++    }
++}
++#[tokio::test]
++async fn fresh_single_admission_completes_if_control_writer_starts_during_policy() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, p) = fixture().await;
++        let source = f.aa.port(medium);
++        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+         let original = frame(&source, 160);
+-        ready.wait();
+-        let result = source.try_publish(&original);
+-        worker.join().unwrap();
+-        result.expect("native UDP would drop an avoidable metadata capacity refusal");
+-        assert_eq!(receive(&mut input).await.frame.timestamp_rtp, 160);
+-        assert!(input.try_recv().is_err());
+-    }
+-}
+-#[tokio::test]
+-async fn fresh_post_policy_collision_releases_reader_and_rechecks_policy_once() {
+-    for medium in [Medium::Audio, Medium::Video] {
+-        let (f, p) = fixture().await;
+-        let source = f.aa.port(medium);
+-        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-        p.action.store(1, Ordering::Release);
+-        let result = source.try_publish(&frame(&source, 160));
+-        join(&p);
+-        result.unwrap();
+-        assert_eq!(p.calls.load(Ordering::Acquire), 2);
+-        assert_eq!(receive(&mut input).await.frame.timestamp_rtp, 160);
+-        assert!(input.try_recv().is_err());
+-    }
+-}
+-#[tokio::test]
+-async fn fresh_retry_preserves_the_first_io_expiry_instead_of_renewing_it() {
+-    for medium in [Medium::Audio, Medium::Video] {
+-        let (f, p) = fixture().await;
+-        let source = f.aa.port(medium);
+-        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-        p.action.store(2, Ordering::Release);
+-        let result = source.try_publish(&frame(&source, 160));
+-        join(&p);
+-        assert!(matches!(result, Err(StreamControlError::Deadline)));
+-        assert_eq!(p.calls.load(Ordering::Acquire), 1);
+-        assert!(input.try_recv().is_err());
+-    }
+-}
+-#[tokio::test]
+-async fn fresh_retry_rejects_a_model_closed_during_the_reader_free_wait() {
+-    for medium in [Medium::Audio, Medium::Video] {
+-        let (f, p) = fixture().await;
+-        let source = f.aa.port(medium);
+-        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-        p.action.store(3, Ordering::Release);
+-        let result = source.try_publish(&frame(&source, 160));
+-        join(&p);
+-        assert!(matches!(result, Err(StreamControlError::NotReady)));
+-        assert!(input.try_recv().is_err());
+-    }
+-}
+-#[tokio::test]
+-async fn fresh_retry_never_recaptures_a_consumer_installed_during_model_wait() {
++        publish_during(&p, &source, &original, false, |_| {
++            f.a.state.try_lock().unwrap()
++        })
++        .unwrap();
++        let received = input.try_recv().expect("original crossed the cold writer");
++        assert_eq!(received.frame.timestamp_rtp, original.timestamp_rtp);
++        assert_eq!(received.frame.payload, original.payload);
++        assert_eq!(received.frame.captured_at, original.captured_at);
++        assert!(input.try_recv().is_err());
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn fresh_first_io_lease_expiring_before_publication_is_never_renewed() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, p) = fixture().await;
++        let source = f.aa.port(medium);
++        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
++        let result = publish_during(&p, &source, &frame(&source, 160), true, |expiry| {
++            assert!(
++                f.policy.0.try_write().is_err(),
++                "first IO lease was not held"
++            );
++            let expiry = expiry.unwrap();
++            while let Ok(remaining) = (expiry - chrono::Utc::now()).to_std() {
++                std::thread::sleep(remaining);
++            }
++        });
++        assert!(
++            matches!(result, Err(StreamControlError::Deadline)),
++            "{result:?}"
++        );
++        assert!(input.try_recv().is_err());
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn fresh_controller_retirement_during_admission_refuses_original() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, p) = fixture().await;
++        let source = f.aa.port(medium);
++        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
++        let result = publish_during(&p, &source, &frame(&source, 160), false, |_| f.a.retire());
++        assert!(
++            matches!(result, Err(StreamControlError::NotReady)),
++            "{result:?}"
++        );
++        assert!(input.try_recv().is_err());
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn fresh_original_never_recaptures_a_consumer_installed_during_admission() {
+     let (f, p) = fixture().await;
++    let id = desired(Medium::Audio).logical_id;
+     let source = f.aa.port(Medium::Audio);
+-    let mut input =
+-        f.a.take_ingress(&desired(Medium::Audio).logical_id)
+-            .unwrap();
++    let mut input = f.a.take_ingress(&id).unwrap();
+     let revision = f.a.revision();
+-    p.action.store(4, Ordering::Release);
+-    let result = source.try_publish(&frame(&source, 160));
+-    join(&p);
++    let result = publish_during(&p, &source, &frame(&source, 160), false, |_| {
++        let owner = AudioConsumer::optional(Some(id), 8000);
++        owner.activate(true);
++        *f.a.audio_consumer.lock().unwrap() = Some(Arc::downgrade(&owner));
++        owner
++    });
+     assert_eq!(f.a.revision(), revision);
+-    assert!(matches!(result, Err(StreamControlError::NotReady)));
++    assert!(
++        matches!(result, Err(StreamControlError::NotReady)),
++        "{result:?}"
++    );
+     assert!(input.try_recv().is_err());
+-}
+-#[tokio::test]
+-async fn fresh_retry_rechecks_revocation_after_releasing_the_original_policy_reader() {
+-    for medium in [Medium::Audio, Medium::Video] {
+-        let (f, p) = fixture().await;
+-        let source = f.aa.port(medium);
+-        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
+-        p.action.store(5, Ordering::Release);
+-        let result = source.try_publish(&frame(&source, 160));
+-        join(&p);
+-        assert!(matches!(result, Err(StreamControlError::Authority)));
+-        assert!(input.try_recv().is_err());
+-    }
+-}
+-#[tokio::test]
+-async fn fresh_retry_never_recaptures_a_scene_installed_during_model_wait() {
++    assert!(f.policy.0.try_write().is_ok());
++}
++#[tokio::test]
++async fn fresh_original_refuses_revocation_committed_during_admission() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let (f, p) = fixture().await;
++        let source = f.aa.port(medium);
++        let mut input = f.a.take_ingress(&desired(medium).logical_id).unwrap();
++        let result = publish_during(&p, &source, &frame(&source, 160), false, |_| {
++            f.policy
++                .0
++                .try_write()
++                .unwrap()
++                .revoked
++                .insert("alice".into());
++        });
++        assert!(
++            matches!(result, Err(StreamControlError::Authority)),
++            "{result:?}"
++        );
++        assert!(input.try_recv().is_err());
++        assert!(f.policy.0.try_write().is_ok());
++    }
++}
++#[tokio::test]
++async fn fresh_original_never_recaptures_a_scene_installed_during_admission() {
+     let (f, p) = fixture().await;
+     let source = f.aa.port(Medium::Video);
+     let mut input =
+         f.a.take_ingress(&desired(Medium::Video).logical_id)
+             .unwrap();
+     let revision = f.a.revision();
+-    p.action.store(6, Ordering::Release);
+-    let result = source.try_publish(&frame(&source, 160));
+-    join(&p);
++    let result = publish_during(&p, &source, &frame(&source, 160), false, |_| {
++        let owner = SceneConsumer::new(42);
++        owner.activate();
++        *f.a.scene_consumer.lock().unwrap() = Some(Arc::downgrade(&owner));
++        owner
++    });
+     assert_eq!(f.a.revision(), revision);
+-    assert!(matches!(result, Err(StreamControlError::NotReady)));
++    assert!(
++        matches!(result, Err(StreamControlError::NotReady)),
++        "{result:?}"
++    );
+     assert!(input.try_recv().is_err());
+-}
++    assert!(f.policy.0.try_write().is_ok());
++}

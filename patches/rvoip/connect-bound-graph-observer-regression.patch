@@ -1,0 +1,38 @@
+--- a/crates/foundation/rvoip-core/src/media_graph.rs
++++ b/crates/foundation/rvoip-core/src/media_graph.rs
+@@ -4924,9 +4924,20 @@
+         source.send(frame_at(0xfd, 160)).await.unwrap();
+         assert_eq!(speaker.recv().await.unwrap().payload[0], 0xfd);
+         tokio::time::timeout(Duration::from_secs(1), monitor.changed()).await.unwrap().unwrap();
+-        next.borrow_and_update();
+-        let retained = monitor.borrow();
+-        assert_eq!(retained.as_ref().unwrap().source_frames, 1);
++        let _ = next.borrow_and_update();
++        let (entered, held) = tokio::sync::oneshot::channel();
++        let (release, released) = std::sync::mpsc::channel();
++        // The original publisher could stall the runtime's timer driver. Give
++        // the observation a bounded independent lifetime on both builds.
++        let observer = std::thread::spawn(move || {
++            let retained = monitor.borrow();
++            assert_eq!(retained.as_ref().unwrap().source_frames, 1);
++            entered.send(()).unwrap();
++            let released_in_time = released.recv_timeout(Duration::from_secs(2)).is_ok();
++            drop(retained);
++            released_in_time
++        });
++        held.await.unwrap();
+         let result = tokio::time::timeout(Duration::from_millis(500), async {
+             for i in 2..=6 {
+                 source.send(frame_at(0xfe, i * 160)).await.unwrap();
+@@ -4936,8 +4947,9 @@
+             source.send(frame_at(0xfc, 1120)).await.unwrap();
+             assert_eq!(speaker.recv().await.unwrap().payload[0], 0xfc);
+         }).await;
+-        drop(retained);
+-        assert!(result.is_ok(), "holding diagnostics or a stalled tap interrupted programme delivery");
++        let _ = release.send(());
++        let stayed_held = observer.join().unwrap();
++        assert!(result.is_ok() && stayed_held, "holding diagnostics or a stalled tap interrupted programme delivery");
+         let status = tap.status();
+         let stopping = tokio::spawn(tap.drain());
+         source.send(frame_at(0xfb, 1280)).await.unwrap();

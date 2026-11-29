@@ -1,0 +1,544 @@
+--- a/crates/sip/rvoip-sip/src/session_lifecycle.rs
++++ b/crates/sip/rvoip-sip/src/session_lifecycle.rs
+@@ -758,6 +758,7 @@
+ 
+ #[derive(Debug)]
+ struct CellState {
++    media_active: Arc<AtomicBool>,
+     phase: SessionPhase,
+     active_permit: Option<OwnedSemaphorePermit>,
+     next_operation: u64,
+@@ -770,6 +771,26 @@
+     teardown_driver_complete: bool,
+ }
+ 
++impl CellState {
++    fn leave_active(&mut self, phase: SessionPhase) {
++        self.media_active.store(false, Ordering::Release);
++        self.phase = phase;
++    }
++}
++
++pub(crate) struct MediaLifetime {
++    active: Arc<AtomicBool>,
++    cell: Weak<SessionCell>,
++    authority: Weak<SessionLeaseAuthority>,
++}
++impl MediaLifetime {
++    pub(crate) fn is_current(&self) -> bool {
++        self.active.load(Ordering::Acquire)
++            && self.authority.upgrade().is_some_and(|owner| owner.final_metadata_healthy())
++            && self.cell.upgrade().is_some_and(|cell| !cell.state.is_poisoned())
++    }
++}
++
+ #[derive(Debug)]
+ struct TeardownControl {
+     result: watch::Sender<Option<TeardownOutcome>>,
+@@ -788,6 +809,7 @@
+         let (cancel, _) = watch::channel(false);
+         Self {
+             state: StdMutex::new(CellState {
++                media_active: Arc::new(AtomicBool::new(true)),
+                 phase: SessionPhase::Active,
+                 active_permit: Some(active_permit),
+                 next_operation: 1,
+@@ -2341,6 +2363,16 @@
+ 
+ 
+ 
++    pub(crate) fn media_lifetime(self: &Arc<Self>, key: &SessionKey) -> Option<MediaLifetime> {
++        let cell = self.cells.get(key)?.value().clone();
++        let state = self.lock_cell(&cell).ok()?;
++        matches!(state.phase, SessionPhase::Active).then(|| MediaLifetime {
++            active: state.media_active.clone(),
++            cell: Arc::downgrade(&cell),
++            authority: Arc::downgrade(self),
++        })
++    }
++
+     pub(crate) fn is_current(&self, key: &SessionKey) -> bool {
+         let Some(cell) = self.cells.get(key).map(|cell| Arc::clone(cell.value())) else {
+             return false;
+@@ -2427,7 +2459,7 @@
+         {
+             return Err(SessionAdmissionError::StaleGeneration);
+         }
+-        state.phase = SessionPhase::Retired { retired_at: now };
++        state.leave_active(SessionPhase::Retired { retired_at: now });
+         state.active_permit.take();
+         drop(state);
+         self.current
+@@ -2704,7 +2736,7 @@
+                 state.sticky_failure,
+                 QuarantineReason::ResourceDescriptorMismatch,
+             ));
+-            state.phase = SessionPhase::Quarantined { since: now };
++            state.leave_active(SessionPhase::Quarantined { since: now });
+             self.block_non_reusable_locked(&mut index, key);
+             drop(state);
+             drop(index);
+@@ -2801,7 +2833,7 @@
+             QuarantineReason::ResourceInstallOrphaned,
+         );
+         state.sticky_failure = Some(reason);
+-        state.phase = SessionPhase::Quarantined { since: now };
++        state.leave_active(SessionPhase::Quarantined { since: now });
+         self.block_non_reusable_locked(&mut index, key);
+         if let Some(control) = state.teardown.as_ref() {
+             control
+@@ -3403,7 +3435,7 @@
+         };
+         let reason = merge_quarantine_reason(state.sticky_failure, reason);
+         state.sticky_failure = Some(reason);
+-        state.phase = SessionPhase::Quarantined { since: now };
++        state.leave_active(SessionPhase::Quarantined { since: now });
+         self.block_non_reusable_locked(&mut index, key);
+         if let Some(control) = state.teardown.as_ref() {
+             control
+@@ -3457,7 +3489,7 @@
+         }
+         let reason = merge_quarantine_reason(state.sticky_failure, reason);
+         state.sticky_failure = Some(reason);
+-        state.phase = SessionPhase::Quarantined { since: now };
++        state.leave_active(SessionPhase::Quarantined { since: now });
+         self.block_non_reusable_locked(&mut index, key);
+         if let Some(control) = state.teardown.as_ref() {
+             control
+@@ -3863,7 +3895,7 @@
+             return false;
+         }
+         state.sticky_failure = Some(reason);
+-        state.phase = SessionPhase::Quarantined { since: now };
++        state.leave_active(SessionPhase::Quarantined { since: now });
+         self.block_non_reusable_locked(&mut index, key);
+         if let Some(control) = state.teardown.as_ref() {
+             control
+@@ -3903,7 +3935,7 @@
+         }
+         let reason = merge_quarantine_reason(state.sticky_failure, proposed);
+         state.sticky_failure = Some(reason);
+-        state.phase = SessionPhase::Quarantined { since: now };
++        state.leave_active(SessionPhase::Quarantined { since: now });
+         state.teardown_driver_complete = true;
+         self.block_non_reusable_locked(&mut index, key);
+         if let Some(control) = state.teardown.as_ref() {
+@@ -3987,7 +4019,7 @@
+         state.teardown = Some(Arc::clone(&control));
+         let drive = match state.phase {
+             SessionPhase::Active => {
+-                state.phase = SessionPhase::Quiescing { deadline };
++                state.leave_active(SessionPhase::Quiescing { deadline });
+                 self.block_non_reusable_locked(&mut index, key);
+                 true
+             }
+@@ -4104,7 +4136,7 @@
+                     }
+                 }
+                 if state.operations.is_empty() {
+-                    state.phase = SessionPhase::Releasing;
++                    state.leave_active(SessionPhase::Releasing);
+                     break;
+                 }
+             }
+@@ -4173,7 +4205,7 @@
+             self.latch_fatal(AuthorityFatalReason::InvariantViolation);
+             return;
+         }
+-        state.phase = SessionPhase::Retired { retired_at };
++        state.leave_active(SessionPhase::Retired { retired_at });
+         state.active_permit.take();
+         state.teardown_driver_complete = true;
+         self.current
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -133,6 +133,7 @@
+     sip_call_id: Option<String>,
+     dialog_mutation_revision: u64,
+     media_id: Option<MediaSessionId>,
++    published_media: Arc<arc_swap::ArcSwapOption<MediaSessionId>>,
+     media_mutation_revision: u64,
+     pending: PendingInboundBundle,
+     pending_mutation_revision: u64,
+@@ -507,6 +508,7 @@
+                 sip_call_id: None,
+                 dialog_mutation_revision: 0,
+                 media_id: None,
++                published_media: Arc::default(),
+                 media_mutation_revision: 0,
+                 pending: PendingInboundBundle::default(),
+                 pending_mutation_revision: 0,
+@@ -669,6 +671,7 @@
+             state.by_media.remove(expected_media_id);
+         }
+         let entry = Self::validate_entry_mut(&mut state, &handle.key, handle.slot_revision)?;
++        entry.published_media.store(None);
+         entry.media_id = None;
+         entry.media_mutation_revision = mutation_revision;
+         Ok(true)
+@@ -914,11 +917,15 @@
+                 },
+             );
+             let entry = Self::validate_entry_mut(&mut state, key, revision)?;
++            let original_publication = entry.published_media.load_full();
++            if entry.media_id.as_ref() != Some(&media_id) {
++                entry.published_media.store(Some(Arc::new(media_id.clone())));
++            }
+             entry.media_id = Some(media_id.clone());
+             entry.media_mutation_revision = installed_revision;
+-            Ok((previous, previous_mutation_revision, installed_revision))
++            Ok((previous, previous_mutation_revision, installed_revision, original_publication))
+         })();
+-        let (previous, previous_mutation_revision, installed_revision) = match mutation {
++        let (previous, previous_mutation_revision, installed_revision, original_publication) = match mutation {
+             Ok(result) => result,
+             Err(error) => {
+                 guard.finish_rollback();
+@@ -955,6 +962,7 @@
+                 );
+             }
+             let entry = Self::validate_entry_mut(state, &rollback_key, revision)?;
++            entry.published_media.store(original_publication.filter(|id| Some(id.as_ref()) == restored.as_ref()));
+             entry.media_id = restored;
+             entry.media_mutation_revision = previous_mutation_revision;
+             Ok(())
+@@ -1361,6 +1369,20 @@
+             .then_some(media_id)
+     }
+ 
++    /// Resolve the exact association once when the writer joins. A new slot or
++    /// remap gets a new identity even if the application reuses the same ID.
++    pub(crate) fn audio_route(&self, handle: &SessionRegistryHandle) -> Option<PublishedAudioRoute> {
++        let lifetime = self.authority.media_lifetime(handle.key())?;
++        let state = self.lock_state().ok()?;
++        let entry = Self::validate_entry(&state, handle.key(), handle.slot_revision()).ok()?;
++        let id = entry.published_media.load_full()?;
++        let owner = state.by_media.get(&*id)?;
++        if !Self::owner_matches(owner, handle.key(), handle.slot_revision()) || !lifetime.is_current() {
++            return None;
++        }
++        Some(PublishedAudioRoute { id, lifetime, slot: entry.published_media.clone(), registry: self.state.clone() })
++    }
++
+     /// Read the media association retained by one exact registry slot during
+     /// lifecycle cleanup, after ordinary current-generation reads are closed.
+     pub(crate) fn get_media_retained_exact(
+@@ -1410,6 +1432,7 @@
+             .entries
+             .remove(key)
+             .expect("entry was checked under the same mutex");
++        entry.published_media.store(None);
+         if let Some(dialog_id) = entry.dialog_id {
+             if state
+                 .by_dialog
+@@ -1571,6 +1594,9 @@
+             return;
+         };
+         let removed = state.entries.len() as u64;
++        for entry in state.entries.values() {
++            entry.published_media.store(None);
++        }
+         state.entries.clear();
+         state.by_dialog.clear();
+         state.by_media.clear();
+@@ -1653,6 +1679,19 @@
+         self.mutate_pending_exact(&key, revision, |pending| pending.transport.take())
+             .ok()
+             .flatten()
++    }
++}
++
++pub(crate) struct PublishedAudioRoute {
++    pub(crate) id: Arc<MediaSessionId>,
++    lifetime: crate::session_lifecycle::MediaLifetime,
++    slot: Arc<arc_swap::ArcSwapOption<MediaSessionId>>,
++    registry: Arc<StdMutex<RegistryState>>,
++}
++impl PublishedAudioRoute {
++    pub(crate) fn is_current(&self) -> bool {
++        self.lifetime.is_current() && !self.registry.is_poisoned()
++            && self.slot.load().as_ref().is_some_and(|id| Arc::ptr_eq(id, &self.id))
+     }
+ }
+ 
+@@ -1695,6 +1734,30 @@
+                 keys,
+             )
+         }
++    }
++
++    #[tokio::test]
++    async fn retained_audio_route_ignores_held_registry_and_fences_remap_and_quiesce() {
++        let (f, keys) = Admitted::sessions(&["audio-route"]);
++        let handle = f.registry.register_handle_exact(&keys[0]).unwrap();
++        let original = MediaSessionId::new_v4();
++        let map = |id| f.registry.map_media_exact(handle.key(), handle.slot_revision(), id).unwrap();
++        map(original.clone());
++        let route = f.registry.audio_route(&handle).unwrap();
++        {
++            let _held = f.registry.lock_state().unwrap();
++            assert!(route.is_current());
++        }
++        map(original.clone());
++        assert!(route.is_current());
++        map(MediaSessionId::new_v4());
++        map(original);
++        assert!(!route.is_current());
++        let successor = f.registry.audio_route(&handle).unwrap();
++        assert!(successor.is_current());
++        let ended = f.authority.teardown(handle.key(), std::time::Duration::from_secs(1)).unwrap();
++        assert!(!successor.is_current());
++        ended.wait().await.unwrap();
+     }
+ 
+     fn incoming(session_id: SessionId, dialog_id: DialogId, marker: &str) -> IncomingCallInfo {
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -35,7 +35,6 @@
+ use rvoip_sip_core::types::sdp::{CryptoAttribute, CryptoSuite, ParsedAttribute, SdpSession};
+ use std::net::{IpAddr, SocketAddr};
+ use std::str::FromStr;
+-#[cfg(test)]
+ use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+ use std::sync::{Arc, Weak};
+@@ -1255,6 +1254,29 @@
+     _resource: Arc<MediaSessionResource>,
+ }
+ 
++/// Exact, revocable media target retained by a running audio pump.
++pub(crate) struct BoundAudioWriter {
++    route: crate::session_registry::PublishedAudioRoute,
++    resource: Arc<MediaSessionResource>,
++    frames: Arc<AtomicU64>,
++    samples: Arc<AtomicU64>,
++}
++impl BoundAudioWriter {
++    pub(crate) fn is_current(&self) -> bool {
++        !self.resource.closing.load(Ordering::Acquire) && self.route.is_current()
++    }
++
++    pub(crate) async fn send(&self, frame: AudioFrame) -> Result<()> {
++        if !self.is_current() {
++            return Err(SessionError::InvalidTransition("SIP audio route retired".into()));
++        }
++        self.frames.fetch_add(1, Ordering::Relaxed);
++        self.samples.fetch_add(frame.samples.len() as u64, Ordering::Relaxed);
++        self.resource.controller.encode_and_send_audio(&self.route.id, frame).await
++            .map_err(|error| SessionError::MediaError(format!("Failed to send audio frame via RTP: {error}")))
++    }
++}
++
+ impl MediaSessionBinding {
+     fn matches(&self, handle: &SessionRegistryHandle, dialog_id: &DialogId) -> bool {
+         self.handle == *handle && self.dialog_id == *dialog_id
+@@ -1293,6 +1315,7 @@
+ /// events race each other.
+ #[derive(Clone)]
+ struct MediaSessionResource {
++    closing: Arc<AtomicBool>,
+     controller: Arc<MediaSessionController>,
+     store: Weak<SessionStore>,
+     handle: SessionRegistryHandle,
+@@ -1336,6 +1359,7 @@
+         dialog_id: DialogId,
+     ) -> Arc<Self> {
+         Arc::new(Self {
++            closing: Arc::new(AtomicBool::new(false)),
+             controller: Arc::clone(&adapter.controller),
+             store: Arc::downgrade(&adapter.store),
+             handle,
+@@ -1365,6 +1389,7 @@
+     /// [`Self::release_once`], which additionally reconciles store and registry
+     /// ownership after the lower resource is gone.
+     async fn release_lower_once(&self) -> std::result::Result<(), ManagedResourceReleaseError> {
++        self.closing.store(true, Ordering::Release);
+         self.released
+             .get_or_try_init(|| async {
+                 let session_id = self.handle.session_id();
+@@ -4116,6 +4141,20 @@
+         Ok(())
+     }
+ 
++    pub(crate) fn bind_audio_writer(&self, handle: &SessionRegistryHandle) -> Result<BoundAudioWriter> {
++        let route = self.store.registry().audio_route(handle).ok_or_else(|| {
++            SessionError::SessionNotFound(format!("No current audio mapping for {}", handle.session_id().0))
++        })?;
++        let resource = self.media_resources.get(handle.session_id())
++            .filter(|entry| entry.matches(handle, &route.id))
++            .and_then(|entry| entry.resource.upgrade())
++            .ok_or_else(|| SessionError::SessionNotFound(format!("No audio resource for {}", handle.session_id().0)))?;
++        if resource.closing.load(Ordering::Acquire) || !route.is_current() {
++            return Err(SessionError::InvalidTransition("SIP audio route retired during preparation".into()));
++        }
++        Ok(BoundAudioWriter {route, resource, frames: self.audio_send_frames_total.clone(), samples: self.audio_send_samples_total.clone()})
++    }
++
+     /// Send one frame through the exact media lifetime retained by a
+     /// `SessionHandle`. No raw SessionId lookup or post-await TOCTOU check is
+     /// involved.
+--- a/crates/sip/rvoip-sip/src/api/unified.rs
++++ b/crates/sip/rvoip-sip/src/api/unified.rs
+@@ -11549,6 +11549,10 @@
+         self.media_adapter.send_audio_frame(session_id, frame).await
+     }
+ 
++    pub(crate) fn bind_audio_writer(&self, handle: &SessionRegistryHandle) -> Result<crate::adapters::media_adapter::BoundAudioWriter> {
++        self.media_adapter.bind_audio_writer(handle)
++    }
++
+     pub(crate) async fn send_audio_exact(
+         &self,
+         handle: &SessionRegistryHandle,
+--- a/crates/sip/rvoip-sip/src/api/handle.rs
++++ b/crates/sip/rvoip-sip/src/api/handle.rs
+@@ -1264,6 +1264,7 @@
+             cancellation
+         };
+ 
++        let writer = self.coordinator.bind_audio_writer(&lifecycle_handle)?;
+         // Subscribe to receive audio frames from media layer
+         let mut subscriber = self
+             .coordinator
+@@ -1292,9 +1293,7 @@
+         });
+ 
+         // Create a channel for sending frames to the media layer
+-        let coordinator = self.coordinator.clone();
+         let call_id = self.call_id.clone();
+-        let send_handle = lifecycle_handle.clone();
+         let mut send_cancellation = cancellation;
+         let (send_tx, mut send_rx) = AudioSender::channel(AUDIO_SEND_PENDING_FRAMES);
+         let mut send_generation = send_rx.generation_changes();
+@@ -1333,7 +1332,7 @@
+                             break;
+                         }
+                     }
+-                    result = coordinator.send_audio_exact(&send_handle, frame) => {
++                    result = writer.send(frame) => {
+                         if let Err(e) = result {
+                             tracing::debug!("[SessionHandle] audio send error for {}: {}", call_id, e);
+                             break;
+--- a/crates/sip/rvoip-sip/src/media_stream.rs
++++ b/crates/sip/rvoip-sip/src/media_stream.rs
+@@ -1222,7 +1222,19 @@
+         payload_type,
+     };
+     codec_updates.send_replace(Some(runtime.clone()));
+-    let subscription = coordinator.subscribe_to_audio(&session_id);
++    let Some(handle) = coordinator.helpers.state_machine.store.lifecycle_handle(&session_id) else {
++        lifecycle.mark_failed();
++        return;
++    };
++    let target = match coordinator.bind_audio_writer(&handle) {
++        Ok(writer) => writer,
++        Err(error) => {
++            tracing::warn!(target: "rvoip_sip", %error, "SipMediaStream audio writer setup failed");
++            lifecycle.mark_failed();
++            return;
++        }
++    };
++    let subscription = coordinator.subscribe_to_audio_exact(&handle);
+     tokio::pin!(subscription);
+     let subscriber = tokio::select! {
+         _ = wait_for_media_cancel(&mut cancel_rx) => return,
+@@ -1239,6 +1251,10 @@
+             }
+         }
+     };
++    if !target.is_current() {
++        lifecycle.mark_failed();
++        return;
++    }
+     if !lifecycle.mark_bound() {
+         return;
+     }
+@@ -1252,8 +1268,7 @@
+         playout,
+     );
+     let outbound = run_outbound_pump(
+-        Arc::clone(&coordinator),
+-        session_id.clone(),
++        target,
+         runtime,
+         codec_updates.subscribe(),
+         frames_out_rx,
+@@ -1405,9 +1420,7 @@
+ }
+ 
+ struct SipAudioWriter {
+-    coordinator: Arc<UnifiedCoordinator>,
+-    session_id: SessionId,
+-    exact: Option<crate::session_registry::SessionRegistryHandle>,
++    target: crate::adapters::media_adapter::BoundAudioWriter,
+     runtime: SipMediaCodecRuntime,
+     decoder: SipPayloadCodec,
+     channels: u8,
+@@ -1421,7 +1434,7 @@
+         self.runtime = runtime;
+         Ok(())
+     }
+-    async fn write(&mut self, media_frame: MediaFrame, guarded: bool) -> Result<(), &'static str> {
++    async fn write(&mut self, media_frame: MediaFrame) -> Result<(), &'static str> {
+         if media_frame
+             .payload_type
+             .is_some_and(|pt| pt != self.runtime.payload_type)
+@@ -1435,23 +1448,11 @@
+         let samples = frame.samples.len() / usize::from(self.channels.max(1));
+         frame.timestamp =
+             advance_outbound_timestamp(&mut self.clock, samples, media_frame.timestamp_rtp);
+-        if guarded {
+-            let exact = self.exact.as_ref().ok_or("sip-exact-writer-unavailable")?;
+-            self.coordinator
+-                .send_audio_exact(exact, frame)
+-                .await
+-                .map_err(|_| "sip-audio-send-failed")
+-        } else {
+-            self.coordinator
+-                .send_audio(&self.session_id, frame)
+-                .await
+-                .map_err(|_| "sip-audio-send-failed")
+-        }
++        self.target.send(frame).await.map_err(|_| "sip-audio-send-failed")
+     }
+ }
+ async fn run_outbound_pump(
+-    coordinator: Arc<UnifiedCoordinator>,
+-    session_id: SessionId,
++    target: crate::adapters::media_adapter::BoundAudioWriter,
+     runtime: SipMediaCodecRuntime,
+     mut codec_updates: watch::Receiver<Option<SipMediaCodecRuntime>>,
+     mut frames_out_rx: mpsc::Receiver<MediaFrame>,
+@@ -1464,13 +1465,7 @@
+         Err(_) => return "sip-codec-reconfigure-failed",
+     };
+     let mut writer = SipAudioWriter {
+-        exact: coordinator
+-            .helpers
+-            .state_machine
+-            .store
+-            .lifecycle_handle(&session_id),
+-        coordinator,
+-        session_id,
++        target,
+         channels: runtime.negotiated.channels.max(1),
+         runtime,
+         decoder,
+@@ -1495,7 +1490,7 @@
+                 // Its fresh authority and output stamp enclose the actual
+                 // decode and exact-lifetime RTP encode/send, not enqueue.
+                 let _ = packet.deliver(move |frame| async move {
+-                    match sending.write(frame, true).await {
++                    match sending.write(frame).await {
+                         Ok(()) => Ok(()),
+                         Err("sip-audio-send-failed" | "sip-exact-writer-unavailable") => {
+                             *fatal = true;
+@@ -1517,7 +1512,7 @@
+                 None => return "peer-outbound-producer-closed",
+             },
+         };
+-        if let Err("sip-audio-send-failed") = writer.write(frame, false).await {
++        if let Err("sip-audio-send-failed") = writer.write(frame).await {
+             return "sip-audio-send-failed";
+         }
+     }

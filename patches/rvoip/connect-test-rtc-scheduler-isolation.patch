@@ -1,0 +1,103 @@
+--- a/crates/webrtc/rvoip-webrtc/src/peer/session/reserved_video/tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/session/reserved_video/tests.rs
+@@ -225,3 +225,100 @@
+     let closed=peer.close().await;assert!(closed.is_ok());
+     if let Err(e)=work {std::panic::resume_unwind(e)}
+ }
++
++/// Full original loopback RTP after the signaling executor stops making progress.
++/// A second sender or a queued server-side write cannot satisfy this observation.
++#[test]
++fn original_native_rtc_driver_progress_depends_on_its_bound_executor() {
++    use std::sync::mpsc;
++    use tokio::runtime::{Builder, Runtime};
++    use webrtc::media_stream::track_remote::TrackRemoteEvent;
++
++    fn own_executor(name: &str) -> Runtime {
++        Builder::new_multi_thread()
++            .worker_threads(1)
++            .thread_name(name)
++            .enable_all()
++            .build()
++            .unwrap()
++    }
++
++    for independent in [false, true] {
++        let signaling = own_executor("fixture-signaling");
++        let media = own_executor("fixture-rtc-media");
++        let browser = own_executor("fixture-receiver");
++        let rtc = if independent { &media } else { &signaling };
++        let mut config = WebRtcConfig::loopback();
++        config.require_vp8_audio_video_profile = true;
++        let server_config = config.clone();
++        let server = rtc
++            .spawn(async move {
++                RvoipPeerConnection::new_canonical(&server_config, PeerRole::Answerer)
++                    .await
++                    .unwrap()
++            });
++        browser.block_on(async {
++            let server = server.await.unwrap();
++            let client = RvoipPeerConnection::new(&config, PeerRole::Offerer)
++                .await
++                .unwrap();
++            client.add_local_audio_track().await.unwrap();
++            client.add_local_video_track().await.unwrap();
++            let offer = client.create_offer_and_gather().await.unwrap();
++            server.apply_remote_offer(&offer).await.unwrap();
++            let answer = server.create_answer_and_gather().await.unwrap();
++            client.set_remote_answer(&answer).await.unwrap();
++            let (provider, receiver) = tokio::join!(
++                server.wait_connected(Duration::from_secs(5)),
++                client.wait_connected(Duration::from_secs(5)),
++            );
++            provider.unwrap();
++            receiver.unwrap();
++
++            let camera = server.local_video_track_internal().unwrap();
++            let ssrc = server.local_video_ssrc().unwrap();
++            let original_packet = |sequence, timestamp| {
++                crate::media::vp8_rtp_packet_for_ssrc(ssrc, sequence, timestamp)
++            };
++            camera.write_rtp(original_packet(1, 9000)).await.unwrap();
++            let track = client.wait_remote_video_track(Duration::from_secs(3)).await.unwrap();
++            let observe = |expected| {
++                let track = track.clone();
++                async move {
++                    while let Some(event) = track.poll().await {
++                        if let TrackRemoteEvent::OnRtpPacket(packet, _) = event {
++                            if packet.header.ssrc == ssrc && packet.header.timestamp == expected {
++                                return true;
++                            }
++                        }
++                    }
++                    false
++                }
++            };
++            assert!(tokio::time::timeout(Duration::from_secs(2), observe(9000)).await.unwrap());
++
++            let (entered, hold) = mpsc::sync_channel(1);
++            let (resume, release) = mpsc::sync_channel(1);
++            let blocker = signaling.spawn(async move {
++                entered.send(()).unwrap();
++                release.recv_timeout(Duration::from_secs(4)).unwrap();
++            });
++            hold.recv_timeout(Duration::from_secs(1)).unwrap();
++            let delivered = tokio::time::timeout(Duration::from_millis(300), async {
++                camera.write_rtp(original_packet(2, 12000)).await.unwrap();
++                observe(12000).await
++            })
++            .await
++            .unwrap_or(false);
++            resume.send(()).unwrap();
++            blocker.await.unwrap();
++
++            server.close().await.unwrap();
++            client.close().await.unwrap();
++            assert_eq!(
++                delivered, independent,
++                "the original decrypted RTP must reach the existing receiver while the signaling executor is blocked only when the RTC driver has its own executor",
++            );
++        });
++    }
++}

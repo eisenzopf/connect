@@ -1,0 +1,159 @@
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio.rs
+@@ -2,8 +2,36 @@
+ use super::*;
+ use tokio::sync::oneshot;
+ mod epoch;
++type SessionEntries = DashMap<SessionId, std::sync::Weak<ReadyAudioEgress>>;
++
++/// Coalesce packets only inside a Session. The registry is touched when an
++/// original media route is installed or its final owner is released.
++#[derive(Default)]
++pub(crate) struct SessionReadyAudio(Arc<SessionEntries>);
++impl SessionReadyAudio {
++    pub(crate) fn for_session(&self, session: &SessionId) -> Arc<ReadyAudioEgress> {
++        let mut entry = self.0.entry(session.clone()).or_default();
++        if let Some(current) = entry.upgrade() {
++            return current;
++        }
++        let original = ReadyAudioEgress::allocate(Some((Arc::downgrade(&self.0), session.clone())));
++        *entry = Arc::downgrade(&original);
++        original
++    }
++}
++
+ pub(crate) struct ReadyAudioEgress {
+     queue: Arc<epoch::EpochQueue<Job>>,
++    session: Option<(std::sync::Weak<SessionEntries>, SessionId)>,
++}
++impl Drop for ReadyAudioEgress {
++    fn drop(&mut self) {
++        if let Some((owners, session)) = &self.session {
++            if let Some(entries) = owners.upgrade() {
++                entries.remove_if(session, |_, entry| std::ptr::eq(entry.as_ptr(), self));
++            }
++        }
++    }
+ }
+ pub(super) struct SendRoute {
+     pub binding: ReadyMediaBinding,
+@@ -35,8 +63,12 @@
+ }
+ impl ReadyAudioEgress {
+     pub(crate) fn new() -> Arc<Self> {
++        Self::allocate(None)
++    }
++    fn allocate(session: Option<(std::sync::Weak<SessionEntries>, SessionId)>) -> Arc<Self> {
+         Arc::new(Self {
+             queue: epoch::EpochQueue::new(Self::submit_ready),
++            session,
+         })
+     }
+     fn enqueue(
+@@ -197,3 +229,27 @@
+ 
+ #[cfg(test)]
+ mod metadata_busy_tests;
++
++#[cfg(test)]
++mod session_scope_tests {
++    use super::*;
++
++    #[test]
++    fn original_audio_batch_is_shared_only_within_its_original_session_and_released() {
++        let registry = SessionReadyAudio::default();
++        let first = SessionId::from_string("original-first-session");
++        let second = SessionId::from_string("original-second-session");
++        let first_port = registry.for_session(&first);
++        let first_neighbor = registry.for_session(&first);
++        let second_port = registry.for_session(&second);
++        assert!(Arc::ptr_eq(&first_port, &first_neighbor));
++        assert!(!Arc::ptr_eq(&first_port.queue, &second_port.queue));
++        drop(first_port);
++        assert!(registry.0.contains_key(&first));
++        drop(first_neighbor);
++        assert!(!registry.0.contains_key(&first));
++        assert!(registry.0.contains_key(&second));
++        drop(second_port);
++        assert!(registry.0.is_empty());
++    }
++}
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/epoch.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/epoch.rs
+@@ -187,6 +187,36 @@
+             hold: None,
+         }
+     }
++    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
++    async fn a_held_original_epoch_cannot_delay_another_session_queue() {
++        let seen = Arc::new(AtomicUsize::new(0));
++        let dropped = Arc::new(AtomicUsize::new(0));
++        let sizes = Arc::new(Mutex::new(Vec::new()));
++        let gate = Arc::new(Gate {
++            entered: Notify::new(),
++            open: Mutex::new(false),
++            changed: Condvar::new(),
++        });
++        let _release = Release(gate.clone());
++        let first = EpochQueue::with_bounds(1, 3, dispatch);
++        let second = EpochQueue::with_bounds(1, 3, dispatch);
++        let mut held = item(&seen, &dropped, &sizes);
++        held.hold = Some(gate.clone());
++        let original = first.enqueue(held).unwrap_or_else(|_| panic!("held epoch refused"));
++        gate.entered.notified().await;
++        let queued = first.enqueue(item(&seen, &dropped, &sizes)).unwrap_or_else(|_| panic!("same-session epoch refused"));
++        let independent = second.enqueue(item(&seen, &dropped, &sizes)).unwrap_or_else(|_| panic!("separate Session refused"));
++        let limit = std::time::Duration::from_millis(100);
++        tokio::time::timeout(limit, independent.join()).await.unwrap().unwrap();
++        assert!(tokio::time::timeout(limit, queued.join()).await.is_err());
++        assert_eq!(seen.load(Ordering::Acquire), 2);
++        gate.release();
++        original.join().await.unwrap();
++        queued.join().await.unwrap();
++        assert_eq!(seen.load(Ordering::Acquire), 3);
++        assert_eq!(dropped.load(Ordering::Acquire), 3);
++    }
++
+     #[tokio::test]
+     async fn full_epoch_queue_returns_unchanged_metadata_without_dispatch_then_recovers() {
+         let (seen, dropped, sizes) = (
+--- a/crates/uctp/rvoip-uctp/src/staged_media.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media.rs
+@@ -39,7 +39,7 @@
+ #[cfg(any(test, feature = "test-support"))]
+ mod video_diagnostic;
+ mod video_feedback;
+-pub(crate) use ready_audio::ReadyAudioEgress;
++pub(crate) use ready_audio::{ReadyAudioEgress, SessionReadyAudio};
+ pub use video_feedback::{VideoFeedbackEpoch, VideoFeedbackProfile};
+ 
+ #[derive(Clone)]
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -146,7 +146,7 @@
+     events: mpsc::Sender<OrchestratorAdapterEvent>,
+     receiver: Mutex<Option<mpsc::Receiver<OrchestratorAdapterEvent>>>,
+     allocated: AtomicUsize,
+-    ready_audio: Arc<crate::staged_media::ReadyAudioEgress>,
++    ready_audio: crate::staged_media::SessionReadyAudio,
+     lifecycle: AdapterLifecycleSinkSlot,
+ }
+ impl CanonicalNativeAdapter {
+@@ -178,7 +178,7 @@
+             lifecycle: AdapterLifecycleSinkSlot::default(),
+             receiver: Mutex::new(Some(receiver)),
+             allocated: AtomicUsize::new(0),
+-            ready_audio: crate::staged_media::ReadyAudioEgress::new(),
++            ready_audio: crate::staged_media::SessionReadyAudio::default(),
+         }))
+     }
+     /// Mute an original, confirmed native audio/video/data batch before managed private
+@@ -484,7 +484,7 @@
+                     media.datagrams_internal(),
+                     route.cancel.clone(),
+                     Some(flow.clone()),
+-                    Some(self.ready_audio.clone()),
++                    Some(self.ready_audio.for_session(&scope.session)),
+                     self.diagnostics.clone(),
+                     media.video_domain_internal(),
+                 )

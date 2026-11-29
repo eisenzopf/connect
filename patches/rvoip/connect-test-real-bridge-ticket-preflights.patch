@@ -1,0 +1,99 @@
+--- a/crates/foundation/rvoip-core/src/media_graph.rs
++++ b/crates/foundation/rvoip-core/src/media_graph.rs
+@@ -3643,6 +3643,52 @@
+         .expect("route state did not converge");
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
++    async fn ordinary_bridge_delivers_once_during_its_actual_read_only_ticket_preflight() {
++        use rvoip_core_traits::peer_switch::{PeerRouteGuardSet, PeerRouteTicket};
++
++        let (source_tx, source_rx) = mpsc::channel(4);
++        let graph = start_media_graph(source_rx, codec("pcmu", 8_000), Default::default()).unwrap();
++        let ticket = PeerRouteTicket::initial();
++        let (peer_tx, mut peer_rx) = mpsc::channel(4);
++        let route = graph.add_peer_sink_target(codec("pcmu", 8_000), MediaSinkTarget::Peer(peer_tx), ticket.clone()).unwrap();
++        route.wait_active().await.unwrap();
++        let tickets = [ticket];
++        let (held, entered) = tokio::sync::oneshot::channel();
++        let (release, done) = std::sync::mpsc::sync_channel(1);
++        let control = std::thread::spawn(move || {
++            let _preflight = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++            held.send(()).unwrap();
++            done.recv_timeout(Duration::from_secs(3)).unwrap();
++        });
++        entered.await.unwrap();
++        source_tx.send(frame(37)).await.unwrap();
++        // Include actual send admission and drop on a separate blocking worker so a
++        // regressing ticket implementation cannot hold the watchdog's runtime lane.
++        let runtime = tokio::runtime::Handle::current();
++        let medium = tokio::task::spawn_blocking(move || {
++            let queued = runtime.block_on(async {
++                tokio::time::timeout(Duration::from_secs(2), peer_rx.recv()).await.ok().flatten()
++            })?;
++            let original = queued.into_delivery()?;
++            let (received, guard) = original;
++            drop(guard);
++            Some((received, peer_rx))
++        });
++        let mut medium = medium;
++        let received = tokio::time::timeout(Duration::from_millis(600), &mut medium).await;
++        release.send(()).unwrap();
++        control.join().unwrap();
++        let original = match received {
++            Ok(result) => result.unwrap(),
++            Err(_) => { drop(medium.await); None }
++        };
++        let (received, mut peer_rx) = original.expect("ordinary media waited on ticket preflight");
++        assert_eq!(received.payload[0], 37);
++        graph.shutdown_and_wait().await.unwrap();
++        assert!(peer_rx.try_recv().is_err());
++    }
++
+     #[tokio::test]
+     async fn peer_transport_queue_rechecks_generation_after_graph_enqueue() {
+         use crate::bridge::peer_switch::PeerRouteTicket;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -528,7 +528,7 @@
+     assert!(remaining.iter().all(|count|*count==0));
+ }
+ #[derive(Clone,Copy)]
+-enum HeldMediaWriter { Mixer, Role, Subscription, Direct, Registration, All }
++enum HeldMediaWriter { Mixer, Role, Subscription, Direct, Registration, RouteTickets, All }
+ async fn receive_through_writer(writer: HeldMediaWriter) {
+     let s = Scene::new(&[Medium::Audio, Medium::Video]).await;
+     receive_alice_video(&s, &s.f.b).await;
+@@ -544,6 +544,12 @@
+     let scene = s.scene.clone();
+     let camera = s.f.aa.port(Medium::Video);
+     let microphone = s.f.aa.port(Medium::Audio);
++    let selected_tickets = [
++        microphone.0.ticket(TicketSide::Ingress),
++        camera.0.ticket(TicketSide::Ingress),
++        s.f.ba.port(Medium::Audio).0.ticket(TicketSide::Egress),
++        s.f.ba.port(Medium::Video).0.ticket(TicketSide::Egress),
++    ];
+     let role = s.f.b.audio_consumer.lock().unwrap().as_ref().unwrap().upgrade().unwrap();
+     let source = s.f.a.clone();
+     let target = s.f.b.clone();
+@@ -574,6 +580,10 @@
+         HeldMediaWriter::Role => role.with_control_writer_for_test(receive),
+         HeldMediaWriter::Subscription => role.subscriptions.with_control_writer_for_test(receive),
+         HeldMediaWriter::Direct => target.direct_subscriptions.with_routing_exclusion_for_test(receive),
++        HeldMediaWriter::RouteTickets => {
++            let _preflight = rvoip_core_traits::peer_switch::PeerRouteGuardSet::try_acquire(&selected_tickets).unwrap();
++            receive()
++        }
+         HeldMediaWriter::Registration => {
+             let _source = source.audio_consumer.lock().unwrap();
+             let _target = target.audio_consumer.lock().unwrap();
+@@ -690,3 +700,8 @@
+ async fn real_media_during_direct_route_writer() {
+     receive_through_writer(HeldMediaWriter::Direct).await;
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn guarded_bridge_receives_programme_during_its_actual_read_only_ticket_preflight() {
++    receive_through_writer(HeldMediaWriter::RouteTickets).await;
++}

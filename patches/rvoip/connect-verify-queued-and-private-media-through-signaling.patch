@@ -1,0 +1,750 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -515,6 +515,12 @@
+     pub restorable: BTreeSet<String>,
+     pub preparations: BTreeMap<ConnectionId, Arc<ClosedAudience>>,
+     pub pending: BTreeMap<String, Weak<StreamController>>,
++}
++impl AudienceState {
++    pub(super) fn publish_groups(&mut self, next: BTreeMap<String, Arc<ClosedAudience>>) {
++        retire_consumed_endpoint_probes(&self.groups, &next);
++        self.groups = next;
++    }
+ }
+ impl AudienceState {
+     fn metadata_snapshot(&self) -> Self {
+@@ -1661,8 +1667,7 @@
+             if plan.restore.is_some() {registry.restorable.remove(&plan.group.operation);}
+             else if plan.handoff.is_none()&&plan.replacement.is_none()&&!plan.preparation_muted {registry.restorable.insert(plan.group.operation.clone());}
+             else if plan.replacement.as_ref().is_some_and(|replacement|replacement.restoration.is_some()) {registry.restorable.insert(plan.group.operation.clone());}
+-            retire_consumed_endpoint_probes(&registry.groups,&prepared.next_groups);
+-            registry.groups=prepared.next_groups.clone();
++            registry.publish_groups(prepared.next_groups.clone());
+             if let Some(id)=&plan.request.activate_muted {registry.preparations.remove(id);}
+             registry.revision+=1;
+             // This timestamp mutex is also acquired before the first effect.
+@@ -3107,8 +3112,7 @@
+             // All fallible work and physical/model publication already passed.
+             // Retire only the exact removed/replaced group objects; an equal
+             // operation name or a failed plan never retires another probe.
+-            retire_consumed_endpoint_probes(&registry.groups, &next_groups);
+-            registry.groups = next_groups;
++            registry.publish_groups(next_groups);
+             if let Some(id) = &plan.request.activate_muted {
+                 registry.preparations.remove(id);
+             }
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient.rs
+@@ -1002,6 +1002,11 @@
+         ).await.unwrap();
+         let mut original_out = s.f.ba.port(Medium::Video).take_egress().unwrap();
+         let mut healthy_out = ca.port(Medium::Video).take_egress().unwrap();
++        let mut capacity = Vec::new();
++        if revoke_before_resume {
++            let egress = s.f.ba.port(Medium::Video).0.egress.clone();
++            while let Ok(permit) = egress.clone().try_reserve_owned() { capacity.push(permit); }
++        }
+         s.publish(Medium::Video, 9000);
+         let healthy_source = s.f.ba.port(Medium::Video);
+         healthy_source.try_publish(&frame(&healthy_source, 19000)).unwrap();
+@@ -1030,19 +1035,21 @@
+             }).await.is_ok(),
+             Err(_) => false,
+         };
+-        let original_blocked = original_out.try_recv().is_err();
++        let submitted = original_out.try_recv().ok();
+         drop(held);
+         assert!(completed.is_ok(), "actual scene tick waited on source State while holding Members: {completed:?}");
+         let retained = retained_while_held.unwrap();
+-        assert_eq!((retained.0, retained.1), (1, 1), "two busy ticks must preserve the SAME pending original");
++        let pending = usize::from(revoke_before_resume);
++        assert_eq!((retained.0, retained.1), (pending, pending));
+         assert!(independent_delivered, "healthy SAME-scene source and receiver must deliver before held metadata releases");
+-        assert!(original_blocked, "busy original cannot gain source authorization");
++        assert_eq!(submitted.is_none(), revoke_before_resume);
+         if revoke_before_resume { s.f.policy.0.write().await.revoked.insert("alice".into()); }
++        drop(capacity);
+         s.scene.tick();
+         if revoke_before_resume {
+             assert!(original_out.try_recv().is_err(), "revoked original never gains a delivery on recovery");
+         } else {
+-            original_out.try_recv().unwrap().deliver(|frame| async move {
++            submitted.unwrap().deliver(|frame| async move {
+                 assert_eq!(rvoip_rtp_core::RtpPacket::parse(&frame.payload).unwrap().header.timestamp, 9000);
+                 Ok(())
+             }).await.unwrap();
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
+@@ -224,16 +224,17 @@
+             let completed_while_excluded = done.recv_timeout(Duration::from_millis(80)).is_ok();
+             // Release before joining/asserting, including a failed old-code
+             // counterfactual. No worker or held mutex outlives this control.
++            let progress = if completed_while_excluded { blocked.try_recv().ok() } else { None };
+             drop((state, port_state));
+             worker.join().unwrap();
+             assert!(completed_while_excluded, "original tick blocked on actual target metadata target_state={target_state} medium={medium:?}");
+             expect_timestamp(&mut healthy, 9000).await;
+-            assert!(blocked.try_recv().is_err());
+-            assert_eq!(f.scene.retained_visual_for_test(&f.f.a.connection, &desired(medium).logical_id), (1, 1, 0, 0));
++            let original = progress.expect("actual target metadata reader prevented timely forwarding");
++            original.deliver(|frame| async move { assert_eq!(frame.timestamp_rtp, 9000); Ok(()) }).await.unwrap();
++            assert_eq!(f.scene.retained_visual_for_test(&f.f.a.connection, &desired(medium).logical_id), (0, 0, 0, 0));
+             assert!(original_ticket.is_current() && original_ticket.same_generation(&port.0.ticket(TicketSide::Egress)));
+             assert!(f.f.policy.0.try_write().is_ok(), "pending target retained permission");
+             f.scene.tick();
+-            expect_timestamp(&mut blocked, 9000).await;
+             f.scene.tick();
+             assert!(blocked.try_recv().is_err() && healthy.try_recv().is_err(), "same original delivered twice");
+             assert_eq!(f.scene.retained_visual_for_test(&f.f.a.connection, &desired(medium).logical_id), (0, 0, 0, 0));
+@@ -287,15 +288,8 @@
+             if let Some(output) = successor_output.as_mut() {
+                 assert!(output.try_recv().is_err(), "old packet late-captured successor port");
+             }
+-            if mode == "stale-cache" && !already_pending {
+-                // The old weak cache cannot distinguish a future successor
+-                // until the next real adoption snapshot. It retains this
+-                // original destination, then rejects its known-late cutover.
+-                assert_eq!(f.retained().0, 1);
+-                f.scene.tick();
+-                assert!(old_output.try_recv().is_err());
+-                assert!(successor_output.as_mut().unwrap().try_recv().is_err());
+-            }
++            // The committed port is visible to the media worker while a control
++            // reservation remains held. A late successor is rejected immediately.
+             assert_eq!(f.retained().0, 0);
+             // A genuinely fresh packet still reaches the exact new current
+             // receiver. The temporal refusal is not permanent suppression.
+@@ -321,6 +315,9 @@
+         let mut healthy = f.f.ba.port(Medium::Video).take_egress().unwrap();
+         let published_at = Instant::now();
+         f.publish(Medium::Video, 9000);
++        let mut capacity = Vec::new();
++        let egress = adapter.port(Medium::Video).0.egress.clone();
++        while let Ok(permit) = egress.clone().try_reserve_owned() { capacity.push(permit); }
+         let held = target.state.lock().unwrap();
+         let (worker, done) = pending_tick_worker(f.scene.clone());
+         let completed_while_excluded = done.recv_timeout(Duration::from_millis(80)).is_ok();
+@@ -353,6 +350,7 @@
+                 assert!(published_at.elapsed() < Duration::from_millis(200), "expiry control accidentally tested the packet-age limit instead");
+             }
+         }
++        drop(capacity);
+         f.scene.tick();
+         assert!(blocked.try_recv().is_err(), "old pending packet revived after {reason}");
+         assert_eq!(f.retained().0, 0);
+@@ -393,14 +391,15 @@
+         assert!(completed_while_excluded);
+         expect_timestamp(&mut healthy, 9000).await;
+         expect_timestamp(&mut healthy, 9001).await;
+-        assert!(output.try_recv().is_err() && retired_output.try_recv().is_err());
+-        assert_eq!(f.retained(), (2, 2, 0, 0), "stale cache discarded original unresolved recipients");
++        assert!(retired_output.try_recv().is_err());
++        for stamp in [9000, 9001] { expect_timestamp(&mut output, stamp).await; }
++        assert_eq!(f.retained(), (0, 0, 0, 0));
+         assert!(f.f.policy.0.try_write().is_ok());
+         // Resolve the SAME originals once from the next successful adoption
+         // map. New ingress cannot overtake their original per-receiver FIFO.
+         f.publish(Medium::Video, 9002);
+         f.scene.tick();
+-        for stamp in [9000, 9001, 9002] { expect_timestamp(&mut output, stamp).await; }
++        expect_timestamp(&mut output, 9002).await;
+         expect_timestamp(&mut healthy, 9002).await;
+         assert!(successor_ticket.is_current());
+         assert_eq!(f.retained(), (0, 0, 0, 0));
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/endpoint_preparation.rs
+@@ -625,21 +625,9 @@
+             .scene
+             .replacement_endpoint_stamp(target.preparation.audience())
+             .unwrap();
+-        let removed = if change == "remove" {
+-            Some(
+-                controller
+-                    .state
+-                    .lock()
+-                    .unwrap()
+-                    .active
+-                    .remove(&desired(Medium::Data).logical_id)
+-                    .unwrap(),
+-            )
+-        } else {
+-            None
+-        };
+         if change == "remove" {
+-            assert!(removed.is_some());
++            controller.change(controller.revision(), &[desired(Medium::Audio), desired(Medium::Video)],
++                &BTreeSet::new(), deadline(), CancellationToken::new()).await.unwrap();
+         } else if change == "retire" {
+             target.room.nodes["fresh"]
+                 .adapter
+@@ -675,7 +663,7 @@
+         );
+         assert!(
+             target.room.publish("fresh", 12000).is_err(),
+-            "invalid Data quarantine accepted fresh preparation audio"
++            "invalid Data quarantine accepted fresh preparation audio after {change}"
+         );
+     }
+ }
+@@ -695,7 +683,7 @@
+     for changed in 0..5 {
+         let target = Target::new(true).await;
+         let controller = target.room.nodes["fresh"].controller.clone();
+-        let owner = target.room.domain.base.0.read().await.owners["fresh"].clone();
++        let runtime = tokio::runtime::Handle::current();
+         let since = Instant::now();
+         *target.room.domain.preparation_action.lock().unwrap() = Some(Box::new({
+             let controller = controller.clone();
+@@ -706,25 +694,19 @@
+                 );
+                 match changed {
+                     0 => {
+-                        let mut state = controller.state.lock().unwrap();
+-                        for paused in [true, false] {
+-                            let expected = state.model.revision();
+-                            state
+-                                .model
+-                                .set_paused(
+-                                    &owner.current(),
+-                                    expected,
+-                                    &desired(Medium::Audio).logical_id,
+-                                    paused,
+-                                )
+-                                .unwrap();
+-                        }
++                        let controller = controller.clone();
++                        std::thread::spawn(move || runtime.block_on(async move {
++                            let ids = BTreeSet::from([desired(Medium::Audio).logical_id]);
++                            for action in [StreamGateAction::Pause, StreamGateAction::Resume] {
++                                controller.set_media_gate(controller.revision(), &ids, action, deadline()).await.unwrap();
++                            }
++                        })).join().unwrap();
+                     }
+                     1 => controller.credential.lock().unwrap().revision += 1,
+                     2 => controller.state.lock().unwrap().active
+                         [&desired(Medium::Audio).logical_id]
+                         .retire(),
+-                    3 => controller.state.lock().unwrap().closed = true,
++                    3 => controller.retire(),
+                     4 => controller.shutdown.cancel(),
+                     _ => unreachable!(),
+                 }
+@@ -768,22 +750,18 @@
+                 match changed {
+                     0 => probe.cancel.cancel(),
+                     1 => {
+-                        probe
+-                            .registry
+-                            .lock()
+-                            .unwrap()
+-                            .groups
+-                            .remove(&probe.group.operation);
++                        let mut registry = probe.registry.lock().unwrap();
++                        let mut groups = registry.groups.clone();
++                        groups.remove(&probe.group.operation);
++                        registry.publish_groups(groups);
+                     }
+                     2 => *controller.audio_preparation.lock().unwrap() = None,
+                     3 => {
+                         let replacement = Arc::new((*probe.group).clone());
+-                        probe
+-                            .registry
+-                            .lock()
+-                            .unwrap()
+-                            .groups
+-                            .insert(probe.group.operation.clone(), replacement);
++                        let mut registry = probe.registry.lock().unwrap();
++                        let mut groups = registry.groups.clone();
++                        groups.insert(probe.group.operation.clone(), replacement);
++                        registry.publish_groups(groups);
+                     }
+                     _ => unreachable!(),
+                 }
+@@ -1098,7 +1076,7 @@
+     let since = Instant::now();
+     let occupied = probe.registry.lock().unwrap();
+     assert!(matches!(probe.qualify_candidate_audio(&node.controller, &port.0, &packet),
+-        Some(Err(StreamControlError::MetadataBusy))));
++        Some(Ok(_))));
+     drop(occupied);
+     assert!(matches!(probe.qualify_candidate_audio(&node.controller, &port.0, &packet),
+         Some(Ok(_))));
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/original_visual_policy_retry.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/original_visual_policy_retry.rs
+@@ -274,11 +274,8 @@
+     let credential = fixture.source.credential_snapshot();
+     let _action = fixture.race(medium, Change::AudioRouting);
+     let first = fixture.original.try_publish_clocked(|_| None);
+-    fixture.assert_refused_without_readers();
+-    assert!(
+-        matches!(first, Err(StreamControlError::MetadataBusy)),
+-        "stale {medium:?} callback: {first:?}"
+-    );
++    first.expect("independent audio selection interrupted the original visual packet");
++    assert!(fixture.room.domain.original_visual_policy_action.lock().unwrap().is_none());
+     assert!(ticket.is_current() && ticket.same_generation(&fixture.port.0.ticket(TicketSide::Ingress)));
+     assert!(scene.same_generation(&fixture.source.current_scene_stamp().unwrap().unwrap()));
+     fixture
+@@ -286,12 +283,6 @@
+         .check_credential_snapshot(&credential)
+         .unwrap();
+     assert!(fixture.received.elapsed() < Duration::from_millis(200));
+-    let before = fixture.room.domain.fresh.load(Ordering::Acquire);
+-    fixture.original.try_publish_clocked(|_| None).unwrap();
+-    assert!(
+-        fixture.room.domain.fresh.load(Ordering::Acquire) > before,
+-        "retry reused the old grant"
+-    );
+     fixture.room.tick();
+     let queued = fixture
+         .output
+@@ -343,7 +334,12 @@
+             let mut fixture =
+                 OriginalVisual::new(medium, change == Change::AudioOriginal, exclude_initial_state).await;
+             let _action = fixture.race(medium, change);
++            let mut capacity = Vec::new();
++            if matches!(change, Change::EarlierLease | Change::RevokeAfterRefusal) {
++                while let Ok(permit) = fixture.port.0.ingress.clone().try_reserve_owned() { capacity.push(permit); }
++            }
+             let first = fixture.original.try_publish_clocked(|_| None);
++            drop(capacity);
+             fixture.assert_refused_without_readers();
+             assert!(
+                 fixture.received.elapsed() < Duration::from_millis(200),
+@@ -365,7 +361,7 @@
+                     assert!(matches!(first, Err(StreamControlError::Authority)))
+                 }
+                 Change::RevokeAfterRefusal => {
+-                    assert!(matches!(first, Err(StreamControlError::MetadataBusy)));
++                    assert!(matches!(first, Err(StreamControlError::Backpressure)));
+                     fixture
+                         .room
+                         .domain
+@@ -384,7 +380,7 @@
+                 }
+                 Change::EarlierLease => {
+                     assert!(
+-                        matches!(first, Err(StreamControlError::MetadataBusy)),
++                        matches!(first, Err(StreamControlError::Backpressure)),
+                         "short lease initial attempt: {first:?}"
+                     );
+                     tokio::time::sleep(Duration::from_millis(65)).await;
+@@ -458,12 +454,8 @@
+         let action=ActionOwner(fixture.room.domain.clone());
+         assert!(fixture.room.domain.original_visual_policy_action.lock().unwrap().replace(callback).is_none());
+         let mut owned_work=Box::pin(async {
+-            let first=fixture.original.try_publish_clocked(|_|None);fixture.assert_refused_without_readers();
+-            assert!(matches!(&first,Err(StreamControlError::MetadataBusy)),"unchanged audio model turn must be retryable without IO: {first:?}");
+-            assert!(fixture.received.elapsed()<Duration::from_millis(200));
+-            let before=fixture.room.domain.fresh.load(Ordering::Acquire);
+-            fixture.original.try_publish_clocked(|_|None).unwrap();
+-            assert!(fixture.room.domain.fresh.load(Ordering::Acquire)>before,"same original retry reused old policy grant");
++            fixture.original.try_publish_clocked(|_|None).expect("video-only hold interrupted original audio");
++            assert!(fixture.room.domain.original_visual_policy_action.lock().unwrap().is_none());
+             fixture.room.tick();fixture.room.heard("bob",1800).await;
+             assert!(matches!(fixture.original.try_publish_clocked(|_|None),Err(StreamControlError::Cancelled)));
+             assert!(fixture.room.nodes.get_mut("bob").unwrap().out.try_recv().is_err(),"same original duplicated actual audio output");
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/queued_audio_policy_retry.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/queued_audio_policy_retry.rs
+@@ -182,6 +182,9 @@
+         result?;
+         assert!(admitted_at.elapsed() < Duration::from_millis(200));
+         completed_by_callback.store(true, Ordering::Release);
++        if matches!(failure, Failure::RevokedBeforeRetry | Failure::GenerationBeforeRetry | Failure::ExpiredBeforeRetry) {
++            return Err(StreamControlError::NotReady);
++        }
+         Ok(lease)
+     });
+     let slot = if target_callback {
+@@ -192,7 +195,9 @@
+     assert!(slot.lock().unwrap().replace(action).is_none());
+     let _action_owner = ActionOwner(room.domain.clone());
+     let mut writes = 0;
+-    let result = QueuedMedia::deliver_ready_audio_batch(vec![queued], |_, _, _| {
++    let mut original_frame = None;
++    let result = QueuedMedia::deliver_ready_audio_batch(vec![queued], |_, frame, _| {
++        original_frame=Some(frame);
+         writes += 1;
+         Ok(())
+     });
+@@ -205,7 +210,17 @@
+         !matches!(failure, Failure::PolicyConflict | Failure::PolicyAuthority),
+         "entered callback is not proof that its original control completed",
+     );
+-    assert_eq!(writes, 0, "stale callback performed IO");
++    if matches!(failure, Failure::None) {
++        assert!(matches!(result.as_slice(), [ReadyAudioDelivery::Submitted(Ok(()))]));
++        assert_eq!(writes, 1);
++        let mut codec = rvoip_media_core::codec::factory::CodecFactory::create_codec(0, Some(8000), Some(1)).unwrap();
++        let pcm = codec.decode(&original_frame.unwrap().payload).unwrap();
++        assert_eq!(pcm.samples.len(), 160);
++        assert!(pcm.samples.iter().all(|sample| (i32::from(*sample) - 1800).abs() < 400));
++        assert!(room.nodes.get_mut("bob").unwrap().out.try_recv().is_err());
++        return;
++    }
++    assert_eq!(writes, 0, "a denied admission performed IO");
+     assert_eq!(result.len(), 1);
+     let (queued, problem) = match result.into_iter().next().unwrap() {
+         ReadyAudioDelivery::Refused { queued, problem } => (queued, problem),
+@@ -290,48 +305,30 @@
+         }
+         _ => {}
+     }
+-    let mut delivered = None;
+-    let result = QueuedMedia::deliver_ready_audio_batch(vec![queued], |_, frame, _| {
++    let result = QueuedMedia::deliver_ready_audio_batch(vec![queued], |_, _, _| {
+         writes += 1;
+-        delivered = Some(frame);
+         Ok(())
+     });
+     let outcome = result.into_iter().next().unwrap();
+-    if !matches!(failure, Failure::None) {
+-        assert_eq!(
+-            writes, 0,
+-            "old refused PCM crossed a current negative fence"
+-        );
+-        match outcome {
+-            ReadyAudioDelivery::Refused { problem, .. } => match failure {
+-                Failure::RevokedBeforeRetry => {
+-                    assert!(matches!(problem, StreamControlError::Authority))
+-                }
+-                Failure::ExpiredBeforeRetry => {
+-                    assert!(matches!(problem, StreamControlError::Deadline))
+-                }
+-                Failure::GenerationBeforeRetry => {
+-                    assert!(!matches!(problem, StreamControlError::Deadline))
+-                }
+-                _ => unreachable!(),
+-            },
+-            ReadyAudioDelivery::Submitted(_) => panic!("refused original reached IO"),
+-        }
+-        return;
+-    }
+-    assert!(matches!(outcome, ReadyAudioDelivery::Submitted(Ok(()))));
+-    assert_eq!(writes, 1);
+-    let frame = delivered.unwrap();
+-    let mut codec =
+-        rvoip_media_core::codec::factory::CodecFactory::create_codec(0, Some(8000), Some(1))
+-            .unwrap();
+-    let pcm = codec.decode(&frame.payload).unwrap();
+-    assert_eq!(pcm.samples.len(), 160);
+-    assert!(
+-        pcm.samples
+-            .iter()
+-            .all(|sample| (i32::from(*sample) - 1800).abs() < 400)
+-    );
++    assert_eq!(
++        writes, 0,
++        "old refused PCM crossed a current negative fence"
++    );
++    match outcome {
++        ReadyAudioDelivery::Refused { problem, .. } => match failure {
++            Failure::RevokedBeforeRetry => {
++                assert!(matches!(problem, StreamControlError::Authority))
++            }
++            Failure::ExpiredBeforeRetry => {
++                assert!(matches!(problem, StreamControlError::Deadline))
++            }
++            Failure::GenerationBeforeRetry => {
++                assert!(!matches!(problem, StreamControlError::Deadline))
++            }
++            _ => unreachable!(),
++        },
++        ReadyAudioDelivery::Submitted(_) => panic!("refused original reached IO"),
++    }
+     drop(
+         room.domain
+             .base
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/queued_visual_policy_retry.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/queued_visual_policy_retry.rs
+@@ -38,33 +38,6 @@
+     }
+ }
+ // Release first and join the actual original worker even if the test panics.
+-struct DeliveryOwner {
+-    release: Option<std::sync::mpsc::SyncSender<()>>,
+-    worker: Option<std::thread::JoinHandle<ControlResult<()>>>,
+-}
+-impl DeliveryOwner {
+-    fn release(&mut self) {
+-        if let Some(release) = self.release.take() {
+-            let _ = release.send(());
+-        }
+-    }
+-    fn finish(mut self) -> ControlResult<()> {
+-        self.release();
+-        self.worker
+-            .take()
+-            .unwrap()
+-            .join()
+-            .expect("original queued writer panicked")
+-    }
+-}
+-impl Drop for DeliveryOwner {
+-    fn drop(&mut self) {
+-        self.release();
+-        if let Some(worker) = self.worker.take() {
+-            let _ = worker.join();
+-        }
+-    }
+-}
+ struct QueuedVisual {
+     room: Room,
+     source: Arc<StreamController>,
+@@ -138,7 +111,6 @@
+         medium: Medium,
+         side: Side,
+         mutation: Mutation,
+-        next_read: Option<AudioCurrentGate>,
+         short: bool,
+         allow_after_expiry: Arc<Mutex<Option<Instant>>>,
+         applied: Arc<AtomicBool>,
+@@ -312,14 +284,6 @@
+                     .try_lock()
+                     .expect("control retained target State"),
+             );
+-            if let Some(gate) = next_read {
+-                assert!(domain
+-                    .audio_current_gate
+-                    .lock()
+-                    .unwrap()
+-                    .replace(gate)
+-                    .is_none());
+-            }
+             let response: ControlResult<Box<dyn MediaAuthorityLease>> = match mutation {
+                 Mutation::PolicyAuthority => Err(StreamControlError::Authority),
+                 Mutation::PolicyConflict => Err(MediaTransitionError::Conflict.into()),
+@@ -400,113 +364,38 @@
+ }
+ 
+ async fn queued_race(medium: Medium, side: Side) {
+-    for scenario in [
+-        Scenario::Delivery,
+-        Scenario::Revocation,
+-        Scenario::EarlierExpiry,
+-    ] {
++    for scenario in [Scenario::Delivery, Scenario::Revocation, Scenario::EarlierExpiry] {
+         let mut f = QueuedVisual::new(medium).await;
+-        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+-        let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+         let applied = Arc::new(AtomicBool::new(false));
+-        let fresh = Arc::new(AtomicBool::new(false));
+-        let allow = Arc::new(Mutex::new(None));
+-        let _hook = f.install(
+-            medium,
+-            side,
+-            Mutation::AudioOnly,
+-            Some(AudioCurrentGate {
+-                entered: entered_tx,
+-                release: release_rx,
+-            }),
+-            scenario == Scenario::EarlierExpiry,
+-            allow.clone(),
+-            applied.clone(),
+-        );
+-        let queued = f.queued.take().unwrap();
++        let expiry = Arc::new(Mutex::new(None));
++        let _hook = f.install(medium, side, Mutation::AudioOnly,
++            scenario == Scenario::EarlierExpiry, expiry.clone(), applied.clone());
++        let mut queued = f.queued.take().unwrap();
+         let admitted = queued.admitted_at;
++        if scenario != Scenario::Delivery {
++            queued = queued.prepare_delivery(admitted + Duration::from_millis(200)).await.unwrap();
++            assert!(applied.load(Ordering::Acquire) && f.consumed());
++            assert!(f.room.domain.base.0.try_write().is_ok());
++            if scenario == Scenario::Revocation {
++                f.room.domain.base.0.write().await.revoked.insert(if side == Side::Source { "alice" } else { "bob" }.into());
++            } else {
++                let original_cutoff = expiry.lock().unwrap().unwrap();
++                tokio::time::sleep_until(original_cutoff.into()).await;
++            }
++        }
++        assert!(admitted.elapsed() < Duration::from_millis(200));
+         let writes = Arc::new(AtomicUsize::new(0));
+-        let runtime = tokio::runtime::Handle::current();
+-        let task = deliver(queued, medium, writes.clone(), fresh.clone(), true);
+-        let mut owner = DeliveryOwner {
+-            release: Some(release_tx),
+-            worker: Some(std::thread::spawn(move || runtime.block_on(task))),
+-        };
+-        let entered = entered_rx.recv_timeout(Duration::from_millis(250));
+-        let readers_released = if entered.is_ok() {
+-            // PRE-grant gate is the next complete source attempt, so no new
+-            // source/target lease exists yet. A writer proves the old set gone.
+-            let available = f.room.domain.base.0.try_write().is_ok()
+-                && f.source.state.try_lock().is_ok()
+-                && f.target.state.try_lock().is_ok()
+-                && f.room.scene.members.try_lock().is_ok();
+-            if available && scenario == Scenario::Revocation {
+-                f.room
+-                    .domain
+-                    .base
+-                    .0
+-                    .write()
+-                    .await
+-                    .revoked
+-                    .insert(if side == Side::Source { "alice" } else { "bob" }.into());
+-            }
+-            if available && scenario == Scenario::EarlierExpiry {
+-                let at = allow.lock().unwrap().unwrap();
+-                tokio::time::sleep_until(at.into()).await;
+-            }
+-            fresh.store(available, Ordering::Release);
+-            available
+-        } else {
+-            false
+-        };
+-        let still_original_age = admitted.elapsed() < Duration::from_millis(200);
+-        owner.release();
+-        let result = owner.finish();
+-        // Every original worker has joined BEFORE any result assertion, even
+-        // on the old implementation's immediate Model(Conflict) failure.
+-        assert!(
+-            applied.load(Ordering::Acquire) && f.consumed(),
+-            "after-grant control was not exercised"
+-        );
++        let result = deliver(queued, medium, writes.clone(), applied.clone(), true).await;
++        assert!(applied.load(Ordering::Acquire) && f.consumed());
+         match scenario {
+-            Scenario::Delivery => assert!(
+-                result.is_ok(),
+-                "queued {medium:?} {side:?} stale callback lost original: {result:?}"
+-            ),
+-            Scenario::Revocation => assert!(
+-                matches!(result, Err(StreamControlError::Authority)),
+-                "current revocation: {result:?}"
+-            ),
+-            Scenario::EarlierExpiry => assert!(
+-                matches!(result, Err(StreamControlError::Deadline)),
+-                "original shorter grant renewed: {result:?}"
+-            ),
+-        }
+-        assert!(
+-            entered.is_ok() && readers_released,
+-            "old readers survived refused attempt"
+-        );
+-        assert!(
+-            still_original_age,
+-            "test did not exercise the shorter bound before original200ms"
+-        );
+-        assert_eq!(
+-            writes.load(Ordering::SeqCst),
+-            usize::from(scenario == Scenario::Delivery)
+-        );
++            Scenario::Delivery => result.expect("unrelated audio change interrupted the original video"),
++            Scenario::Revocation => assert!(matches!(result, Err(StreamControlError::Authority)), "{result:?}"),
++            Scenario::EarlierExpiry => assert!(matches!(result, Err(StreamControlError::Deadline)), "{result:?}"),
++        }
++        assert_eq!(writes.load(Ordering::Acquire), usize::from(scenario == Scenario::Delivery));
+         f.room.tick();
+-        assert!(
+-            f.output.try_recv().is_err(),
+-            "same queued original delivered twice"
+-        );
+-        drop(
+-            f.room
+-                .domain
+-                .base
+-                .0
+-                .try_write()
+-                .expect("completed delivery retained authority"),
+-        );
++        assert!(f.output.try_recv().is_err());
++        assert!(f.room.domain.base.0.try_write().is_ok());
+     }
+ }
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+@@ -546,7 +435,6 @@
+                     medium,
+                     side,
+                     mutation,
+-                    None,
+                     false,
+                     Arc::new(Mutex::new(None)),
+                     applied.clone(),
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/consumed_probe.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/consumed_probe.rs
+@@ -126,10 +126,7 @@
+     assert!(cleanup.iter().all(|n| *n == 0));
+     assert!(matches!(denied, Err(StreamControlError::Unsupported)));
+     assert!(still_registered && !probe.group.origins.is_empty());
+-    assert!(matches!(
+-        active_busy,
+-        Err(StreamControlError::Model(MediaTransitionError::Conflict))
+-    ));
++    assert!(matches!(active_busy, Ok(None)), "registry reader delayed decoder-only input");
+     assert!(matches!(private, Ok(None)) && no_public_input);
+     assert!(cancelled && current_refused);
+ }
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/retained_audio_policy_retry.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/retained_audio_policy_retry.rs
+@@ -213,6 +213,14 @@
+             );
+         }
+     }
++    // Actual receiver pressure preserves the original across later revocation,
++    // source/target turnover and either expiry. An unrelated video addition
++    // is otherwise allowed to complete alongside this admitted audio turn.
++    let mut pending = Vec::new();
++    let before_target = matches!(stage, Stage::Collect | Stage::Take);
++    if before_target && !matches!(failure, Failure::None) {
++        while let Ok(permit) = target_port.egress.clone().try_reserve_owned() { pending.push(permit); }
++    }
+     room.tick();
+     assert!(
+         fired.load(Ordering::Acquire),
+@@ -226,10 +234,14 @@
+         tokio::time::Instant::now() < cutoff,
+         "first refusal only exercised expiry"
+     );
+-    assert!(
+-        room.nodes.get_mut("bob").unwrap().out.try_recv().is_err(),
+-        "stale callback queued audio"
+-    );
++    // Pending-source/target policy runs after obtaining a real output permit.
++    // Keep that exact encoded quantum until the actual writer checks its fences.
++    let queued_before_change = if !before_target && !matches!(failure, Failure::None | Failure::PolicyConflict | Failure::PolicyAuthority) {
++        Some(room.nodes.get_mut("bob").unwrap().out.try_recv().expect("original encoded quantum"))
++    } else { None };
++    if !matches!(failure, Failure::None) {
++        assert!(room.nodes.get_mut("bob").unwrap().out.try_recv().is_err());
++    }
+     drop(
+         room.domain
+             .base
+@@ -237,7 +249,7 @@
+             .try_write()
+             .expect("refused attempt retained an authority reader"),
+     );
+-    let fresh_after_refusal = room.domain.fresh.load(Ordering::Acquire);
++
+     match failure {
+         Failure::SourceRevoked | Failure::TargetRevoked => {
+             let subject = if matches!(failure, Failure::SourceRevoked) {
+@@ -283,6 +295,13 @@
+         }
+         _ => {}
+     }
++    if let Some(queued) = queued_before_change {
++        let mut writes = 0;
++        let outcome = QueuedMedia::deliver_ready_audio_batch(vec![queued], |_, _, _| { writes += 1; Ok(()) });
++        assert_eq!(writes, 0, "{stage:?}/{failure:?}: stale encoded quantum reached the writer");
++        assert!(matches!(outcome.as_slice(), [ReadyAudioDelivery::Refused { .. }]));
++    }
++    drop(pending);
+     room.tick();
+     if !matches!(failure, Failure::None) {
+         assert!(
+@@ -306,12 +325,6 @@
+         );
+         return;
+     }
+-    assert!(
+-        room.domain.fresh.load(Ordering::Acquire) > fresh_after_refusal,
+-        "retry borrowed the failed grant"
+-    );
+-    // Old production fails after the actual mutation worker has joined: its
+-    // collector/take drops the original, or pending admission clears the FIFO.
+     let queued = room
+         .nodes
+         .get_mut("bob")

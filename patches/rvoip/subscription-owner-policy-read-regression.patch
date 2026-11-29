@@ -1,0 +1,135 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -421,6 +421,131 @@
+     assert!(ingress.is_ok(), "final policy read interrupted current audio ingress: {ingress:?}");
+     assert!(matches!(delivery, Ok(Ok(()))) && sent_before_release);
+     assert!(f.a.revision() > expected);
++}
++
++#[derive(Clone, Copy, Debug)]
++enum SubscriptionOwnerRead {
++    Planning,
++    Final,
++    PreparedRouting,
++}
++
++async fn real_scene_audio_during_subscription_owner_read(site: SubscriptionOwnerRead) -> bool {
++    use crate::staged_streams::{
++        audio_subscriptions::{AudioSubscription, AudioSubscriptionChange, MediaStreamRef},
++        direct_subscriptions::{DirectSubscription, DirectSubscriptionChange},
++        media_scene::GuardedMediaScene,
++        media_subscriptions::MediaSubscriptionChange,
++    };
++
++    let (f, actions) = callback_fixture(CallbackLane::Control);
++    f.start_unsubscribed(&[Medium::Audio, Medium::Video]).await;
++    let scene = GuardedMediaScene::new(
++        f.a.conversation.clone(), f.a.session.clone(), f.policy.clone(), 8000,
++    );
++    for controller in [&f.a, &f.b] {
++        let mut member = scene.prepare(controller.clone()).unwrap();
++        member.quiesce(deadline(), CancellationToken::new()).await.unwrap();
++        assert!(member.ready());
++        scene.insert(controller.connection.clone(), member, true);
++    }
++    scene.change_subscriptions(
++        &f.a.connection,
++        f.a.revision(),
++        AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Stream(MediaStreamRef {
++            connection: f.b.connection.clone(),
++            logical: desired(Medium::Audio).logical_id,
++        })]),
++        deadline(),
++        CancellationToken::new(),
++        None,
++    ).await.unwrap();
++    scene.tick();
++    let mut audio_out = f.aa.port(Medium::Audio).take_egress().unwrap();
++    let source = f.ba.port(Medium::Audio);
++    let expected = f.a.revision();
++    let (entered, waiting) = tokio::sync::oneshot::channel();
++    let (release, released) = std::sync::mpsc::channel();
++    let hold: Action = Box::new(move |_| {
++        entered.send(()).unwrap();
++        let _ = released.recv_timeout(Duration::from_secs(2));
++    });
++    let action = if matches!(site, SubscriptionOwnerRead::Planning) {
++        hold
++    } else {
++        let next = actions.clone();
++        Box::new(move |_: &Arc<StreamController>| {
++            *next.lock().unwrap() = Some(hold);
++        }) as Action
++    };
++    *actions.lock().unwrap() = Some(action);
++    let target = f.a.clone();
++    let publisher = f.b.clone();
++    let control_scene = scene.clone();
++    let runtime = tokio::runtime::Handle::current();
++    let change = tokio::task::spawn_blocking(move || runtime.block_on(async move {
++        let video = desired(Medium::Video).logical_id;
++        let change = MediaSubscriptionChange {
++            selection: None,
++            audio: None,
++            direct: Some(DirectSubscriptionChange::Subscribe(vec![
++                DirectSubscription::new(&publisher, video.clone(), video),
++            ])),
++        };
++        if matches!(site, SubscriptionOwnerRead::PreparedRouting) {
++            target.change_inner(
++                expected, &[desired(Medium::Audio), desired(Medium::Video)], &BTreeSet::new(),
++                deadline(), CancellationToken::new(), target.credential_snapshot(), None, None,
++                Some((control_scene, &change)),
++            ).await
++        } else {
++            control_scene.change_media_subscriptions(
++                &target.connection, expected, change, deadline(), CancellationToken::new(), None,
++            ).await.map(|_| ())
++        }
++    });
++    tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap();
++
++    let publish = source.try_publish(&frame(&source, 160));
++    let media_scene = scene.clone();
++    let mut tick = tokio::task::spawn_blocking(move || media_scene.tick());
++    let tick_while_held = tokio::time::timeout(Duration::from_millis(100), &mut tick).await;
++    let progressed = matches!(tick_while_held, Ok(Ok(())));
++    let sent = AtomicBool::new(false);
++    if progressed {
++        if let Ok(frame) = audio_out.try_recv() {
++            let _ = tokio::time::timeout(
++                Duration::from_millis(60),
++                frame.deliver(|frame| async {
++                    assert_eq!(frame.kind, StreamKind::Audio);
++                    sent.store(true, Ordering::Release);
++                    Ok(())
++                }),
++            ).await;
++        }
++    }
++    let media_advanced = publish.is_ok() && sent.load(Ordering::Acquire) && !change.is_finished();
++    release.send(()).unwrap();
++    if tick_while_held.is_err() {
++        tick.await.unwrap();
++    }
++    change.await.unwrap().unwrap();
++    assert!(f.a.revision() > expected);
++    scene.clear();
++    assert_eq!(f.a.shutdown(deadline()).await, 0);
++    assert_eq!(f.b.shutdown(deadline()).await, 0);
++    media_advanced
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn scene_subscription_owner_reads_leave_established_audio_running() {
++    let mut refused = Vec::new();
++    for site in [SubscriptionOwnerRead::Planning, SubscriptionOwnerRead::Final, SubscriptionOwnerRead::PreparedRouting] {
++        if !real_scene_audio_during_subscription_owner_read(site).await {
++            refused.push(format!("{site:?}"));
++        }
++    }
++    assert!(refused.is_empty(), "subscription owner read interrupted the established scene: {refused:?}");
+ }
+ 
+ // The same retained-packet contract applies to video. These are guarded IO

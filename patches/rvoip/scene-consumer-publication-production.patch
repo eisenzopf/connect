@@ -1,0 +1,177 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/scene_consumer.rs b/crates/foundation/rvoip-core/src/staged_streams/scene_consumer.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/scene_consumer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/scene_consumer.rs
+@@ -1,71 +1,73 @@
+ //! General managed-scene admission, independent of audio speaking permission.
+ use super::*;
+ use rvoip_core_traits::peer_switch::PeerDeliveryGuard;
+-struct SceneState {
++struct SceneActivation {
+     active: bool,
+     started: Instant,
+-    ticket: PeerRouteTicket,
+ }
+ pub(crate) struct SceneConsumer {
+     pub(super) scene: u128,
+-    state: Mutex<SceneState>,
++    // Control writers serialize. Packet workers only read a published
++    // activation and borrow its original media delivery ticket.
++    control: Mutex<()>,
++    activation: arc_swap::ArcSwap<SceneActivation>,
++    ticket: PeerRouteTicket,
+     pub(super) cancel: CancellationToken,
+ }
+ impl SceneConsumer {
+     #[cfg(test)]
+     pub(super) fn with_retirement_metadata_for_test<T>(&self,work:impl FnOnce()->T)->T {
+-        let _original=self.state.lock().unwrap_or_else(|p|p.into_inner());work()
++        let _original = self.control.lock().unwrap_or_else(|p| p.into_inner());
++        work()
+     }
+     pub(super) fn new(scene: u128) -> Arc<Self> {
+         Arc::new(Self {
+             scene,
+-            state: Mutex::new(SceneState {
++            control: Mutex::new(()),
++            activation: arc_swap::ArcSwap::from_pointee(SceneActivation {
+                 active: false,
+                 started: Instant::now(),
+-                ticket: PeerRouteTicket::initial(),
+             }),
++            ticket: PeerRouteTicket::initial(),
+             cancel: CancellationToken::new(),
+         })
+     }
+     pub(super) fn activate(&self) {
+-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-        state.active = true;
+-        state.started = Instant::now();
++        let _control = self.control.lock().unwrap_or_else(|p| p.into_inner());
++        if !self.cancel.is_cancelled() {
++            self.activation.store(Arc::new(SceneActivation {
++                active: true,
++                started: Instant::now(),
++            }));
++        }
+     }
+     pub(super) fn retire(&self) {
+         self.cancel.cancel();
+-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-        s.active = false;
+-        s.ticket.retire_if_current();
++        let _control = self.control.lock().unwrap_or_else(|p| p.into_inner());
++        self.ticket.retire_if_current();
+     }
+     pub(super) fn accepts(self: &Arc<Self>, stamp: &SceneStamp) -> bool {
+-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-        state.active
++        let activation = self.activation.load();
++        activation.active
+             && !self.cancel.is_cancelled()
+             && stamp.ticket.is_current()
+             && Weak::ptr_eq(&stamp.owner, &Arc::downgrade(self))
+     }
+     pub(super) fn receives_at(&self, source: Option<&SceneStamp>, admitted: Instant) -> bool {
+-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-        state.active
++        let activation = self.activation.load();
++        activation.active
+             && !self.cancel.is_cancelled()
+-            && admitted >= state.started
++            && admitted >= activation.started
+             && source.is_some_and(|s| {
+                 s.scene == self.scene && !s.cancel.is_cancelled() && s.ticket.is_current()
+             })
+     }
+-    pub(super) fn try_stamp(self: &Arc<Self>) -> ControlResult<SceneStamp> {
+-        let s = super::control_metadata::try_lock(&self.state)?;
+-        Ok(SceneStamp { owner: Arc::downgrade(self), ticket: s.ticket.clone(),
+-            scene: self.scene, started: s.started, cancel: self.cancel.clone() })
+-    }
+-    fn stamp(self: &Arc<Self>) -> SceneStamp {
+-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
++    pub(super) fn stamp(self: &Arc<Self>) -> SceneStamp {
+         SceneStamp {
+             owner: Arc::downgrade(self),
+-            ticket: s.ticket.clone(),
++            ticket: self.ticket.clone(),
+             scene: self.scene,
+-            started: s.started,
++            started: self.activation.load().started,
+             cancel: self.cancel.clone(),
+         }
+     }
+@@ -74,24 +76,28 @@
+         stamp: &SceneStamp,
+         frozen_activation: Option<Instant>,
+     ) -> ControlResult<PeerDeliveryGuard> {
+-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-        if !s.active || self.cancel.is_cancelled() || !stamp.ticket.is_current() {
++        let activation = self.activation.load();
++        if !activation.active || self.cancel.is_cancelled() || !stamp.ticket.is_current() {
+             return Err(StreamControlError::NotReady).inspect_err(|error| note_media_admission_refusal("scene-begin-inactive-cancelled-or-ticket-stale", error, None, None, None));
+         }
+-        // Activation does not rotate the route ticket. Check its exact start
+-        // under the same State guard as delivery admission, not in a separate
+-        // active_at() observation that a concurrent activation could invalidate.
+         if frozen_activation.is_some_and(|admitted| {
+-            s.started != stamp.started
++            activation.started != stamp.started
+                 || stamp.started > admitted
+-                || !stamp.ticket.same_generation(&s.ticket)
++                || !stamp.ticket.same_generation(&self.ticket)
+         }) {
+             return Err(StreamControlError::Authority);
+         }
+-        stamp
+-            .ticket
+-            .try_begin_delivery()
+-            .ok_or(StreamControlError::NotReady).inspect_err(|error| note_media_admission_refusal("scene-ticket-delivery", error, None, None, None))
++        let delivery = stamp.ticket.try_begin_delivery()
++            .ok_or(StreamControlError::NotReady).inspect_err(|error| note_media_admission_refusal("scene-ticket-delivery", error, None, None, None))?;
++        if self.cancel.is_cancelled() {
++            return Err(StreamControlError::NotReady);
++        }
++        // A publisher might activate the same ticket during acquisition.
++        // Discard this delivery if it no longer belongs to the sampled start.
++        if !Arc::ptr_eq(&activation, &self.activation.load()) {
++            return Err(StreamControlError::Authority);
++        }
++        Ok(delivery)
+     }
+ }
+ impl Drop for SceneConsumer {
+@@ -112,11 +118,11 @@
+     // same object must not make a pre-ready packet eligible for publication.
+     pub(super) fn active_at(&self, received_at: Instant) -> bool {
+         self.owner.upgrade().is_some_and(|owner| {
+-            let state = owner.state.lock().unwrap_or_else(|p| p.into_inner());
+-            state.active
+-                && state.started == self.started
++            let activation = owner.activation.load();
++            activation.active
++                && activation.started == self.started
+                 && self.started <= received_at
+-                && self.ticket.same_generation(&state.ticket)
++                && self.ticket.same_generation(&owner.ticket)
+                 && self.ticket.is_current()
+                 && !self.cancel.is_cancelled()
+         })
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1774,13 +1774,7 @@
+                     // Optional optimization: absence of concrete audio is not
+                     // a new reason to reject an otherwise legitimate cut.
+                     // All existing cold readiness/plans already succeeded.
+-                    let scene = loop {
+-                        match target.consumer.try_stamp() {
+-                            Err(StreamControlError::MetadataBusy) => super::media_subscriptions::metadata_wait(
+-                                target.controller.shutdown.clone(), cancellation.clone(), cancellation.clone(), deadline).await?,
+-                            result => break Some(result?),
+-                        }
+-                    };
++                    let scene = Some(target.consumer.stamp());
+                     let credential = &prepared.iter().find(|candidate|
+                         Arc::ptr_eq(&candidate.controller, &target.controller))
+                         .ok_or(StreamControlError::Authority)?.credential;

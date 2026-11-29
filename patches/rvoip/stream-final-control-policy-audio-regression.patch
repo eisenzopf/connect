@@ -1,0 +1,60 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -371,6 +371,56 @@
+         }
+     }
+     assert!(failures.is_empty(), "control policy interrupted established audio: {failures:?}");
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn established_audio_is_delivered_during_final_stream_change_owner_read() {
++    let (f, actions) = callback_fixture(CallbackLane::Control);
++    f.start(&[Medium::Audio]).await;
++    let source = f.aa.port(Medium::Audio);
++    let mut input = f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let mut output = f.ba.port(Medium::Audio).take_egress().unwrap();
++    let packet = queued(&f, &source, &mut input, &mut output, 160).await;
++    let expected = f.a.revision();
++    let (entered, waiting) = tokio::sync::oneshot::channel();
++    let (release, released) = std::sync::mpsc::channel();
++    let hold: Action = Box::new(move |_| {
++        entered.send(()).unwrap();
++        let _ = released.recv_timeout(Duration::from_secs(2));
++    });
++    // The active Audio port is retained. The only earlier current control
++    // reads stage the model and obtain the new Video port's generation.
++    let next = actions.clone();
++    *actions.lock().unwrap() = Some(Box::new(move |_| {
++        let actions = next.clone();
++        *next.lock().unwrap() = Some(Box::new(move |_| {
++            *actions.lock().unwrap() = Some(hold);
++        }));
++    }));
++    let controller = f.a.clone();
++    let change = tokio::spawn(async move {
++        controller.change(
++            expected,
++            &[desired(Medium::Audio), desired(Medium::Video)],
++            &BTreeSet::new(),
++            deadline(),
++            CancellationToken::new(),
++        ).await
++    });
++    tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap();
++    let ingress = attempt(&f.a, &source.0, &source.0.ticket(TicketSide::Ingress));
++    let written = AtomicBool::new(false);
++    let delivery = tokio::time::timeout(
++        Duration::from_millis(100),
++        packet.deliver(|_| async { written.store(true, Ordering::Release); Ok(()) }),
++    ).await;
++    let sent_before_release = written.load(Ordering::Acquire) && !change.is_finished();
++    release.send(()).unwrap();
++    change.await.unwrap().unwrap();
++
++    assert!(ingress.is_ok(), "final policy read interrupted current audio ingress: {ingress:?}");
++    assert!(matches!(delivery, Ok(Ok(()))) && sent_before_release);
++    assert!(f.a.revision() > expected);
+ }
+ 
+ // The same retained-packet contract applies to video. These are guarded IO

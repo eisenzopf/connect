@@ -1,0 +1,70 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+index 2510ac1..e72df85 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+@@ -1165,6 +1165,7 @@ async fn guarded_mixer_preserves_single_source_clock_across_partial_original_qua
+         }
+     }
+ }
++#[cfg(feature = "opus")]
+ #[tokio::test]
+ async fn guarded_mixer_reclocks_original_capture_time_across_codec_rate_conversion() {
+     let opus = MediaFormat::Encoded {
+@@ -1230,7 +1231,12 @@ async fn guarded_mixer_contiguous_capture_keeps_one_rtp_clock_across_empty_tick(
+ }
+ #[tokio::test]
+ async fn guarded_mixer_capture_timeline_preserves_real_gaps_and_waiting_rate_conversion() {
+-    for output_rate in [8000, 48000] {
++    let output_rates = [
++        8000,
++        #[cfg(feature = "opus")]
++        48000,
++    ];
++    for output_rate in output_rates {
+         for waiting in [false, true] {
+             let output = if output_rate == 8000 {
+                 audio()
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
+index ec29dd3..67fb73c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
+@@ -320,6 +320,7 @@ async fn late_source_catchup_unknown_clock_slots_wrap_without_duplicate_rtp() {
+         "an empty forward cadence gap was compacted"
+     );
+ }
++#[cfg(feature = "opus")]
+ #[tokio::test]
+ async fn late_source_catchup_supported_wrap_resampling_keeps_original_capture_positions() {
+     let opus = MediaFormat::Encoded {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+index 15c0434..4133ddb 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -153,14 +153,22 @@ async fn managed_scene_cleanup_waits_retirement_after_releasing_all_shared_regis
+     receive_alice_video(&s,&s.f.b).await;
+     let mut healthy=s.f.ba.port(Medium::Video).take_egress().unwrap();s.scene.tick();
+     let(held,consumer)=hold_retirement(&departed);
+-    let original={let members=s.scene.members.lock().unwrap();terminal(members.get(&departed.connection).unwrap().control_view())};
++    let (original, audio) = {
++        let members = s.scene.members.lock().unwrap();
++        let member = members.get(&departed.connection).unwrap();
++        (terminal(member.control_view()), member.audio_consumer.stamp())
++    };
+     let scene=s.scene.clone();
+     let(worker,done)=control_thread(move||async move{scene.try_remove_committed_members(&[original])});
+-    let bound=Instant::now()+Duration::from_secs(1);
+-    while !consumer.cancel.is_cancelled()&&Instant::now()<bound {std::thread::yield_now();}
+-    let retirement_entered=consumer.cancel.is_cancelled();
++    let bound = Instant::now() + Duration::from_secs(1);
++    // Scene cancellation fences detached Data snapshots before extraction.
++    // Audio cancellation begins only after all shared guards are released.
++    while !audio.cancellation.is_cancelled() && Instant::now() < bound {
++        std::thread::yield_now();
++    }
++    let retirement_entered = consumer.cancel.is_cancelled() && audio.cancellation.is_cancelled();
+     let free_members=s.scene.members.try_lock().is_ok();let free_audiences=s.scene.audiences.try_lock().is_ok();let free_selection=s.scene.selections.try_lock().is_ok();
+-    let unpublished_done=done.try_recv().is_err();
++    let unpublished_done = matches!(done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+     let published=publication(&s,Medium::Video,91000);let(tick,finished)=tick_thread(s.scene.clone());let progressed=finished.recv_timeout(Duration::from_millis(500));
+     let io=actual_video(healthy.try_recv().ok()).await;
+     drop(held);let tick_join=tick.join();let outcome=worker.join();

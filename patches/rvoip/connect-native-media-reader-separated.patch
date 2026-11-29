@@ -1,0 +1,307 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
+@@ -13,6 +13,139 @@
+     pub control:C,
+     pub media_reader:BoxFuture<'static,Result<(),DispatchError>>,
+ }
++/// One physical reader shares the connection lifetime with signaling but
++/// gets its own Tokio task. The owner joins it before sending the final FIN.
++#[doc(hidden)]
++pub struct OriginalNativeMediaReader {
++    task: tokio::task::JoinSet<Result<(), DispatchError>>,
++}
++impl OriginalNativeMediaReader {
++    pub fn start(
++        reader: BoxFuture<'static, Result<(), DispatchError>>,
++        executor: &tokio::runtime::Handle,
++    ) -> Self {
++        let mut task = tokio::task::JoinSet::new();
++        task.spawn_on(reader, executor);
++        Self { task }
++    }
++    pub async fn finished(&mut self) {
++        if let Some(Err(error)) = self.task.join_next().await {
++            if error.is_panic() {
++                std::panic::resume_unwind(error.into_panic());
++            }
++        }
++    }
++    pub async fn stop_and_join(&mut self) {
++        self.task.abort_all();
++        self.finished().await;
++    }
++}
++
++/// The ProfileServer creates and joins this scheduler with its media owners.
++pub(super) struct NativeMediaExecutor(Option<tokio::runtime::Runtime>);
++
++impl NativeMediaExecutor {
++    pub(super) fn start() -> Result<Self, DispatchError> {
++        tokio::runtime::Builder::new_multi_thread()
++            .worker_threads(1)
++            .thread_name("uctp-native-media")
++            .enable_all()
++            .build()
++            .map(|runtime| Self(Some(runtime)))
++            .map_err(|_| DispatchError::Closed)
++    }
++
++    pub(super) fn handle(&self) -> tokio::runtime::Handle {
++        self.0.as_ref().expect("live native media executor").handle().clone()
++    }
++
++    pub(super) async fn join(mut self) -> Result<(), DispatchError> {
++        let runtime = self.0.take().expect("owned native media executor");
++        tokio::task::spawn_blocking(move || drop(runtime))
++            .await
++            .map_err(|_| DispatchError::Closed)
++    }
++}
++
++impl Drop for NativeMediaExecutor {
++    fn drop(&mut self) {
++        if let Some(runtime) = self.0.take() {
++            runtime.shutdown_background();
++        }
++    }
++}
++
++#[cfg(test)]
++mod original_media_reader_tests {
++    use super::*;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::time::Duration;
++
++    struct Released(Arc<AtomicBool>);
++    impl Drop for Released {
++        fn drop(&mut self) {
++            self.0.store(true, Ordering::Release);
++        }
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn inline_polling_cannot_deliver_during_a_non_yielding_signaling_poll() {
++        let (started, read) = tokio::sync::oneshot::channel();
++        let (answer, decoded) = std::sync::mpsc::sync_channel(1);
++        let inline = async {
++            read.await.unwrap();
++            answer.send(7).unwrap();
++        };
++        tokio::pin!(inline);
++        let blocked = async {
++            started.send(()).unwrap();
++            decoded.recv_timeout(Duration::from_millis(50))
++        };
++        let missed = tokio::select! {
++            biased;
++            _ = &mut inline => panic!("original reader ran before signaling started"),
++            result = blocked => result,
++        };
++        assert_eq!(missed, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
++    }
++
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn original_media_progresses_during_a_non_yielding_signaling_poll() {
++        let released = Arc::new(AtomicBool::new(false));
++        let owner = Released(released.clone());
++        let (started, read) = tokio::sync::oneshot::channel();
++        let (answer, decoded) = std::sync::mpsc::sync_channel(1);
++        let executor = NativeMediaExecutor::start().unwrap();
++        let mut media = OriginalNativeMediaReader::start(Box::pin(async move {
++            let _original = owner;
++            read.await.map_err(|_| DispatchError::Closed)?;
++            answer.send(7).map_err(|_| DispatchError::Closed)?;
++            std::future::pending().await
++        }), &executor.handle());
++
++        let same_control = tokio::spawn(async move {
++            started.send(()).unwrap();
++            decoded.recv_timeout(Duration::from_secs(1)).unwrap()
++        });
++        assert_eq!(same_control.await.unwrap(), 7);
++        media.stop_and_join().await;
++        assert!(released.load(Ordering::Acquire));
++        executor.join().await.unwrap();
++    }
++
++    #[tokio::test]
++    async fn natural_media_exit_can_be_observed_before_stopping_the_peer() {
++        let executor = NativeMediaExecutor::start().unwrap();
++        let mut media = OriginalNativeMediaReader::start(
++            Box::pin(async { Err(DispatchError::Closed) }),
++            &executor.handle(),
++        );
++        media.finished().await;
++        media.stop_and_join().await;
++        executor.join().await.unwrap();
++    }
++}
++
+ struct QuicOwner {connection:quinn::Connection,coverage:Arc<PhysicalVideoExposureCoverage>}
+ impl Drop for QuicOwner {fn drop(&mut self){self.coverage.retire();self.connection.close(0u32.into(),b"original-native-control-retired");}}
+ /// No Deref/native()/DATAGRAM method. Signaling stream handles cannot recover
+--- a/crates/uctp/rvoip-uctp/src/v2/server.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/server.rs
+@@ -234,10 +234,51 @@
+ }
+ impl ProfileServer {
+     pub fn spawn<A, F, Fut, G>(
++        incoming: mpsc::Receiver<A>,
++        max: usize,
++        serve: F,
++        reject: G,
++    ) -> Result<Self, DispatchError>
++    where
++        A: Send + 'static,
++        F: Fn(A, CancellationToken) -> Fut + Send + Sync + 'static,
++        Fut: Future<Output = Result<(), DispatchError>> + Send + 'static,
++        G: Fn(A) + Send + 'static,
++    {
++        Self::spawn_with_media_executor(incoming, max, serve, reject, None)
++    }
++
++    /// Own an independent scheduler for the original native media readers.
++    #[doc(hidden)]
++    pub fn spawn_with_original_media<A, F, Fut, G>(
++        incoming: mpsc::Receiver<A>,
++        max: usize,
++        serve: F,
++        reject: G,
++    ) -> Result<Self, DispatchError>
++    where
++        A: Send + 'static,
++        F: Fn(A, CancellationToken, tokio::runtime::Handle) -> Fut + Send + Sync + 'static,
++        Fut: Future<Output = Result<(), DispatchError>> + Send + 'static,
++        G: Fn(A) + Send + 'static,
++    {
++        if max == 0 || max > 4096 || incoming.max_capacity() > 4096 {
++            return Err(DispatchError::Capacity);
++        }
++        let media = owned_native::NativeMediaExecutor::start()?;
++        let handle = media.handle();
++        Self::spawn_with_media_executor(
++            incoming, max, move |peer, lifetime| serve(peer, lifetime, handle.clone()),
++            reject, Some(media),
++        )
++    }
++
++    fn spawn_with_media_executor<A, F, Fut, G>(
+         mut incoming: mpsc::Receiver<A>,
+         max: usize,
+         serve: F,
+         reject: G,
++        media: Option<owned_native::NativeMediaExecutor>,
+     ) -> Result<Self, DispatchError>
+     where
+         A: Send + 'static,
+@@ -294,6 +335,9 @@
+                 peers.abort_all();
+                 while peers.join_next().await.is_some() {}
+             }
++            if let Some(media) = media {
++                media.join().await?;
++            }
+             if failed {
+                 Err(DispatchError::Closed)
+             } else {
+@@ -438,4 +482,4 @@
+ }
+ 
+ mod owned_native;
+-pub use owned_native::{OwnedNativeSetup,OriginalQuicControl,OriginalWebTransportControl};
++pub use owned_native::{OwnedNativeSetup,OriginalNativeMediaReader,OriginalQuicControl,OriginalWebTransportControl};
+--- a/crates/uctp/rvoip-quic/src/canonical.rs
++++ b/crates/uctp/rvoip-quic/src/canonical.rs
+@@ -143,7 +143,7 @@
+     accept_lifetime:Option<rvoip_uctp::substrate::OwnedAcceptLifetime>,
+     profile:CanonicalProfile,contact:String,
+ )->Result<ProfileServer,DispatchError> {
+-    ProfileServer::spawn(incoming,profile.max_connections(),move|accepted,cancel| {
++    ProfileServer::spawn_with_original_media(incoming,profile.max_connections(),move|accepted,cancel,media_executor| {
+         let _accept_lifetime=accept_lifetime.clone();
+         let profile=profile.clone();let contact=contact.clone();
+         async move {
+@@ -155,18 +155,26 @@
+             let control=setup.control;
+             struct CloseOwned(rvoip_uctp::v2::server::OriginalQuicControl);
+             impl Drop for CloseOwned {fn drop(&mut self){self.0.close(0u32.into(),b"canonical-peer-retired");}}
+-            let _close=CloseOwned(control.clone());let mut media_reader=setup.media_reader;
++            let _close=CloseOwned(control.clone());
+             let handler=profile.physical_handler(setup.context)?;
+-            let(mut writer,reader)=tokio::select! {biased;
+-                _=cancel.cancelled()=>return Err(DispatchError::Closed),
+-                _=media_reader.as_mut()=>return Err(DispatchError::Closed),
+-                result=tokio::time::timeout_at(deadline,control.accept_bi())=>result.map_err(|_|DispatchError::Closed)??,
++            let mut media = rvoip_uctp::v2::server::OriginalNativeMediaReader::start(setup.media_reader, &media_executor);
++            let streams = tokio::select! {biased;
++                _=cancel.cancelled()=>Err(DispatchError::Closed),
++                _=media.finished()=>Err(DispatchError::Closed),
++                result=tokio::time::timeout_at(deadline,control.accept_bi())=>result.map_err(|_|DispatchError::Closed).and_then(|streams| streams),
++            };
++            let (mut writer, reader) = match streams {
++                Ok(streams) => streams,
++                Err(error) => {
++                    media.stop_and_join().await;
++                    return Err(error);
++                }
+             };
+             let result=tokio::select! {biased;
+-                _=media_reader.as_mut()=>Err(DispatchError::Closed),
++                _=media.finished()=>Err(DispatchError::Closed),
+                 value=peer.run(reader,&mut writer,handler.as_ref())=>value,
+             };
+-            drop(media_reader);
++            media.stop_and_join().await;
+             if writer.finish().is_ok() {tokio::select! {biased;
+                 _=cancel.cancelled()=>{},
+                 _=tokio::time::timeout(std::time::Duration::from_secs(1),writer.stopped())=>{},
+--- a/crates/uctp/rvoip-webtransport/src/canonical.rs
++++ b/crates/uctp/rvoip-webtransport/src/canonical.rs
+@@ -221,7 +221,7 @@
+ 
+     if !mount.starts_with('/')||mount.contains(['?','#']) {return Err(DispatchError::Unsupported);}
+     let origins=Arc::new(origins);
+-    ProfileServer::spawn(incoming,profile.max_connections(),move|accepted,cancel| {
++    ProfileServer::spawn_with_original_media(incoming,profile.max_connections(),move|accepted,cancel,media_executor| {
+         let _accept_lifetime=accept_lifetime.clone();
+         let profile=profile.clone();let contact=contact.clone();let mount=mount.clone();let origins=origins.clone();
+         async move {
+@@ -233,12 +233,20 @@
+             let control=setup.control;
+             struct CloseOwned(rvoip_uctp::v2::server::OriginalWebTransportControl);
+             impl Drop for CloseOwned {fn drop(&mut self){self.0.close(0u32.into(),b"canonical-peer-retired");}}
+-            let _close=CloseOwned(control.clone());let mut media_reader=setup.media_reader;
++            let _close=CloseOwned(control.clone());
+             let handler=profile.physical_handler(setup.context)?;
+-            let(mut transport_writer,reader)=tokio::select! {biased;
+-                _=cancel.cancelled()=>return Err(DispatchError::Closed),
+-                _=media_reader.as_mut()=>return Err(DispatchError::Closed),
+-                value=tokio::time::timeout_at(deadline,control.accept_bi())=>value.map_err(|_|DispatchError::Closed)??,
++            let mut media = rvoip_uctp::v2::server::OriginalNativeMediaReader::start(setup.media_reader, &media_executor);
++            let streams = tokio::select! {biased;
++                _=cancel.cancelled()=>Err(DispatchError::Closed),
++                _=media.finished()=>Err(DispatchError::Closed),
++                value=tokio::time::timeout_at(deadline,control.accept_bi())=>value.map_err(|_|DispatchError::Closed).and_then(|streams| streams),
++            };
++            let (mut transport_writer, reader) = match streams {
++                Ok(streams) => streams,
++                Err(error) => {
++                    media.stop_and_join().await;
++                    return Err(error);
++                }
+             };
+             let reader=futures::stream::unfold(crate::framing::EnvelopeReader::new(reader),|mut reader|async move {
+                 match reader.next_bytes().await {Ok(Some(bytes))=>Some((Ok(bytes),reader)),Ok(None)=>None,Err(_)=>Some((Err(DispatchError::Closed),reader))}
+@@ -250,10 +258,10 @@
+                 tokio::io::AsyncWriteExt::flush(writer).await.map_err(|_|DispatchError::Closed)?;Ok(writer)
+             });
+             let result=tokio::select! {biased;
+-                _=media_reader.as_mut()=>Err(DispatchError::Closed),
++                _=media.finished()=>Err(DispatchError::Closed),
+                 value=peer.run_frames(Box::pin(reader),Box::pin(writer),handler.as_ref())=>value,
+             };
+-            drop(media_reader);
++            media.stop_and_join().await;
+             if transport_writer.finish().is_ok() {tokio::select! {biased;
+                 _=cancel.cancelled()=>{},
+                 _=tokio::time::timeout(std::time::Duration::from_secs(1),transport_writer.stopped())=>{},

@@ -1,0 +1,53 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -332,9 +332,8 @@
+             if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
+                 return None;
+             }
+-            #[cfg(feature = "test-support")]
+             if let Some(claim) = self.successor.as_ref() {
+-                claim.note_webrtc_cut_timing_for_test(&owner, self.frame.timestamp_rtp, self.received_at);
++                claim.note_webrtc_cut_timing(&owner, self.frame.timestamp_rtp, self.received_at);
+             }
+             self.successor.take();
+             MAX_WEBRTC_AUDIO_FOLLOWUPS
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/cut_frontier.rs
+@@ -74,7 +74,6 @@
+         else {
+             return;
+         };
+-        #[cfg(feature = "test-support")]
+         tracing::trace!(target: "rvoip_core::managed_audio_cut_timing",
+             connection = %self.controller.connection,
+             selected_rtp = chunk.packet.frame.timestamp_rtp.wrapping_sub(clock.rtp_offset),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -621,11 +621,10 @@
+         Ok(SuccessorIngressObserverForTest {slot:Arc::downgrade(&slot),observation:slot.observation.clone()})
+     }
+ }
+-#[cfg(feature="test-support")]
+ impl Claim {
+-    /// Called by the adapter after a successful original queue operation and
+-    /// after its policy guards were released. This adds no work to final commit.
+-    pub(super) fn note_webrtc_cut_timing_for_test(
++    /// Optional tracing after the original queue operation and its policy
++    /// guards have completed. The normal release keeps this trace disabled.
++    pub(super) fn note_webrtc_cut_timing(
+         &self,
+         owner: &StreamController,
+         original_rtp: u32,
+@@ -653,6 +652,9 @@
+             "Managed WebRTC audio original cut timing"
+         );
+     }
++}
++#[cfg(feature="test-support")]
++impl Claim {
+     pub(super) fn note_native_for_test(&self,wire:&super::original_ingress::native_observation::Frame,payload:&[u8]) {
+         let exact=self.0.controller.upgrade().is_some_and(|c|wire.matches(&c.original_ingress_owner_for_test(),&c.connection,
+             wire.stream_local_id,wire.sequence,wire.ssrc,wire.timestamp));

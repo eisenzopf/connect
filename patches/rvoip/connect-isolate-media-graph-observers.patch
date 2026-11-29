@@ -1,0 +1,257 @@
+--- a/crates/foundation/rvoip-core/src/media_graph.rs
++++ b/crates/foundation/rvoip-core/src/media_graph.rs
+@@ -21,7 +21,7 @@
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::fmt;
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+-use std::sync::{Arc, Mutex, RwLock as StdRwLock};
++use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+ use chrono::{DateTime, Utc};
+@@ -173,6 +173,43 @@
+     pub observed_at: DateTime<Utc>,
+ }
+ 
++/// The watch channel carries wakeups only. Observers retain independent immutable
++/// values and cannot hold a read guard on the actor's publication slot.
++#[derive(Clone)]
++pub struct MediaGraphActivityReceiver {
++    latest: Arc<arc_swap::ArcSwapOption<MediaGraphActivityObservation>>,
++    signal: watch::Receiver<()>,
++    seen: Option<Arc<MediaGraphActivityObservation>>,
++}
++
++impl MediaGraphActivityReceiver {
++    pub fn borrow(&self) -> Option<Arc<MediaGraphActivityObservation>> {
++        self.latest.load_full()
++    }
++
++    pub fn borrow_and_update(&mut self) -> Option<Arc<MediaGraphActivityObservation>> {
++        self.signal.mark_unchanged();
++        self.seen = self.borrow();
++        self.seen.clone()
++    }
++
++    pub async fn changed(&mut self) -> std::result::Result<(), watch::error::RecvError> {
++        loop {
++            self.signal.changed().await?;
++            let current = self.borrow();
++            if current.as_ref().is_some_and(|item| self.seen.as_ref().is_none_or(|old| !Arc::ptr_eq(old, item))) {
++                self.seen = current;
++                return Ok(());
++            }
++        }
++    }
++}
++
++struct ActivityPublisher {
++    latest: Arc<arc_swap::ArcSwapOption<MediaGraphActivityObservation>>,
++    signal: watch::Sender<()>,
++}
++
+ /// Current state of the graph's single source receiver.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+@@ -228,6 +265,7 @@
+     offered: AtomicU64,
+     delivered: AtomicU64,
+     pump_finished: AtomicBool,
++    finished: tokio::sync::Notify,
+     changed: watch::Sender<u64>,
+ }
+ 
+@@ -238,12 +276,22 @@
+             offered: AtomicU64::new(0),
+             delivered: AtomicU64::new(0),
+             pump_finished: AtomicBool::new(false),
++            finished: tokio::sync::Notify::new(),
+             changed,
+         }
+     }
+ }
+ 
+ impl RouteDelivery {
++    async fn wait_finished(&self) {
++        let notified = self.finished.notified();
++        tokio::pin!(notified);
++        notified.as_mut().enable();
++        if !self.pump_finished.load(Ordering::Acquire) {
++            notified.await;
++        }
++    }
++
+     fn record_delivery(&self) {
+         let delivered = self.delivered.fetch_add(1, Ordering::AcqRel) + 1;
+         self.changed.send_replace(delivered);
+@@ -254,6 +302,7 @@
+ impl Drop for DeliveryPumpGuard {
+     fn drop(&mut self) {
+         self.0.pump_finished.store(true, Ordering::SeqCst);
++        self.0.finished.notify_waiters();
+     }
+ }
+ 
+@@ -633,7 +682,7 @@
+     Shutdown,
+ }
+ 
+-type RetainedSnapshot = Arc<StdRwLock<Arc<MediaGraphSnapshot>>>;
++type RetainedSnapshot = Arc<arc_swap::ArcSwap<MediaGraphSnapshot>>;
+ type SinkTaskRegistry = Arc<Mutex<Vec<AbortHandle>>>;
+ type RouteStatusRegistry = Arc<Mutex<HashMap<MediaRouteId, watch::Sender<MediaGraphRouteState>>>>;
+ 
+@@ -818,7 +867,7 @@
+     latest_snapshot: RetainedSnapshot,
+     snapshot_in_flight: Arc<AtomicBool>,
+     completion: watch::Receiver<Option<MediaGraphSourceState>>,
+-    activity: watch::Receiver<Option<MediaGraphActivityObservation>>,
++    activity: MediaGraphActivityReceiver,
+     route_statuses: RouteStatusRegistry,
+     sink_admission: Arc<SinkAdmissionState>,
+ }
+@@ -856,7 +905,7 @@
+     /// The graph publishes at most one value per configured observation
+     /// interval and overwrites an unread value with the newest one. A slow
+     /// observer therefore cannot stall or grow memory in the media path.
+-    pub fn subscribe_activity(&self) -> watch::Receiver<Option<MediaGraphActivityObservation>> {
++    pub fn subscribe_activity(&self) -> MediaGraphActivityReceiver {
+         self.activity.clone()
+     }
+ 
+@@ -1175,8 +1224,7 @@
+         (*self.latest_snapshot_arc()).clone()
+     }
+ 
+-    /// Cheap retained-snapshot access. The read lock is held only long enough
+-    /// to clone an Arc; callers never contend while inspecting its contents.
++    /// Retain an independent immutable snapshot while the actor keeps publishing.
+     pub fn latest_snapshot_arc(&self) -> Arc<MediaGraphSnapshot> {
+         read_snapshot(&self.latest_snapshot)
+     }
+@@ -2357,13 +2405,16 @@
+         codec_groups: Vec::new(),
+         recent_evictions: Vec::new(),
+     };
+-    let latest_snapshot = Arc::new(StdRwLock::new(Arc::new(initial_snapshot)));
++    let latest_snapshot = Arc::new(arc_swap::ArcSwap::from_pointee(initial_snapshot));
+     let snapshot_for_task = Arc::clone(&latest_snapshot);
+     let snapshot_in_flight = Arc::new(AtomicBool::new(false));
+     let sink_tasks = Arc::new(Mutex::new(Vec::new()));
+     let sink_tasks_for_actor = Arc::clone(&sink_tasks);
+     let (completion_tx, completion_rx) = watch::channel(None);
+-    let (activity_tx, activity_rx) = watch::channel(None);
++    let (signal, receiver) = watch::channel(());
++    let latest = Arc::new(arc_swap::ArcSwapOption::empty());
++    let activity_rx = MediaGraphActivityReceiver { latest: latest.clone(), signal: receiver, seen: None };
++    let activity_tx = ActivityPublisher { latest, signal };
+     let route_statuses: RouteStatusRegistry = Arc::new(Mutex::new(HashMap::new()));
+     let route_statuses_for_actor = Arc::clone(&route_statuses);
+     let sink_admission = Arc::new(SinkAdmissionState::new(policy.max_sinks));
+@@ -2386,6 +2437,7 @@
+         let mut source_codec = source_codec;
+         let mut source_pt = initial_source_pt;
+         let mut source_state = MediaGraphSourceState::Open;
++        let mut recordings = tokio::task::JoinSet::new();
+         let mut sinks: HashMap<MediaRouteId, SinkRuntime> = HashMap::new();
+         let mut groups: HashMap<CodecGroupKey, CodecGroup> = HashMap::new();
+         let mut stats = GraphStats::default();
+@@ -2407,6 +2459,7 @@
+ 
+         loop {
+             tokio::select! {
++                _ = recordings.join_next(), if !recordings.is_empty() => {}
+                 command = command_rx.recv() => {
+                     let Some(command) = command else {
+                         source_state = MediaGraphSourceState::Shutdown;
+@@ -2602,7 +2655,7 @@
+                             groups.retain(|_, group| !group.sinks.is_empty());
+                             let statuses = Arc::clone(&route_statuses_for_actor);
+                             sink.queue.seal();
+-                            tokio::spawn(async move {
++                            recordings.spawn(async move {
+                                 let complete = wait_for_recording_delivery(&sink).await;
+                                 drop(sink);
+                                 terminate_route(&statuses, &route_id, MediaGraphRouteTerminalReason::OwnerRemoved);
+@@ -2950,12 +3003,13 @@
+             sink.queue.seal();
+         }
+         let _ = tokio::time::timeout(Duration::from_secs(2), async {
+-            while sinks.values().any(|sink| !sink.task.is_finished()) {
+-                tokio::time::sleep(Duration::from_millis(1)).await;
++            for sink in sinks.values() {
++                sink.delivery.wait_finished().await;
+             }
+         })
+         .await;
+         sinks.clear();
++        while recordings.join_next().await.is_some() {}
+         groups.clear();
+         aggregate_metrics.set_sink_count(0);
+         aggregate_metrics.set_codec_group_count(0);
+@@ -2988,7 +3042,7 @@
+ }
+ 
+ fn publish_pending_activity(
+-    sender: &watch::Sender<Option<MediaGraphActivityObservation>>,
++    sender: &ActivityPublisher,
+     pending: &mut bool,
+     observed_at: Option<DateTime<Utc>>,
+     source_frames: u64,
+@@ -2997,10 +3051,8 @@
+         return;
+     }
+     let observed_at = observed_at.expect("pending media activity has an observation time");
+-    sender.send_replace(Some(MediaGraphActivityObservation {
+-        source_frames,
+-        observed_at,
+-    }));
++    sender.latest.store(Some(Arc::new(MediaGraphActivityObservation { source_frames, observed_at })));
++    sender.signal.send_replace(());
+ }
+ 
+ fn record_source_activity(
+@@ -3292,9 +3344,7 @@
+ 
+ async fn wait_for_recording_delivery(sink: &SinkRuntime) -> bool {
+     if tokio::time::timeout(Duration::from_secs(2), async {
+-        while !sink.task.is_finished() {
+-            tokio::time::sleep(Duration::from_millis(1)).await;
+-        }
++        sink.delivery.wait_finished().await;
+     })
+     .await
+     .is_err()
+@@ -3448,17 +3498,11 @@
+ }
+ 
+ fn publish_snapshot(shared: &RetainedSnapshot, snapshot: Arc<MediaGraphSnapshot>) {
+-    *shared
+-        .write()
+-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot;
++    shared.store(snapshot);
+ }
+ 
+ fn read_snapshot(snapshot: &RetainedSnapshot) -> Arc<MediaGraphSnapshot> {
+-    Arc::clone(
+-        &snapshot
+-            .read()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+-    )
++    snapshot.load_full()
+ }
+ 
+ #[cfg(test)]
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -13369,9 +13369,7 @@
+         connection_id: ConnectionId,
+         transport: Transport,
+         lifecycle: ConnectionLifecycleTicket,
+-        mut activity: tokio::sync::watch::Receiver<
+-            Option<crate::media_graph::MediaGraphActivityObservation>,
+-        >,
++        mut activity: crate::media_graph::MediaGraphActivityReceiver,
+     ) -> Result<()> {
+         if self.operational_event_stream.get().is_none() {
+             return Ok(());

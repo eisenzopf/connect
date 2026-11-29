@@ -1,0 +1,30 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/late_source_catchup.rs
+@@ -427,3 +427,27 @@
+         "tail repeated"
+     );
+ }
++
++#[tokio::test]
++async fn forward_original_audio_gap_keeps_healthy_prefix_and_exact_missing_slot() {
++    let s = pair().await;
++    let mut out = s.port(1).take_egress().unwrap();
++    for (ordinal, sample) in [(0, 1000), (1, 2000), (2, 3000), (3, 4000), (5, 6000)] {
++        publish(&s, 0, ordinal, sample, true);
++    }
++
++    let mut received = Vec::new();
++    for (ordinal, sample) in [(0, 1000), (1, 2000), (2, 3000), (3, 4000), (5, 6000)] {
++        let queued = out.try_recv().or_else(|_| {
++            cadence(&s, 1);
++            s.mixer.tick();
++            out.try_recv()
++        }).expect("fresh original source packet disappeared");
++        let frame = frame_value(queued, sample, Some(ordinal)).await;
++        received.push(frame.timestamp_rtp);
++        drop(s.policy.0.try_write().expect("original source reader retained"));
++    }
++    assert!(out.try_recv().is_err(), "unexpected generated or repeated audio");
++    assert_eq!(received.windows(2).map(|w|w[1].wrapping_sub(w[0])).collect::<Vec<_>>(),
++        [160, 160, 160, 320], "the actual missing source slot was compacted");
++}

@@ -1,0 +1,178 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1756,6 +1756,15 @@
+                 } else { None }
+             } else { None }
+         } else { None };
++        // No live planning read or delivery pause survives cold preparation.
++        // The old public audio owner remains current while exact native ingress
++        // may reserve one untouched successor on its usual cadence.
++        if let (Some(owner), Some(replacement)) = (&successor_ingress, &plan.replacement) {
++            let target = &members[&replacement.request.admitted].controller;
++            if target.origin_endpoint.transport() == crate::connection::Transport::Quic {
++                owner.wait_for_claim(&target.shutdown).await?;
++            }
++        }
+         Ok(PreparedAudienceCut {
+             #[cfg(test)] test_panic_at:None, plan, members, targets: prepared, next_groups, muted_source,
+             original, receiver_origins, roles, freeze, audio_adoption, public_adoptions, successor_ingress, deadline, cancellation })
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -11,6 +11,8 @@
+ const RELEASED: u8 = 2;
+ const QUEUED: u8 = 3;
+ const CLOSED: u8 = 4;
++const CLAIM_WAIT: Duration = Duration::from_millis(20);
++const FINAL_TURN_HEADROOM: Duration = Duration::from_millis(20);
+ 
+ pub(super) struct Registration(Weak<Slot>);
+ pub(super) struct Owner(Arc<Slot>);
+@@ -24,6 +26,7 @@
+     deadline: tokio::time::Instant,
+     cancellation: CancellationToken,
+     phase: AtomicU8,
++    claimed: tokio::sync::Notify,
+     released: std::sync::OnceLock<Arc<Provenance>>,
+     #[cfg(feature="test-support")]
+     observation: Arc<SuccessorObservation>,
+@@ -123,6 +126,7 @@
+             deadline,
+             cancellation: cancellation.clone(),
+             phase: AtomicU8::new(ARMED),
++            claimed: tokio::sync::Notify::new(),
+             released: std::sync::OnceLock::new(),
+             #[cfg(feature="test-support")]
+             observation: Arc::new(SuccessorObservation::default()),
+@@ -140,6 +144,36 @@
+             return Err(StreamControlError::MetadataBusy);
+         }
+         Ok(Self(slot))
++    }
++
++    /// Give native cadence one chance to claim this unchanged slot before
++    /// final publication. An empty slot is still a valid cold cut.
++    pub(super) async fn wait_for_claim(&self, target_shutdown: &CancellationToken) -> ControlResult<()> {
++        let slot = &self.0;
++        let now = tokio::time::Instant::now();
++        if slot.cancellation.is_cancelled() || target_shutdown.is_cancelled() {
++            return Err(StreamControlError::Cancelled);
++        }
++        if now >= slot.deadline {
++            return Err(StreamControlError::Deadline);
++        }
++        if slot.phase.load(Ordering::Acquire) != ARMED
++            || slot.deadline - now < CLAIM_WAIT + FINAL_TURN_HEADROOM
++        {
++            return Ok(());
++        }
++        // notify_one retains the one permit if receipt races registration.
++        tokio::select! {
++            biased;
++            _ = slot.cancellation.cancelled() => Err(StreamControlError::Cancelled),
++            _ = target_shutdown.cancelled() => Err(StreamControlError::Cancelled),
++            _ = tokio::time::sleep_until(now + CLAIM_WAIT) => Ok(()),
++            _ = slot.claimed.notified() => Ok(()),
++        }?;
++        if tokio::time::Instant::now() >= slot.deadline {
++            return Err(StreamControlError::Deadline);
++        }
++        Ok(())
+     }
+ 
+     #[cfg(test)]
+@@ -311,6 +345,7 @@
+         slot.phase
+             .compare_exchange(ARMED, HELD, Ordering::AcqRel, Ordering::Acquire)
+             .map_err(|_| StreamControlError::MetadataBusy)?;
++        slot.claimed.notify_one();
+         Ok(Some(Self(slot)))
+     }
+     pub(super) fn ready(&self, received_at: Instant) -> ControlResult<Arc<Provenance>> {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+@@ -91,6 +91,82 @@
+         busy,
+         no_epoch,
+         calls,
++    }
++}
++
++#[tokio::test]
++async fn native_successor_claim_wakes_without_stopping_old_audio_or_granting_new_audio() {
++    use std::future::Future;
++    use std::task::{Context, Poll, Wake, Waker};
++
++    #[derive(Default)]
++    struct Wakes(AtomicUsize);
++    impl Wake for Wakes {
++        fn wake(self: Arc<Self>) {
++            self.0.fetch_add(1, Ordering::Release);
++        }
++    }
++
++    let r = ready().await;
++    let port = r.f.aa.port(Medium::Audio);
++    let old = r.f.ba.port(Medium::Audio);
++    let mut old_input = r.f.b.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let mut new_input = r.f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let cancellation = CancellationToken::new();
++    let owner = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancellation).unwrap();
++    let mut wait = std::pin::pin!(owner.wait_for_claim(&r.f.a.shutdown));
++    let wakes = Arc::new(Wakes::default());
++    let waker = Waker::from(wakes.clone());
++    let mut cx = Context::from_waker(&waker);
++    assert!(wait.as_mut().poll(&mut cx).is_pending());
++
++    old.try_publish(&frame(&old, 160)).unwrap();
++    assert_eq!(old_input.try_recv().unwrap().frame.timestamp_rtp, 160);
++    assert_eq!(wakes.0.load(Ordering::Acquire), 0);
++
++    let mut original = port.retain_original_ingress(frame(&port, 320), Instant::now())
++        .unwrap().unwrap();
++    assert_eq!(wakes.0.load(Ordering::Acquire), 1);
++    assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
++    assert!(matches!(original.try_publish_clocked(|_| panic!("clock before cut")),
++        Err(StreamControlError::MetadataBusy)));
++    assert_eq!(r.calls.load(Ordering::Acquire), 0);
++    assert!(new_input.try_recv().is_err());
++}
++
++#[tokio::test]
++async fn native_successor_wait_empty_or_short_cutoff_preserves_the_unclaimed_original_slot() {
++    use std::future::Future;
++    use std::task::{Context, Poll, Waker};
++
++    let r = ready().await;
++    let port = r.f.aa.port(Medium::Audio);
++    let cancellation = CancellationToken::new();
++    {
++        let owner = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancellation).unwrap();
++        owner.wait_for_claim(&r.f.a.shutdown).await.unwrap();
++        let original = port.retain_original_ingress(frame(&port, 160), Instant::now())
++            .unwrap().unwrap();
++        drop(original);
++    }
++    {
++        let close_deadline = tokio::time::Instant::now() + Duration::from_millis(30);
++        let owner = Owner::arm_for_test(&r.f.a, &port.0, close_deadline, &cancellation).unwrap();
++        let mut wait = std::pin::pin!(owner.wait_for_claim(&r.f.a.shutdown));
++        let mut cx = Context::from_waker(Waker::noop());
++        assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
++        assert!(!r.f.a.successor_original_pending(&port.0));
++    }
++    for cancel_target in [false, true] {
++        let cutoff_owner = CancellationToken::new();
++        let target = CancellationToken::new();
++        let owner = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cutoff_owner).unwrap();
++        let mut wait = std::pin::pin!(owner.wait_for_claim(&target));
++        let mut cx = Context::from_waker(Waker::noop());
++        assert!(wait.as_mut().poll(&mut cx).is_pending());
++        if cancel_target { target.cancel(); } else { cutoff_owner.cancel(); }
++        assert!(matches!(wait.as_mut().poll(&mut cx),
++            Poll::Ready(Err(StreamControlError::Cancelled))));
+     }
+ }
+ 

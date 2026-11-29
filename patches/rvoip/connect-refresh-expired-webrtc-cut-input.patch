@@ -1,0 +1,100 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -155,6 +155,12 @@
+ }
+ 
+ impl PreparedManagedCut {
++    /// Wait on exact candidate input while the incumbent stays live. The same
++    /// prepared model and any bound durable attempt survive an expired packet.
++    pub async fn wait_for_current_warm_claim(&mut self) -> std::result::Result<(), StreamControlError> {
++        self.audience.wait_for_current_warm_claim().await
++    }
++
+     pub fn try_final_resource_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements,StreamControlError> {
+         self.audience.try_final_resource_requirements()
+     }
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1188,6 +1188,12 @@
+     #[cfg(test)] pub(crate) test_panic_at:Option<u8>,
+ }
+ impl PreparedAudienceCut {
++    pub(crate) async fn wait_for_current_warm_claim(&mut self) -> ControlResult<()> {
++        if let Some(owner) = &mut self.successor_ingress {
++            owner.wait_for_current_warm_claim().await?;
++        }
++        Ok(())
++    }
+ 
+     fn require_current_bridge_adoption(&self) -> ControlResult<()> {
+         // A cold cut captured before bridge ownership cannot borrow a later
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress.rs
+@@ -177,6 +177,50 @@
+ 
+     pub(super) fn requires_warmup(&self) -> bool {
+         self.0.warm.is_some()
++    }
++
++    /// Reacquire fresh input for the same prepared cut after its earlier packet
++    /// expired while control work was pending. No final guards are held here.
++    pub(super) async fn wait_for_current_warm_claim(&mut self) -> ControlResult<()> {
++        loop {
++            let slot = &self.0;
++            let Some(warm) = &slot.warm else { return Ok(()); };
++            let controller = slot.controller.upgrade().ok_or(StreamControlError::Cancelled)?;
++            if slot.cancellation.is_cancelled() || controller.shutdown.is_cancelled() {
++                return Err(StreamControlError::Cancelled);
++            }
++            if tokio::time::Instant::now() >= slot.deadline {
++                return Err(StreamControlError::Deadline);
++            }
++            let phase = slot.phase.load(Ordering::Acquire);
++            match phase {
++                HELD if warm.ready.get().is_some_and(|ready| ready.current()) => return Ok(()),
++                ARMED => {
++                    tokio::select! {
++                        biased;
++                        _ = slot.cancellation.cancelled() => return Err(StreamControlError::Cancelled),
++                        _ = controller.shutdown.cancelled() => return Err(StreamControlError::Cancelled),
++                        _ = tokio::time::sleep_until(slot.deadline) => return Err(StreamControlError::Deadline),
++                        _ = slot.claimed.notified() => {},
++                    }
++                }
++                HELD | CLOSED => {
++                    let port = slot.port.upgrade().ok_or(StreamControlError::NotReady)?;
++                    let warm = warm::WarmCut::for_source(&controller, &port)?
++                        .ok_or(StreamControlError::Authority)?;
++                    if phase == HELD && slot.phase.compare_exchange(
++                        HELD, CLOSED, Ordering::AcqRel, Ordering::Acquire,
++                    ).is_err() {
++                        continue;
++                    }
++                    *self = Self::arm_exact(
++                        &controller, &port, &slot.credential, slot.scene.clone(),
++                        slot.deadline, &slot.cancellation, Some(warm), slot.phase_watch.clone(),
++                    )?;
++                }
++                _ => return Err(StreamControlError::Authority),
++            }
++        }
+     }
+ 
+     /// Give native cadence one chance to claim this unchanged slot before
+@@ -298,11 +342,14 @@
+     ) -> ControlResult<Arc<Provenance>> {
+         let port = self.0.port.upgrade().ok_or(StreamControlError::NotReady)?;
+         let warm = self.0.warm.as_ref().map(|warm| {
++            // An expired original can race the final turn. Nothing has been
++            // published yet. Return the same cut to its owner for a fresh
++            // warm claim, without extending either original deadline.
+             if self.0.phase.load(Ordering::Acquire) != HELD {
+-                return Err(StreamControlError::NotReady);
++                return Err(StreamControlError::Backpressure);
+             }
+             warm.ready.get().filter(|ready| ready.current()).cloned()
+-                .ok_or(StreamControlError::Deadline)
++                .ok_or(StreamControlError::Backpressure)
+         }).transpose()?;
+         let deadline = warm.as_ref().map_or(self.0.deadline, |ready| self.0.deadline.min(ready.deadline()));
+         let phase_watch = self.0.phase_watch.as_ref().filter(|watch| {

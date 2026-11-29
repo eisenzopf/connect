@@ -1,0 +1,368 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/server/owned_native.rs
+@@ -41,11 +41,12 @@
+     }
+ }
+ 
+-/// The ProfileServer creates and joins this scheduler with its media owners.
+-pub(super) struct NativeMediaExecutor(Option<tokio::runtime::Runtime>);
++/// The host creates and joins this scheduler with its native media owners.
++#[doc(hidden)]
++pub struct NativeMediaExecutor(Option<tokio::runtime::Runtime>);
+ 
+ impl NativeMediaExecutor {
+-    pub(super) fn start() -> Result<Self, DispatchError> {
++    pub fn start() -> Result<Self, DispatchError> {
+         tokio::runtime::Builder::new_multi_thread()
+             .worker_threads(1)
+             .thread_name("uctp-native-media")
+@@ -55,11 +56,11 @@
+             .map_err(|_| DispatchError::Closed)
+     }
+ 
+-    pub(super) fn handle(&self) -> tokio::runtime::Handle {
++    pub fn handle(&self) -> tokio::runtime::Handle {
+         self.0.as_ref().expect("live native media executor").handle().clone()
+     }
+ 
+-    pub(super) async fn join(mut self) -> Result<(), DispatchError> {
++    pub async fn join(mut self) -> Result<(), DispatchError> {
+         let runtime = self.0.take().expect("owned native media executor");
+         tokio::task::spawn_blocking(move || drop(runtime))
+             .await
+--- a/crates/uctp/rvoip-uctp/src/v2/server.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/server.rs
+@@ -482,4 +482,7 @@
+ }
+ 
+ mod owned_native;
+-pub use owned_native::{OwnedNativeSetup,OriginalNativeMediaReader,OriginalQuicControl,OriginalWebTransportControl};
++pub use owned_native::{
++    NativeMediaExecutor, OriginalNativeMediaReader, OriginalQuicControl,
++    OriginalWebTransportControl, OwnedNativeSetup,
++};
+--- a/crates/uctp/rvoip-uctp/src/v2/native.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native.rs
+@@ -141,6 +141,7 @@
+ /// reliable data delivery must opt in separately; no readiness is invented.
+ pub struct CanonicalNativeAdapter {
+     diagnostics: Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,
++    egress_executor: Option<tokio::runtime::Handle>,
+     transport: Transport,
+     routes: DashMap<ConnectionId, Arc<Route>>,
+     events: mpsc::Sender<OrchestratorAdapterEvent>,
+@@ -151,17 +152,28 @@
+ }
+ impl CanonicalNativeAdapter {
+     pub fn new(transport: Transport) -> Result<Arc<Self>> {
+-        Self::build(transport, None)
++        Self::build(transport, None, None)
+     }
+     pub fn new_with_media_diagnostics(
+         transport: Transport,
+         diagnostics: Arc<rvoip_core::media_diagnostics::MediaDiagnostics>,
+     ) -> Result<Arc<Self>> {
+-        Self::build(transport, Some(diagnostics))
++        Self::build(transport, Some(diagnostics), None)
++    }
++    /// Trusted host composition. The host joins this executor after closing
++    /// the native ports whose writers and batch jobs it runs.
++    #[doc(hidden)]
++    pub fn new_with_owned_egress(
++        transport: Transport,
++        diagnostics: Arc<rvoip_core::media_diagnostics::MediaDiagnostics>,
++        executor: tokio::runtime::Handle,
++    ) -> Result<Arc<Self>> {
++        Self::build(transport, Some(diagnostics), Some(executor))
+     }
+     fn build(
+         transport: Transport,
+         diagnostics: Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,
++        egress_executor: Option<tokio::runtime::Handle>,
+     ) -> Result<Arc<Self>> {
+         if !matches!(
+             transport,
+@@ -172,6 +184,7 @@
+         let (events, receiver) = mpsc::channel(64);
+         Ok(Arc::new(Self {
+             diagnostics,
++            egress_executor,
+             transport,
+             routes: DashMap::new(),
+             events,
+@@ -487,6 +500,7 @@
+                     Some(self.ready_audio.for_session(&scope.session)),
+                     self.diagnostics.clone(),
+                     media.video_domain_internal(),
++                    self.egress_executor.clone(),
+                 )
+             }),
+             data: data.map(|negotiator| {
+--- a/crates/uctp/rvoip-uctp/src/staged_media.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media.rs
+@@ -866,6 +866,7 @@
+ 
+ pub struct StagedRtpMedia {
+     diagnostics: Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,
++    egress_executor: Option<tokio::runtime::Handle>,
+     clocks: Arc<source_clock::Group>,
+     flow: Option<Arc<crate::native_flow::NativeFlow>>,
+     scope: StagedRtpScope,
+@@ -903,20 +904,26 @@
+         ready_audio: Option<Arc<ReadyAudioEgress>>,
+         diagnostics: Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,
+     ) -> Arc<Self> {
+-        Self::new_with_flow_owned(scope,router,streams,negotiator,transport,lifetime,flow,ready_audio,diagnostics,None)
++        Self::new_with_flow_owned(
++            scope, router, streams, negotiator, transport, lifetime, flow,
++            ready_audio, diagnostics, None, None,
++        )
+     }
+     pub(crate) fn new_with_flow_owned(
+         scope:StagedRtpScope,router:Arc<PeerMediaRouter>,streams:Arc<DashMap<StreamId,Arc<dyn MediaStream>>>,
+         negotiator:Arc<dyn StagedRtpNegotiator>,transport:Arc<dyn StagedDatagramTransport>,lifetime:CancellationToken,
+         flow:Option<Arc<crate::native_flow::NativeFlow>>,ready_audio:Option<Arc<ReadyAudioEgress>>,
+-        diagnostics:Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,video_domain:Option<Arc<NativeVideoPhysicalDomain>>,
+-    )->Arc<Self> {
++        diagnostics: Option<Arc<rvoip_core::media_diagnostics::MediaDiagnostics>>,
++        video_domain: Option<Arc<NativeVideoPhysicalDomain>>,
++        egress_executor: Option<tokio::runtime::Handle>,
++    ) -> Arc<Self> {
+         let handles = StreamHandleAllocator::shared(Arc::new(RouterAllocator {
+             router: router.clone(),
+             owner: scope.owner.clone(),
+         }));
+         Arc::new(Self {
+             diagnostics,
++            egress_executor,
+             flow,
+             scope,
+             router,
+@@ -1633,7 +1640,12 @@
+                 lifetime: lifetime.clone(),
+             });
+             let cname = self.clocks.cname.clone();
+-            let task = tokio::spawn(async move {
++            let terminal = weak.clone();
++            let executor = self
++                .egress_executor
++                .clone()
++                .unwrap_or_else(tokio::runtime::Handle::current);
++            let io = executor.spawn(async move {
+                 let mut packetizer = Some(Packetizer {
+                     #[cfg(feature = "memory-diagnostics")]
+                     _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new(
+@@ -1814,9 +1826,6 @@
+                         ?core_forward,
+                         "Native video terminal boundary evidence");
+                 }
+-                if let Some(port) = weak.upgrade() {
+-                    let _ = port.report_terminal();
+-                }
+                 // One bounded concurrent scalar row per original port owner.
+                 // Counters retain no packet, policy lease, route or task.
+                 tracing::debug!(target: "rvoip_uctp::native_egress",
+@@ -1827,6 +1836,15 @@
+                 } else {
+                     Ok(())
+                 }
++            });
++            // Settle the model on control. The same port owns and joins both
++            // IO and settlement, and its ready-audio jobs inherit the IO worker.
++            let task = tokio::spawn(async move {
++                let status = io.await.map_err(|_| ())?;
++                if let Some(port) = terminal.upgrade() {
++                    let _ = port.report_terminal();
++                }
++                status
+             });
+             *resources.task.lock().unwrap_or_else(|p| p.into_inner()) =
+                 Some(async move { task.await.map_err(|_| ())? }.boxed().shared());
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/native_video_exposure.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/native_video_exposure.rs
+@@ -59,7 +59,16 @@
+ // mode0 known capsule;1 missing;2 foreign realm;3 failed second fragment;
+ // mode4 actual current policy revocation;5 target setup missing realm;
+ // mode6 unknown first then later known original;7 mismatched capsule/header.
+-async fn exercise<T>(mode:usize,inspect:impl FnOnce(Context<'_>)->T)->T {
++async fn exercise<T>(mode: usize, inspect: impl FnOnce(Context<'_>) -> T) -> T {
++    exercise_on(mode, None, false, inspect).await
++}
++
++async fn exercise_on<T>(
++    mode: usize,
++    executor: Option<tokio::runtime::Handle>,
++    hold_control: bool,
++    inspect: impl FnOnce(Context<'_>) -> T,
++) -> T {
+     let realm=FrameRealmTestOwner::new(ConversationId::from_string("conversation"),SessionId::from_string("session"));
+     let foreign=FrameRealmTestOwner::new(ConversationId::from_string("conversation"),SessionId::from_string("session"));
+     let policy=Arc::new(Policy {owners:Arc::new(RwLock::new(BTreeMap::from([("alice".into(),video_owner("alice")),("bob".into(),video_owner("bob"))]))),busy:AtomicUsize::new(0),refused:AtomicUsize::new(0),revoked:AtomicBool::new(false)});
+@@ -70,7 +79,18 @@
+             let p=principal(name);let router=PeerMediaRouter::new();
+             router.freeze_original_frame_realm(crate::substrate::PeerMediaConnectionKey::new(SessionId::from_string("session"),ConnectionId::from_string(name)),if mode==5 {None}else{Some(realm.handle())});
+             let transport:Arc<dyn StagedDatagramTransport>=if name=="bob" {wire.clone()}else{Arc::new(NativeWire::default())};
+-            let backend=StagedRtpMedia::new(StagedRtpScope {session:SessionId::from_string("session"),connection:ConnectionId::from_string(name),owner:p.ownership_key(),wire_conversation:None,wire_session:"session".into(),wire_connection:name.into()},router,Arc::new(DashMap::new()),Arc::new(Negotiator),transport,lifetime.child_token());
++            let scope = StagedRtpScope {
++                session: SessionId::from_string("session"),
++                connection: ConnectionId::from_string(name),
++                owner: p.ownership_key(),
++                wire_conversation: None,
++                wire_session: "session".into(),
++                wire_connection: name.into(),
++            };
++            let backend = StagedRtpMedia::new_with_flow_owned(
++                scope, router, Arc::new(DashMap::new()), Arc::new(Negotiator),
++                transport, lifetime.child_token(), None, None, None, None, executor.clone(),
++            );
+             let adapter=Arc::new(RecordingAdapter {backend:backend.clone(),ports:Mutex::new(Vec::new())});
+             let controller=StreamController::new(ConversationId::from_string("conversation"),SessionId::from_string("session"),ConnectionId::from_string(name),p,policy.clone(),adapter.clone(),backend.handle_allocator(),8).unwrap();
+             controllers.push(controller.clone());adapters.push(adapter);
+@@ -94,7 +114,19 @@
+         if mode!=4 {
+             assert!(publish.is_ok());let queued=ingress.try_recv().unwrap();
+             if !matches!(mode,1|6|7) {assert!(Arc::ptr_eq(queued.original_video_frame().unwrap(),&point));}
+-            queued.try_forward_to(&controllers[1],&video_desired().logical_id).unwrap();wire.wait(if mode==3 {2}else{3}).await;
++            queued.try_forward_to(&controllers[1], &video_desired().logical_id).unwrap();
++            if hold_control {
++                // This test owns a current-thread control scheduler. No task
++                // on it can poll while this original operation is held.
++                let until = std::time::Instant::now() + Duration::from_millis(100);
++                while wire.calls.load(Ordering::Acquire) < 3 && std::time::Instant::now() < until {
++                    std::thread::sleep(Duration::from_millis(1));
++                }
++                let expected = if executor.is_some() { 3 } else { 0 };
++                assert_eq!(wire.calls.load(Ordering::Acquire), expected,
++                    "original native video must reach the carrier while signaling is held");
++            }
++            wire.wait(if mode == 3 { 2 } else { 3 }).await;
+             if mode==6 {
+                 let mut header=rvoip_rtp_core::RtpHeader::new(96,2,6000,777);header.marker=true;
+                 let mut payload=vec![0u8;1000];payload[0]=0x10;
+@@ -117,6 +149,126 @@
+     match work {Ok(value)=>value,Err(error)=>std::panic::resume_unwind(error)}
+ }
+ 
++#[tokio::test(flavor = "current_thread")]
++async fn original_native_video_egress_uses_owned_executor_with_control_held() {
++    use crate::v2::server::NativeMediaExecutor;
++    // The control fixture establishes that the same physical output cannot run
++    // on the held scheduler. Both paths must still join the original writer.
++    exercise_on(0, None, true, |_| ()).await;
++    let owner = NativeMediaExecutor::start().unwrap();
++    exercise_on(0, Some(owner.handle()), true, |_| ()).await;
++    owner.join().await.unwrap();
++}
++
++async fn exercise_audio_executor(executor: Option<tokio::runtime::Handle>) {
++    use rvoip_core::staged_streams::{
++        audio_subscriptions::{AudioSubscription, AudioSubscriptionChange},
++        test_support::ControlledAudioScene,
++    };
++
++    let policy = Arc::new(Policy {
++        owners: Arc::new(RwLock::new(BTreeMap::from([
++            ("alice".into(), owner("alice")),
++            ("bob".into(), owner("bob")),
++        ]))),
++        busy: AtomicUsize::new(0),
++        refused: AtomicUsize::new(0),
++        revoked: AtomicBool::new(false),
++    });
++    let conversation = ConversationId::from_string("conversation");
++    let session = SessionId::from_string("session");
++    let scene = ControlledAudioScene::new(conversation.clone(), session.clone(), policy.clone());
++    let lifetime = CancellationToken::new();
++    let wire = Arc::new(Wire::default());
++    let mut controllers = Vec::new();
++    let mut adapters = Vec::new();
++    let work = std::panic::AssertUnwindSafe(async {
++        for name in ["alice", "bob"] {
++            let p = principal(name);
++            let connection = ConnectionId::from_string(name);
++            let transport: Arc<dyn StagedDatagramTransport> = if name == "bob" {
++                wire.clone()
++            } else {
++                Arc::new(Wire::default())
++            };
++            let scope = StagedRtpScope {
++                session: session.clone(),
++                connection: connection.clone(),
++                owner: p.ownership_key(),
++                wire_conversation: None,
++                wire_session: "session".into(),
++                wire_connection: name.into(),
++            };
++            let backend = StagedRtpMedia::new_with_flow_owned(
++                scope, PeerMediaRouter::new(), Arc::new(DashMap::new()), Arc::new(Negotiator),
++                transport, lifetime.child_token(), None, None, None, None, executor.clone(),
++            );
++            let adapter = Arc::new(RecordingAdapter { backend, ports: Mutex::new(Vec::new()) });
++            let controller = StreamController::new(
++                conversation.clone(), session.clone(), connection, p, policy.clone(),
++                adapter.clone(), adapter.backend.handle_allocator(), 8,
++            ).unwrap();
++            controllers.push(controller.clone());
++            adapters.push(adapter);
++            controller.change(0, &[desired()], &BTreeSet::new(), command_deadline(),
++                CancellationToken::new()).await.unwrap();
++            scene.attach(controller, command_deadline()).await.unwrap();
++        }
++        scene.change_subscriptions(
++            &ConnectionId::from_string("bob"), controllers[1].revision(),
++            AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Connection(
++                ConnectionId::from_string("alice"),
++            )]), command_deadline(),
++        ).await.unwrap();
++        let source = adapters[0].ports.lock().unwrap()[0].clone();
++        publish(&source, 40);
++        scene.tick();
++
++        // Both the port and its ready-audio batch must reach original IO
++        // while this current-thread signaling scheduler cannot poll.
++        let until = std::time::Instant::now() + Duration::from_millis(100);
++        while wire.attempts.load(Ordering::Acquire) == 0 && std::time::Instant::now() < until {
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        assert_eq!(wire.attempts.load(Ordering::Acquire), usize::from(executor.is_some()));
++        tokio::time::timeout(Duration::from_secs(1), async {
++            loop {
++                let packet = wire.packets.lock().unwrap().iter()
++                    .find(|bytes| !rtcp::is_rtcp(bytes)).cloned();
++                if let Some(packet) = packet {
++                    let rtp = crate::substrate::unpack_rtp_datagram(&packet).unwrap().rtp;
++                    assert_eq!(rtp.payload_type, 0);
++                    assert_eq!(rtp.payload.len(), 160);
++                    break;
++                }
++                tokio::time::sleep(Duration::from_millis(1)).await;
++            }
++        }).await.expect("original mixed audio never reached the native carrier");
++        assert_eq!(wire.attempts.load(Ordering::Acquire), 1);
++    }).catch_unwind().await;
++    drop(scene);
++    for controller in controllers {
++        assert_eq!(controller.shutdown(command_deadline()).await, 0);
++    }
++    lifetime.cancel();
++    for adapter in adapters {
++        assert!(adapter.backend.streams.is_empty());
++        assert!(adapter.backend.router.snapshot().bindings.is_empty());
++    }
++    if let Err(error) = work {
++        std::panic::resume_unwind(error);
++    }
++}
++
++#[tokio::test(flavor = "current_thread")]
++async fn original_native_audio_batch_uses_owned_executor_with_control_held() {
++    use crate::v2::server::NativeMediaExecutor;
++    exercise_audio_executor(None).await;
++    let owner = NativeMediaExecutor::start().unwrap();
++    exercise_audio_executor(Some(owner.handle())).await;
++    owner.join().await.unwrap();
++}
++
+ #[cfg(test)]
+ mod tracking;
+ 

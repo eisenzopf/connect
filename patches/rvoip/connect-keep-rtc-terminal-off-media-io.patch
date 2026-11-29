@@ -1,0 +1,88 @@
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -232,6 +232,7 @@
+         let lifetime = self.health.guard();
+         let stream = self.binding.transport_id.clone();
+         let medium = self.binding.negotiated.requested.medium;
++        let control = tokio::runtime::Handle::current();
+         setup.tasks.push(self.physical.spawn_io(async move {
+             let _lifetime = lifetime;
+             let result = std::panic::AssertUnwindSafe(f)
+@@ -244,15 +245,22 @@
+             ready.store(false, Ordering::Release);
+             let report = !stop.is_cancelled();
+             stop.cancel();
+-            {
+-                let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+-                state.closing = true;
+-            }
+-            if report {
+-                if let Some(port) = port.upgrade() {
+-                    let _ = port.report_terminal();
+-                }
+-            }
++            // Keep terminal metadata and model locks on the original control
++            // runtime. The media owner still joins this exact cleanup.
++            control
++                .spawn_blocking(move || {
++                    {
++                        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
++                        state.closing = true;
++                    }
++                    if report {
++                        if let Some(port) = port.upgrade() {
++                            let _ = port.report_terminal();
++                        }
++                    }
++                })
++                .await
++                .map_err(|_| StreamControlError::CleanupUnconfirmed)?;
+             result
+         }));
+         Ok(())
+@@ -456,6 +464,7 @@
+             let ports = self.ports.clone();
+             let frame_realm=self.frame_realm.clone();
+             let job_stop = stop.clone();
++            let control = tokio::runtime::Handle::current();
+             let task = self.physical.spawn_io(async move {
+                 let _lifetime = JobLifetime {
+                     ready: None,
+@@ -477,16 +486,27 @@
+                 }
+                 if result.is_err() {
+                     stop.cancel();
+-                    for entry in ports.iter().filter(|p| {
+-                        rtp_medium(p.binding.negotiated.requested.medium).ok() == Some(medium)
+-                            && p.binding.source_ready
+-                    }) {
+-                        entry.health.ready.store(false, Ordering::Release);
+-                        entry.health.stop.cancel();
+-                        if let Some(port) = entry.port.upgrade() {
+-                            let _ = port.report_terminal();
+-                        }
+-                    }
++                    control
++                        .spawn_blocking(move || {
++                            let terminals = ports
++                                .iter()
++                                .filter(|port| {
++                                    rtp_medium(port.binding.negotiated.requested.medium).ok()
++                                        == Some(medium)
++                                        && port.binding.source_ready
++                                })
++                                .filter_map(|port| {
++                                    port.health.ready.store(false, Ordering::Release);
++                                    port.health.stop.cancel();
++                                    port.port.upgrade()
++                                })
++                                .collect::<Vec<_>>();
++                            for port in terminals {
++                                let _ = port.report_terminal();
++                            }
++                        })
++                        .await
++                        .map_err(|_| ())?;
+                 }
+                 result.map_err(|_| ())
+             });

@@ -1,0 +1,155 @@
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -161,11 +161,24 @@
+         Ok(())
+     }
+ 
++    /// Check the exact successor while keeping a live delivery distinct from
++    /// an invalid reservation. A busy result leaves the old route active.
++    pub fn check_commit(&self, next: &PeerRouteTicket, expected: &PeerRouteTicket) -> Result<(), PeerRouteGuardError> {
++        if !Arc::ptr_eq(&next.state, &expected.state) {
++            return Err(PeerRouteGuardError::ForeignState);
++        }
++        let state = self.get(expected)?;
++        if state.retired || state.current != expected.generation || next.generation <= state.current {
++            return Err(PeerRouteGuardError::Stale);
++        }
++        if state.deliveries != 0 {
++            return Err(PeerRouteGuardError::DeliveryBusy);
++        }
++        Ok(())
++    }
++
+     pub fn can_commit(&self, next: &PeerRouteTicket, expected: &PeerRouteTicket) -> bool {
+-        Arc::ptr_eq(&next.state, &expected.state) && self.get(expected).is_ok_and(|state| {
+-            !state.retired && state.deliveries == 0
+-                && state.current == expected.generation && next.generation > state.current
+-        })
++        self.check_commit(next, expected).is_ok()
+     }
+ 
+     /// Same generation transition as `commit_from`, using the already-held
+@@ -671,6 +684,26 @@
+         drop(healthy_send);
+         drop(busy);
+         assert!(tickets[1].try_begin_delivery().is_some());
++    }
++
++    #[test]
++    fn final_guard_preserves_distinct_busy_and_stale_successor_checks() {
++        let original = PeerRouteTicket::initial();
++        let next = original.stage().unwrap();
++        let foreign = PeerRouteTicket::initial();
++        let pending = original.try_begin_delivery().unwrap();
++        let owned = [original.clone(), next.clone()];
++        let held = PeerRouteGuardSet::try_acquire(&owned).unwrap();
++        assert_eq!(held.check_commit(&next, &original), Err(PeerRouteGuardError::DeliveryBusy));
++        assert_eq!(held.check_commit(&foreign, &original), Err(PeerRouteGuardError::ForeignState));
++        assert_eq!(held.check_commit(&original, &original), Err(PeerRouteGuardError::Stale));
++        drop(held);
++        assert!(original.is_active());
++        drop(pending);
++        let mut held = PeerRouteGuardSet::try_acquire(&owned).unwrap();
++        assert_eq!(held.check_commit(&next, &original), Ok(()));
++        assert!(held.commit_from(&next, &original));
++        assert_eq!(held.check_commit(&next, &original), Err(PeerRouteGuardError::Stale));
+     }
+ 
+     #[test]
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1366,11 +1366,6 @@
+     if let Some(replacement)=&plan.replacement {ports.extend(replacement.cut_ports()?);consumers.extend(replacement.cut_consumers()?);tickets.extend(replacement.cut_tickets());}
+     if let Some(handoff)=&plan.handoff {ports.extend(handoff.cut_ports()?);consumers.extend(handoff.cut_consumers()?);tickets.extend(handoff.cut_tickets());}
+     Ok((ports,consumers,tickets))
+-}
+-fn peer_guard_error(error:rvoip_core_traits::peer_switch::PeerRouteGuardError)->StreamControlError {
+-    match error {rvoip_core_traits::peer_switch::PeerRouteGuardError::MetadataBusy=>StreamControlError::MetadataBusy,
+-        rvoip_core_traits::peer_switch::PeerRouteGuardError::DeliveryBusy=>StreamControlError::Backpressure,
+-        _=>MediaTransitionError::Conflict.into(),}
+ }
+ fn preflight_cut_metadata(plan:&AudioAudiencePlan,members:&std::collections::HashMap<ConnectionId,CapturedMember>,freeze:Option<&super::old_video_freeze::OldVideoFreezeCutFacts>)->ControlResult<()> {
+     let (all_ports,all_consumers,mut all_tickets)=cut_resources(plan,members)?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/control_metadata.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/control_metadata.rs
+@@ -1,5 +1,14 @@
+ //! Control-only acquisition helpers. No permission, policy cache or new timer.
+ use super::*;
++use rvoip_core_traits::peer_switch::PeerRouteGuardError;
++
++pub(super) fn peer_guard_error(error: PeerRouteGuardError) -> StreamControlError {
++    match error {
++        PeerRouteGuardError::MetadataBusy => StreamControlError::MetadataBusy,
++        PeerRouteGuardError::DeliveryBusy => StreamControlError::Backpressure,
++        _ => MediaTransitionError::Conflict.into(),
++    }
++}
+ pub(super) fn try_lock<T>(mutex:&Mutex<T>)->ControlResult<std::sync::MutexGuard<'_,T>> {
+     match mutex.try_lock() {
+         Ok(guard)=>Ok(guard),
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -1356,7 +1356,9 @@
+ 
+     pub(super) fn validate_cut(&self,plan:&AudioPlan,tickets:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->ControlResult<()> {
+         if plan.gate.cancel.is_cancelled() || !self.0.ticket.same_generation(&plan.old.ticket) || !tickets.is_current(&plan.old.ticket) {return Err(StreamControlError::Cancelled);}
+-        if plan.next.as_ref().is_some_and(|next|!tickets.can_commit(next,&plan.old.ticket)) {return Err(MediaTransitionError::Conflict.into());}
++        if let Some(next) = &plan.next {
++            tickets.check_commit(next, &plan.old.ticket).map_err(super::control_metadata::peer_guard_error)?;
++        }
+         Ok(())
+     }
+     pub(super) fn commit_cut(&mut self,plan:&AudioPlan,tickets:&mut rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>) {
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_consumer.rs
+@@ -365,10 +365,10 @@
+     pub(super) fn validate_role(&self, role: &PreparedAudioRoleCut, tickets: &rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>) -> ControlResult<()> {
+         let state = self.get(&role.consumer)?;
+         if !self.current_stamp(&role.previous,tickets) || role.consumer.cancellation.is_cancelled() { return Err(StreamControlError::Cancelled); }
+-        if state.started != role.previous.started || state.epoch == u64::MAX || !tickets.can_commit(&role.next,&role.previous.ticket) {
++        if state.started != role.previous.started || state.epoch == u64::MAX {
+             return Err(MediaTransitionError::Conflict.into());
+         }
+-        Ok(())
++        tickets.check_commit(&role.next, &role.previous.ticket).map_err(super::control_metadata::peer_guard_error)
+     }
+     pub(super) fn commit_role(&mut self, role: &PreparedAudioRoleCut, speaks: bool, tickets: &mut rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>) {
+         let state = self.get_mut(&role.consumer).expect("complete original role guard set");
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+@@ -898,7 +898,10 @@
+             }
+             if let Some(previous)=plan.old.get(id) {
+                 match plan.program.get(id) {
+-                    Some(_)=>if !plan.staged.get(id).is_some_and(|next|tickets.can_commit(next,&previous.ticket)) {return Err(MediaTransitionError::Conflict.into());},
++                    Some(_) => {
++                        let next = plan.staged.get(id).ok_or(MediaTransitionError::Conflict)?;
++                        tickets.check_commit(next, &previous.ticket).map_err(super::control_metadata::peer_guard_error)?;
++                    }
+                     None=>if !tickets.is_current(&previous.ticket) {return Err(StreamControlError::Cancelled);},
+                 }
+             }
+--- a/crates/foundation/rvoip-core/src/staged_streams/directional_ticket.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/directional_ticket.rs
+@@ -40,7 +40,10 @@
+             ||!Arc::ptr_eq(&self.before,&self.port.ticket_snapshot())
+             ||self.before.all().iter().any(|ticket|!tickets.is_current(ticket)) {return Err(StreamControlError::NotReady);}
+         for (side,changed) in [TicketSide::Ingress,TicketSide::Egress].into_iter().zip(self.changed) {
+-            if changed&&!tickets.can_commit(&self.after.ticket(side),&self.before.ticket(side)) {return Err(MediaTransitionError::Conflict.into());}
++            if changed {
++                tickets.check_commit(&self.after.ticket(side), &self.before.ticket(side))
++                    .map_err(super::control_metadata::peer_guard_error)?;
++            }
+         }
+         Ok(())
+     }
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -6,6 +6,7 @@
+ //! A host must authorize the complete audience operation under its current
+ //! domain grant. These local outcomes are not durable operation receipts.
+ use super::audio_subscriptions::AudioPlan;
++use super::control_metadata::peer_guard_error;
+ use super::direct_subscriptions::{DirectPlan, DirectPlanFacts};
+ use super::control_snapshot::{CapturedMember, MemberRead};
+ use super::{audio_subscriptions::*, media_scene::*, *};

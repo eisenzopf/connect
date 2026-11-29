@@ -1,0 +1,106 @@
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -796,3 +796,103 @@
+     }
+ 
+ }
++#[cfg(test)]
++mod media_isolation {
++    use super::*;
++    use std::sync::mpsc as sync;
++    use std::time::Duration;
++
++    #[test]
++    fn read_only_control_guard_allows_ticket_reads_send_and_completion() {
++        let original = PeerRouteTicket::initial();
++        let tickets = [original.clone()];
++        let held = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++        let (finished, progress) = sync::sync_channel(1);
++        let media = original.clone();
++        let sender = std::thread::spawn(move || {
++            let runtime = tokio::runtime::Builder::new_current_thread()
++                .enable_time()
++                .build()
++                .unwrap();
++            let sent = runtime.block_on(async {
++                assert!(media.is_current() && media.is_active());
++                assert!(media.committed_at().is_some());
++                let (tx, mut rx) = mpsc::channel(1);
++                assert!(media.forward(&tx, 871_u16).await.unwrap());
++                let exact = rx.recv().await.unwrap();
++                let delivery = media.try_begin_delivery().unwrap();
++                drop(delivery);
++                exact
++            });
++            finished.send(sent).unwrap();
++        });
++        let while_held = progress.recv_timeout(Duration::from_secs(1));
++        drop(held);
++        sender.join().unwrap();
++        assert_eq!(
++            while_held.ok(),
++            Some(871),
++            "read-only control held the live ticket"
++        );
++    }
++
++    #[test]
++    fn guard_completion_continues_while_the_commit_preflight_is_live() {
++        let original = PeerRouteTicket::initial();
++        let next = original.stage().unwrap();
++        let delivery = original.try_begin_delivery().unwrap();
++        let tickets = [original.clone(), next.clone()];
++        let held = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++        assert_eq!(
++            held.check_commit(&next, &original),
++            Err(PeerRouteGuardError::DeliveryBusy)
++        );
++        let (finished, progress) = sync::sync_channel(1);
++        let sender = std::thread::spawn(move || {
++            drop(delivery);
++            finished.send(()).unwrap();
++        });
++        let done = progress.recv_timeout(Duration::from_secs(1)).is_ok();
++        let ready = held.check_commit(&next, &original).is_ok();
++        drop(held);
++        sender.join().unwrap();
++        assert!(
++            done && ready,
++            "control prevented a real in-flight completion"
++        );
++    }
++
++    #[test]
++    fn compound_successors_become_available_together_at_publication() {
++        let first = PeerRouteTicket::initial();
++        let second = PeerRouteTicket::initial();
++        let next_first = first.stage().unwrap();
++        let next_second = second.stage().unwrap();
++        let originals = [first.clone(), second.clone()];
++        let mut cut = PeerRouteGuardSet::try_acquire(&originals).unwrap();
++        cut.try_quiesce(&originals).unwrap();
++        assert!(cut.commit_from(&next_first, &first));
++        assert!(cut.commit_from(&next_second, &second));
++        let future = [next_first.clone(), next_second.clone()];
++        let (finished, progress) = sync::sync_channel(1);
++        let probe = std::thread::spawn(move || {
++            finished
++                .send(
++                    future
++                        .iter()
++                        .all(|t| !t.is_current() && t.try_begin_delivery().is_none()),
++                )
++                .unwrap();
++        });
++        let prior = progress.recv_timeout(Duration::from_secs(1));
++        drop(cut);
++        probe.join().unwrap();
++        assert_eq!(prior.ok(), Some(true));
++        assert!(originals
++            .iter()
++            .all(|t| !t.is_current() && t.try_begin_delivery().is_none()));
++        assert!(
++            next_first.try_begin_delivery().is_some() && next_second.try_begin_delivery().is_some()
++        );
++    }
++}

@@ -1,0 +1,274 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+index 74b3afd..83c308a 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/successor_ingress/warm.rs
+@@ -3,12 +3,13 @@ use super::*;
+ use crate::staged_streams::guarded_audio::{DecodedAudio, InputDecoder};
+ use bytes::Bytes;
+ 
+-const QUANTUM: u32 = 960;
++const WARM_CLOCK_SAMPLES: u32 = 1920;
+ const MAX_AGE: Duration = Duration::from_millis(200);
+ 
+ struct Original {
+     sequence: u16,
+     timestamp: u32,
++    duration: u32,
+     clock: crate::stream::MediaSourceClock,
+     received_at: Instant,
+ }
+@@ -29,7 +30,7 @@ struct History {
+     last: Option<Original>,
+     first_received: Option<Instant>,
+     deadline: Option<tokio::time::Instant>,
+-    count: u8,
++    warm_clock_samples: u32,
+     decoder: Option<InputDecoder>,
+ }
+ 
+@@ -83,7 +84,7 @@ impl WarmCut {
+                 last: None,
+                 first_received: None,
+                 deadline: None,
+-                count: 0,
++                warm_clock_samples: 0,
+                 decoder: None,
+             }),
+             ready: std::sync::OnceLock::new(),
+@@ -143,7 +144,7 @@ impl WarmCut {
+         let contiguous = history.last.as_ref().is_some_and(|last| {
+             last.same_clock(clock)
+                 && last.sequence.wrapping_add(1) == sequence
+-                && last.timestamp.wrapping_add(QUANTUM) == frame.timestamp_rtp
++                && last.timestamp.wrapping_add(last.duration) == frame.timestamp_rtp
+                 && history
+                     .first_received
+                     .is_some_and(|at| at.elapsed() < MAX_AGE)
+@@ -158,7 +159,7 @@ impl WarmCut {
+             )?);
+             history.first_received = Some(received_at);
+             history.deadline = Some(deadline);
+-            history.count = 0;
++            history.warm_clock_samples = 0;
+         }
+         let deadline = history
+             .deadline
+@@ -170,14 +171,12 @@ impl WarmCut {
+             .ok_or(StreamControlError::NotReady)?
+             .decode(frame);
+         let decoded = match decoded {
+-            Ok(decoded) if decoded.clock_samples == QUANTUM && !decoded.samples.is_empty() => {
+-                decoded
+-            }
++            Ok(decoded) if decoded.clock_samples != 0 && !decoded.samples.is_empty() => decoded,
+             _ => {
+                 history.last = None;
+                 history.first_received = None;
+                 history.deadline = None;
+-                history.count = 0;
++                history.warm_clock_samples = 0;
+                 history.decoder = None;
+                 return Err(StreamControlError::NotReady);
+             }
+@@ -190,25 +189,26 @@ impl WarmCut {
+             history.last = None;
+             history.first_received = None;
+             history.deadline = None;
+-            history.count = 0;
++            history.warm_clock_samples = 0;
+             history.decoder = None;
+             return Err(StreamControlError::Deadline);
+         }
+         let original = Original {
+             sequence,
+             timestamp: frame.timestamp_rtp,
++            duration: decoded.clock_samples,
+             clock: clock.clone(),
+             received_at,
+         };
+-        history.count += 1;
+-        if history.count < 3 {
++        if history.warm_clock_samples < WARM_CLOCK_SAMPLES {
++            history.warm_clock_samples += decoded.clock_samples;
+             history.last = Some(original);
+             return Ok(None);
+         }
+         let decoder = history.decoder.take().expect("same decoded original");
+         let first_received = history.first_received.take().expect("original warmup age");
+         history.last = None;
+-        history.count = 0;
++        history.warm_clock_samples = 0;
+         Ok(Some(Arc::new(ReadyInput {
+             original,
+             payload: frame.payload.clone(),
+@@ -253,10 +253,15 @@ impl ReadyInput {
+ #[cfg(all(test, feature = "opus"))]
+ mod tests {
+     use super::*;
+-    use rvoip_media_core::{AudioFrame, codec::factory::CodecFactory};
++    use rvoip_media_core::{
++        AudioFrame,
++        codec::audio::{AudioCodec, OpusCodec, OpusConfig},
++        types::SampleRate,
++    };
+     use std::sync::atomic::AtomicBool;
+ 
+-    fn lane() -> (WarmCut, Vec<MediaFrame>, Arc<AtomicBool>) {
++    fn lane(duration_ms: u32) -> (WarmCut, Vec<MediaFrame>, Arc<AtomicBool>) {
++        let samples = duration_ms * 48;
+         let format = MediaFormat::Encoded {
+             name: "opus".into(),
+             clock_rate_hz: 48000,
+@@ -272,12 +277,20 @@ mod tests {
+                 last: None,
+                 first_received: None,
+                 deadline: None,
+-                count: 0,
++                warm_clock_samples: 0,
+                 decoder: None,
+             }),
+             ready: std::sync::OnceLock::new(),
+         };
+-        let mut encoder = CodecFactory::create_codec(111, Some(48000), Some(1)).unwrap();
++        let mut encoder = OpusCodec::new(
++            SampleRate::Rate48000,
++            1,
++            OpusConfig {
++                frame_size_ms: duration_ms as f32,
++                ..OpusConfig::default()
++            },
++        )
++        .unwrap();
+         let live = Arc::new(AtomicBool::new(true));
+         let clock = crate::stream::MediaSourceClock {
+             source_id: 12,
+@@ -290,12 +303,12 @@ mod tests {
+                 Arc::new(move || live.load(Ordering::Acquire))
+             },
+         };
+-        let frames = (0..5)
++        let frames = (0..6)
+             .map(|index| {
+-                let timestamp = (u32::MAX - QUANTUM).wrapping_add(index * QUANTUM);
+-                let samples = (0..QUANTUM)
++                let timestamp = (u32::MAX - samples).wrapping_add(index * samples);
++                let samples = (0..samples)
+                     .map(|i| {
+-                        let at = f64::from(index * QUANTUM + i);
++                        let at = f64::from(index * samples + i);
+                         (9000.0 * (at * 0.081).sin()).round() as i16
+                     })
+                     .collect();
+@@ -304,7 +317,7 @@ mod tests {
+                         samples,
+                         sample_rate: 48000,
+                         channels: 1,
+-                        duration: Duration::from_millis(20),
++                        duration: Duration::from_millis(u64::from(duration_ms)),
+                         timestamp,
+                     })
+                     .unwrap();
+@@ -324,7 +337,7 @@ mod tests {
+ 
+     #[test]
+     fn third_original_moves_sample_exact_decoder_once_without_earlier_pcm() {
+-        let (stage, frames, _) = lane();
++        let (stage, frames, _) = lane(20);
+         let before = Instant::now() - Duration::from_millis(65);
+         let cancel = CancellationToken::new();
+         let until = tokio::time::Instant::now() + MAX_AGE;
+@@ -365,7 +378,7 @@ mod tests {
+ 
+     #[test]
+     fn missing_packet_invalidates_history_and_retired_clock_blocks_adoption() {
+-        let (stage, frames, live) = lane();
++        let (stage, frames, live) = lane(20);
+         let before = Instant::now() - Duration::from_millis(90);
+         let cancel = CancellationToken::new();
+         let until = tokio::time::Instant::now() + MAX_AGE;
+@@ -393,7 +406,7 @@ mod tests {
+     }
+     #[test]
+     fn first_shorter_qualification_deadline_bounds_the_third_packet() {
+-        let (stage, frames, _) = lane();
++        let (stage, frames, _) = lane(20);
+         let start = Instant::now() - Duration::from_millis(65);
+         let cancel = CancellationToken::new();
+         let first = tokio::time::Instant::now() + Duration::from_millis(100);
+@@ -414,4 +427,76 @@ mod tests {
+         }
+         assert_eq!(ready.unwrap().deadline(), first);
+     }
++    #[test]
++    fn warmup_uses_decoded_duration_for_original_rtp_continuity() {
++        for (duration_ms, expected) in [(10, 4), (20, 2), (40, 1)] {
++            let (stage, frames, _) = lane(duration_ms);
++            let start = Instant::now() - Duration::from_millis(120);
++            let cancel = CancellationToken::new();
++            let cutoff = tokio::time::Instant::now() + MAX_AGE;
++            for (index, frame) in frames.iter().take(expected + 1).enumerate() {
++                let at = start + Duration::from_millis(u64::from(duration_ms) * index as u64);
++                let ready = stage
++                    .decode_authorized(
++                        frame,
++                        frame.source_clock.as_ref().unwrap(),
++                        u16::MAX.wrapping_add(index as u16),
++                        at,
++                        cutoff,
++                        &cancel,
++                    )
++                    .unwrap();
++                assert_eq!(
++                    ready.is_some(),
++                    index == expected,
++                    "duration={duration_ms} index={index}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn mixed_packet_durations_keep_the_exact_original_clock() {
++        let (stage, packets10, _) = lane(10);
++        let (_, packets20, _) = lane(20);
++        let (_, packets40, _) = lane(40);
++        let clock = packets10[0].source_clock.clone().unwrap();
++        let mut timestamp = u32::MAX - 200;
++        let start = Instant::now() - Duration::from_millis(90);
++        let cancel = CancellationToken::new();
++        let cutoff = tokio::time::Instant::now() + MAX_AGE;
++        let mut elapsed_ms = 0;
++        for (i, (ms, mut frame)) in [
++            (10, packets10[0].clone()),
++            (10, packets10[1].clone()),
++            (20, packets20[0].clone()),
++            (40, packets40[0].clone()),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let at = start + Duration::from_millis(elapsed_ms);
++            frame.timestamp_rtp = timestamp;
++            frame.source_clock = Some(clock.clone());
++            let result = stage
++                .decode_authorized(
++                    &frame,
++                    &clock,
++                    (u16::MAX - 1).wrapping_add(i as u16),
++                    at,
++                    cutoff,
++                    &cancel,
++                )
++                .unwrap();
++            if i < 3 {
++                assert!(result.is_none());
++            } else {
++                assert_eq!(timestamp, 1719);
++                let ready = result.unwrap();
++                assert_eq!(ready.take(&frame, at).unwrap().1.clock_samples, 1920);
++            }
++            timestamp = timestamp.wrapping_add(ms * 48);
++            elapsed_ms += u64::from(ms);
++        }
++    }
+ }

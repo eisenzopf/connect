@@ -1,0 +1,134 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -2,19 +2,27 @@
+ use super::*;
+ type Action = Box<dyn FnOnce(&Arc<StreamController>) + Send>;
+ type Actions = Arc<Mutex<Option<Action>>>;
++#[derive(Clone, Copy)]
++enum CallbackLane {
++    Publish,
++    Receive,
++    Control,
++}
+ struct CallbackPolicy {
+     inner: Arc<Policy>,
+     target: Arc<Mutex<Weak<StreamController>>>,
+     actions: Actions,
+-    receive: bool,
++    lane: CallbackLane,
+ }
+ impl MediaPolicy for CallbackPolicy {
+     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+-        let selected = if self.receive {
+-            scope.connection.as_str() == "bob"
+-                && matches!(scope.purpose, MediaPurpose::Receive { .. })
+-        } else {
+-            scope.connection.as_str() == "alice" && matches!(scope.purpose, MediaPurpose::Publish)
++        let selected = match self.lane {
++            CallbackLane::Publish => scope.connection.as_str() == "alice"
++                && matches!(scope.purpose, MediaPurpose::Publish),
++            CallbackLane::Receive => scope.connection.as_str() == "bob"
++                && matches!(scope.purpose, MediaPurpose::Receive { .. }),
++            CallbackLane::Control => scope.connection.as_str() == "alice"
++                && matches!(scope.purpose, MediaPurpose::Control),
+         };
+         if selected {
+             let action = self.actions.lock().unwrap().take();
+@@ -27,12 +35,12 @@
+     }
+ }
+ fn fixture() -> (Fixture, Actions) {
+-    callback_fixture(false)
++    callback_fixture(CallbackLane::Publish)
+ }
+ fn receive_fixture() -> (Fixture, Actions) {
+-    callback_fixture(true)
+-}
+-fn callback_fixture(receive: bool) -> (Fixture, Actions) {
++    callback_fixture(CallbackLane::Receive)
++}
++fn callback_fixture(lane: CallbackLane) -> (Fixture, Actions) {
+     let actions = Arc::new(Mutex::new(None));
+     let target = Arc::new(Mutex::new(Weak::new()));
+     let f = Fixture::with_policy(
+@@ -45,12 +53,12 @@
+                     inner,
+                     target,
+                     actions,
+-                    receive,
++                    lane,
+                 })
+             }
+         })),
+     );
+-    *target.lock().unwrap() = Arc::downgrade(if receive { &f.b } else { &f.a });
++    *target.lock().unwrap() = Arc::downgrade(if matches!(lane, CallbackLane::Receive) { &f.b } else { &f.a });
+     (f, actions)
+ }
+ async fn queued(
+@@ -230,6 +238,55 @@
+     }
+     assert!(matches!(result, Ok(Err(StreamControlError::NotReady))));
+     assert!(dropped, "fresh reader survived while waiting for State");
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn established_audio_is_delivered_during_an_unrelated_stream_change_policy_read() {
++    let (f, actions) = callback_fixture(CallbackLane::Control);
++    f.start(&[Medium::Audio]).await;
++    let source = f.aa.port(Medium::Audio);
++    let mut input = f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let mut output = f.ba.port(Medium::Audio).take_egress().unwrap();
++    let packet = queued(&f, &source, &mut input, &mut output, 160).await;
++    let original_revision = f.a.revision();
++    let (entered, wait_for_policy) = tokio::sync::oneshot::channel();
++    let (release, released) = std::sync::mpsc::channel();
++    *actions.lock().unwrap() = Some(Box::new(move |_| {
++        entered.send(()).unwrap();
++        let _ = released.recv_timeout(Duration::from_secs(2));
++    }));
++    let controller = f.a.clone();
++    let change = tokio::spawn(async move {
++        controller.change(
++            original_revision,
++            &[desired(Medium::Audio), desired(Medium::Video)],
++            &BTreeSet::new(),
++            deadline(),
++            CancellationToken::new(),
++        ).await
++    });
++    tokio::time::timeout(Duration::from_secs(1), wait_for_policy).await.unwrap().unwrap();
++
++    let ingress = attempt(&f.a, &source.0, &source.0.ticket(TicketSide::Ingress));
++    let sent = AtomicBool::new(false);
++    let delivery = tokio::time::timeout(
++        Duration::from_millis(100),
++        packet.deliver(|_| async { sent.store(true, Ordering::Release); Ok(()) }),
++    ).await;
++    let delivered_while_policy_pending = sent.load(Ordering::Acquire) && !change.is_finished();
++    release.send(()).unwrap();
++    change.await.unwrap().unwrap();
++
++    assert!(ingress.is_ok(), "control policy read interrupted current audio ingress: {ingress:?}");
++    assert!(matches!(delivery, Ok(Ok(()))), "established audio delivery refused: {delivery:?}");
++    assert!(delivered_while_policy_pending, "original audio was not delivered before releasing the control policy");
++    assert!(f.a.revision() > original_revision);
++
++    f.policy.0.write().await.revoked.insert("alice".into());
++    assert!(matches!(
++        attempt(&f.a, &source.0, &source.0.ticket(TicketSide::Ingress)),
++        Err(StreamControlError::Authority)
++    ));
+ }
+ 
+ // The same retained-packet contract applies to video. These are guarded IO
+@@ -570,7 +627,7 @@
+                             inner,
+                             target,
+                             actions,
+-                            receive: false,
++                            lane: CallbackLane::Publish,
+                         }),
+                         armed,
+                     })

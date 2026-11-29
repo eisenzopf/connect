@@ -1,0 +1,322 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -1508,6 +1508,8 @@
+     // An actual original packet owns every forward attempt, including the
+     // non-detached unmanaged Audio/Data paths. Only acquisition refuses Busy.
+     QueuedForward,
++    // A retained typed Data copy is revalidated immediately before dispatch.
++    QueuedDataWriter,
+     // Actual managed encoded audio or PCM remains owned across a refused attempt.
+     RetainedAudio,
+ }
+@@ -3370,7 +3372,20 @@
+             && port.kind() == StreamKind::Data
+             && data.is_some()
+             && held.is_none();
++        // Typed ingress can consult policy with either a held invocation or a
++        // fresh read. Neither callback needs exclusive controller metadata.
++        let typed_data_ingress = matches!(owner, AdmissionOwner::Ordinary)
++            && port.kind() == StreamKind::Data
++            && data.is_some()
++            && !sending
++            && source.is_none()
++            && packet_context.is_none()
++            && matches!(&consumer, audio_consumer::ConsumerCheck::Current)
++            && scene.is_current_publish();
++        let queued_data_writer = matches!(owner, AdmissionOwner::QueuedDataWriter);
+         let detached = fresh_publication
++            || typed_data_ingress
++            || queued_data_writer
+             || fresh_forward
+             || queued_data
+             || (port.kind() != StreamKind::Data
+@@ -3378,17 +3393,17 @@
+                 && held.is_none()
+                 && matches!(&consumer, audio_consumer::ConsumerCheck::Retained(_))
+                 && scene.retains_target());
+-        // Actual queued forwarding must not wait for source/target metadata.
+-        // Keep the original guard behavior for other Data admission paths.
++        // Keep typed ingress's existing short State acquisitions. Its caller
++        // treats an adapter refusal as uncertain once the durable attempt starts.
+         let lock_state = || -> ControlResult<_> {
+-            if detached || queued_forward {
++            if (detached && !typed_data_ingress) || queued_forward {
+                 match self.state.try_lock() {
+                     Ok(state) => Ok(state),
+                     Err(std::sync::TryLockError::WouldBlock) => {
+                         if let AdmissionOwner::WarmControl(blocked)=owner {blocked.set(true);}
+                         Err(if queued_forward && port.kind() == StreamKind::Data {
+                         StreamControlError::Backpressure
+-                    } else if original.is_some() {
++                    } else if original.is_some() || queued_data_writer {
+                         StreamControlError::MetadataBusy
+                     } else if fresh_publication {
+                         // Existing ingress owners retry Backpressure using the
+--- a/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs
+@@ -386,7 +386,7 @@
+                 tokens.push(stamp.cancel.clone());
+             }
+             stage = DataAdmissionStage::Source;
+-            let (source_lease, source_admission, source_end) = source.admit_with_data(
++            let (source_lease, source_admission, source_end) = source.admit_original_or_queued(
+                 &provenance.source,
+                 &provenance.ticket,
+                 false,
+@@ -397,9 +397,14 @@
+                 Some(data),
+                 None,
+                 None,
++                None,
++                AdmissionOwner::QueuedDataWriter,
+             )?;
+             stage = DataAdmissionStage::Target;
+-            let (target_lease, target_admission, target_end) = target.admit_with_data(
++            // The target's policy and metadata checks must fit inside the
++            // original source grant as well as their own current authority.
++            let mut deadline = source_end;
++            let (target_lease, target_admission, target_end) = target.admit_original_or_queued(
+                 &self.target,
+                 &self.target_ticket,
+                 true,
+@@ -414,6 +419,8 @@
+                 Some(data),
+                 None,
+                 None,
++                Some(&mut deadline),
++                AdmissionOwner::QueuedDataWriter,
+             )?;
+             stage = DataAdmissionStage::Internal;
+             let owner = target_lease.authority();
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/reliable_data.rs
+@@ -924,6 +924,7 @@
+ }
+ 
+ struct MetadataDataPolicy {
++    pause_receive: bool,
+     inner: DataPolicy,
+     rendezvous: Arc<Mutex<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>)>>>,
+     source: Arc<Mutex<Weak<StreamController>>>,
+@@ -935,7 +936,9 @@
+     }
+     fn current_data(&self, scope: &MediaScope<'_>, data: &StagedData,
+         held: Option<&(dyn Any + Send + Sync)>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+-        if matches!(scope.purpose, MediaPurpose::Publish) {
++        if (matches!(scope.purpose, MediaPurpose::Publish) && !self.pause_receive)
++            || (matches!(scope.purpose, MediaPurpose::Receive { .. }) && self.pause_receive)
++        {
+             let rendezvous = self.rendezvous.lock().unwrap().take();
+             if let Some((request, acquired)) = rendezvous {
+                 let source = self.source.lock().unwrap().upgrade().unwrap();
+@@ -961,7 +964,7 @@
+         let f = Fixture::with_policy(8, Some(Box::new({
+             let rendezvous = rendezvous.clone(); let source = source_owner.clone();
+             let state_was_held = state_was_held.clone(); let calls = calls.clone();
+-            move |base| Arc::new(MetadataDataPolicy { inner: DataPolicy(base, calls),
++            move |base| Arc::new(MetadataDataPolicy { pause_receive: false, inner: DataPolicy(base, calls),
+                 rendezvous, source, state_was_held })
+         })));
+         *source_owner.lock().unwrap() = Arc::downgrade(&f.a);
+@@ -1068,3 +1071,201 @@
+         s.tick(); assert!(output.try_recv().is_err(), "raced original delivered twice");
+     }
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn typed_data_ingress_releases_controller_for_media_and_revalidates_after_policy() {
++    for use_held in [false, true] {
++        for retire in [false, true] {
++            let rendezvous = Arc::new(Mutex::new(None));
++            let source_owner = Arc::new(Mutex::new(Weak::new()));
++            let state_was_held = Arc::new(AtomicUsize::new(0));
++            let f = Fixture::with_policy(8, Some(Box::new({
++                let rendezvous = rendezvous.clone();
++                let source = source_owner.clone();
++                let state_was_held = state_was_held.clone();
++                move |base| Arc::new(MetadataDataPolicy {
++                    pause_receive: false,
++                    inner: DataPolicy(base, Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)])),
++                    rendezvous,
++                    source,
++                    state_was_held,
++                })
++            })));
++            *source_owner.lock().unwrap() = Arc::downgrade(&f.a);
++            {
++                let mut state = f.policy.0.write().await;
++                for owner in state.owners.values_mut() {
++                    for caps in [&mut owner.local, &mut owner.remote] {
++                        for direction in [&mut caps.send, &mut caps.receive] {
++                            direction.iter_mut().find(|cap| cap.medium == Medium::Data).unwrap().formats =
++                                vec![MediaFormat::ReliableOrdered(DataProtocol::Json)];
++                        }
++                    }
++                }
++            }
++            f.aa.mode.store(5, Ordering::Release);
++            f.ba.mode.store(5, Ordering::Release);
++            f.start(&[Medium::Data]).await;
++            let (scene, third) = metadata_scene_with_independent_video(&f, true).await;
++            let source = f.aa.port(Medium::Data);
++            let mut output = f.ba.port(Medium::Data).take_egress().unwrap();
++            let mut video = third.port(Medium::Video).take_egress().unwrap();
++            let independent = f.aa.port(Medium::Video);
++            let original = message(201).with_operation_id("ingress-original").unwrap();
++            let held = if use_held {
++                Some(held_context(&f, CancellationToken::new(), deadline()).await)
++            } else {
++                None
++            };
++            let (entered, wait_entered) = std::sync::mpsc::sync_channel(1);
++            let (release, wait_release) = std::sync::mpsc::sync_channel(1);
++            *rendezvous.lock().unwrap() = Some((entered, wait_release));
++            let runtime = tokio::runtime::Handle::current();
++            let ingress = std::thread::spawn({
++                let source = source.clone();
++                let original = original.clone();
++                move || {
++                    let _entered = runtime.enter();
++                    source.try_publish_data(
++                        &original,
++                        held.as_deref().map(|value| value as &(dyn Any + Send + Sync)),
++                    )
++                }
++            });
++            let entered = wait_entered.recv_timeout(Duration::from_secs(2));
++            // This exact controller stays available during the policy call.
++            // Only attempt the lock-taking retire if that probe succeeded.
++            let state_available = state_was_held.load(Ordering::Acquire) == 0;
++            let media = if entered.is_ok() && state_available {
++                let emitted = independent.try_publish(&frame(&independent, 29000));
++                scene.tick_media();
++                Some((emitted, video.try_recv()))
++            } else {
++                None
++            };
++            let retired = if entered.is_ok() && state_available && retire {
++                Some(source.report_terminal())
++            } else {
++                None
++            };
++            let data_waited = output.try_recv().is_err();
++            let _ = release.send(());
++            let result = ingress.join().unwrap();
++            entered.unwrap();
++            assert!(state_available, "typed Data policy held the actual controller mutex");
++            let (emitted, video) = media.expect("same-controller media attempted during policy");
++            emitted.unwrap();
++            assert!(video.is_ok(), "same-controller video stalled during Data ingress policy");
++            assert!(data_waited, "typed Data escaped before policy returned");
++            if retire {
++                assert!(retired.unwrap().unwrap());
++                assert!(matches!(
++                    result,
++                    Err(StreamControlError::Model(MediaTransitionError::Conflict))
++                ));
++            } else {
++                result.unwrap();
++                scene.tick_data();
++                metadata_deliver_original(&mut output, &original).await;
++            }
++            scene.tick_data();
++            assert!(output.try_recv().is_err(), "stale or duplicate typed Data published");
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn typed_data_writer_releases_each_controller_for_media_and_revalidates_before_write() {
++    for pause_receive in [false, true] {
++        for retire in [false, true] {
++            let rendezvous = Arc::new(Mutex::new(None));
++            let probed_owner = Arc::new(Mutex::new(Weak::new()));
++            let state_was_held = Arc::new(AtomicUsize::new(0));
++            let f = Fixture::with_policy(8, Some(Box::new({
++                let rendezvous = rendezvous.clone();
++                let source = probed_owner.clone();
++                let state_was_held = state_was_held.clone();
++                move |base| Arc::new(MetadataDataPolicy {
++                    pause_receive,
++                    inner: DataPolicy(base, Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)])),
++                    rendezvous,
++                    source,
++                    state_was_held,
++                })
++            })));
++            *probed_owner.lock().unwrap() = Arc::downgrade(if pause_receive { &f.b } else { &f.a });
++            {
++                let mut state = f.policy.0.write().await;
++                for owner in state.owners.values_mut() {
++                    for caps in [&mut owner.local, &mut owner.remote] {
++                        for direction in [&mut caps.send, &mut caps.receive] {
++                            direction.iter_mut().find(|cap| cap.medium == Medium::Data).unwrap().formats =
++                                vec![MediaFormat::ReliableOrdered(DataProtocol::Json)];
++                        }
++                    }
++                }
++            }
++            f.aa.mode.store(5, Ordering::Release);
++            f.ba.mode.store(5, Ordering::Release);
++            f.start(&[Medium::Data]).await;
++            let (scene, third) = metadata_scene_with_independent_video(&f, !pause_receive).await;
++            let adapter = if pause_receive { &f.ba } else { &f.aa };
++            let port = adapter.port(Medium::Data);
++            let independent = adapter.port(Medium::Video);
++            let mut output = f.ba.port(Medium::Data).take_egress().unwrap();
++            let mut video = third.port(Medium::Video).take_egress().unwrap();
++            let original = message(220).with_operation_id("writer-isolation-original").unwrap();
++            let queued = queued(&f, &scene, &mut output, &original).await;
++
++            let (entered, wait_entered) = std::sync::mpsc::sync_channel(1);
++            let (release, wait_release) = std::sync::mpsc::sync_channel(1);
++            *rendezvous.lock().unwrap() = Some((entered, wait_release));
++            let runtime = tokio::runtime::Handle::current();
++            let writer = std::thread::spawn(move || {
++                let _entered = runtime.enter();
++                let mut refusals = Vec::new();
++                let admitted = queued.admit_data_observing(|stage, error| {
++                    refusals.push((stage, matches!(error, StreamControlError::Model(MediaTransitionError::Conflict))));
++                });
++                (admitted, refusals)
++            });
++            let entered = wait_entered.recv_timeout(Duration::from_secs(2));
++            let state_available = state_was_held.load(Ordering::Acquire) == 0;
++            let media = if entered.is_ok() && state_available {
++                let emitted = independent.try_publish(&frame(&independent, 30000));
++                scene.tick_media();
++                Some((emitted, video.try_recv()))
++            } else {
++                None
++            };
++            let retired = if entered.is_ok() && state_available && retire {
++                Some(port.report_terminal())
++            } else {
++                None
++            };
++            let _ = release.send(());
++            let (admitted, refusals) = writer.join().unwrap();
++            entered.unwrap();
++            assert!(state_available, "Data writer policy held a controller mutex");
++            let (emitted, video) = media.expect("same-controller media attempted during policy");
++            emitted.unwrap();
++            assert!(video.is_ok(), "same-controller video stalled during Data writer policy");
++            if retire {
++                assert!(retired.unwrap().unwrap());
++                assert!(matches!(admitted, Err(StreamControlError::Model(MediaTransitionError::Conflict))));
++                let stage = if pause_receive { DataAdmissionStage::Target } else { DataAdmissionStage::Source };
++                assert_eq!(refusals, vec![(stage, true)]);
++            } else {
++                assert!(refusals.is_empty());
++                let admitted = admitted.unwrap();
++                assert_eq!(admitted.data().operation_id(), original.operation_id());
++                let writing = admitted.begin_write().unwrap();
++                assert_eq!(writing.frame().payload, original.message().bytes);
++                drop(writing);
++                assert!(admitted.begin_write().is_err());
++            }
++            assert!(f.policy.0.try_write().is_ok(), "writer retained an unowned policy reader");
++            assert!(output.try_recv().is_err(), "writer duplicated the original input");
++        }
++    }
++}

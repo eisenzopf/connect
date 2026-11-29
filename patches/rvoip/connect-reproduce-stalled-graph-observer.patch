@@ -1,0 +1,52 @@
+--- a/crates/foundation/rvoip-core/src/media_graph.rs
++++ b/crates/foundation/rvoip-core/src/media_graph.rs
+@@ -4863,6 +4863,49 @@
+         graph.shutdown();
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn held_activity_observation_and_stalled_recording_leave_speaking_route_live() {
++        let (source, frames) = mpsc::channel(8);
++        let graph = start_media_graph_with_activity_interval(
++            frames, codec("pcmu", 8_000), Default::default(), Duration::from_millis(10)
++        ).unwrap();
++        let (tx, mut speaker) = mpsc::channel(8);
++        let live = graph.add_managed_sink(codec("pcmu", 8_000), tx).unwrap();
++        live.wait_active().await.unwrap();
++        let (tx, recording) = mpsc::channel(1);
++        let tap = graph.add_recording_sink(codec("pcmu", 8_000), tx).unwrap();
++        tap.wait_active().await.unwrap();
++        let mut monitor = graph.subscribe_activity();
++        let mut next = monitor.clone();
++        source.send(frame_at(0xfd, 160)).await.unwrap();
++        assert_eq!(speaker.recv().await.unwrap().payload[0], 0xfd);
++        tokio::time::timeout(Duration::from_secs(1), monitor.changed()).await.unwrap().unwrap();
++        next.borrow_and_update();
++        let retained = monitor.borrow();
++        assert_eq!(retained.as_ref().unwrap().source_frames, 1);
++        let result = tokio::time::timeout(Duration::from_millis(500), async {
++            for i in 2..=6 {
++                source.send(frame_at(0xfe, i * 160)).await.unwrap();
++                assert_eq!(speaker.recv().await.unwrap().payload[0], 0xfe);
++            }
++            next.changed().await.unwrap();
++            source.send(frame_at(0xfc, 1120)).await.unwrap();
++            assert_eq!(speaker.recv().await.unwrap().payload[0], 0xfc);
++        }).await;
++        drop(retained);
++        assert!(result.is_ok(), "holding diagnostics or a stalled tap interrupted programme delivery");
++        let status = tap.status();
++        let stopping = tokio::spawn(tap.drain());
++        source.send(frame_at(0xfb, 1280)).await.unwrap();
++        let packet = tokio::time::timeout(Duration::from_millis(500), speaker.recv()).await.unwrap().unwrap();
++        assert_eq!(packet.payload[0], 0xfb);
++        assert!(!stopping.is_finished());
++        drop(recording);
++        assert!(!stopping.await.unwrap().unwrap());
++        graph.shutdown_and_wait().await.unwrap();
++        assert!(status.delivery_snapshot().settled);
++    }
++
+     #[tokio::test]
+     async fn recording_drain_preserves_queued_frames_on_stop_and_source_close() {
+         for source_close in [false, true] {

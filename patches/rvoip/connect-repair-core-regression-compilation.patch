@@ -1,0 +1,38 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_admission.rs
+@@ -503,7 +503,7 @@
+                 &target.connection, expected, change, deadline(), CancellationToken::new(), None,
+             ).await.map(|_| ())
+         }
+-    });
++    }));
+     tokio::time::timeout(Duration::from_secs(1), waiting).await.unwrap().unwrap();
+ 
+     let publish = source.try_publish(&frame(&source, 160));
+@@ -511,12 +511,13 @@
+     let mut tick = tokio::task::spawn_blocking(move || media_scene.tick());
+     let tick_while_held = tokio::time::timeout(Duration::from_millis(100), &mut tick).await;
+     let progressed = matches!(tick_while_held, Ok(Ok(())));
+-    let sent = AtomicBool::new(false);
++    let delivered = AtomicBool::new(false);
++    let sent = &delivered;
+     if progressed {
+         if let Ok(frame) = audio_out.try_recv() {
+             let _ = tokio::time::timeout(
+                 Duration::from_millis(60),
+-                frame.deliver(|frame| async {
++                frame.deliver(|frame| async move {
+                     assert_eq!(frame.kind, StreamKind::Audio);
+                     sent.store(true, Ordering::Release);
+                     Ok(())
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -1315,7 +1315,7 @@
+                         !Weak::ptr_eq(cached, &Arc::downgrade(&route.port))
+                     })
+                 });
+-            let current_input = |logical, original: &Arc<Port>| {
++            let current_input = |logical: &StreamId, original: &Arc<Port>| {
+                 ports.get(logical).is_some_and(|route| Arc::ptr_eq(&route.port, original))
+             };
+             visual.retain(|logical, input| current_input(logical, &input.port));

@@ -1,0 +1,120 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -527,8 +527,9 @@
+     assert!(drained.is_ok()&&empty&&repeated.is_ok(),"terminal success must drain exact captured orphan keys too");
+     assert!(remaining.iter().all(|count|*count==0));
+ }
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn programme_audio_and_video_continue_during_mix_role_subscription_and_route_writers() {
++#[derive(Clone,Copy)]
++enum HeldMediaWriter { Mixer, Role, Subscription, Direct, Registration, All }
++async fn receive_through_writer(writer: HeldMediaWriter) {
+     let s = Scene::new(&[Medium::Audio, Medium::Video]).await;
+     receive_alice_video(&s, &s.f.b).await;
+     s.scene.change_subscriptions(
+@@ -564,16 +565,28 @@
+         let (shown, frame) = actual_video(video.try_recv().ok()).await;
+         Ok((audio_result, video_result, heard, shown, frame, audio, video))
+     });
+-    let processed = held_scene.with_mixer_registry_for_test(|| {
+-        let _source_slot = source.audio_consumer.lock().unwrap();
+-        let _target_slot = target.audio_consumer.lock().unwrap();
+-        role.with_control_writer_for_test(|| role.subscriptions.with_control_writer_for_test(|| {
+-            target.direct_subscriptions.with_routing_exclusion_for_test(|| {
+-                prepared.send(()).unwrap();
+-                done.recv_timeout(Duration::from_millis(600)).is_ok()
+-            })
+-        }))
+-    });
++    let receive = || {
++        prepared.send(()).unwrap();
++        done.recv_timeout(Duration::from_millis(600)).is_ok()
++    };
++    let processed = match writer {
++        HeldMediaWriter::Mixer => held_scene.with_mixer_registry_for_test(receive),
++        HeldMediaWriter::Role => role.with_control_writer_for_test(receive),
++        HeldMediaWriter::Subscription => role.subscriptions.with_control_writer_for_test(receive),
++        HeldMediaWriter::Direct => target.direct_subscriptions.with_routing_exclusion_for_test(receive),
++        HeldMediaWriter::Registration => {
++            let _source = source.audio_consumer.lock().unwrap();
++            let _target = target.audio_consumer.lock().unwrap();
++            receive()
++        },
++        HeldMediaWriter::All => held_scene.with_mixer_registry_for_test(|| {
++            let _source = source.audio_consumer.lock().unwrap();
++            let _target = target.audio_consumer.lock().unwrap();
++            role.with_control_writer_for_test(|| role.subscriptions.with_control_writer_for_test(|| {
++                target.direct_subscriptions.with_routing_exclusion_for_test(receive)
++            }))
++        }),
++    };
+     let (published_audio, published_video, heard, shown, frame, mut audio, mut video) = worker.join().unwrap().unwrap();
+     assert!(processed && published_audio.is_ok() && published_video.is_ok() && heard && shown,
+         "media waited on a cold mixer, role, selection or directory writer: tick={processed} ingress={published_audio:?}/{published_video:?} egress={heard}/{shown}");
+@@ -647,3 +660,33 @@
+     assert!(audio.try_recv().is_err());
+     assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn programme_audio_and_video_continue_during_mix_role_subscription_and_route_writers() {
++    receive_through_writer(HeldMediaWriter::All).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn real_media_during_mixer_registration() {
++    receive_through_writer(HeldMediaWriter::Mixer).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn real_media_during_consumer_role_writer() {
++    receive_through_writer(HeldMediaWriter::Role).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn real_media_during_consumer_slot_writer() {
++    receive_through_writer(HeldMediaWriter::Registration).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn real_media_during_subscription_writer() {
++    receive_through_writer(HeldMediaWriter::Subscription).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn real_media_during_direct_route_writer() {
++    receive_through_writer(HeldMediaWriter::Direct).await;
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/native_cut.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/native_cut.rs
+@@ -259,3 +259,30 @@
+     f.room.publish("alice",5200).unwrap();f.room.tick();f.room.heard("bob",5200).await;
+     f.room.silent(&["public","other","device"]);
+ }
++
++#[tokio::test(flavor="multi_thread",worker_threads=2)]
++async fn native_rtp_and_feedback_reserve_under_held_physical_metadata() {
++    let f=Preroll::new().await;
++    let adapter=&f.movement.room.nodes["device"].adapter;
++    let port=adapter.ports.lock().unwrap()[&request().receivers[0].replacement].clone();
++    let mut feedback=adapter.native_writers.lock().unwrap().get_mut(&port.binding().transport_id)
++        .unwrap().take_feedback_reservation().unwrap();
++    let original=port.clone();
++    let rtp=adapter.clone();
++    let held=port.0.state.lock().unwrap();
++    let (notify,receive)=std::sync::mpsc::sync_channel(1);
++    let task=std::thread::spawn(move || {
++        let result=(cut_writer(&rtp,&original,0),feedback.reserve_next());
++        notify.send(()).unwrap();
++        result
++    });
++    let progressed=receive.recv_timeout(Duration::from_millis(600)).is_ok();
++    drop(held);
++    let (rtp,rtcp)=task.join().unwrap();
++    assert!(progressed,"RTP/RTCP original sequence reservation waited for a control reader");
++    assert_eq!(rtp.unwrap(),0);
++    assert_eq!(rtcp.unwrap(),1);
++    assert!(cut_writer(adapter,&port,1).is_err());
++    assert_eq!(f.movement.room.nodes["device"].controller.shutdown(deadline()).await,0);
++    assert!(cut_writer(adapter,&port,2).is_err());
++}

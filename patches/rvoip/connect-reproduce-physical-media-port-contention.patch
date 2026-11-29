@@ -1,0 +1,63 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/control_guard_foundation.rs
+@@ -590,3 +590,60 @@
+     assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn actual_audio_and_video_cross_contended_original_and_target_port_metadata() {
++    let s = Scene::new(&[Medium::Audio, Medium::Video]).await;
++    receive_alice_video(&s, &s.f.b).await;
++    s.scene.change_subscriptions(
++        &s.f.b.connection, s.f.b.revision(),
++        AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Participant(
++            s.f.a.origin_member.participant().clone(),
++        )]),
++        deadline(), CancellationToken::new(), None,
++    ).await.unwrap();
++    let mut video = s.f.ba.port(Medium::Video).take_egress().unwrap();
++    let mut audio = s.f.ba.port(Medium::Audio).take_egress().unwrap();
++    let scene = s.scene.clone();
++    let camera = s.f.aa.port(Medium::Video);
++    let microphone = s.f.aa.port(Medium::Audio);
++    let source_audio = microphone.clone();
++    let source_video = camera.clone();
++    let (destination_audio, destination_video) = (s.f.ba.port(Medium::Audio), s.f.ba.port(Medium::Video));
++    let held = (
++        source_audio.0.state.lock().unwrap(), source_video.0.state.lock().unwrap(),
++        destination_audio.0.state.lock().unwrap(), destination_video.0.state.lock().unwrap(),
++        s.f.a.audio_preparation.lock().unwrap(), s.f.a.scene_consumer.lock().unwrap(),
++        s.f.b.scene_consumer.lock().unwrap(),
++    );
++    let (worker, done) = control_thread(move || async move {
++        let audio_result = microphone.retain_original_ingress(frame(&microphone, 160), Instant::now())
++            .and_then(|original| original.ok_or(StreamControlError::NotReady))
++            .and_then(|mut original| original.try_publish_clocked(|_| None));
++        let video_result = camera.try_publish(&frame(&camera, 96500));
++        scene.tick_media();
++        let heard = if let Ok(packet) = audio.try_recv() {
++            assert_audio(packet).await;
++            true
++        } else {
++            false
++        };
++        let (shown, frame) = actual_video(video.try_recv().ok()).await;
++        Ok((audio_result, video_result, heard, shown, frame, audio, video))
++    });
++    let processed = done.recv_timeout(Duration::from_millis(500)).is_ok();
++    drop(held);
++    let (published_audio, published_video, heard, shown, frame, mut audio, mut video) = worker.join().unwrap().unwrap();
++    assert!(processed && published_audio.is_ok() && published_video.is_ok() && heard && shown,
++        "media contended with physical or registered-consumer metadata: tick={processed} ingress={published_audio:?}/{published_video:?} egress={heard}/{shown}");
++    assert!(frame.is_some_and(|frame| frame.timestamp_rtp == 96500));
++
++    let logical = desired(Medium::Audio).logical_id;
++    s.f.a.set_media_gate(s.f.a.revision(), &BTreeSet::from([logical]), StreamGateAction::Mute, deadline()).await.unwrap();
++    assert!(publication(&s, Medium::Audio, 320).is_err());
++    publication(&s, Medium::Video, 96800).unwrap();
++    s.scene.tick_media();
++    let (shown, frame) = actual_video(video.try_recv().ok()).await;
++    assert!(shown && frame.is_some_and(|frame| frame.timestamp_rtp == 96800));
++    assert!(audio.try_recv().is_err());
++    assert!(cleanup(&[s.f.a.clone(), s.f.b.clone()]).await.iter().all(|count| *count == 0));
++}

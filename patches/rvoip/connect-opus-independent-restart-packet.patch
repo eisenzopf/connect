@@ -1,0 +1,195 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -95,7 +95,9 @@
+ 
+                 // The guarded mixer already has decoded fullband PCM. Keep
+                 // 20 ms mono Opus and its 32 kbit/s target, and use the
+-                // low-delay transform for the second encoding pass.
++                // low-delay transform for the second encoding pass. A
++                // retained RTP receiver may still hold the previous encoder's
++                // prediction history when a different source is selected.
+                 Box::new(
+                     OpusCodec::new(
+                         SampleRate::Rate48000,
+@@ -106,6 +108,7 @@
+                             ..OpusConfig::default()
+                         },
+                     )
++                    .and_then(OpusCodec::with_independent_first_packet)
+                     .map_err(|_| StreamControlError::Unsupported)?,
+                 )
+             } else {
+@@ -213,6 +216,51 @@
+ #[cfg(all(test, feature = "opus"))]
+ mod mixer_opus_startup_tests {
+     use super::*;
++
++    #[test]
++    fn new_mono_mixer_encoder_disables_prediction_for_only_the_first_packet() {
++        use rvoip_media_core::codec::audio::{AudioCodec, OpusApplication, OpusCodec, OpusConfig};
++        use rvoip_media_core::types::SampleRate;
++
++        let format = MediaFormat::Encoded {
++            name: "opus".into(),
++            clock_rate_hz: 48_000,
++            channels: 1,
++            fmtp: None,
++        };
++        let original: Vec<i16> = (0..960)
++            .map(|i| {
++                let phase = f64::from(i) * std::f64::consts::TAU * 440.0 / 48_000.0;
++                (1600.0 * phase.sin()).round() as i16
++            })
++            .collect();
++        let new_reference = || {
++            OpusCodec::new(
++                SampleRate::Rate48000,
++                1,
++                OpusConfig {
++                    application: OpusApplication::RestrictedLowDelay,
++                    bitrate: 32_000,
++                    ..OpusConfig::default()
++                },
++            )
++            .unwrap()
++        };
++        let mut mixer = Codecs::new(&format, 111, 48_000).unwrap();
++        let mut reference = new_reference().with_independent_first_packet().unwrap();
++        let audio = AudioFrame::new(original.clone(), 48_000, 1, 960);
++        let first = mixer.encode(original.clone(), 960).unwrap();
++        assert_eq!(
++            first.payload.as_ref(),
++            reference.encode(&audio).unwrap(),
++            "new mixer encoder did not disable prediction for its first packet",
++        );
++        assert_ne!(first.payload.as_ref(), new_reference().encode(&audio).unwrap());
++        assert_eq!(
++            mixer.encode(original, 1920).unwrap().payload.as_ref(),
++            reference.encode(&audio).unwrap(),
++        );
++    }
+ 
+     #[test]
+     fn fresh_mono_opus_mixer_keeps_the_first_original_quantum_usable() {
+--- a/crates/media/codec-core/src/codecs/opus.rs
++++ b/crates/media/codec-core/src/codecs/opus.rs
+@@ -248,6 +248,17 @@
+         self.config.complexity = complexity;
+         debug!("Opus complexity set to {}", complexity);
+         Ok(())
++    }
++
++    /// Change libopus inter-frame prediction for the encoder.
++    pub fn set_prediction_disabled(&mut self, disabled: bool) -> Result<()> {
++        self.encoder
++            .get_mut()
++            .map_err(|_| CodecError::internal_error("Opus encoder lock was poisoned"))?
++            .set_prediction_disabled(disabled)
++            .map_err(|error| {
++                CodecError::encoding_failed(format!("libopus prediction update failed: {error}"))
++            })
+     }
+ 
+     fn validate_input(&self, samples: &[i16]) -> Result<()> {
+--- a/crates/media/media-core/src/codec/audio/opus.rs
++++ b/crates/media/media-core/src/codec/audio/opus.rs
+@@ -63,6 +63,8 @@
+     frame_size: usize,
+     #[cfg(feature = "opus")]
+     inner: CodecCoreOpus,
++    #[cfg(feature = "opus")]
++    restore_prediction_after_encode: bool,
+ }
+ 
+ impl OpusCodec {
+@@ -148,8 +150,22 @@
+                 channels,
+                 frame_size,
+                 inner,
++                restore_prediction_after_encode: false,
+             })
+         }
++    }
++
++    /// Start a fresh encoder on an existing receiver stream with libopus
++    /// prediction disabled for its first successfully encoded packet.
++    #[cfg(feature = "opus")]
++    pub fn with_independent_first_packet(mut self) -> Result<Self> {
++        self.inner.set_prediction_disabled(true).map_err(|error| {
++            CodecError::InitializationFailed {
++                reason: format!("codec-core Opus prediction configuration failed: {error}"),
++            }
++        })?;
++        self.restore_prediction_after_encode = true;
++        Ok(self)
+     }
+ }
+ 
+@@ -186,12 +202,20 @@
+                 }
+                 .into());
+             }
+-            self.inner.encode(&audio_frame.samples).map_err(|error| {
++            let encoded = self.inner.encode(&audio_frame.samples).map_err(|error| {
+                 CodecError::EncodingFailed {
+                     reason: format!("codec-core Opus encoding failed: {error}"),
+                 }
+-                .into()
+-            })
++            })?;
++            if self.restore_prediction_after_encode {
++                self.inner.set_prediction_disabled(false).map_err(|error| {
++                    CodecError::EncodingFailed {
++                        reason: format!("codec-core Opus prediction restoration failed: {error}"),
++                    }
++                })?;
++                self.restore_prediction_after_encode = false;
++            }
++            Ok(encoded)
+         }
+     }
+ 
+@@ -268,6 +292,43 @@
+         assert!(decoded.samples.iter().any(|sample| *sample != 0));
+     }
+ 
++    #[cfg(feature = "opus")]
++    #[test]
++    fn independent_packet_retains_prediction_setting_on_invalid_input_and_restores_it_on_success() {
++        let config = OpusConfig {
++            application: OpusApplication::RestrictedLowDelay,
++            bitrate: 32_000,
++            ..OpusConfig::default()
++        };
++        let mut reference = OpusCodec::new(SampleRate::Rate48000, 1, config.clone()).unwrap();
++        let mut subject = OpusCodec::new(SampleRate::Rate48000, 1, config)
++            .unwrap()
++            .with_independent_first_packet()
++            .unwrap();
++
++        let samples = (0..960)
++            .map(|i| {
++                let t = f64::from(i) * std::f64::consts::TAU / 48_000.0;
++                (9000.0 * (440.0 * t).sin() + 2000.0 * (701.0 * t).sin()).round() as i16
++            })
++            .collect::<Vec<_>>();
++        let bad_frame = AudioFrame::new(samples[..100].to_vec(), 48_000, 1, 0);
++        let first_frame = AudioFrame::new(samples.clone(), 48_000, 1, 0);
++        let second_frame = AudioFrame::new(samples, 48_000, 1, 960);
++        assert!(subject.encode(&bad_frame).is_err());
++
++        reference.inner.set_prediction_disabled(true).unwrap();
++        assert_eq!(
++            subject.encode(&first_frame).unwrap(),
++            reference.encode(&first_frame).unwrap()
++        );
++        reference.inner.set_prediction_disabled(false).unwrap();
++        assert_eq!(
++            subject.encode(&second_frame).unwrap(),
++            reference.encode(&second_frame).unwrap()
++        );
++    }
++
+     #[cfg(not(feature = "opus"))]
+     #[test]
+     fn opus_construction_fails_without_feature() {

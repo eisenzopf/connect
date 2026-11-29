@@ -1,0 +1,155 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
+@@ -44,6 +44,28 @@
+         bridge:&Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
+         held:&(dyn Any+Send+Sync),
+     )->ControlResult<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal> {
++        self.withdraw_public_video_bridge_inner(plan, bridge, held, false)
++            .await?
++            .ok_or(ParticipantControlError::Media(StreamControlError::NotReady))
++    }
++
++    /// Defer only a proven unstarted withdrawal for this exact live bridge.
++    pub async fn try_withdraw_staged_pre_cut_public_video_bridge_with_held(
++        self: &Arc<Self>,
++        plan: &ManagedAudioDeviceReplacementPlan,
++        bridge: &Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<Option<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal>> {
++        self.withdraw_public_video_bridge_inner(plan, bridge, held, true).await
++    }
++
++    async fn withdraw_public_video_bridge_inner(
++        self: &Arc<Self>,
++        plan: &ManagedAudioDeviceReplacementPlan,
++        bridge: &Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
++        held: &(dyn Any + Send + Sync),
++        defer_metadata: bool,
++    ) -> ControlResult<Option<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal>> {
+         let p=&plan.preparation;self.owns_replacement(p)?;p.check()?;
+         let _flight=p.flight.clone().try_acquire_owned().map_err(|_|ParticipantTransitionError::Conflict)?;
+         let ownership=bridge.ownership_for_withdrawal(&plan.media,&p.preparation_identity())?;
+@@ -51,32 +73,56 @@
+         let request=scope(p,ReplacementPhase::FreezeVideo,Some(&plan.media));
+         let control=p.runtime.policy.current_replacement_control(&request,held)?;
+         let scene=p.runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
+-        let (pin,old_flight)=scene.capture_bridge_freeze_structure(&plan.media,bridge)?;
+-        let mut attempt=BridgeWithdrawalAttempt {bridge:bridge.clone(),transferred:false};
+-        let validate=||->std::result::Result<(),StreamControlError> {
+-            self.owns_replacement(p).map_err(handoff::media_error)?;p.check().map_err(handoff::media_error)?;
+-            pin.validate()?;
+-            // This remains exact B resource metadata, not a fresh current B
+-            // owner or a renewed grant after any await.
+-            if !bridge.withdrawal_metadata_current()||!ownership.is_current() {return Err(StreamControlError::NotReady);}
+-            let authority=control.current(&request).map_err(handoff::media_error)?;
+-            check_authority(&request,&authority).map_err(handoff::media_error)?;
+-            if plan.media.old_may_speak()&&!authority.may_send_audio {return Err(StreamControlError::Authority);}
+-            Ok(())
+-        };
+-        let result:ControlResult<_>=async {
+-            validate()?;
+-            scene.preflight_old_video_initial_picture_sources(&plan.media)?;validate()?;
+-            let realm=p.runtime.frame_realm.as_ref().map(|realm|realm.handle()).and_then(|realm|realm.incarnation())
+-                .ok_or(ParticipantControlError::Unsupported)?;
+-            if realm!=bridge.realm_incarnation() {return Err(ParticipantControlError::Authority);}
+-            let deadline=deadline_for(&p.principal,p.deadline.min(control.deadline).min(bridge.deadline()));
+-            let frozen=scene.freeze_old_video_pinned(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight).await?;
+-            self.owns_replacement(p)?;p.check()?;pin.validate_frozen(&frozen)?;
+-            Ok(scene.finish_pre_cut_bridge_withdrawal(&plan.media,bridge)?)
++        let result: ControlResult<_> = async {
++            let (pin,old_flight)=scene.capture_bridge_freeze_structure(&plan.media,bridge)?;
++            let mut attempt=BridgeWithdrawalAttempt {bridge:bridge.clone(),transferred:false};
++            let validate=||->std::result::Result<(),StreamControlError> {
++                self.owns_replacement(p).map_err(handoff::media_error)?;p.check().map_err(handoff::media_error)?;
++                pin.validate()?;
++                // This remains exact B resource metadata, not a fresh current B
++                // owner or a renewed grant after any await.
++                if !bridge.withdrawal_metadata_current()||!ownership.is_current() {return Err(StreamControlError::NotReady);}
++                let authority=control.current(&request).map_err(handoff::media_error)?;
++                check_authority(&request,&authority).map_err(handoff::media_error)?;
++                if plan.media.old_may_speak()&&!authority.may_send_audio {return Err(StreamControlError::Authority);}
++                Ok(())
++            };
++            let withdrawal: ControlResult<_> = async {
++                validate()?;
++                scene.preflight_old_video_initial_picture_sources(&plan.media)?;validate()?;
++                let realm=p.runtime.frame_realm.as_ref().map(|realm|realm.handle()).and_then(|realm|realm.incarnation())
++                    .ok_or(ParticipantControlError::Unsupported)?;
++                if realm!=bridge.realm_incarnation() {return Err(ParticipantControlError::Authority);}
++                let deadline=deadline_for(&p.principal,p.deadline.min(control.deadline).min(bridge.deadline()));
++                let frozen=scene.freeze_old_video_pinned(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight).await?;
++                self.owns_replacement(p)?;p.check()?;pin.validate_frozen(&frozen)?;
++                Ok(scene.finish_pre_cut_bridge_withdrawal(&plan.media,bridge)?)
++            }.await;
++            if withdrawal.is_ok() {attempt.transferred=true;}
++            withdrawal
+         }.await;
+-        if result.is_ok() {attempt.transferred=true;}
+-        result
++        if defer_metadata
++            && matches!(&result, Err(ParticipantControlError::Media(StreamControlError::MetadataBusy)))
++            && !bridge.withdrawal_started()
++            && bridge.is_current()
++            && scene.old_video_freeze_unstarted(&plan.media)
++        {
++            self.owns_replacement(p)?;
++            p.check()?;
++            let authority = control.current(&request)?;
++            check_authority(&request, &authority)?;
++            if plan.media.old_may_speak() && !authority.may_send_audio {
++                return Err(ParticipantControlError::Authority);
++            }
++            // These checks are still under p.flight. The outer owner must
++            // drop this authority read and reacquire current Freeze authority.
++            if ownership.is_current() && bridge.is_current() && !bridge.withdrawal_started()
++                && scene.old_video_freeze_unstarted(&plan.media)
++            {
++                return Ok(None);
++            }
++        }
++        result.map(Some)
+     }
+ }
+ 
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_withdrawal_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_withdrawal_controls.rs
+@@ -20,6 +20,7 @@
+         let held=Command::Audience {root:ready.grant.clone(),plan:ready.plan.media().audience().clone()};
+         room.nodes[&source].backend.mode.store(52,Ordering::Release);
+         assert!(matches!(room.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await,Err(ParticipantControlError::Media(StreamControlError::MetadataBusy))));
++        assert!(room.orch.try_withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.unwrap().is_none());
+         assert!(bridge.is_current()&&owner.is_current()&&old_ticket.is_active()&&ingress.is_active());
+         assert_eq!(room.orch.staged_old_video_freeze_custody(&ready.plan).unwrap().resource_state(),crate::staged_streams::old_video_freeze::OldVideoFreezeResourceState::Unstarted);
+         room.nodes[&source].backend.mode.store(0,Ordering::Release);
+@@ -31,14 +32,14 @@
+         bq.deliver(|_|async {bf.record_potential(point.frame_realm());Ok(())}).await.unwrap();
+         for n in room.nodes.values_mut(){n.drain();}room.nodes.get_mut(&old).unwrap().publish(800).unwrap();room.nodes.get_mut(&source).unwrap().hear(800).await;
+         let(packet,pending)=video_packet(&room.nodes[&source],48000,None);publish_packet(&room.nodes[&source],packet,pending).await;let pending=outgoing(&mut output).await;
+-        let withdrawal=room.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.unwrap();
++        let withdrawal=room.orch.try_withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.unwrap().unwrap();
+         assert!(withdrawal.is_current()&&Arc::ptr_eq(withdrawal.bridge(),&bridge));
+         assert_eq!(withdrawal.frontier().realm_incarnation(),point.frame_realm().unwrap().incarnation());assert_eq!(withdrawal.frontier().ordinal(),point.frame_realm().unwrap().ordinal());
+         assert!(!old_ticket.is_active()&&old_ticket.is_current()&&ingress.is_active());assert!(b.0.ticket(TicketSide::Egress).same_generation(&bt)&&bt.is_active());
+         assert!(!bridge.is_current()&&bridge.target_port().is_err(),"OLD-dependent bridge cannot masquerade as post-F class");
+         let writes=AtomicUsize::new(0);assert!(pending.deliver(|_|async {writes.fetch_add(1,Ordering::AcqRel);Ok(())}).await.is_err());assert_eq!(writes.load(Ordering::Acquire),0);
+         assert!(owner.is_current()&&ready.plan.media().require_legacy_video_effects().is_err());assert!(!ready.root.is_committed());
+-        assert!(room.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.is_err());
++        assert!(room.orch.try_withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.is_err());
+         for n in room.nodes.values_mut(){n.drain();}room.nodes.get_mut(&old).unwrap().publish(800).unwrap();room.nodes.get_mut(&source).unwrap().hear(800).await;
+         drop(withdrawal);assert!(!owner.is_current()&&bridge.cancellation().is_cancelled());assert!(!old_ticket.is_active(),"only actual closed candidate + fresh OLD authority may restore");
+     }).await;
+@@ -54,12 +55,12 @@
+         let ft=foreign.nodes[&o2].backend.port(Medium::Video).0.ticket(TicketSide::Egress);
+         assert!(foreign.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&f.plan,&bridge,&fh).await.is_err());assert!(ft.is_active()&&bridge.is_current());
+         let port=room.nodes[&old].backend.port(Medium::Video);let ticket=port.0.ticket(TicketSide::Egress);let ingress=port.0.ticket(TicketSide::Ingress);let delivery=ticket.try_begin_delivery().unwrap();
+-        let mut pending=Box::pin(room.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held));
++        let mut pending=Box::pin(room.orch.try_withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held));
+         std::future::poll_fn(|cx| {assert!(std::future::Future::poll(pending.as_mut(),cx).is_pending());std::task::Poll::Ready(())}).await;
+         assert!(!ticket.is_active()&&ticket.is_current()&&!bridge.is_current());drop(pending);drop(delivery);
+         assert!(!ticket.is_current()&&ingress.is_active()&&bridge.cancellation().is_cancelled());
+         assert_eq!(room.orch.staged_old_video_freeze_custody(&ready.plan).unwrap().resource_state(),crate::staged_streams::old_video_freeze::OldVideoFreezeResourceState::Terminal);
+-        assert!(room.orch.staged_old_video_freeze_custody(&ready.plan).unwrap().frontier().is_none());assert!(room.orch.withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.is_err());assert!(ft.is_active());
++        assert!(room.orch.staged_old_video_freeze_custody(&ready.plan).unwrap().frontier().is_none());assert!(room.orch.try_withdraw_staged_pre_cut_public_video_bridge_with_held(&ready.plan,&bridge,&held).await.is_err());assert!(ft.is_active());
+     }).await;
+     let a=room.close_originals().await;let b=foreign.close_originals().await;assert!(a.into_iter().chain(b).all(|done|done));if let Err(e)=result {resume_unwind(e)}
+ }

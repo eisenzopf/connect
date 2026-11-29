@@ -1,0 +1,269 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -54,6 +54,7 @@
+     ticket: PeerRouteTicket,
+     stamp: OriginalStamp,
+     successor: Option<super::successor_ingress::Claim>,
++    webrtc_audio_followups: u8,
+     received_at: Instant,
+     deadline: tokio::time::Instant,
+     finished: bool,
+@@ -61,12 +62,17 @@
+     native_wire: Option<native_observation::Frame>,
+ }
+ 
+-/// Move-only provenance for one original receipt queued behind a published
+-/// WebRTC successor frame. It owns no packet or permission.
++// The WebRTC source job holds one original plus a ten-packet input FIFO.
++const MAX_WEBRTC_AUDIO_FOLLOWUPS: u8 = 10;
++
++/// Move-only provenance for the next original receipt queued behind a
++/// published WebRTC successor. It owns no packet or permission. A successful
++/// publication may pass the remaining budget to the next FIFO turn.
+ pub struct OriginalWebRtcAudioFollowup {
+     proof: Arc<super::successor_ingress::Provenance>,
+     received_after: Instant,
+     deadline: tokio::time::Instant,
++    remaining: u8,
+ }
+ 
+ impl OriginalWebRtcAudioFollowup {
+@@ -112,6 +118,7 @@
+                 successor: Some(self.proof),
+             },
+             successor: None,
++            webrtc_audio_followups: self.remaining - 1,
+             received_at,
+             deadline,
+             finished: false,
+@@ -195,7 +202,7 @@
+                     stamp: OriginalStamp { successor: None, audio_programme: None,
+                         #[cfg(test)] captured_revision: None,
+                         received_at, credential: owner.credential_snapshot(), consumer: None, scene: None },
+-                    successor: Some(claim), received_at,
++                    successor: Some(claim), webrtc_audio_followups: 0, received_at,
+                     deadline: (received_at + Duration::from_millis(200)).into(), finished: false,
+                     #[cfg(feature = "test-support")] native_wire: None,
+                 }));
+@@ -277,6 +284,7 @@
+             ticket,
+             stamp,
+             successor: None,
++            webrtc_audio_followups: 0,
+             received_at,
+             deadline: (received_at + Duration::from_millis(200)).into(),
+             finished: false,
+@@ -293,19 +301,28 @@
+ }
+ impl OriginalIngress {
+     pub fn take_webrtc_audio_followup(&mut self) -> Option<OriginalWebRtcAudioFollowup> {
+-        if !self.successor.as_ref()?.was_queued() {
++        if !self.finished {
+             return None;
+         }
+-        let owner = self.port.0.owner.upgrade()?;
+-        if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
++        let remaining = if self.successor.as_ref().is_some_and(|claim| claim.was_queued()) {
++            let owner = self.port.0.owner.upgrade()?;
++            if owner.origin_endpoint.transport() != crate::connection::Transport::WebRtc {
++                return None;
++            }
++            self.successor.take();
++            MAX_WEBRTC_AUDIO_FOLLOWUPS
++        } else {
++            std::mem::take(&mut self.webrtc_audio_followups)
++        };
++        if remaining == 0 || tokio::time::Instant::now() >= self.deadline {
+             return None;
+         }
+-        let proof = self.stamp.successor.clone()?;
+-        self.successor.take();
++        let proof = self.stamp.successor.clone().filter(|proof| proof.current())?;
+         Some(OriginalWebRtcAudioFollowup {
+             proof,
+             received_after: self.received_at,
+             deadline: self.deadline,
++            remaining,
+         })
+     }
+     #[cfg(feature = "test-support")]
+@@ -334,6 +351,11 @@
+     }
+ 
+     #[cfg(test)]
++    pub(super) fn deadline_for_test(&self) -> tokio::time::Instant {
++        self.deadline
++    }
++
++    #[cfg(test)]
+     pub(super) fn captured_model_revision_for_test(&self) -> Option<u64> {
+         self.stamp.captured_revision
+     }
+@@ -369,6 +391,10 @@
+             Err(StreamControlError::MetadataBusy | StreamControlError::Backpressure)
+         ) {
+             self.finished = true;
++            if result.is_err() {
++                // A refused original cannot authorize any later FIFO turn.
++                self.webrtc_audio_followups = 0;
++            }
+         }
+         result
+     }
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/successor_ingress.rs
+@@ -99,17 +99,25 @@
+ }
+ 
+ #[tokio::test]
+-async fn webrtc_successor_followup_preserves_original_second_receipt_and_requires_fresh_custody() {
++async fn webrtc_successor_train_preserves_three_pre_cut_originals_and_ordinary_post_cut() {
+     let r = ready_for_transport(Transport::WebRtc).await;
+     let port = r.f.aa.port(Medium::Audio);
+     let target = r.f.ba.port(Medium::Audio);
+     let cancel = CancellationToken::new();
+     let cut = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancel).unwrap();
+     let mut input = r.f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
+-    let mut first = port.retain_original_ingress(frame(&port, 160), Instant::now())
+-        .unwrap().unwrap();
+-    let second_frame = frame(&port, 320);
++    // Incident shape: three originals arrive on the successor before the
++    // controlled cut while the retained receiver keeps its existing route.
++    // 48 kHz Opus nominally advances 960 ticks for each original 20 ms packet.
++    let first_frame = frame(&port, 2_604_326_248);
++    let mut first = port
++        .retain_original_ingress(first_frame.clone(), Instant::now())
++        .unwrap()
++        .unwrap();
++    let second_frame = frame(&port, 2_604_327_208);
+     let second_received = Instant::now();
++    let third_frame = frame(&port, 2_604_328_168);
++    let third_received = Instant::now();
+     assert!(first.take_webrtc_audio_followup().is_none());
+     assert!(matches!(first.try_publish_clocked(|_| panic!("before release")), Err(StreamControlError::MetadataBusy)));
+     r.source.prepare_role(deadline(), cancel.clone()).await.unwrap().commit(true);
+@@ -125,17 +133,118 @@
+     let mut second = tail.retain(&port, &second_frame, second_received).unwrap().unwrap();
+     r.busy.store(true, Ordering::Release);
+     assert!(matches!(second.try_publish_clocked(|_| panic!("policy busy")), Err(StreamControlError::MetadataBusy)));
++    assert!(second.take_webrtc_audio_followup().is_none());
+     r.busy.store(false, Ordering::Release);
+     second.try_publish_clocked(|_| None).unwrap();
++    let tail = second
++        .take_webrtc_audio_followup()
++        .expect("third pre-cut original must keep its own receipt and provenance");
+     assert!(second.take_webrtc_audio_followup().is_none());
++    let mut third = tail.retain(&port, &third_frame, third_received).unwrap().unwrap();
++    third.try_publish_clocked(|_| None).unwrap();
++
++    let post_frame = frame(&port, 2_604_329_128);
++    let post_received = Instant::now();
++    assert!(third.take_webrtc_audio_followup().unwrap()
++        .retain(&port, &post_frame, post_received).unwrap().is_none());
++    let mut post = port.retain_original_ingress(post_frame.clone(), post_received).unwrap().unwrap();
++    post.try_publish_clocked(|_| None).unwrap();
++    assert!(post.take_webrtc_audio_followup().is_none());
++
+     let a = receive(&mut input).await;
+     let b = receive(&mut input).await;
+-    assert_eq!(a.frame.timestamp_rtp, 160);
+-    assert_eq!(b.frame.timestamp_rtp, 320);
+-    assert_eq!(b.admitted_at, second_received);
+-    assert_eq!(b.frame.payload, second_frame.payload);
+-    assert!(Arc::ptr_eq(a.custody.0.successor.get().unwrap(), b.custody.0.successor.get().unwrap()));
+-    assert!(matches!(second.try_publish_clocked(|_| None), Err(StreamControlError::Cancelled)));
++    let c = receive(&mut input).await;
++    let d = receive(&mut input).await;
++    assert_eq!([a.frame.timestamp_rtp, b.frame.timestamp_rtp, c.frame.timestamp_rtp, d.frame.timestamp_rtp],
++        [first_frame.timestamp_rtp, second_frame.timestamp_rtp, third_frame.timestamp_rtp, post_frame.timestamp_rtp]);
++    assert_eq!([b.admitted_at, c.admitted_at, d.admitted_at], [second_received, third_received, post_received]);
++    assert_eq!(c.frame.payload, third_frame.payload);
++    let exact = a.custody.0.successor.get().unwrap();
++    assert!(Arc::ptr_eq(exact, b.custody.0.successor.get().unwrap()));
++    assert!(Arc::ptr_eq(exact, c.custody.0.successor.get().unwrap()));
++    assert!(d.custody.0.successor.get().is_none());
++    assert_eq!(r.calls.load(Ordering::Acquire), 6, "each actual retry checks current policy");
++    assert!(matches!(third.try_publish_clocked(|_| None), Err(StreamControlError::Cancelled)));
++    assert!(input.try_recv().is_err());
++}
++
++#[tokio::test]
++async fn webrtc_successor_train_stops_at_wrong_port_revocation_and_expiry() {
++    for action in ["wrong port", "old receipt", "revoked", "missing epoch", "expired"] {
++        let r = ready_for_transport(Transport::WebRtc).await;
++        let port = r.f.aa.port(Medium::Audio);
++        let other = r.f.ba.port(Medium::Audio);
++        let cancel = CancellationToken::new();
++        let cut = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancel).unwrap();
++        let mut input = r.f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++        let first_at = Instant::now();
++        let mut first = port.retain_original_ingress(frame(&port, 160), first_at)
++            .unwrap().unwrap();
++        let second_at = Instant::now();
++        r.source.prepare_role(deadline(), cancel.clone()).await.unwrap().commit(true);
++        cut.release_for_test(&r.source, &[]);
++        first.try_publish_clocked(|_| None).unwrap();
++        let tail = first.take_webrtc_audio_followup().unwrap();
++        assert_eq!(receive(&mut input).await.admitted_at, first_at);
++
++        match action {
++            "wrong port" => assert!(matches!(
++                tail.retain(&other, &frame(&other, 320), second_at),
++                Err(StreamControlError::Authority)
++            )),
++            "old receipt" => assert!(matches!(
++                tail.retain(&port, &frame(&port, 320), first_at),
++                Err(StreamControlError::Authority)
++            )),
++            _ => {
++                let mut second = tail.retain(&port, &frame(&port, 320), second_at)
++                    .unwrap().unwrap();
++                match action {
++                    "revoked" => r.epoch.0.store(false, Ordering::Release),
++                    "missing epoch" => r.no_epoch.store(true, Ordering::Release),
++                    "expired" => tokio::time::sleep_until(second.deadline_for_test()).await,
++                    _ => unreachable!(),
++                }
++                assert!(second.try_publish_clocked(|_| panic!("invalid tail reached queue")).is_err(),
++                    "action={action}");
++                assert!(second.take_webrtc_audio_followup().is_none());
++            }
++        }
++        assert!(input.try_recv().is_err(), "action={action}");
++    }
++}
++
++#[tokio::test]
++async fn webrtc_successor_train_uses_one_fifo_budget_and_one_deadline() {
++    let r = ready_for_transport(Transport::WebRtc).await;
++    let port = r.f.aa.port(Medium::Audio);
++    let cancel = CancellationToken::new();
++    let cut = Owner::arm_for_test(&r.f.a, &port.0, deadline(), &cancel).unwrap();
++    let mut input = r.f.a.take_ingress(&desired(Medium::Audio).logical_id).unwrap();
++    let first_at = Instant::now();
++    let arrivals: Vec<_> = (1..=11)
++        .map(|index| first_at + Duration::from_micros(index))
++        .collect();
++    tokio::time::sleep_until((first_at + Duration::from_micros(12)).into()).await;
++    let mut original = port.retain_original_ingress(frame(&port, 160), first_at)
++        .unwrap().unwrap();
++    let original_deadline = original.deadline_for_test();
++    r.source.prepare_role(deadline(), cancel.clone()).await.unwrap().commit(true);
++    cut.release_for_test(&r.source, &[]);
++    original.try_publish_clocked(|_| None).unwrap();
++    assert_eq!(receive(&mut input).await.admitted_at, first_at);
++    for (index, at) in arrivals.iter().copied().take(10).enumerate() {
++        original = original.take_webrtc_audio_followup().unwrap()
++            .retain(&port, &frame(&port, (index as u32 + 2) * 160), at).unwrap().unwrap();
++        assert_eq!(original.deadline_for_test(), original_deadline);
++        original.try_publish_clocked(|_| None).unwrap();
++        assert_eq!(receive(&mut input).await.admitted_at, at);
++    }
++    assert!(original.take_webrtc_audio_followup().is_none());
++    assert!(matches!(
++        port.retain_original_ingress(frame(&port, 1920), arrivals[10]),
++        Err(StreamControlError::NotReady)
++    ));
+     assert!(input.try_recv().is_err());
+ }
+ 

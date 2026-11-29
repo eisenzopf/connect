@@ -1,0 +1,155 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index b358b8d..b614eba 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -16,18 +16,74 @@ pub(super) struct DecodedAudio {
+     clock_samples: u32,
+ }
+ 
++struct InputDecoder {
++    codec: Box<dyn rvoip_media_core::codec::audio::common::AudioCodec>,
++    // The tag's lifetime follows the physical decoder, including moves.
++    #[cfg(feature = "test-support")]
++    lifetime: Arc<()>,
++    to_mix: Option<Resampler>,
++    clock_rate_hz: u32,
++    channels: u8,
++}
++
++impl InputDecoder {
++    fn new(info: &CodecInfo, selector: u8, mix_rate: u32) -> ControlResult<Self> {
++        Ok(Self {
++            codec: Codecs::negotiated_codec(info, selector)?,
++            #[cfg(feature = "test-support")]
++            lifetime: Arc::new(()),
++            to_mix: Codecs::resampler(info.clock_rate_hz, mix_rate)?,
++            clock_rate_hz: info.clock_rate_hz,
++            channels: info.channels,
++        })
++    }
++
++    fn decode(&mut self, frame: &MediaFrame) -> ControlResult<DecodedAudio> {
++        let decoded = self
++            .codec
++            .decode(&frame.payload)
++            .map_err(|_| StreamControlError::NotReady)?;
++        let channels = usize::from(decoded.channels);
++        if decoded.sample_rate != self.clock_rate_hz
++            || decoded.channels != self.channels
++            || channels == 0
++            || !decoded.samples.len().is_multiple_of(channels)
++        {
++            return Err(StreamControlError::NotReady);
++        }
++        let clock_samples = u32::try_from(decoded.samples.len() / channels)
++            .map_err(|_| StreamControlError::NotReady)?;
++        let mono = if channels == 1 {
++            decoded.samples
++        } else {
++            decoded
++                .samples
++                .chunks_exact(channels)
++                .map(|frame| {
++                    (frame.iter().map(|v| i64::from(*v)).sum::<i64>() / channels as i64) as i16
++                })
++                .collect()
++        };
++        let samples = match &mut self.to_mix {
++            Some(resample) => resample
++                .resample(&mono)
++                .map_err(|_| StreamControlError::NotReady)?,
++            None => mono,
++        };
++        Ok(DecodedAudio {
++            samples,
++            clock_samples,
++        })
++    }
++}
++
+ pub(super) struct Codecs {
+     info: CodecInfo,
+     selector: u8,
+-    decoder: Box<dyn rvoip_media_core::codec::audio::common::AudioCodec>,
+-    // Declaration order is intentional: this tag dies only after the actual
+-    // decoder has dropped. No tag escapes as a strong owner.
+-    #[cfg(feature = "test-support")]
+-    decoder_lifetime: Arc<()>,
++    input: InputDecoder,
+     encoder: Box<dyn rvoip_media_core::codec::audio::common::AudioCodec>,
+     #[cfg(feature = "test-support")]
+     encoder_lifetime: Arc<()>,
+-    to_mix: Option<Resampler>,
+     from_mix: Option<Resampler>,
+     #[cfg(feature = "memory-diagnostics")]
+     _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard,
+@@ -75,18 +131,15 @@ impl Codecs {
+             fmtp: fmtp.clone(),
+             payload_type: Some(payload_type),
+         };
+-        let decoder = Self::negotiated_codec(&info, selector)?;
++        let input = InputDecoder::new(&info, selector, mix_rate)?;
+         let encoder = Self::output_codec(&info, selector)?;
+         Ok(Self {
+             info,
+             selector,
+-            decoder,
+-            #[cfg(feature = "test-support")]
+-            decoder_lifetime: Arc::new(()),
++            input,
+             encoder,
+             #[cfg(feature = "test-support")]
+             encoder_lifetime: Arc::new(()),
+-            to_mix: Self::resampler(*clock_rate_hz, mix_rate)?,
+             from_mix: Self::resampler(mix_rate, *clock_rate_hz)?,
+             #[cfg(feature = "memory-diagnostics")]
+             _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new("core.audio_codec_pair", 0),
+@@ -170,46 +223,12 @@ impl Codecs {
+ 
+     #[cfg(feature = "test-support")]
+     pub(super) fn weak_codec_owners_for_test(&self) -> [Weak<dyn Any + Send + Sync>; 2] {
+-        let decoder: Arc<dyn Any + Send + Sync> = self.decoder_lifetime.clone();
++        let decoder: Arc<dyn Any + Send + Sync> = self.input.lifetime.clone();
+         let encoder: Arc<dyn Any + Send + Sync> = self.encoder_lifetime.clone();
+         [Arc::downgrade(&decoder), Arc::downgrade(&encoder)]
+     }
+     pub(super) fn decode(&mut self, frame: &MediaFrame) -> ControlResult<DecodedAudio> {
+-        let decoded = self
+-            .decoder
+-            .decode(&frame.payload)
+-            .map_err(|_| StreamControlError::NotReady)?;
+-        let channels = usize::from(decoded.channels);
+-        if decoded.sample_rate != self.info.clock_rate_hz
+-            || decoded.channels != self.info.channels
+-            || channels == 0
+-            || !decoded.samples.len().is_multiple_of(channels)
+-        {
+-            return Err(StreamControlError::NotReady);
+-        }
+-        let clock_samples = u32::try_from(decoded.samples.len() / channels)
+-            .map_err(|_| StreamControlError::NotReady)?;
+-        let mono = if channels == 1 {
+-            decoded.samples
+-        } else {
+-            decoded
+-                .samples
+-                .chunks_exact(channels)
+-                .map(|frame| {
+-                    (frame.iter().map(|v| i64::from(*v)).sum::<i64>() / channels as i64) as i16
+-                })
+-                .collect()
+-        };
+-        let samples = match &mut self.to_mix {
+-            Some(resample) => resample
+-                .resample(&mono)
+-                .map_err(|_| StreamControlError::NotReady)?,
+-            None => mono,
+-        };
+-        Ok(DecodedAudio {
+-            samples,
+-            clock_samples,
+-        })
++        self.input.decode(frame)
+     }
+     pub(super) fn encode(&mut self, mono: Vec<i16>, timestamp: u32) -> ControlResult<MediaFrame> {
+         let samples = match &mut self.from_mix {

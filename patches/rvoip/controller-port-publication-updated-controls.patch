@@ -1,0 +1,66 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/transient/pending_diagnostics.rs
+@@ -461,7 +461,7 @@
+ 
+ 
+ #[tokio::test]
+-async fn scene_pending_visual_committed_receiver_before_first_adoption_flows_during_control() {
++async fn scene_adopts_committed_visual_receiver_and_delivers_during_control_flight() {
+     let f = RecipientScene::with_candidate_kinds(&[Medium::Data, Medium::Video], &[Medium::Data], 1).await;
+     let (target, adapter) = &f.candidates[0];
+     let logical = desired(Medium::Video).logical_id;
+@@ -487,7 +487,7 @@
+     assert!(ticket.committed_at().is_some_and(|at| at <= before_publish));
+     f.publish(Medium::Video, 9000);
+     f.scene.tick();
+-    assert_eq!(f.scene.cached_egress_contains_for_test(&target.connection, &logical), Some(false), "held control must still prevent first camera adoption");
++    assert_eq!(f.scene.cached_egress_contains_for_test(&target.connection, &logical), Some(true), "committed camera adoption must not wait for the control flight");
+     expect_timestamp(&mut output, 9000).await;
+     expect_timestamp(&mut healthy, 9000).await;
+     assert!(ticket.is_current());
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
+@@ -340,7 +340,7 @@
+ }
+ 
+ #[tokio::test]
+-async fn guarded_audio_tick_adoption_busy_preserves_unclaimed_input_and_recovers_poison() {
++async fn guarded_audio_tick_adoption_ignores_model_lock_and_keeps_original_input_on_port_busy() {
+     use crate::staged_streams::audio_consumer::AudioConsumer;
+     use crate::staged_streams::guarded_audio::GuardedAudioMixer;
+     for port_metadata in [false, true] {
+@@ -381,8 +381,13 @@
+         let holder_joined = holder.join().is_ok();
+         let result = tick.join();
+         assert!(entered && returned_while_held && holder_joined);
+-        assert!(matches!(result, Ok(Err(StreamControlError::Backpressure))));
+-        assert_eq!(unclaimed, Some(Some(1)), "Busy consumed the original input receiver");
++        if port_metadata {
++            assert!(matches!(&result, Ok(Err(StreamControlError::Backpressure))));
++            assert_eq!(unclaimed, Some(Some(1)), "Busy consumed the original input receiver");
++        } else {
++            assert!(matches!(&result, Ok(Ok(_))), "controller metadata delayed a committed audio port");
++            assert_eq!(unclaimed, Some(None), "mixer did not take the exact original receiver");
++        }
+         // Same old recovery semantics: poisoned metadata is recovered, not
+         // permanently reclassified as Busy or used to fabricate a fresh port.
+         let poison_controller = controller.clone();
+@@ -391,8 +396,14 @@
+             if port_metadata { let _state = poison_port.state.lock().unwrap(); panic!("deliberate original PortState poison"); }
+             else { let _state = poison_controller.state.lock().unwrap(); panic!("deliberate original Controller.State poison"); }
+         }).join().is_err();
+-        consumer.activate(true);
+-        let member = mixer.try_prepare_registered(controller.clone(), consumer).unwrap();
++        let member = if port_metadata {
++            consumer.activate(true);
++            mixer.try_prepare_registered(controller.clone(), consumer).unwrap()
++        } else {
++            let mut member = result.unwrap().unwrap();
++            member.activate(true);
++            member
++        };
+         mixer.insert_registered(controller.connection.clone(), member);
+         assert!(poisoned);
+         assert_eq!(mixer.audio_queue_state_for_test(&controller.connection), Some((1, false, 0, 0)));

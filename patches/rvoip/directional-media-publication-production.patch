@@ -1,0 +1,476 @@
+diff --git a/crates/foundation/rvoip-core/src/stream_lifecycle.rs b/crates/foundation/rvoip-core/src/stream_lifecycle.rs
+--- a/crates/foundation/rvoip-core/src/stream_lifecycle.rs
++++ b/crates/foundation/rvoip-core/src/stream_lifecycle.rs
+@@ -457,7 +457,11 @@
+         }
+         Ok(())
+     }
+-    fn authorize_scope(&self, authority: &CurrentMediaAuthority<'_>) -> Result<()> {
++    fn authorize_scope_for(
++        owner: &Membership,
++        binding: &ConnectionBinding,
++        authority: &CurrentMediaAuthority<'_>,
++    ) -> Result<()> {
+         authority
+             .connection
+             .require_current(authority.member, authority.presence)
+@@ -466,18 +470,18 @@
+             .endpoint
+             .usable_by(authority.member)
+             .map_err(|_| MediaTransitionError::Authority)?;
+-        if authority.member.identity() != self.owner.identity()
+-            || authority.member.tenant() != self.owner.tenant()
+-            || authority.member.conversation() != self.owner.conversation()
+-            || authority.member.participant() != self.owner.participant()
+-            || authority.member.epoch() != self.owner.epoch()
+-            || authority.connection.connection() != self.binding.connection()
+-            || authority.connection.generation() != self.binding.generation()
+-            || authority.connection.session() != self.binding.session()
+-            || authority.connection.endpoint() != self.binding.endpoint()
+-            || authority.connection.device() != self.binding.device()
+-            || authority.endpoint.endpoint() != self.binding.endpoint()
+-            || authority.endpoint.device() != self.binding.device()
++        if authority.member.identity() != owner.identity()
++            || authority.member.tenant() != owner.tenant()
++            || authority.member.conversation() != owner.conversation()
++            || authority.member.participant() != owner.participant()
++            || authority.member.epoch() != owner.epoch()
++            || authority.connection.connection() != binding.connection()
++            || authority.connection.generation() != binding.generation()
++            || authority.connection.session() != binding.session()
++            || authority.connection.endpoint() != binding.endpoint()
++            || authority.connection.device() != binding.device()
++            || authority.endpoint.endpoint() != binding.endpoint()
++            || authority.endpoint.device() != binding.device()
+         {
+             return Err(MediaTransitionError::Authority);
+         }
+@@ -489,7 +493,7 @@
+         &self,
+         authority: &CurrentMediaAuthority<'_>,
+     ) -> Result<()> {
+-        self.authorize_scope(authority)?;
++        Self::authorize_scope_for(&self.owner, &self.binding, authority)?;
+         if !authority.may_negotiate
+             || (!self.initial_preparation && authority.connection.state() != BindingState::Active)
+         {
+@@ -498,7 +502,14 @@
+         Ok(())
+     }
+     pub(crate) fn authorize_binding(&self, authority: &CurrentMediaAuthority<'_>) -> Result<()> {
+-        self.authorize_scope(authority)?;
++        Self::authorize_binding_for(&self.owner, &self.binding, authority)
++    }
++    pub(crate) fn authorize_binding_for(
++        owner: &Membership,
++        binding: &ConnectionBinding,
++        authority: &CurrentMediaAuthority<'_>,
++    ) -> Result<()> {
++        Self::authorize_scope_for(owner, binding, authority)?;
+         if authority.connection.state() != BindingState::Active {
+             return Err(MediaTransitionError::Authority);
+         }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -2433,6 +2433,13 @@
+     }
+ }
+ 
++struct CommittedMediaPort {
++    port: Arc<Port>,
++    tickets: Arc<directional_ticket::PortTickets>,
++    permits_ingress: bool,
++    permits_egress: bool,
++}
++
+ struct State {
+     model: StreamLifecycle,
+     opened_ports: usize,
+@@ -2480,7 +2487,7 @@
+     state: Mutex<State>,
+     // A committed physical-port directory for packet workers. Control retains
+     // exclusive ownership of the mutable model and its preparation records.
+-    media_ports: arc_swap::ArcSwap<BTreeMap<StreamId, Arc<Port>>>,
++    media_ports: arc_swap::ArcSwap<BTreeMap<StreamId, CommittedMediaPort>>,
+     audio_consumer: Mutex<Option<Weak<audio_consumer::AudioConsumer>>>,
+     audio_preparation: Mutex<Option<Weak<endpoint_preparation::Probe>>>,
+     successor_ingress: arc_swap::ArcSwapOption<successor_ingress::Registration>,
+@@ -3418,7 +3425,11 @@
+             && matches!(&consumer, audio_consumer::ConsumerCheck::Current)
+             && scene.is_current_publish();
+         let queued_data_writer = matches!(owner, AdmissionOwner::QueuedDataWriter);
+-        let detached = fresh_publication
++        // Held cut preflight and typed application Data retain their explicit
++        // control custody. Established realtime IO reads committed facts.
++        let published = port.kind() != StreamKind::Data && held.is_none()
++            && !matches!(owner, AdmissionOwner::WarmControl(_));
++        let legacy_detached = fresh_publication
+             || typed_data_ingress
+             || queued_data_writer
+             || fresh_forward
+@@ -3428,10 +3439,14 @@
+                 && held.is_none()
+                 && matches!(&consumer, audio_consumer::ConsumerCheck::Retained(_))
+                 && scene.retains_target());
++        let detached = published || legacy_detached;
+         // Keep typed ingress's existing short State acquisitions. Its caller
+         // treats an adapter refusal as uncertain once the durable attempt starts.
+         let lock_state = || -> ControlResult<_> {
+-            if (detached && !typed_data_ingress) || queued_forward {
++            if published {
++                return Ok(None);
++            }
++            let state = if (detached && !typed_data_ingress) || queued_forward {
+                 match self.state.try_lock() {
+                     Ok(state) => Ok(state),
+                     Err(std::sync::TryLockError::WouldBlock) => {
+@@ -3452,24 +3467,23 @@
+                 }
+             } else {
+                 Ok(self.state.lock().unwrap_or_else(|p| p.into_inner()))
+-            }
++            }?;
++            Ok(Some(state))
+         };
+-        let validate = |state: &State| -> ControlResult<()> {
++        let validate = |state: Option<&State>| -> ControlResult<()> {
+             if let Some(original) = original {
+-                original.validate(self, state)?;
+-            }
+-            if self.shutdown.is_cancelled()
+-                || state.closed
+-                || !state
+-                    .active
+-                    .get(&port.binding.negotiated.requested.logical_id)
+-                    .is_some_and(|current| Arc::ptr_eq(current, port))
+-                || state
+-                    .model
+-                    .streams()
+-                    .get(&port.binding.negotiated.requested.logical_id)
+-                    .is_none_or(|stream| !stream.permits(sending))
+-            {
++                original.validate(self)?;
++            }
++            let current = match state {
++                Some(state) => {
++                    let logical = &port.binding.negotiated.requested.logical_id;
++                    !state.closed
++                        && state.active.get(logical).is_some_and(|current| Arc::ptr_eq(current, port))
++                        && state.model.streams().get(logical).is_some_and(|stream| stream.permits(sending))
++                }
++                None => self.published_port_permits(port, ticket, sending),
++            };
++            if !current || self.shutdown.is_cancelled() {
+                 return Err(StreamControlError::NotReady).inspect_err(|error| note_media_admission_refusal("controller-active-model-eligibility", error, Some(self), Some(port), Some(sending)));
+             }
+             Ok(())
+@@ -3477,7 +3491,7 @@
+         // Fresh ingress historically waited for model metadata. Recover only
+         // without a policy reader; UDP owners may intentionally drop capacity
+         // refusals. Never wait while keeping the external admission lease.
+-        let recover_fresh = fresh_publication && packet_context.is_none();
++        let recover_fresh = !published && fresh_publication && packet_context.is_none();
+         let recovery_until = Instant::now() + Duration::from_millis(20);
+         let wait_without_authority = |until: Instant| -> ControlResult<_> {
+             loop {
+@@ -3502,8 +3516,8 @@
+         } else {
+             lock_state().inspect_err(|error| note_media_admission_refusal("controller-state-before-policy-would-block", error, Some(self), Some(port), Some(sending)))?
+         };
+-        validate(&state)?;
+-        let revision = state.model.revision();
++        validate(state.as_deref())?;
++        let revision = state.as_ref().map(|state| state.model.revision());
+         // Freeze current generations before releasing metadata. A callback may
+         // change scene/consumer membership without changing the stream model.
+         let frozen_consumer = if fresh_publication || fresh_forward {
+@@ -3580,7 +3594,7 @@
+                 // fresh current grant, but its existing queued owner controls
+                 // retry. Do not let fresh-ingress callback pacing occupy that
+                 // owner while it may hold another source's current reader.
+-                (None, None) if detached && !fresh_publication => {
++                (None, None) if legacy_detached && !fresh_publication => {
+                     self.policy.current_queued(&scope)
+                 }
+                 (None, None) => self.policy.current(&scope),
+@@ -3643,11 +3657,11 @@
+                                 error
+                             }
+                         })?;
+-                    if observed.model.revision() != revision {
++                    if observed.as_ref().map(|state| state.model.revision()) != revision {
+                         return Err(MediaTransitionError::Conflict.into());
+                     }
+                     self.check_credential_snapshot(&credential)?;
+-                    validate(&observed)?;
++                    validate(observed.as_deref())?;
+                     drop(observed);
+                     // Repeat the external policy read with the original frozen
+                     // generations and the earliest IO expiry, never a cached grant.
+@@ -3662,7 +3676,7 @@
+             // This callback must never publish across a model revision. Only
+             // an exact still-eligible owned original or queued media copy may ask
+             // its owner for a fresh attempt after every reader drops.
+-            if state.model.revision() != revision {
++            if state.as_ref().map(|state| state.model.revision()) != revision {
+                 if queued_data {
+                     // No enqueue or send happened. The existing scene FIFO can
+                     // retry the original with fresh authority and exact tickets.
+@@ -3712,11 +3726,16 @@
+                 }
+             }
+             self.check_credential_snapshot(&credential)?;
+-            validate(&state)?;
++            validate(state.as_deref())?;
+         }
+         let auth = lease.authority();
+         Self::check(&scope, auth)?;
+-        state.model.authorize_binding(&auth.current())?;
++        match &state {
++            Some(state) => state.model.authorize_binding(&auth.current())?,
++            None => StreamLifecycle::authorize_binding_for(
++                &self.origin_member, &self.origin_binding, &auth.current(),
++            )?,
++        }
+         let medium = port.binding.negotiated.requested.medium;
+         let direction = port.binding.negotiated.requested.direction;
+         if (sending
+@@ -3790,15 +3809,41 @@
+         }
+         Ok((lease, admission, deadline))
+     }
+-    // Call with the original State writer after publishing the actual
+-    // port effects. Readers cannot discover a staged or superseded Port.
++    // Publish the exact live port and directional grants only after current
++    // control commits. The old port ticket fences queued IO through this edge.
+     fn publish_media_ports(&self, state: &State) {
++        let permissions = |logical| state.model.streams().get(logical)
++            .map_or((false, false), |stream| (stream.permits(false), stream.permits(true)));
+         let original = self.media_ports.load();
+-        if original.len() != state.active.len() || state.active.iter().any(|(logical, port)| {
+-            original.get(logical).is_none_or(|previous| !Arc::ptr_eq(previous, port))
+-        }) {
+-            self.media_ports.store(Arc::new(state.active.clone()));
+-        }
++        let changed = original.len() != state.active.len()
++            || state.active.iter().any(|(logical, port)| {
++                original.get(logical).is_none_or(|previous| {
++                    let (ingress, egress) = permissions(logical);
++                    !Arc::ptr_eq(&previous.port, port)
++                        || previous.permits_ingress != ingress
++                        || previous.permits_egress != egress
++                        || !Arc::ptr_eq(&previous.tickets, &port.ticket_snapshot())
++                })
++            });
++        if changed {
++            let current = state.active.iter().map(|(logical, port)| {
++                let (permits_ingress, permits_egress) = permissions(logical);
++                (logical.clone(), CommittedMediaPort {
++                    port: port.clone(), tickets: port.ticket_snapshot(), permits_ingress, permits_egress,
++                })
++            }).collect();
++            self.media_ports.store(Arc::new(current));
++        }
++    }
++
++    fn published_port_permits(&self, port: &Arc<Port>, ticket: &PeerRouteTicket, sending: bool) -> bool {
++        let snapshot = self.media_ports.load();
++        let side = if sending { TicketSide::Egress } else { TicketSide::Ingress };
++        snapshot.get(&port.binding.negotiated.requested.logical_id).is_some_and(|route| {
++            Arc::ptr_eq(port, &route.port)
++                && (if sending { route.permits_egress } else { route.permits_ingress })
++                && ticket.same_generation(&route.tickets.ticket(side))
++        })
+     }
+ 
+     pub async fn change(
+@@ -4892,6 +4937,7 @@
+                     let logical=&state.model.streams()[&change.port.binding.negotiated.requested.logical_id];
+                     port_state.status=if logical.state==LogicalStreamState::Paused {PortStatus::Paused}else{PortStatus::Active};
+                 }
++                self.publish_media_ports(state);
+                 Ok((state.model.revision(), changed))
+             },
+         ).await?;
+@@ -5003,6 +5049,7 @@
+                 state.model.set_paused(&auth.current(), expected, logical, paused)?;
+                 change.commit(&mut port_state);
+                 port_state.status=if paused {PortStatus::Paused}else{PortStatus::Active};
++                self.publish_media_ports(state);
+                 Ok(())
+             },
+         ).await?;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/original_ingress.rs
+@@ -15,7 +15,7 @@
+     scene: Option<scene_consumer::SceneStamp>,
+ }
+ impl OriginalStamp {
+-    pub(super) fn validate(&self, owner: &StreamController, _state: &State) -> ControlResult<()> {
++    pub(super) fn validate(&self, owner: &StreamController) -> ControlResult<()> {
+         if let Some(proof) = &self.successor {
+             if !proof.current() || self.received_at.elapsed() >= Duration::from_millis(200)
+                 || self.audio_programme.as_ref().is_none_or(|stamp| !stamp.same_generation(&proof.programme) || !stamp.is_current())
+@@ -265,36 +265,22 @@
+         if audio_programme.as_ref().is_some_and(|stamp|stamp.started>received_at||!stamp.is_current()) {
+             return Err(StreamControlError::NotReady);
+         }
+-        let state = match owner.state.try_lock() {
+-            Ok(state) => Some(state),
++        if !owner.published_port_permits(&self.0, &ticket, false) {
++            return Err(StreamControlError::NotReady);
++        }
++        // Keep historical revision observation out of shipping capture. The
++        // original is fenced by its exact port, programme, scene and credential.
++        #[cfg(test)]
++        let captured_revision = match owner.state.try_lock() {
++            Ok(state) => Some(state.model.revision()),
+             Err(std::sync::TryLockError::WouldBlock) => None,
+-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
++            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner().model.revision()),
+         };
+-        if let Some(state) = &state {
+-            if state.closed
+-                || !state
+-                    .active
+-                    .get(&self.0.binding.negotiated.requested.logical_id)
+-                    .is_some_and(|p| Arc::ptr_eq(p, &self.0))
+-                || state
+-                    .model
+-                    .streams()
+-                    .get(&self.0.binding.negotiated.requested.logical_id)
+-                    .is_none_or(|s| !s.permits(false))
+-            {
+-                return Err(StreamControlError::NotReady);
+-            }
+-        }
+-        // Every original retains exact input/member/scene/credential custody.
+-        // AUDIO additionally freezes its own actual programme generation, so
+-        // relevant audio changes remain permanent fences in BOTH capture paths.
+-        // Every attempt still validates CURRENT model before/after fresh policy;
+-        // no cached grant survives capture or retry.
+         let stamp = OriginalStamp {
+             successor: None,
+             audio_programme,
+             #[cfg(test)]
+-            captured_revision: state.as_ref().map(|s| s.model.revision()),
++            captured_revision,
+             received_at,
+             credential: owner.credential_snapshot(),
+             consumer,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1637,11 +1637,13 @@
+                     target.controller.shutdown.cancel();state.closed=true;
+                     for port in state.active.values() {ports.retire(port,&mut routes);}
+                     state.active.clear();
+-                    target.controller.publish_media_ports(state);
+                 }
+             }
+             if let Some(freeze)=&frozen {freeze.mark_committed();}
+             let (observations,post)=logical.commit(&mut routes);
++            for (target, state) in prepared.targets.iter().zip(&states) {
++                target.controller.publish_media_ports(state);
++            }
+             published_post=Some(post);
+             #[cfg(test)] if prepared.test_panic_at==Some(2) {panic!("actual managed audience after original model publication");}
+             for consumed in &plan.replaced_audiences {registry.restorable.remove(&consumed.operation);}
+@@ -3030,7 +3032,6 @@
+                             port.retire();
+                         }
+                         state.active.clear();
+-                        target.controller.publish_media_ports(state);
+                     }
+                 }
+             }
+@@ -3046,7 +3047,6 @@
+                         port.retire();
+                     }
+                     state.active.clear();
+-                    target.controller.publish_media_ports(state);
+                 }
+             }
+             if let Some(replacement) = &plan.replacement {
+@@ -3056,6 +3056,9 @@
+                 .as_mut()
+                 .map(|logical| logical.commit())
+                 .unwrap_or_default();
++            for (target, state) in targets.iter().zip(&states) {
++                target.controller.publish_media_ports(state);
++            }
+             // Track only applied, unconsumed restoration identities. Neither
+             // an unsubmitted preparation nor post-return quarantine pins one.
+             for consumed in &plan.replaced_audiences {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -982,7 +982,7 @@
+             return Err(StreamControlError::Cancelled);
+         }
+         let port = self.controller.media_ports.load().get(&logical)
+-            .cloned().ok_or(StreamControlError::NotReady)?;
++            .map(|route| route.port.clone()).ok_or(StreamControlError::NotReady)?;
+         let stamp = self.consumer.stamp();
+         let changed = !Arc::ptr_eq(&port, &self.port);
+         let epoch = !self.ticket.is_current() || !self.stamp.is_current();
+@@ -1537,7 +1537,7 @@
+         }
+         let port = match &state {
+             Some(state) => state.active.get(&logical).cloned(),
+-            None => controller.media_ports.load().get(&logical).cloned(),
++            None => controller.media_ports.load().get(&logical).map(|route| route.port.clone()),
+         }.ok_or(StreamControlError::NotReady)?;
+         if port.binding.negotiated.requested.medium != Medium::Audio {
+             return Err(StreamControlError::Unsupported);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -44,7 +44,7 @@
+             // original packet still rejects a port committed after admission.
+             if target.shutdown.is_cancelled() { return Err(()); }
+             let ports = target.media_ports.load();
+-            let Some(port) = ports.get(logical).cloned() else { return Ok(None); };
++            let Some(port) = ports.get(logical).map(|route| route.port.clone()) else { return Ok(None); };
+             port
+         }
+     };
+@@ -1309,13 +1309,13 @@
+                 continue;
+             }
+             let egress_changed = routes.egress.len() != ports.len()
+-                || ports.iter().any(|(logical, port)| {
++                || ports.iter().any(|(logical, route)| {
+                     routes.egress.get(logical).is_none_or(|cached| {
+-                        !Weak::ptr_eq(cached, &Arc::downgrade(port))
++                        !Weak::ptr_eq(cached, &Arc::downgrade(&route.port))
+                     })
+                 });
+             let current_input = |logical, original: &Arc<Port>| {
+-                ports.get(logical).is_some_and(|port| Arc::ptr_eq(port, original))
++                ports.get(logical).is_some_and(|route| Arc::ptr_eq(&route.port, original))
+             };
+             visual.retain(|logical, input| current_input(logical, &input.port));
+             // Reuse the immutable Data and egress directory on ordinary
+@@ -1328,8 +1328,8 @@
+                     .map(|(logical, input)| (logical.clone(), input.clone()))
+                     .collect::<BTreeMap<_, _>>()
+             });
+-            for (logical, port) in ports.iter()
+-                .filter(|(_, p)| p.binding.negotiated.requested.medium != Medium::Audio)
++            for (logical, port) in ports.iter().map(|(id, route)| (id, &route.port))
++                .filter(|(_, port)| port.binding.negotiated.requested.medium != Medium::Audio)
+             {
+                 let current_data = data.as_ref().unwrap_or(&routes.data);
+                 if visual.contains_key(logical) || current_data.contains_key(logical) {
+@@ -1355,7 +1355,7 @@
+             }
+             if egress_changed || data.is_some() {
+                 let egress = if egress_changed {
+-                    Arc::new(ports.iter().map(|(id, port)| (id.clone(), Arc::downgrade(port))).collect())
++                    Arc::new(ports.iter().map(|(id, route)| (id.clone(), Arc::downgrade(&route.port))).collect())
+                 } else {
+                     routes.egress.clone()
+                 };

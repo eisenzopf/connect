@@ -1,0 +1,325 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4733,6 +4733,54 @@
+         self.set_media_gate_inner(expected, ids, action, deadline, credential, Some(control))
+             .await
+     }
++    // The policy lease stays live through the exact local effect. Busy
++    // metadata drops the lease before waiting and validates current policy
++    // again under the caller's original deadline.
++    async fn with_current_control_state<T>(
++        &self,
++        credential: &CredentialSnapshot,
++        control: Option<&MediaControl>,
++        cancelled: &CancellationToken,
++        deadline: tokio::time::Instant,
++        stage: &'static str,
++        mut operation: impl FnMut(&mut State, &MediaOwner) -> ControlResult<T>,
++    ) -> ControlResult<T> {
++        loop {
++            if self.shutdown.is_cancelled() || cancelled.is_cancelled() {
++                return Err(StreamControlError::Cancelled);
++            }
++            if tokio::time::Instant::now() >= deadline {
++                return Err(StreamControlError::Deadline);
++            }
++            let result = (|| {
++                let scope = self.scope(&credential.principal, MediaPurpose::Control);
++                let lease = control_read(self.policy.as_ref(), &scope, control)?;
++                let auth = lease.authority();
++                Self::check(&scope, auth)?;
++                let mut state = self.try_control_state(stage)?;
++                self.check_credential_snapshot(credential)?;
++                if self.shutdown.is_cancelled() || cancelled.is_cancelled() {
++                    return Err(StreamControlError::Cancelled);
++                }
++                if tokio::time::Instant::now() >= deadline {
++                    return Err(StreamControlError::Deadline);
++                }
++                if let Some(control) = control {
++                    control.valid()?;
++                }
++                operation(&mut state, auth)
++            })();
++            match result {
++                Err(StreamControlError::MetadataBusy) => {
++                    media_subscriptions::metadata_wait(
++                        self.shutdown.clone(), cancelled.clone(), cancelled.clone(), deadline,
++                    ).await?;
++                }
++                result => return result,
++            }
++        }
++    }
++
+     async fn set_media_gate_inner(
+         &self,
+         expected: u64,
+@@ -4762,25 +4810,23 @@
+             slot=self.inflight.clone().acquire_owned()=>slot.map_err(|_|StreamControlError::Cancelled)?,
+         };
+         self.check_credential_snapshot(&credential)?;
+-        let ports = {
+-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+-                return Err(StreamControlError::Authority);
+-            }
+-            state
+-                .model
+-                .validate_gate(&auth.current(), expected, ids, action)?;
+-            ids.iter()
+-                .map(|id| {
+-                    let port=state.active.get(id).cloned().ok_or(StreamControlError::NotReady)?;
+-                    PortTicketChange::stage(port,state.model.streams()[id].gate_changes(action))
+-                })
+-                .collect::<ControlResult<Vec<_>>>()?
+-        };
++        let ports = self.with_current_control_state(
++            &credential, control.as_ref(), &cancelled, deadline, "gate-prepare-state",
++            |state, auth| {
++                if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
++                    return Err(StreamControlError::Authority);
++                }
++                state
++                    .model
++                    .validate_gate(&auth.current(), expected, ids, action)?;
++                ids.iter()
++                    .map(|id| {
++                        let port=state.active.get(id).cloned().ok_or(StreamControlError::NotReady)?;
++                        PortTicketChange::stage(port,state.model.streams()[id].gate_changes(action))
++                    })
++                    .collect::<ControlResult<Vec<_>>>()
++            },
++        ).await?;
+         let mut quiesced = Vec::with_capacity(ports.len()*2);
+         for change in &ports {
+             for old in change.old_tickets() {
+@@ -4788,32 +4834,32 @@
+                 quiesced.push(drained);
+             }
+         }
+-        let outcome = {
+-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            if state.closed || self.shutdown.is_cancelled() || cancelled.is_cancelled() {
+-                return Err(StreamControlError::Cancelled);
+-            }
+-            if tokio::time::Instant::now() >= deadline {
+-                return Err(StreamControlError::Deadline);
+-            }
+-            // Exclude terminal retirement through final validation, model effect
+-            // and the ONE immutable pair publication. No lock crosses drain.
+-            let mut port_states=ports.iter().map(|change|change.port.state.lock().unwrap_or_else(|p|p.into_inner())).collect::<Vec<_>>();
+-            for (change,port_state) in ports.iter().zip(&port_states) {change.validate(port_state)?;}
+-            if cancelled.is_cancelled()||self.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+-            if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}
+-            let changed = state.model.set_gates(&auth.current(), expected, ids, action)?;
+-            for (change,port_state) in ports.iter().zip(port_states.iter_mut()) {
+-                change.commit(port_state);
+-                let logical=&state.model.streams()[&change.port.binding.negotiated.requested.logical_id];
+-                port_state.status=if logical.state==LogicalStreamState::Paused {PortStatus::Paused}else{PortStatus::Active};
+-            }
+-            (state.model.revision(), changed)
+-        };
++        let outcome = self.with_current_control_state(
++            &credential, control.as_ref(), &cancelled, deadline, "gate-commit-state",
++            |state, auth| {
++                if state.closed || self.shutdown.is_cancelled() || cancelled.is_cancelled() {
++                    return Err(StreamControlError::Cancelled);
++                }
++                if tokio::time::Instant::now() >= deadline {
++                    return Err(StreamControlError::Deadline);
++                }
++                // Exclude terminal retirement through final validation, model effect
++                // and the ONE immutable pair publication. No lock crosses drain.
++                let mut port_states = ports.iter()
++                    .map(|change| control_metadata::try_lock(&change.port.state))
++                    .collect::<ControlResult<Vec<_>>>()?;
++                for (change,port_state) in ports.iter().zip(&port_states) {change.validate(port_state)?;}
++                if cancelled.is_cancelled()||self.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
++                if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}
++                let changed = state.model.set_gates(&auth.current(), expected, ids, action)?;
++                for (change,port_state) in ports.iter().zip(port_states.iter_mut()) {
++                    change.commit(port_state);
++                    let logical=&state.model.streams()[&change.port.binding.negotiated.requested.logical_id];
++                    port_state.status=if logical.state==LogicalStreamState::Paused {PortStatus::Paused}else{PortStatus::Active};
++                }
++                Ok((state.model.revision(), changed))
++            },
++        ).await?;
+         drop(quiesced);
+         Ok(outcome)
+     }
+@@ -4884,50 +4930,47 @@
+             .try_acquire_owned()
+             .map_err(|_| MediaTransitionError::Conflict)?;
+         self.check_credential_snapshot(&credential)?;
+-        let port = {
+-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            state.model.authorize_binding(&auth.current())?;
+-            if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+-                return Err(StreamControlError::Authority);
+-            }
+-            if state.model.revision() != expected {
+-                return Err(MediaTransitionError::Conflict.into());
+-            }
+-            state
+-                .active
+-                .get(logical)
+-                .cloned()
+-                .ok_or(StreamControlError::NotReady)?
+-        };
++        let port = self.with_current_control_state(
++            &credential, control.as_ref(), &control_cancel, deadline, "pause-prepare-state",
++            |state, auth| {
++                state.model.authorize_binding(&auth.current())?;
++                if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
++                    return Err(StreamControlError::Authority);
++                }
++                if state.model.revision() != expected {
++                    return Err(MediaTransitionError::Conflict.into());
++                }
++                state
++                    .active
++                    .get(logical)
++                    .cloned()
++                    .ok_or(StreamControlError::NotReady)
++            },
++        ).await?;
+         let change=PortTicketChange::stage(port.clone(),[true,true])?;
+         let mut drained=Vec::new();
+         for old in change.old_tickets() {
+             drained.push(tokio::select! {biased;_=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),_=self.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),result=tokio::time::timeout_at(deadline,old.quiesce())=>result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?});
+         }
+-        {
+-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            if state.closed {
+-                return Err(StreamControlError::Cancelled);
+-            }
+-            if tokio::time::Instant::now() >= deadline {
+-                return Err(StreamControlError::Deadline);
+-            }
+-            let mut port_state=port.state.lock().unwrap_or_else(|p|p.into_inner());
+-            change.validate(&port_state)?;
+-            if control_cancel.is_cancelled()||self.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+-            if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}
+-            state.model.set_paused(&auth.current(), expected, logical, paused)?;
+-            change.commit(&mut port_state);
+-            port_state.status=if paused {PortStatus::Paused}else{PortStatus::Active};
+-        }
++        self.with_current_control_state(
++            &credential, control.as_ref(), &control_cancel, deadline, "pause-commit-state",
++            |state, auth| {
++                if state.closed {
++                    return Err(StreamControlError::Cancelled);
++                }
++                if tokio::time::Instant::now() >= deadline {
++                    return Err(StreamControlError::Deadline);
++                }
++                let mut port_state = control_metadata::try_lock(&port.state)?;
++                change.validate(&port_state)?;
++                if control_cancel.is_cancelled()||self.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
++                if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}
++                state.model.set_paused(&auth.current(), expected, logical, paused)?;
++                change.commit(&mut port_state);
++                port_state.status=if paused {PortStatus::Paused}else{PortStatus::Active};
++                Ok(())
++            },
++        ).await?;
+         drop(drained);
+         Ok(())
+     }
+@@ -4984,25 +5027,23 @@
+             .try_acquire_owned()
+             .map_err(|_| MediaTransitionError::Conflict)?;
+         self.check_credential_snapshot(&credential)?;
+-        let port = {
+-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            let scope = self.scope(&credential.principal, MediaPurpose::Control);
+-            let lease = control_read(self.policy.as_ref(), &scope, control.as_ref())?;
+-            let auth = lease.authority();
+-            Self::check(&scope, auth)?;
+-            state.model.authorize_binding(&auth.current())?;
+-            if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
+-                return Err(StreamControlError::Authority);
+-            }
+-            if state.model.revision() != expected {
+-                return Err(MediaTransitionError::Conflict.into());
+-            }
+-            state
+-                .active
+-                .get(logical)
+-                .cloned()
+-                .ok_or(StreamControlError::NotReady)?
+-        };
++        let port = self.with_current_control_state(
++            &credential, control.as_ref(), &control_cancel, deadline, "end-stream-prepare-state",
++            |state, auth| {
++                state.model.authorize_binding(&auth.current())?;
++                if state.closed || self.shutdown.is_cancelled() || !auth.may_control {
++                    return Err(StreamControlError::Authority);
++                }
++                if state.model.revision() != expected {
++                    return Err(MediaTransitionError::Conflict.into());
++                }
++                state
++                    .active
++                    .get(logical)
++                    .cloned()
++                    .ok_or(StreamControlError::NotReady)
++            },
++        ).await?;
+         let tickets = port.ticket_snapshot();
+         let selected_audio = self
+             .audio_consumer
+@@ -5026,16 +5067,9 @@
+         for ticket in tickets.all() {
+             drained.push(tokio::select! {biased;_=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),_=self.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),result=tokio::time::timeout_at(deadline,ticket.quiesce())=>result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?});
+         }
+-        loop {
+-            let outcome=(|| -> ControlResult<()> {
+-                let mut state=self.try_control_state("end-stream-state")?;
+-                let scope=self.scope(&credential.principal,MediaPurpose::Control);
+-                // Preserve the original policy/Writer semantics. Moving this
+-                // callback out of control metadata requires the later explicit
+-                // final-admission integration; no owner-copy cache is used.
+-                let lease=control_read(self.policy.as_ref(),&scope,control.as_ref())?;
+-                let auth=lease.authority();
+-                Self::check(&scope,auth)?;
++        self.with_current_control_state(
++            &credential, control.as_ref(), &control_cancel, deadline, "end-stream-state",
++            |state, auth| {
+                 if state.closed || self.shutdown.is_cancelled() || control_cancel.is_cancelled() {return Err(StreamControlError::Cancelled);}
+                 if tokio::time::Instant::now()>=deadline {return Err(StreamControlError::Deadline);}
+                 self.check_credential_snapshot(&credential)?;
+@@ -5051,12 +5085,8 @@
+                 port.retire_locked(&mut port_state);
+                 state.active.remove(logical);
+                 Ok(())
+-            })();
+-            match outcome {
+-                Err(StreamControlError::MetadataBusy)=>media_subscriptions::metadata_wait(self.shutdown.clone(),CancellationToken::new(),control_cancel.clone(),deadline).await?,
+-                result=>{result?;break;},
+-            }
+-        }
++            },
++        ).await?;
+         drop(drained);
+         self.notify_selection_change();
+         Ok(())

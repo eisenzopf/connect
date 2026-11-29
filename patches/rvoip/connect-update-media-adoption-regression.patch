@@ -1,0 +1,44 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer/source_contention.rs
+@@ -340,7 +340,7 @@
+ }
+ 
+ #[tokio::test]
+-async fn guarded_audio_tick_adoption_ignores_model_lock_and_keeps_original_input_on_port_busy() {
++async fn guarded_audio_tick_adopts_the_original_input_under_model_or_physical_metadata_reader() {
+     use crate::staged_streams::audio_consumer::AudioConsumer;
+     use crate::staged_streams::guarded_audio::GuardedAudioMixer;
+     for port_metadata in [false, true] {
+@@ -381,13 +381,8 @@
+         let holder_joined = holder.join().is_ok();
+         let result = tick.join();
+         assert!(entered && returned_while_held && holder_joined);
+-        if port_metadata {
+-            assert!(matches!(&result, Ok(Err(StreamControlError::Backpressure))));
+-            assert_eq!(unclaimed, Some(Some(1)), "Busy consumed the original input receiver");
+-        } else {
+-            assert!(matches!(&result, Ok(Ok(_))), "controller metadata delayed a committed audio port");
+-            assert_eq!(unclaimed, Some(None), "mixer did not take the exact original receiver");
+-        }
++        assert!(matches!(&result, Ok(Ok(_))), "control metadata delayed an installed physical port");
++        assert_eq!(unclaimed, Some(None), "mixer did not take the exact original receiver");
+         // Same old recovery semantics: poisoned metadata is recovered, not
+         // permanently reclassified as Busy or used to fabricate a fresh port.
+         let poison_controller = controller.clone();
+@@ -396,14 +391,8 @@
+             if port_metadata { let _state = poison_port.state.lock().unwrap(); panic!("deliberate original PortState poison"); }
+             else { let _state = poison_controller.state.lock().unwrap(); panic!("deliberate original Controller.State poison"); }
+         }).join().is_err();
+-        let member = if port_metadata {
+-            consumer.activate(true);
+-            mixer.try_prepare_registered(controller.clone(), consumer).unwrap()
+-        } else {
+-            let mut member = result.unwrap().unwrap();
+-            member.activate(true);
+-            member
+-        };
++        let mut member = result.unwrap().unwrap();
++        member.activate(true);
+         mixer.insert_registered(controller.connection.clone(), member);
+         assert!(poisoned);
+         assert_eq!(mixer.audio_queue_state_for_test(&controller.connection), Some((1, false, 0, 0)));

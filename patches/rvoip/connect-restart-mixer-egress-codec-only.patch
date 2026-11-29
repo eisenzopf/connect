@@ -1,0 +1,325 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -18,6 +18,7 @@
+ 
+ pub(super) struct Codecs {
+     info: CodecInfo,
++    selector: u8,
+     decoder: Box<dyn rvoip_media_core::codec::audio::common::AudioCodec>,
+     // Declaration order is intentional: this tag dies only after the actual
+     // decoder has dropped. No tag escapes as a strong owner.
+@@ -67,80 +68,106 @@
+         if payload_type < 96 && payload_type != selector {
+             return Err(StreamControlError::Unsupported);
+         }
+-        let make = || {
+-            CodecFactory::create_negotiated_codec(
+-                selector,
+-                name,
+-                Some(*clock_rate_hz),
+-                Some((*channels).into()),
+-                fmtp.as_deref(),
+-            )
+-            .map_err(|_| StreamControlError::Unsupported)
++        let info = CodecInfo {
++            name: name.clone(),
++            clock_rate_hz: *clock_rate_hz,
++            channels: *channels,
++            fmtp: fmtp.clone(),
++            payload_type: Some(payload_type),
+         };
+-        let resample = |from, to| {
+-            if from == to {
+-                Ok(None)
+-            } else {
+-                Resampler::new(from, to, 5)
+-                    .map(Some)
+-                    .map_err(|_| StreamControlError::Unsupported)
+-            }
+-        };
+-        let decoder = make()?;
+-        #[cfg(feature = "opus")]
+-        let encoder: Box<dyn rvoip_media_core::codec::audio::AudioCodec> =
+-            if normalized == "opus" && *channels == 1 {
+-                use rvoip_media_core::codec::audio::{OpusApplication, OpusCodec, OpusConfig};
+-                use rvoip_media_core::types::SampleRate;
+-
+-                // The guarded mixer already has decoded fullband PCM. Keep
+-                // 20 ms mono Opus and its 32 kbit/s target, and use the
+-                // low-delay transform for the second encoding pass. A
+-                // retained RTP receiver may still hold the previous encoder's
+-                // prediction history when a different source is selected.
+-                Box::new(
+-                    OpusCodec::new(
+-                        SampleRate::Rate48000,
+-                        *channels,
+-                        OpusConfig {
+-                            application: OpusApplication::RestrictedLowDelay,
+-                            bitrate: 32_000,
+-                            ..OpusConfig::default()
+-                        },
+-                    )
+-                    .and_then(OpusCodec::with_independent_first_packet)
+-                    .map_err(|_| StreamControlError::Unsupported)?,
+-                )
+-            } else {
+-                make()?
+-            };
+-        #[cfg(not(feature = "opus"))]
+-        let encoder = make()?;
+-        for actual in [decoder.get_info(), encoder.get_info()] {
+-            if actual.sample_rate != *clock_rate_hz || actual.channels != *channels {
+-                return Err(StreamControlError::Unsupported);
+-            }
+-        }
++        let decoder = Self::negotiated_codec(&info, selector)?;
++        let encoder = Self::output_codec(&info, selector)?;
+         Ok(Self {
+-            info: CodecInfo {
+-                name: name.clone(),
+-                clock_rate_hz: *clock_rate_hz,
+-                channels: *channels,
+-                fmtp: fmtp.clone(),
+-                payload_type: Some(payload_type),
+-            },
++            info,
++            selector,
+             decoder,
+             #[cfg(feature = "test-support")]
+             decoder_lifetime: Arc::new(()),
+             encoder,
+             #[cfg(feature = "test-support")]
+             encoder_lifetime: Arc::new(()),
+-            to_mix: resample(*clock_rate_hz, mix_rate)?,
+-            from_mix: resample(mix_rate, *clock_rate_hz)?,
++            to_mix: Self::resampler(*clock_rate_hz, mix_rate)?,
++            from_mix: Self::resampler(mix_rate, *clock_rate_hz)?,
+             #[cfg(feature = "memory-diagnostics")]
+             _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new("core.audio_codec_pair", 0),
+         })
+     }
++    fn negotiated_codec(
++        info: &CodecInfo,
++        selector: u8,
++    ) -> ControlResult<Box<dyn rvoip_media_core::codec::audio::AudioCodec>> {
++        let codec = CodecFactory::create_negotiated_codec(
++            selector,
++            &info.name,
++            Some(info.clock_rate_hz),
++            Some(info.channels.into()),
++            info.fmtp.as_deref(),
++        )
++        .map_err(|_| StreamControlError::Unsupported)?;
++        Self::check_layout(codec.as_ref(), info)?;
++        Ok(codec)
++    }
++
++    fn output_codec(
++        info: &CodecInfo,
++        selector: u8,
++    ) -> ControlResult<Box<dyn rvoip_media_core::codec::audio::AudioCodec>> {
++        #[cfg(feature = "opus")]
++        if info.name.eq_ignore_ascii_case("opus") && info.channels == 1 {
++            use rvoip_media_core::codec::audio::{OpusApplication, OpusCodec, OpusConfig};
++            use rvoip_media_core::types::SampleRate;
++
++            // A retained RTP receiver still has its old prediction history.
++            // The first 20 ms output of a new 32 kbit/s mixer is independent.
++            let codec = OpusCodec::new(
++                SampleRate::Rate48000,
++                info.channels,
++                OpusConfig {
++                    application: OpusApplication::RestrictedLowDelay,
++                    bitrate: 32_000,
++                    ..OpusConfig::default()
++                },
++            )
++            .and_then(OpusCodec::with_independent_first_packet)
++            .map_err(|_| StreamControlError::Unsupported)?;
++            Self::check_layout(&codec, info)?;
++            return Ok(Box::new(codec));
++        }
++        Self::negotiated_codec(info, selector)
++    }
++
++    fn check_layout(
++        codec: &dyn rvoip_media_core::codec::audio::AudioCodec,
++        info: &CodecInfo,
++    ) -> ControlResult<()> {
++        let actual = codec.get_info();
++        if actual.sample_rate != info.clock_rate_hz || actual.channels != info.channels {
++            return Err(StreamControlError::Unsupported);
++        }
++        Ok(())
++    }
++
++    fn resampler(from: u32, to: u32) -> ControlResult<Option<Resampler>> {
++        if from == to {
++            return Ok(None);
++        }
++        Resampler::new(from, to, 5)
++            .map(Some)
++            .map_err(|_| StreamControlError::Unsupported)
++    }
++
++    pub(super) fn restart_encoder(&mut self, mix_rate: u32) -> ControlResult<()> {
++        let encoder = Self::output_codec(&self.info, self.selector)?;
++        let resampler = Self::resampler(mix_rate, self.info.clock_rate_hz)?;
++        self.encoder = encoder;
++        self.from_mix = resampler;
++        #[cfg(feature = "test-support")]
++        {
++            self.encoder_lifetime = Arc::new(());
++        }
++        Ok(())
++    }
++
+     #[cfg(feature = "test-support")]
+     pub(super) fn weak_codec_owners_for_test(&self) -> [Weak<dyn Any + Send + Sync>; 2] {
+         let decoder: Arc<dyn Any + Send + Sync> = self.decoder_lifetime.clone();
+@@ -162,13 +189,17 @@
+         }
+         let clock_samples = u32::try_from(decoded.samples.len() / channels)
+             .map_err(|_| StreamControlError::NotReady)?;
+-        let mono = decoded
+-            .samples
+-            .chunks_exact(channels)
+-            .map(|frame| {
+-                (frame.iter().map(|v| i64::from(*v)).sum::<i64>() / channels as i64) as i16
+-            })
+-            .collect::<Vec<_>>();
++        let mono = if channels == 1 {
++            decoded.samples
++        } else {
++            decoded
++                .samples
++                .chunks_exact(channels)
++                .map(|frame| {
++                    (frame.iter().map(|v| i64::from(*v)).sum::<i64>() / channels as i64) as i16
++                })
++                .collect()
++        };
+         let samples = match &mut self.to_mix {
+             Some(resample) => resample
+                 .resample(&mono)
+@@ -187,10 +218,15 @@
+                 .map_err(|_| StreamControlError::NotReady)?,
+             None => mono,
+         };
+-        let interleaved = samples
+-            .into_iter()
+-            .flat_map(|sample| std::iter::repeat_n(sample, usize::from(self.info.channels)))
+-            .collect();
++        let channels = usize::from(self.info.channels);
++        let interleaved = if channels == 1 {
++            samples
++        } else {
++            samples
++                .into_iter()
++                .flat_map(|sample| std::iter::repeat_n(sample, channels))
++                .collect()
++        };
+         let payload = self
+             .encoder
+             .encode(&AudioFrame {
+@@ -216,6 +252,69 @@
+ #[cfg(all(test, feature = "opus"))]
+ mod mixer_opus_startup_tests {
+     use super::*;
++
++    #[test]
++    fn restarting_mixer_egress_keeps_warm_ingress_and_matches_fresh_output() {
++        let format = MediaFormat::Encoded {
++            name: "opus".into(),
++            clock_rate_hz: 48_000,
++            channels: 1,
++            fmtp: None,
++        };
++        let mut producer = Codecs::new(&format, 111, 48_000).unwrap();
++        let mut changing = Codecs::new(&format, 111, 48_000).unwrap();
++        let mut unchanged = Codecs::new(&format, 111, 48_000).unwrap();
++        let mut fresh_egress = Codecs::new(&format, 111, 48_000).unwrap();
++        for position in 0..4u32 {
++            if position == 2 {
++                changing.restart_encoder(48_000).unwrap();
++            }
++            let pcm: Vec<i16> = (0..960)
++                .map(|index| {
++                    let sample = f64::from(position * 960 + index);
++                    let angle = sample * std::f64::consts::TAU * 440.0 / 48_000.0;
++                    (angle.sin() * 8000.0) as i16
++                })
++                .collect();
++            let timestamp = position * 960;
++            let original = producer.encode(pcm.clone(), timestamp).unwrap();
++            let decoded = changing.decode(&original).unwrap();
++            let reference = unchanged.decode(&original).unwrap();
++            assert_eq!(decoded.clock_samples, reference.clock_samples);
++            assert_eq!(decoded.samples, reference.samples);
++            let outgoing = changing.encode(pcm.clone(), timestamp).unwrap();
++            if position >= 2 {
++                assert_eq!(
++                    outgoing.payload,
++                    fresh_egress.encode(pcm, timestamp).unwrap().payload,
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn restarting_g711_egress_preserves_sip_resampling_and_payload_type() {
++        for (name, payload_type) in [("pcmu", 0), ("pcma", 8)] {
++            let format = MediaFormat::Encoded {
++                name: name.into(),
++                clock_rate_hz: 8000,
++                channels: 1,
++                fmtp: None,
++            };
++            let mut reused = Codecs::new(&format, payload_type, 48_000).unwrap();
++            let mut fresh = Codecs::new(&format, payload_type, 48_000).unwrap();
++            reused.encode(vec![4200; 960], 160).unwrap();
++            reused.restart_encoder(48_000).unwrap();
++
++            let pcm = vec![-1250; 960];
++            let actual = reused.encode(pcm.clone(), 320).unwrap();
++            let expected = fresh.encode(pcm, 320).unwrap();
++            assert_eq!(actual.payload, expected.payload);
++            assert_eq!(actual.payload_type, Some(payload_type));
++            assert_eq!(actual.timestamp_rtp, 320);
++            assert_eq!(actual.payload.len(), 160);
++        }
++    }
+ 
+     #[test]
+     fn new_mono_mixer_encoder_disables_prediction_for_only_the_first_packet() {
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -482,25 +482,9 @@
+                         .any(|new| Arc::ptr_eq(&old.source, &new.source))
+             });
+         if changed {
+-            // This exact port's negotiated payload type was captured when
+-            // these codecs were prepared/refreshed. observe_ready forbids
+-            // changing it once ready, and a port/epoch change rebuilds codecs
+-            // before replacing the member's port. History reset needs no
+-            // second PortState read while the mixer owns its member registry.
+-            let Some(pt) = self.codecs.info.payload_type else {
+-                return None;
+-            };
+-            let Ok(codecs) = Codecs::new(&self.port.binding.negotiated.format, pt, rate) else {
+-                return None;
+-            };
+-            self.codecs.encoder = codecs.encoder;
+-            // Move the observation tag with this exact replacement encoder;
+-            // retaining the old tag would misidentify a different codec.
+-            #[cfg(feature = "test-support")]
+-            {
+-                self.codecs.encoder_lifetime = codecs.encoder_lifetime;
+-            }
+-            self.codecs.from_mix = codecs.from_mix;
++            // An output programme change invalidates encoder history only.
++            // Keep the active ingress decoder and resampler for the same port.
++            self.codecs.restart_encoder(rate).ok()?;
+         }
+         if tokio::time::Instant::now() >= bound {
+             self.observations
