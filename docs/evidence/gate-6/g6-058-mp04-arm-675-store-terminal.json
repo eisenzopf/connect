@@ -1,0 +1,130 @@
+{
+  "gate": "G6-058",
+  "plan_item": "MP-04",
+  "scope": "Focused Store component verification for a signed SIP handoff after the physical cut.",
+  "platform": "Local ARM Linux VM on Mac Studio",
+  "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_route",
+  "build": {
+    "crate": "connect-store",
+    "target": "lib tests",
+    "profile": "release",
+    "features": [
+      "test-support"
+    ],
+    "cargo_locked": true,
+    "cargo_offline": true
+  },
+  "measurements": [
+    "The control action sees authority-busy while the exact original Record writer is held. The original media epoch remains current.",
+    "After releasing that writer, the fixture holds an unrelated Record writer across actual credential revocation and both phases of journal reconciliation.",
+    "Revocation invalidates the original media epoch. The control action returns forbidden or unauthorized within the bound and the staged programme refuses admission.",
+    "The journal retains its original receipt state and has no published route. Each run checks both the unrecorded and recorded receipt."
+  ],
+  "common_source": {
+    "artifact": {
+      "binary_sha256": "28505cacb6f4e7ea7e42c63e7d55a7797947c4b4d9f037edfa8747e28025724f",
+      "bytes": 52569688,
+      "source_manifest_sha256": "fcdf7fe8b6e898e910b948cbb5e3645533c28a0033d35884075a21749381f9fa",
+      "source_files": 6809,
+      "source_lock": "7764e99aaca0558ad72242d6e9aba37f72801a92801a924b28189252436d2442",
+      "build_log_sha256": "dab01cfea0b9325626e40361bcf17721a80469e22fb28b5832ff4225f6e1a62c"
+    },
+    "outcomes": [
+      {
+        "passed": false,
+        "returncode": 1,
+        "seconds": 1.08,
+        "log_sha256": "35df0227c4b1f860c7eceb5a67040cce336c5e9a92953f432b30f1be2865e65a"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.09,
+        "log_sha256": "a56f49d353c76fa5a46460331099962aefb80b643e7a8d9288022023db6205b3"
+      }
+    ],
+    "first_failure": "The nonblocking attempt to acquire the unrelated fixture Record writer returned authority-busy at snapshots.rs line 498 before the fixture injected revocation.",
+    "control": "The unchanged binary passed the exact selector on immediate rerun."
+  },
+  "fixture_only_followup": {
+    "artifact": {
+      "binary_sha256": "ad9e20a088844f0f1bcf9cf44017b6d0c0bbb89e17a690ce36b4d9325e740364",
+      "bytes": 52565656,
+      "source_manifest_sha256": "1bbe1a3735e9b74a37b4bb2ce0ffe9e59666b0398c70b14f7dba69f194efad84",
+      "source_files": 6809,
+      "source_lock": "7764e99aaca0558ad72242d6e9aba37f72801a92801a924b28189252436d2442",
+      "build_log_sha256": "d4fc88a5ddf15867c42be5ab0fc253efb9e491827ca7856337a957fd666f0e59"
+    },
+    "parent_source_manifest_sha256": "fcdf7fe8b6e898e910b948cbb5e3645533c28a0033d35884075a21749381f9fa",
+    "fixture": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs",
+    "original_fixture_sha256": "4bef81c505445bb9fb4abe8b1f8564a6747f4bdb04fdff5c4ab06877130193ca",
+    "corrected_fixture_sha256": "0836abe20cd189e0dff5f2f19c726fe121d99a349b0b74a0bf5c5f53744c5f4e",
+    "change": "Setup waits up to two seconds to acquire each named Record writer on its original exact scope. The supplemental fixture also retries setup of the same initially uncertain receipt. The measured control and journal assertions are unchanged.",
+    "verification": "The independent component build verified all 6,809 source files and executable modes. Only the named test fixture differs from the shared Mac and ARM hosted source.",
+    "passed": 10,
+    "failed": 0,
+    "consecutive_serial_results": [
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.07,
+        "log_sha256": "ce0a97e93652cd960db7ffe327d6ac5795d6e8cfa3b2cd9b36fd8c171777143c"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.17,
+        "log_sha256": "cf643b047f9c5de176961a156ea8e3fb96173fc9aaa67ab2ea30b1cd2f0a52eb"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.09,
+        "log_sha256": "ce0a97e93652cd960db7ffe327d6ac5795d6e8cfa3b2cd9b36fd8c171777143c"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.07,
+        "log_sha256": "b63af35b0cd04fd087cb4c27d3e0ed33c6fbdcfca44c544b67e7d041e3956310"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.14,
+        "log_sha256": "b63af35b0cd04fd087cb4c27d3e0ed33c6fbdcfca44c544b67e7d041e3956310"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.07,
+        "log_sha256": "ce0a97e93652cd960db7ffe327d6ac5795d6e8cfa3b2cd9b36fd8c171777143c"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.07,
+        "log_sha256": "9ab76eb99b5ed04151afb240a9b716032408adf3b95f373d88c3f22788c1ad6e"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.1,
+        "log_sha256": "6ac2cf0722f322ce25c94aca9abc9b9a89a97d9e7cd1c591ff5c6e7b5ede5ed4"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.06,
+        "log_sha256": "9ab76eb99b5ed04151afb240a9b716032408adf3b95f373d88c3f22788c1ad6e"
+      },
+      {
+        "passed": true,
+        "returncode": 0,
+        "seconds": 1.14,
+        "log_sha256": "b63af35b0cd04fd087cb4c27d3e0ed33c6fbdcfca44c544b67e7d041e3956310"
+      }
+    ]
+  },
+  "hosted_and_matrix_tests_in_this_receipt": 0
+}
