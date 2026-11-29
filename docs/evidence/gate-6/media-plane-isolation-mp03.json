@@ -298,5 +298,95 @@
     "packet_projections": 0,
     "max_marked_audio_gap_ms": 42,
     "max_complete_vp8_gap_ms": 61
-  }
+  },
+  "joint_test_source_identity": {
+    "manifest_sha256": "4adf2c76a1a52319826d4ce6f2fc8c9b7830d39acd3da59a217c1e2d61bb755a",
+    "files": 1911,
+    "scope": "All regular inputs under every Connect workspace crate plus root Cargo.toml, Cargo.lock, rust-toolchain.toml and dependencies/source-lock.json. For each relative path in lexicographic order, SHA-256, two spaces, path, newline. Excludes target, .local and filesystem metadata sidecars. Upstream preparation uses the source lock.",
+    "joint_fixture_sha256": "71a9ebdda89848414acfee45fec08fde50e4ae5ebd8f0abee251ed56fdc0b4e0",
+    "shipping_manifest_differences": {
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": {
+        "tested": "1ad581646784d09cb64edb61fcb3326414170d43b512bc6abaf85e5ea4c61c3c",
+        "worktree": "970260e71773e5eca304161ffd9e48348178108d6f638698bc1e8b505ffa6182"
+      },
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": {
+        "tested": "41a809721f9dbf1707c35f9455205cecc96436ff1cda4e77a8ffdf04bf5a3e9e",
+        "worktree": "987cfd07ee22c77d359956b0d98aa858a9e1a5fc0328d89f53dca2fe0908be32"
+      },
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/subscriptions.rs": {
+        "tested": "43e085e88adf5dbd41b447c186f75745e12f6efc644e1ce080e20eed68e62ab3",
+        "worktree": "6695271868f220e2b028af725acf1c51d1aa97ff00611788bef8ed29d601ad3c"
+      },
+      "crates/connect-service/src/canonical_media/route_enrollment.rs": {
+        "tested": "5904ab669c6f01729e990af82a1a825a47631685e8ccb519252c2943a5f088e6",
+        "worktree": "e600a793b1b6c647446960ad6d72beb344840dd5dcf9c422d5a3b141fbf2b0cc"
+      },
+      "crates/connect-service/src/initial_telephone.rs": {
+        "tested": "c8ae72d96178b1c6a8ff995ef752a0ada43609e3cfac00861444c877a168aee2",
+        "worktree": "416f96e15058f4e454a1946944733576c6c963b84cbc75ce6d0747f395bd65d7"
+      },
+      "crates/connect-service/src/initial_telephone/policy/snapshots.rs": {
+        "tested": "65c1a508395f743e7455c64e62aad45b0a7d20f0dfc41237a2f51f2da97197c2",
+        "worktree": "a61f6d325faacd2353ee1b96b4fd8eda8638e6a1c6c183b85e13bfc976bc0c9c"
+      },
+      "crates/connect-service/src/telephone_replacement/established/snapshots.rs": {
+        "tested": "74a1f708dbe08175a53611910e91f6f7cbb3f0d6f30cd65481d29c96cf19c1c3",
+        "worktree": "e3a777dc99adf8b31c001fc5c7904bbcb31e855d428a937bd0afffe30ab5cb02"
+      },
+      "crates/connect-service/src/telephone_replacement/movement.rs": {
+        "tested": "b6123cd0cbaa20652812e0ce5f63a8fa3bc1914017bc6a20af0758d01b812eeb",
+        "worktree": "ab7313f950ae96055dfe76302c4fc87a9832a0d881bfe4c74e070cf6b5056513"
+      },
+      "crates/connect-store/src/lib.rs": {
+        "tested": "69258d463fc78b20f56c0b6c33b54c171cd172000cced47a911063dcfd037e1f",
+        "worktree": "b8387d7b5368b75cfb91edec2a8ad540f4b2b3fe7360d5308c1b180b9790950c"
+      },
+      "dependencies/source-lock.json": {
+        "tested": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+        "worktree": "894baca42f3dd69cc27a01359e8f5de317e86b87e4b468d59e81c3c81c2d91e7"
+      }
+    }
+  },
+  "joint_exclusion_repeats": [
+    {
+      "cases": [
+        "production_selected_audio_video_cross_all_three_held_control_boundaries"
+      ],
+      "passed": 1,
+      "failed": 0,
+      "log_sha256": "1445585a3a336daa5a6bf3867b7dc8c37695377576f418362c769794311e94f9",
+      "observations": {
+        "first_vp8": 1,
+        "audio": 60,
+        "vp8": 30,
+        "callbacks": 575,
+        "packet_registrations": 0,
+        "packet_sql": 0,
+        "packet_projections": 0,
+        "source_revoked": true,
+        "audio_gap_ms": 39,
+        "video_gap_ms": 61
+      }
+    },
+    {
+      "cases": [
+        "production_selected_audio_video_cross_all_three_held_control_boundaries"
+      ],
+      "passed": 1,
+      "failed": 0,
+      "log_sha256": "60df97ab9372223fc576b510375de2f9a79ebe1c3aca5d9969f8fc3b9d284454",
+      "observations": {
+        "first_vp8": 1,
+        "audio": 60,
+        "vp8": 30,
+        "callbacks": 575,
+        "packet_registrations": 0,
+        "packet_sql": 0,
+        "packet_projections": 0,
+        "source_revoked": true,
+        "audio_gap_ms": 40,
+        "video_gap_ms": 61
+      }
+    }
+  ]
 }
