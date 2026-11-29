@@ -182,6 +182,32 @@
         "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-store-suite.log",
         "log_sha256": "329fc8863002e5529fbe9a3d308b4e9176a0b5cdc53a56450eefd20c2040836c"
       }
+    },
+    "scoped_cold_allocation_submission_and_resources": {
+      "verified": [
+        "Preparing the telephone leg, reserving its first submission, and recording its resources leave separate incumbent media and carrier Read intervals live.",
+        "The exact Record fences prevent an original stamp from being reserved twice, while a begun physical control Read still excludes its own receipt writer.",
+        "The resource, attach, activation, readiness, final-cut and projection regressions remain green."
+      ],
+      "store_suites": {
+        "mac_arm64": {
+          "passed": 122,
+          "failed": 0,
+          "seconds": 154.82,
+          "binary_sha256": "6293692fddd84312c1eb615366adc6dc4b8fc4200f7d5d647f419aa8517d363c",
+          "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-private-proof-suite.log",
+          "log_sha256": "fa1d67d81cec9d75a3bfbb1af8ecc46d1121f74398eba568986f1cc10ad226b7"
+        },
+        "linux_arm64": {
+          "passed": 122,
+          "failed": 0,
+          "seconds": 70.99,
+          "binary_sha256": "c9f0f8d775797b7a06f9a67bfe492a1650dec6c407884fe5b64924508ab97fef",
+          "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-programme-private-suite.log",
+          "log_sha256": "05b63564374c4897441e172f804252e725c17117832029db77542852a7fc6146"
+        }
+      },
+      "qualification": "This is Store metadata and authorization evidence. The independent early physical baseline and held successor programme use signed live fixtures."
     }
   }
 }
