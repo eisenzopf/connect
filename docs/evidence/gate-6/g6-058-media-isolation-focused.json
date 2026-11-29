@@ -147,6 +147,69 @@
         "passed": true,
         "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
         "log_sha256": "528046b0c21d08074b78f138cdcea0cb92f5ef56b862360b097098edc6a75149"
+      },
+      "canonical_chromium_two_session_av_moves_and_returns_reuse_original_device_at_generation_three": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "3ea5e87a7d660859ac7bba2c4eccccdf197594c7a12c8f1227cc37fda365de28"
+      },
+      "canonical_firefox_signed_av_normal_trust_clean_eddsa": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "e1fa90314416e342bb76b9ca214ff4f30d7e0a71e7f7427c6bcb64e5bff46c0e",
+        "held_signed_reply": [
+          {
+            "rendered_video_frames": 29,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          },
+          {
+            "rendered_video_frames": 28,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          }
+        ],
+        "browser_report_sha256": "61b05b2a6bf8d020f4c39c8d551cbcd1ea37c2fe26abe0d35b87336598d8dfe7"
+      },
+      "canonical_chrome_signed_av_normal_trust_clean_eddsa": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "35551c6787e84e92d95d648b336dd6c17007ef9bdc9c8920d8d7cc380361b3b5",
+        "held_signed_reply": [
+          {
+            "rendered_video_frames": 30,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          },
+          {
+            "rendered_video_frames": 29,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          }
+        ],
+        "browser_report_sha256": "4f8361341692ae6882e6a2740ee6353d34738d729d5330a4e577799a1e7cdc63"
+      },
+      "canonical_chromium_connected_candidate_close_notifies_exact_pending_root_with_control_and_other_session_live": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "166ba19ae31ddfb31705079aebcb4610b1a1264c10ab2e77103df899c18bb4a1"
+      },
+      "canonical_chromium_public_b_actual_post_cut_native_close_discards_then_restores_original_decoded_av": {
+        "passed": true,
+        "test_binary_sha256": "330fb19789de7853a345b77628ecc00580c3d3d4af177430b7c89fdbb15603f4",
+        "log_sha256": "9c5f58744a8bf2496e065d5c90477e1266f1efe7edfa4c296d3149e494c39e0d"
+      }
+    },
+    "additional_hosted_sip_initial_run": {
+      "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::production_initial_sip_and_native_duplex_while_route_registration_is_held": {
+        "passed": false,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "fe24e9a5a2b73fc757c8a7fed131491f57e9029278c9088e5e2ff19df5a403fb"
+      },
+      "canonical_native_connections::consultation::groups::replacement::telephone::production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss": {
+        "passed": false,
+        "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+        "log_sha256": "3ae21ed775d1146d4cf003cf93ccb6822a2c0cc7c57910ff96dda94a4f188bd5"
       }
     }
   }
