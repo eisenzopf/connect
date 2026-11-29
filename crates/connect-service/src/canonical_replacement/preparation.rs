@@ -149,6 +149,7 @@ impl Drop for NativeReplayCustody {
             #[cfg(feature = "test-support")]
             let shadow = self.identity_probe.as_ref().map(|_| {
                 Arc::new(PreparedReplacement {
+                    packet_cancellation: root.packet_cancellation.clone(),
                     handle: root.handle.clone(),
                     operator: root.operator.clone(),
                     receipt: root.receipt.clone(),

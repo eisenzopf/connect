@@ -314,7 +314,7 @@ impl TargetPolicy {
             || self
                 .root
                 .upgrade()
-                .is_none_or(|r| r.handle.cancellation().is_cancelled() || r.handle.is_committed())
+                .is_none_or(|r| r.packet_cancellation.is_cancelled() || r.handle.is_committed())
         {
             return Err(StreamControlError::Authority);
         }

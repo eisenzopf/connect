@@ -148,7 +148,7 @@ impl Policy {
         let root = self.root.upgrade().ok_or(StreamControlError::Cancelled)?;
         let leg = self.leg.upgrade().ok_or(StreamControlError::Cancelled)?;
         if root.handle.is_committed()
-            || root.handle.cancellation().is_cancelled()
+            || root.packet_cancellation.is_cancelled()
             || tokio::time::Instant::now() >= root.deadline
             || scope.connection != &root.handle.intent().replacement
             || scope.session != self.pending.appearance().session()
@@ -181,7 +181,7 @@ impl Policy {
         let leg = self.leg.upgrade().ok_or(StreamControlError::Cancelled)?;
         if runtime.stop.is_cancelled()
             || !read.current()
-            || root.handle.cancellation().is_cancelled()
+            || root.packet_cancellation.is_cancelled()
             || root.handle.is_committed()
             || tokio::time::Instant::now() >= root.deadline
             || match final_route {

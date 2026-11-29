@@ -10,6 +10,7 @@ mod media;
 pub(crate) use media::probe_held_start_control_for_test;
 pub(crate) use media::{held_start_control, Activation, TargetPolicy};
 mod movement;
+mod packet_cancellation;
 mod preflight;
 mod preparation;
 mod projection;
@@ -44,6 +45,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) struct PreparedReplacement {
+    pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub handle: Arc<DeviceReplacementPreparation>,
     pub(crate) operator: rvoip_core::AuthenticatedPrincipal,
     pub receipt: Arc<NativeReplacementPrepared>,
@@ -528,6 +530,9 @@ impl Runtime {
         };
         let receipt = Arc::new(attempt.prepared(observation)?);
         let saved = Arc::new(PreparedReplacement {
+            packet_cancellation: packet_cancellation::PreparedPacketCancellation::new(
+                handle.cancellation(),
+            ),
             operator: principal,
             handle,
             receipt,
