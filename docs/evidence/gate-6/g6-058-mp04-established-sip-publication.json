@@ -1,0 +1,59 @@
+{
+  "gate": "G6-058",
+  "plan_task": "MP-04",
+  "scope": "Established hosted SIP movement between native QUIC and actual SIP/UDP PCMU on loopback.",
+  "root_cause": "The old Store transaction exposed Completed before the service installed the established SIP policy and its selected unary and mixed packet grants. The held registration writer fixture could therefore fail immediately after a successful signed completion. Earlier debug traces put policy installation after that failure.",
+  "before": {
+    "hosted Mac": {
+      "passed": false,
+      "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+      "log_sha256": "36dcdd8eb58d93da86ffb55dadf026132eaace2224d4940cdbb71cea3fb5ed75"
+    },
+    "observed Mac": {
+      "passed": false,
+      "test_binary_sha256": "b58563e81de76904214d4b8308f9764cceba5fc5dd8011e04e208c66f47b6553",
+      "log_sha256": "503e624cc9032aca1a46fce1545db366631f474ff7ae7cd42bd877a949f4c333"
+    }
+  },
+  "implementation": [
+    "Record one confirmed physical cut and one immutable projection. The operation stays committing or retains its original unknown state until this runtime proves the original route is installed.",
+    "The established binding and selected packet snapshots precede the terminal receipt. Recheck changed selection, physical custody and current authority before completing. A transient final acknowledgement failure retains the same operation, effect, generation and physical call.",
+    "The terminal operation update takes its record writer and checks one exact old/new SQL row under the current route authority. A reader can span the journal acknowledgement. An ordinary record writer cannot publish the result.",
+    "The control-side lifetime observer uses the current original unary grant and role. A missing or invalid publication falls back to durable current authority. Named SIP signal rights remain independent on media loss."
+  ],
+  "adapter_mapping": {
+    "finding": "Both managed RTP pumps invoked adapter route callbacks which could wait for the SIP signaling mapping mutex. Initial SIP also called it indirectly through Core ticket observation. The service registration writer and the adapter mapping writer are different locks.",
+    "fix": "Reuse the exact registry slot, generation and physical BoundAudioWriter already acquired by the running RTP pump. Publish admitted mapping, negotiated codec and media readiness from their writers. Initial Core ticket lifetime and adapter physical validation are combined on the packet path.",
+    "patch_sha256": "4505d54bd3041c321f9ca30b36019e9763343c90cbc6b74215dcbd2814c5f8e6",
+    "status": "focused verification in progress"
+  },
+  "store_checks": {
+    "original retry and revocation": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "513e96c0f3a5dd8c5ca05a31778e4c46ddceae67d2f0f29efdb4cd9bd9f0658d"
+    },
+    "related telephone continuation cases": {
+      "passed": 62,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "c8db3edf4599d6dd71c88cf5f5bf3696fdb7aaa8056a0803619aa36cc04d9c7a"
+    }
+  },
+  "store_test_binary_sha256": "6e073edb4a4144699132bd74adf58a4457d17549273c2377f2990eb7d7dc23d2",
+  "store_test_build": "Focused Rust test binary using the locally prepared Cargo dependencies and flags. The related 62 include the two publication controls.",
+  "store_test_source_sha256": "d9b7a85a5c0b11ac201ae336bbf5abf9e4ef33cc6127104e3cf3cc3c1a7ac906",
+  "hosted_checks": [],
+  "intermediate_mac_build": {
+    "state": "superseded at repeated unboxed coroutine obligations, before test executable or dispatch",
+    "old_rustc_elapsed": "20:03",
+    "sample_frames": 3
+  },
+  "fixture": {
+    "selector": "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss",
+    "public_boundary": "The fixture holds the terminal journal update after eight confirmed original effects, verifies a pending signed operation and one call, then releases the same acknowledgment. Immediately after signed completion it holds the cold registration writer, requires a single distinctive first PCMU packet to decode in each direction and subsequently checks original-authority independence and actual route-key revocation. The first markers have periods of 8 and 32 samples. Each is emitted once. Subsequent packets are silent so later marked bytes cannot satisfy either witness."
+  },
+  "qualification": "Focused component verification. The 32-cell matrix was not run.",
+  "status": "local verification in progress"
+}
