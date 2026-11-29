@@ -74,5 +74,81 @@
       "After release, all four completed the expected original state change. The still-current Get and an unrelated Record remained available."
     ]
   },
-  "qualification": "Each control used the actual same-process file-lock path and a real Store-managed SIP attempt. Cross-process publication ordering, physical SIP playout during withheld projection, and active programme revocation across a real cut require separate witnesses."
+  "qualification": "Each control used the actual same-process file-lock path and a real Store-managed SIP attempt. Cross-process publication ordering, physical SIP playout during withheld projection, and active programme revocation across a real cut require separate witnesses.",
+  "narrow_final_scene": {
+    "selector": "original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation",
+    "patch_sha256": "41cf349c5266f53bf9e91f7b4a4588b4a40b50491d4d640cabc3428b7860f4b6",
+    "dependency_lock_sha256": "71c8fa005a71c6cd18ed2d4e3be4c81fffd1cdda841c1b41cf8b2538e33e9245",
+    "file_sha256": {
+      "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/commit/prepared.rs": "334ba17e7dfcd81863491b6792d23cace9e8ba9f25a249c16d3c196146d25601",
+      "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/final_admission/record_fence.rs": "1d71e8106b771e3f1323ec2d53738517f3a756d3fa322cff5e38626eb9f940f7",
+      "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/programme.rs": "5aeb1d8dc7ce95a46b30a550930e203207c8e1f431af5ce85fd8126f5de543cf"
+    },
+    "binary_sha256": "e69671494ea597cdcecbcdde21169ac37529d600d67a892b201e64bd423a5b4f",
+    "log_sha256": "f6e31531afc6e8d62542a0dc8034f58a1be022620c2ee3cdddbf213f1397cdb8",
+    "passed": 1,
+    "failed": 0,
+    "filtered_out": 1887,
+    "seconds": 1.62,
+    "observed": [
+      "Real Store watcher prepared dormant unary and directed grants for the submitted attempt. Candidate programme admission remained closed.",
+      "The exact final proof acquired an original-record Write and the full scene in shared Read mode. An independent conversation Reader and staged readiness both remained available. A reader of the original record was excluded.",
+      "The complete Store database snapshot stayed identical across final admission. Actual revocation of the route credential then removed staged readiness and prevented final re-admission."
+    ],
+    "qualification": "This is a Store component test with a dormant cut marker. The live Core/SIP programme continuity cut across a refused projection still requires an independent hosted test.",
+    "adjacent_controls": [
+      {
+        "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
+        "seconds": 3.27,
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "e5a745975f5813d7c8efddea0f65797d20965be456c2cdd666e41f780f1d4ab7"
+      },
+      {
+        "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::telephone_cold_planning_recovers_from_actual_sql_busy_without_starting_a_second_attempt",
+        "seconds": 1.56,
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "afc9c7add2bf3a8bb7a21f182e8bba24e14d7a5d82b60d36dfd23e1c0bdc06ba"
+      },
+      {
+        "selector": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::telephone_commit_preparation_and_same_attempt_readmission_keep_no_idle_writer_and_never_renew",
+        "seconds": 3.27,
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "851233156f2a52946a4ab4df3eca2c63d1c322f5b32d2fb1a807dcf300933cf3"
+      }
+    ]
+  },
+  "staged_programme_projection": {
+    "runner": "Local Mac Studio arm64 Store library tests linked to prior Cargo-selected dependency artifacts",
+    "selectors": [
+      "original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation",
+      "staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut"
+    ],
+    "passed": 2,
+    "failed": 0,
+    "ignored": 0,
+    "seconds": 6.78,
+    "binary_sha256": "d9067e6fe7c32e6aaec3f6e62aeee7cce3e8f41126b4ac479aceb32f072a0986",
+    "log_sha256": "a9a3ec1d0b724841e35dc0265dba61906512f4ce1c0710b6892543cda9277210",
+    "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-lifecycle-tests.log",
+    "preceding_store_suite": {
+      "selector": "replacement_sources::telephone::",
+      "passed": 122,
+      "failed": 0,
+      "seconds": 163.14,
+      "binary_sha256": "36b165aa69b463b22bef5826b6054bb066ce5ed55d0796e0089730dec00887a3",
+      "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-telephone-suite-final.log",
+      "log_sha256": "f06477b4a79fce6b35536c93e530e3a56b5918d0d199d259072766dbf649ea89"
+    },
+    "verified": [
+      "The original programme grant stays dormant before publication.",
+      "After publication the exact one-way or duplex peer has a current packet lease while SQL and packet observers are held.",
+      "A failed projection attempt leaves 32 subsequent packet admissions current through the original recorded cut.",
+      "The first public joined appearance is recorded under live successor readers in an Accepted Session. An existing joined appearance remains singular.",
+      "The successful projection replay leaves the same grant and generation current. Route credential revocation fences the captured epoch."
+    ],
+    "remaining": "Physical G.711 callback continuity across the held projection and end-to-end predecessor/successor revocation require the integrated Service and the real SIP and Native packet fixtures."
+  }
 }
