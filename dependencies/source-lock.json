@@ -3546,6 +3546,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-capture-directed-successor-audio-programmes.patch",
       "sha256": "255e59466e5e871d44bfcda006aafa998848073ebca522c11abb476418b01fb8"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-defer-only-restored-unpublished-incumbent-seals.patch",
+      "sha256": "1cfc68a88b325f29eccd47ed16191c7358764931b248391395325cdd8bda64ac"
     }
   ]
 }

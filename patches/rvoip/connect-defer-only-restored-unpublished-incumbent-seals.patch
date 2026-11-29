@@ -1,0 +1,140 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
+@@ -36,12 +36,13 @@
+         self.freeze_public_video_inner(plan, Some(reservation), held, true, true).await
+     }
+ 
+-    /// Seal only this original incumbent's physical video egress after target readiness.
+-    pub async fn seal_staged_public_video_after_ready_with_held(
++    /// Some after this original incumbent is sealed. None only on a typed metadata
++    /// conflict with the original, fully restored, still-unsealed incumbent.
++    pub async fn try_seal_staged_public_video_after_ready_with_held(
+         self: &Arc<Self>, plan: &ManagedAudioDeviceReplacementPlan,
+         anchor: &Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>,
+         held: &(dyn Any + Send + Sync),
+-    ) -> ControlResult<()> {
++    ) -> ControlResult<Option<()>> {
+         let p = &plan.preparation;
+         self.owns_replacement(p)?;
+         p.check()?;
+@@ -59,7 +60,21 @@
+         validate()?;
+         let deadline = deadline_for(&p.principal, p.deadline.min(control.deadline));
+         let scene = p.runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
+-        Ok(scene.seal_old_video_anchor(&plan.media, anchor, deadline, &control.cancellation, held, &validate).await?)
++        match scene.seal_old_video_anchor(&plan.media, anchor, deadline, &control.cancellation, held, &validate).await {
++            Ok(()) => Ok(Some(())),
++            Err(StreamControlError::MetadataBusy) => {
++                // The original flight still excludes competing mutations, and the
++                // inner future has released all of its local physical pause guards.
++                validate()?;
++                if tokio::time::Instant::now() < deadline && !control.cancellation.is_cancelled()
++                    && scene.restored_unpublished_video_anchor(&plan.media, anchor)? {
++                    Ok(None)
++                } else {
++                    Err(StreamControlError::MetadataBusy.into())
++                }
++            }
++            Err(error) => Err(error.into()),
++        }
+     }
+     #[cfg(test)]
+     pub(crate) fn set_after_staged_public_video_frozen_for_test(
+--- a/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
+@@ -391,6 +391,25 @@
+     Ok(())
+ }
+ impl media_scene::GuardedMediaScene {
++    /// Check original custody after a failed seal has dropped every provisional
++    /// pause guard. A deferral grants no IO and must reacquire original authority.
++    pub(crate) fn restored_unpublished_video_anchor(
++        &self, plan: &device_replacement::AudioDeviceReplacementPlan,
++        anchor: &Arc<FrozenOldVideoFrontier>,
++    ) -> ControlResult<bool> {
++        let intent = plan.audience().replacement.as_ref().ok_or(StreamControlError::Authority)?;
++        let owner = intent.video_freeze.owner().ok_or(StreamControlError::NotReady)?;
++        if !anchor.overlap || !Arc::ptr_eq(&owner.frontier, anchor)
++            || anchor.final_ordinal().is_some() || anchor.sealed_native.get().is_some() {
++            return Ok(false);
++        }
++        owner.current(intent)?;
++        let custody = owner.held.lock().map_err(|_| StreamControlError::Authority)?;
++        let custody = custody.as_ref().ok_or(StreamControlError::Cancelled)?;
++        Ok(custody.unsealed_anchor && custody.guards.is_empty() && custody.ports.iter().all(|old|
++            old.ticket.is_active() && old.port.ticket(TicketSide::Egress).same_generation(&old.ticket)))
++    }
++
+     pub(crate) async fn seal_old_video_anchor(
+         &self, plan: &device_replacement::AudioDeviceReplacementPlan,
+         anchor: &Arc<FrozenOldVideoFrontier>, deadline: tokio::time::Instant,
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
+@@ -128,9 +128,54 @@
+         outgoing(&mut candidate_output).await.deliver(|_|async {new_family.record_potential(last.frame_realm());Ok(())}).await.unwrap();
+         // The production Service dispatches this exact future on its multithreaded executor.
+         fn require_send<F: std::future::Future + Send>(future: F) -> F { future }
+-        let sealing = room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held);
+-        require_send(sealing).await.unwrap();
++        let old_controller = old_port.0.owner.upgrade().unwrap();
++        {
++            let original_writer = old_controller.state.lock().unwrap();
++            let refused = room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held).await;
++            assert!(matches!(refused, Ok(None)), "post-Ready control writer must return typed pre-publication exclusion: {refused:?}");
++            assert!(anchor.final_ordinal().is_none());
++            assert!(old_port.0.ticket(TicketSide::Egress).is_active());
++            drop(original_writer);
++        }
++        let old_egress = old_port.0.ticket(TicketSide::Egress);
++        let in_flight = old_egress.try_begin_delivery().unwrap();
++        let mut attempt = Box::pin(room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held));
++        std::future::poll_fn(|cx| {
++            assert!(std::future::Future::poll(attempt.as_mut(), cx).is_pending());
++            std::task::Poll::Ready(())
++        }).await;
++        assert!(!old_egress.is_active(), "the exact old route is quiescing its original in-flight write");
++        {
++            let metadata_writer = old_controller.state.lock().unwrap();
++            drop(in_flight);
++            let refused = attempt.await;
++            assert!(matches!(refused, Ok(None)), "after-drain writer rejects before publication: {refused:?}");
++            assert!(anchor.final_ordinal().is_none());
++            assert!(old_egress.is_active());
++            assert!(old_egress.try_begin_delivery().is_some());
++            drop(metadata_writer);
++        }
++        // A foreign pause prevents Core from identifying a restored active original.
++        // Its genuine controls remain terminal and never issue a retry permission.
++        let independently_paused = old_egress.quiesce().await.unwrap();
++        {
++            let metadata_writer = old_controller.state.lock().unwrap();
++            assert!(room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held).await.is_err());
++            assert!(!old_egress.is_active());
++            drop(metadata_writer);
++        }
++        drop(independently_paused);
++        assert!(old_egress.is_active());
++        let sealing = room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held);
++        assert_eq!(require_send(sealing).await.unwrap(), Some(()));
+         assert_eq!(anchor.final_ordinal(), Some(last.frame_realm().unwrap().ordinal()));
++        {
++            let metadata_writer = old_controller.state.lock().unwrap();
++            assert!(room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held).await.is_err());
++            assert!(!old_egress.is_active());
++            assert_eq!(anchor.final_ordinal(), Some(last.frame_realm().unwrap().ordinal()));
++            drop(metadata_writer);
++        }
+         assert!(first.matches_scope(scope));
+         assert!(!old_port.0.ticket(TicketSide::Egress).is_active());
+         assert!(matches!(owner.request_final_picture().await, Ok(PublicVideoWarmInvocation::Complete)));
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
+@@ -177,7 +177,7 @@
+             }).await.unwrap();
+             assert!(original.frame_realm().unwrap().ordinal() > anchor.warm_ordinal());
+             if seal_before_cancel {
+-                room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan,&anchor,&held).await.unwrap();
++                assert_eq!(room.orch.try_seal_staged_public_video_after_ready_with_held(&ready.plan,&anchor,&held).await.unwrap(), Some(()));
+                 assert_eq!(anchor.final_ordinal(),Some(original.frame_realm().unwrap().ordinal()));
+             }
+             assert!(ready.root.cancel());
