@@ -268,5 +268,477 @@
       "The actual Firefox destination analyser rejected muted and wrong-source controls and accepted the authorized 660 Hz signal.",
       "Preserve the original absolute setup deadline after IPC and keep preactivation private media muted."
     ]
+  },
+  "physical_671_before_fixture_comparison_fix": {
+    "source_lock_sha256": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+    "matrix_cells_run": 0,
+    "cause": "Both reached signed Completed/Activated and public Firefox output. The old fixture compared a persisted phase containing the release with the signed phase, which carries that exact release in its own OperationUpdated property. The reverse fixture stopped before its return step.",
+    "directions": {
+      "forward": {
+        "passed": false,
+        "raw_receipt_sha256": "5931e59f3e2234b1243d6d4d79d2b1c522ca706e57d9639e9ec5a67c388e2569",
+        "log_sha256": "fbdfe25516dbb319261e9053e97018018829671f80c93978fb6e9ac7c22e5818",
+        "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder",
+        "binary_sha256": "b11991c3dbdb4f4a56379be8da869578f2740a8060474b0f701cc6459470902e",
+        "signed_operation_state": "completed",
+        "signed_activation_and_ledger_shared_fields_equal": true,
+        "only_unmatched_durable_key": "receiver_video_release",
+        "measured": {
+          "audio_samples": 11520,
+          "audio_identity_hz": 660,
+          "video_frames": 7,
+          "changing_video_frames": 6,
+          "same_warmed_element": true,
+          "receiver_release": {
+            "source_cut_id": "source-cut-581e76b5-7def-431a-945f-06c5c0d38c6b",
+            "original_frame": {
+              "last_old_ordinal": "213",
+              "ordinal": "216",
+              "realm": "eb177e3ed3ac4ca4b37669eca3b71afc"
+            },
+            "floor": {
+              "carrier": "webrtc-rtp",
+              "first_public_rtp_timestamp": 258000,
+              "physical_writer_incarnation": "77f09192d2d14daaa37e999b7211a748",
+              "primary_ssrc": 2208458636
+            },
+            "first_displayed_rtp": 306000,
+            "last_displayed_rtp": 324000
+          }
+        },
+        "held": {
+          "sdp": {
+            "target": "replacement_opr_44e11985-be7e-448e-b252-5009db467fa0",
+            "type": "answer"
+          },
+          "ready": {
+            "decoded_frames": 2,
+            "audio_samples": 2400,
+            "audio_field": "totalSamplesReceived",
+            "received_audio_packets": 2,
+            "audio_energy": 0.004727950921527696
+          },
+          "renderer": {
+            "decoded_frames": 2,
+            "audio_samples": 3840,
+            "public_destination": {
+              "samples": 960,
+              "source_hz": 660,
+              "gain": 1,
+              "rms": 0.21582076784680984,
+              "explained_energy": 0.9890479544793512
+            }
+          }
+        },
+        "held_incumbents": {
+          "sdp-held": {
+            "commit_observed": false,
+            "incumbent": {
+              "audio_run_resets": 0,
+              "audio_sequence_discontinuities": 0,
+              "audio_ssrc_changes": 0,
+              "audio_timestamp_discontinuities": 0,
+              "decoded_audio_packets": 5,
+              "decoded_audio_samples": 4800,
+              "decoded_frames": 3,
+              "published_audio_packets": 5,
+              "published_frames": 3
+            },
+            "operation_id": "native-rtc-public-b-original",
+            "retained_peer": {
+              "audio_run_resets": 0,
+              "audio_sequence_discontinuities": 0,
+              "audio_ssrc_changes": 0,
+              "audio_timestamp_discontinuities": 0,
+              "decoded_audio_packets": 5,
+              "decoded_audio_samples": 4800,
+              "decoded_frames": 3,
+              "published_audio_packets": 5,
+              "published_frames": 3
+            }
+          },
+          "before-public-ready": {
+            "commit_observed": false,
+            "incumbent": {
+              "audio_run_resets": 0,
+              "audio_sequence_discontinuities": 0,
+              "audio_ssrc_changes": 0,
+              "audio_timestamp_discontinuities": 0,
+              "decoded_audio_packets": 5,
+              "decoded_audio_samples": 4800,
+              "decoded_frames": 3,
+              "published_audio_packets": 4,
+              "published_frames": 3
+            },
+            "operation_id": "native-rtc-public-b-original",
+            "retained_peer": {
+              "audio_run_resets": 0,
+              "audio_sequence_discontinuities": 0,
+              "audio_ssrc_changes": 0,
+              "audio_timestamp_discontinuities": 0,
+              "decoded_audio_packets": 5,
+              "decoded_audio_samples": 4800,
+              "decoded_frames": 3,
+              "published_audio_packets": 4,
+              "published_frames": 3
+            }
+          },
+          "ready-reply-held": {
+            "commit_observed": true,
+            "current_state": "preparing",
+            "decoded_incumbent_audio_samples": 10560,
+            "decoded_incumbent_frames": 1,
+            "old_advanced_before_commit": false,
+            "operation_id": "native-rtc-public-b-original"
+          }
+        },
+        "private_capture_sha256": "990c10abdb964afe06e66b5b6cbf20dd7a632e0e073b4cee614baa640c3382e4",
+        "original_browser_closed": true,
+        "retired_native_feedback_refused": true
+      },
+      "reverse": {
+        "passed": false,
+        "raw_receipt_sha256": "8bbdb2d92d43d1e7335ad427da7cdd14d764e39b9f95a6d16c42676b00e35ed2",
+        "log_sha256": "0d65197b8c6aa34a80b57e1757a5f967d550cc30b9d29ddf1a50915d35bef11e",
+        "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_webrtc_returns_to_original_native_device_with_overlapping_decoders",
+        "binary_sha256": "b11991c3dbdb4f4a56379be8da869578f2740a8060474b0f701cc6459470902e",
+        "signed_operation_state": "completed",
+        "signed_activation_and_ledger_shared_fields_equal": true,
+        "only_unmatched_durable_key": "receiver_video_release",
+        "measured": {
+          "audio_samples": 13440,
+          "audio_identity_hz": 660,
+          "video_frames": 10,
+          "changing_video_frames": 9,
+          "same_warmed_element": true,
+          "receiver_release": {
+            "source_cut_id": "source-cut-806c1859-4269-41f3-9e92-dff6cca40661",
+            "original_frame": {
+              "last_old_ordinal": "206",
+              "ordinal": "210",
+              "realm": "a9afb0f5fbcd47f9b160bf8e0778beef"
+            },
+            "floor": {
+              "carrier": "webrtc-rtp",
+              "first_public_rtp_timestamp": 252000,
+              "physical_writer_incarnation": "db9ed3576c424452b9a8b43d5cb7a539",
+              "primary_ssrc": 2773082511
+            },
+            "first_displayed_rtp": 285000,
+            "last_displayed_rtp": 312000
+          }
+        },
+        "held": null,
+        "held_incumbents": {
+          "before-public-ready": {
+            "operation_id": "native-rtc-public-b-original"
+          }
+        },
+        "private_capture_sha256": "0075fc2e7f5f52928b3189dc98ca62ccf02b5918ed487373b90480f7789f105e",
+        "original_browser_closed": true,
+        "retired_native_feedback_refused": true
+      }
+    }
+  },
+  "physical_671_fixed": {
+    "forward": {
+      "passed": false,
+      "raw_receipt_sha256": "6c8e471afe3f78803dbc4521c97af85adeb5b7eefc9e8775c40f5baa32dfdda7",
+      "scope": "local Mac ARM Firefox with local Rust QUIC peers",
+      "binary_sha256": "98a4e9bf4bc59e01db2dd1cbb2816a05da81c6c02f34b5255977fee78bf687a8",
+      "source_lock_sha256": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+      "loaded_sdk_sha256": "b6cf86321f598d1540bfb450f22d9a01a3fc8d2e7ddd895fd7f48b2be2474fec",
+      "loaded_browser_fixture_sha256": "34ff0afc52a73e704ae04404db79c527d35f281648ee65409ba2f1cb4ccc884a",
+      "ledger_record": {
+        "operation_id": "native-rtc-public-b-original",
+        "problem": {
+          "category": null,
+          "code": "native-target-stopped",
+          "present": true,
+          "raw_bytes": 62,
+          "reason": null,
+          "source": "native-replacement"
+        },
+        "record_id": "opr_3e777569-23c5-45fb-9e32-bb4aeaf3245c",
+        "revision": 14,
+        "state": "failed"
+      },
+      "phase": "discarded",
+      "result": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 34.36s",
+      "measurements": {
+        "sdp-held.ack": {
+          "commit_observed": false,
+          "incumbent": {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 4,
+            "decoded_audio_samples": 3840,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          },
+          "operation_id": "native-rtc-public-b-original",
+          "retained_peer": {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 4,
+            "decoded_audio_samples": 3840,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          }
+        },
+        "before-public-ready.ack": {
+          "commit_observed": false,
+          "incumbent": {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 4,
+            "decoded_audio_samples": 3840,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          },
+          "operation_id": "native-rtc-public-b-original",
+          "retained_peer": {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 4,
+            "decoded_audio_samples": 3840,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          }
+        },
+        "ready-reply-held.ack": {
+          "commit_observed": false,
+          "current_state": "preparing",
+          "decoded_incumbent_audio_samples": 2880,
+          "decoded_incumbent_frames": 2,
+          "old_advanced_before_commit": true,
+          "operation_id": "native-rtc-public-b-original"
+        },
+        "original-browser-closure": {
+          "qualified": true,
+          "group_absent": true,
+          "deadline_renewed": false
+        }
+      },
+      "cold_trace": "DecodedReady was durable before private replacement preparation stopped on authority-busy; final discard recorded. The cold terminal module was omitted by this build\u2019s trace filter."
+    },
+    "reverse": {
+      "passed": true,
+      "raw_receipt_sha256": "0c97b1da3b0822e6f6ec3ec14c5312a7a49701c540544e0fa6c6737ce7e3f48d",
+      "scope": "local Mac ARM Firefox with local Rust QUIC peers",
+      "binary_sha256": "98a4e9bf4bc59e01db2dd1cbb2816a05da81c6c02f34b5255977fee78bf687a8",
+      "source_lock_sha256": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+      "loaded_sdk_sha256": "b6cf86321f598d1540bfb450f22d9a01a3fc8d2e7ddd895fd7f48b2be2474fec",
+      "loaded_browser_fixture_sha256": "34ff0afc52a73e704ae04404db79c527d35f281648ee65409ba2f1cb4ccc884a",
+      "ledger_record": {
+        "operation_id": "native-rtc-public-b-original",
+        "problem": null,
+        "record_id": "opr_6e9063e2-75cf-4dbb-9765-9fafc6e4f4c6",
+        "revision": 16,
+        "state": "completed"
+      },
+      "phase": "activated",
+      "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 28.20s",
+      "measurements": {
+        "before-public-ready.ack": {
+          "operation_id": "native-rtc-public-b-original"
+        },
+        "public-rendered": {
+          "receiver_release": {
+            "source_cut_id": "source-cut-620654e8-0b87-42e7-b6a7-887216ce9110",
+            "first_displayed_rtp": 282000,
+            "last_displayed_rtp": 312000
+          },
+          "same_warmed_element": true,
+          "public_draws": 11,
+          "video_frames": 11,
+          "changing_video_frames": 10,
+          "audio_samples": 15360,
+          "audio_identity_hz": 660
+        },
+        "retired-native-fence": {
+          "candidate": "replacement_opr_6e9063e2-75cf-4dbb-9765-9fafc6e4f4c6",
+          "current": "mixed-native-3",
+          "old": "mixed-native-0",
+          "old_feedback_refused": true,
+          "operation_id": "native-rtc-public-b-original"
+        },
+        "return-started.ack": {
+          "native_decoded_audio_samples": 2880,
+          "native_decoded_fragmented_keys": 1,
+          "native_decoded_frames": 1,
+          "operation_id": "native-rtc-public-b-original-return",
+          "source_generation": 2,
+          "target_generation": 3
+        },
+        "return-overlap": {
+          "operation_id": "native-rtc-public-b-original-return",
+          "frames": 3,
+          "samples": 3840
+        },
+        "return-finished": {
+          "operation_id": "native-rtc-public-b-original-return",
+          "old_capture_closed": true,
+          "old_rtc_state": "closed",
+          "generation": 3,
+          "retired": "replacement_opr_6e9063e2-75cf-4dbb-9765-9fafc6e4f4c6"
+        },
+        "return-finished.ack": {
+          "native_public_decoded_audio_samples": 8640,
+          "native_public_decoded_frames": 5,
+          "operation_id": "native-rtc-public-b-original-return"
+        },
+        "original-browser-closure": {
+          "qualified": true,
+          "group_absent": true,
+          "deadline_renewed": false
+        }
+      },
+      "final_signed_release": {
+        "connection_generation": 2,
+        "floor": {
+          "carrier": "webrtc-rtp",
+          "first_public_rtp_timestamp": 255000,
+          "physical_writer_incarnation": "94bd0b63c5fc4d5bbbf4a5c6489f0e22",
+          "primary_ssrc": 1298693988
+        },
+        "operation_id": "native-rtc-public-b-original",
+        "operation_record_id": "opr_6e9063e2-75cf-4dbb-9765-9fafc6e4f4c6",
+        "original_frame": {
+          "last_old_ordinal": "206",
+          "ordinal": "213",
+          "realm": "bcd6d752d3724828b82039118617f59e"
+        },
+        "profile": "connect-receiver-video-release-v1",
+        "reservation_id": "pvr_8827043d-f5d0-4feb-8eeb-47499e4cebd1",
+        "source_connection_id": "mixed-native-0",
+        "source_cut_id": "source-cut-620654e8-0b87-42e7-b6a7-887216ce9110",
+        "stream_generation": 1,
+        "stream_id": "mixed-target-incoming",
+        "target_connection_id": "replacement_opr_6e9063e2-75cf-4dbb-9765-9fafc6e4f4c6",
+        "target_generation": 2
+      },
+      "first_presented_rtp": 282000,
+      "last_presented_rtp": 312000
+    }
+  },
+  "physical_671_forward_cold_trace": {
+    "passed": true,
+    "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder",
+    "binary_sha256": "a969d0795c246ceb145a0e8f5e6f1e2fd5535547f933109146420ecdc0ba30be",
+    "source_lock_sha256": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+    "browser_fixture_sha256": "34ff0afc52a73e704ae04404db79c527d35f281648ee65409ba2f1cb4ccc884a",
+    "public_sdk_sha256": "b6cf86321f598d1540bfb450f22d9a01a3fc8d2e7ddd895fd7f48b2be2474fec",
+    "raw_receipt_sha256": "0e796f40308e9413e7577a8c27e8ae39f4ab129d15fd2041c9943f1c65ac00d7",
+    "wire_and_ledger_exact": true,
+    "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 37.67s",
+    "held": {
+      "sdp": {
+        "target": "replacement_opr_4b1ca298-ef20-485e-a26b-2aaaf9223ee7",
+        "type": "answer"
+      },
+      "ready": {
+        "decoded_frames": 2,
+        "audio_samples": 2880,
+        "audio_field": "totalSamplesReceived",
+        "received_audio_packets": 3,
+        "audio_energy": 0.0056983434417633705
+      },
+      "renderer": {
+        "decoded_frames": 2,
+        "audio_samples": 1920,
+        "public_destination": {
+          "samples": 960,
+          "source_hz": 660,
+          "gain": 1,
+          "rms": 0.2156163634090641,
+          "explained_energy": 0.9953905994140767
+        }
+      }
+    },
+    "same_warmed_element": true,
+    "audio_samples": 11520,
+    "audio_source_hz": 660,
+    "decoded_frames": 7,
+    "signed_first_public_rtp": 279000,
+    "first_displayed_rtp": 330000,
+    "last_displayed_rtp": 348000,
+    "signed_release": {
+      "connection_generation": 2,
+      "floor": {
+        "carrier": "webrtc-rtp",
+        "first_public_rtp_timestamp": 279000,
+        "physical_writer_incarnation": "5689f120633e42089f4b467ffadcca52",
+        "primary_ssrc": 503558912
+      },
+      "operation_id": "native-rtc-public-b-original",
+      "operation_record_id": "opr_4b1ca298-ef20-485e-a26b-2aaaf9223ee7",
+      "original_frame": {
+        "last_old_ordinal": "229",
+        "ordinal": "236",
+        "realm": "37b1c4aa5a1846e1ab44b9c3cb02eb7c"
+      },
+      "profile": "connect-receiver-video-release-v1",
+      "reservation_id": "pvr_42a72b59-a53d-4039-b266-322a53876b3c",
+      "source_connection_id": "mixed-native-0",
+      "source_cut_id": "source-cut-6f71f98a-b08c-4307-85c0-7c804fb7fdab",
+      "stream_generation": 1,
+      "stream_id": "mixed-target-incoming",
+      "target_connection_id": "replacement_opr_4b1ca298-ef20-485e-a26b-2aaaf9223ee7",
+      "target_generation": 2
+    },
+    "retirement": {
+      "candidate": "replacement_opr_4b1ca298-ef20-485e-a26b-2aaaf9223ee7",
+      "current": "mixed-native-3",
+      "old": "mixed-native-0",
+      "old_feedback_refused": true,
+      "operation_id": "native-rtc-public-b-original"
+    },
+    "browser_closed": true
+  },
+  "restored_final_seal_contention": {
+    "source_lock_sha256": "8f54ee1921da48bf16a760cb677dc7821ae8ae96bd510be510c03864093d5e40",
+    "upstream_patch_sha256": "1cfc68a88b325f29eccd47ed16191c7358764931b248391395325cdd8bda64ac",
+    "component_binary_sha256": "c94a9c66315f6c29ec5cf8278d6ffe76139ddee637611859c1d9e71cb9f1ffbd",
+    "original_behavior": "A genuine incumbent state writer caused the pre-fix seal to report terminal MetadataBusy before physical pause and after physical drain. In the latter case the exact old delivery ticket resumed, the original anchor remained unpublished and no final frame was dispatched.",
+    "qualification": "Core reattempts only a typed refusal on the exact fully restored original. The service drops each authority, respects the unchanged deadline and rereads the same original grants. Foreign pauses, sealed frontiers, real permission failure, cancellation and uncertain physical effects retain their refusal.",
+    "core_invocations": [
+      {
+        "selector": "overlapping_warm_receipt_cannot_release_public_b_until_later_sealed_floor",
+        "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1066 filtered out; finished in 0.10s"
+      },
+      {
+        "selector": "overlapping_warm_receipt_cannot_release_public_b_until_later_sealed_floor",
+        "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1066 filtered out; finished in 0.09s"
+      },
+      {
+        "selector": "overlapping_warm_receipt_cannot_release_public_b_until_later_sealed_floor",
+        "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1066 filtered out; finished in 0.09s"
+      },
+      {
+        "selector": "incumbent_delivers_until_ready_then_seals_actual_last_primary_and_repair",
+        "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1066 filtered out; finished in 0.01s"
+      },
+      {
+        "selector": "native_restore_witness_controls::",
+        "result": "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out; finished in 0.26s"
+      }
+    ],
+    "service_controls": "38013aa29d76edea29a4dfa384b0985d69461e6eea4e7865909ff0c10ba03447",
+    "component_receipt_sha256": "e8b3dd9ad73a3e02dbc21092e2abe7a3f1dd29fa1772d0844bfec2ebcd591d64",
+    "physical_selector": "actual_native_old_to_firefox_defers_unpublished_seal_until_original_writer_releases",
+    "physical_status": "awaiting local focused Firefox proof on the registered source lock; the previous successful two directions used the 671 production source"
   }
 }
