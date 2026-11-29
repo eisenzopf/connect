@@ -112,5 +112,31 @@
     ],
     "binary_sha256": "a87ecd2bffea4d51f276ba0ef95a3f185c6cc47f2f20bda89c12191c7cc2228c"
   },
-  "scope": "Focused runs use the same selector and original media thresholds. The candidate was rebuilt with the then-current workspace dependencies. These results cover the initial call. The established replacement and mixed Firefox cases have separate verification."
+  "scope": "Focused runs use the same selector and original media thresholds. The candidate was rebuilt with the then-current workspace dependencies. These results cover the initial call. The established replacement and mixed Firefox cases have separate verification.",
+  "pre_watcher_change_controls": {
+    "binary_sha256": "a87ecd2bffea4d51f276ba0ef95a3f185c6cc47f2f20bda89c12191c7cc2228c",
+    "cases": {
+      "production_initial_sip_and_native_duplex_while_route_registration_is_held": {
+        "passed": true,
+        "returncode": 0,
+        "log_sha256": "40b8ce5bbd7d98a7a2b81b7aa87549a066bce7fcbe4920a7d5c974576297d6c7"
+      },
+      "production_initial_sip_received_signal_only_and_current_direction_permissions_preserve_call_without_media": {
+        "passed": false,
+        "returncode": 101,
+        "log_sha256": "55877a924495bb01456637ab2a8ff50b7856210446fddb3823269882e37663c0"
+      },
+      "production_native_to_initial_sip_signal_only_authority_keeps_call_and_dtmf_without_rtp": {
+        "passed": false,
+        "returncode": 101,
+        "log_sha256": "aec567de1ddebc5f4caf0edca91043870ee79dcdd46db2d445144d12d0ef41b5"
+      },
+      "production_initial_telephone_public_end_confirms_original_cleanup_after_generation_fence": {
+        "passed": true,
+        "returncode": 0,
+        "log_sha256": "d77a1dc9af360469eba528b1301b8549cb5b4ef5a38abfb3bbd1ac07fd2ac833"
+      }
+    },
+    "failed_control_reason": "Both signal-only fixtures tried to change credential permissions with a separate SQLite connection. SQLite rejected the write because the Store writer-guard function was absent. Neither fixture reached its media-revocation assertion. The updated setup uses the actual Store writer and awaits local verification."
+  }
 }
