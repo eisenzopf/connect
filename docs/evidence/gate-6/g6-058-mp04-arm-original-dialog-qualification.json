@@ -1,0 +1,92 @@
+{
+  "gate": "G6-058",
+  "plan_item": "MP-04",
+  "platform": "Local ARM Linux VM on the Mac Studio",
+  "scope": "Signed established SIP incumbent and successor continuity. Three eligible physical selectors ran serially after matching Mac checks.",
+  "artifact": {
+    "sha256": "ec40da628b962e5a0601963d753e72f1000938238d3b32454850f480142387a4",
+    "bytes": 258022600,
+    "profile": "release",
+    "crate": "connect-server",
+    "target": "gate6_canonical_runtime",
+    "feature": "test-support",
+    "build_log_sha256": "cdb5402ae79017204bca411a8438dbc133d2ea3f097888f6eca76500864d05ca",
+    "source_lock_sha256": "94f7ee172144605d356271d77059db0ecb5835e1d1e8eeed2cb12c9144aec802",
+    "mac_source_manifest_sha256": "dc51bea1198538c9f72c21661828c7a9db3e70212169b50e1278be859209ea7d",
+    "arm_augmented_input_manifest_sha256": "ad3d881049c197ecbe86f51eb9e4a839ca4dbbb32c0c937cea2a61c816238889",
+    "original_source_manifest_sha256": "fcdc9db3d0bc885da6750a5d3219f5007b597316662f38e99748663d9de4db96",
+    "source_files": 756,
+    "signed_fixture_files": 60,
+    "unique_rust_inputs": 812,
+    "embedded_assets": 3,
+    "workspace_literal_includes": 176,
+    "workspace_computed_includes": 13
+  },
+  "passed": 3,
+  "failed": 0,
+  "cases": [
+    {
+      "case": "early",
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::early::original_duplex_survives_signed_submission_private_attachment_and_muted_activation",
+      "passed": true,
+      "returncode": 0,
+      "seconds": 10.29,
+      "log_sha256": "c927be8e9dd74a5da1f750d8892cfb7e92095edf6cf0292d8560cb2b33beba1a",
+      "markers": [
+        "SIP early control submitted_ms=267 observed=[(305, Phase { attached: false, activated: false, readiness: false }), (483, Phase { attached: true, activated: false, readiness: false }), (517, Phase { attached: true, activated: true, readiness: false })]",
+        "SIP early sources total_each=47 largest_submission_gap_ms=22 between_ms=902-924",
+        "SIP early incumbent incumbent-to-retained total=39 before_submission=12 after_activation=17 largest_gap_ms=41 between_ms=686-727 source_submissions_in_gap=2 tail_ms=28",
+        "SIP early incumbent retained-to-incumbent total=39 before_submission=12 after_activation=17 largest_gap_ms=41 between_ms=686-727 source_submissions_in_gap=2 tail_ms=28",
+        "SIP early private isolation: queued incumbent markers=2"
+      ],
+      "assertions": []
+    },
+    {
+      "case": "pcma",
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::pcma_successor_carries_both_speakers_through_the_original_projection_hold",
+      "passed": true,
+      "returncode": 0,
+      "seconds": 27.05,
+      "log_sha256": "e5b72de66aed9a536e3450d0b8b18179135755e1b24d9a51c133e6121a957913",
+      "markers": [
+        "SIP held projection marker counts: old_published=25 old_received=25 new_published=460 new_received=460 committed=true",
+        "SIP held projection sip-to-native old=25 new=460 transition_ms=38 gap_ms=39 tail_ms=7 held_after_cut_ms=9238",
+        "SIP held projection native-to-sip old=25 new=460 transition_ms=36 gap_ms=40 tail_ms=10 held_after_cut_ms=9238",
+        "SIP/native audio telephone-after-compound-move: direction=sip-to-native marked=30",
+        "SIP/native audio telephone-after-compound-move: direction=native-to-sip marked=100",
+        "SIP/native audio telephone-independent-of-old-authority: direction=sip-to-native marked=30",
+        "SIP/native audio telephone-independent-of-old-authority: direction=native-to-sip marked=100",
+        "SIP/native audio telephone-after-original-preparation-expiry: direction=sip-to-native marked=30",
+        "SIP/native audio telephone-after-original-preparation-expiry: direction=native-to-sip marked=100"
+      ],
+      "assertions": []
+    },
+    {
+      "case": "pcmu",
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::pcmu_successor_carries_both_speakers_through_the_original_projection_hold",
+      "passed": true,
+      "returncode": 0,
+      "seconds": 27.87,
+      "log_sha256": "a7f0514e93a9a7def86e91a5a1a480effde12de9cecaddeab5e98e2ba547eb31",
+      "markers": [
+        "SIP held projection marker counts: old_published=22 old_received=22 new_published=381 new_received=384 committed=true",
+        "SIP held projection sip-to-native old=22 new=381 transition_ms=60 gap_ms=58 tail_ms=9 held_after_cut_ms=9853",
+        "SIP held projection native-to-sip old=22 new=384 transition_ms=57 gap_ms=58 tail_ms=12 held_after_cut_ms=9853",
+        "SIP/native audio telephone-after-compound-move: direction=sip-to-native marked=31",
+        "SIP/native audio telephone-after-compound-move: direction=native-to-sip marked=101",
+        "SIP/native audio telephone-independent-of-old-authority: direction=sip-to-native marked=30",
+        "SIP/native audio telephone-independent-of-old-authority: direction=native-to-sip marked=100",
+        "SIP/native audio telephone-after-original-preparation-expiry: direction=sip-to-native marked=29",
+        "SIP/native audio telephone-after-original-preparation-expiry: direction=native-to-sip marked=100"
+      ],
+      "assertions": []
+    }
+  ],
+  "deferred": [
+    {
+      "selector": "revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held",
+      "reason": "The Mac run stopped on its continuity precondition before injecting revocation. No ARM result is claimed for this selector."
+    }
+  ],
+  "full_matrix_runs": 0
+}
