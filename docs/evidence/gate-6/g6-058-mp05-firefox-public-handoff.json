@@ -68,5 +68,31 @@
       "observed_displayed_rtp_timestamps": 5,
       "log_sha256": "19eda0299b696f6b366d9868d5b34e366397ba2bbc3618b34e7fbe482710ba0c"
     }
+  },
+  "cancel_and_restore": {
+    "patch": {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-restore-overlapping-incumbent-at-current-physical-fence.patch",
+      "sha256": "10350578295813cbdeb1010cb79fd3ea32ecfe6d217022aba79c8427e5347488"
+    },
+    "source_lock": "16587705fde020e2dcc2835517571cdc9e88c4055cb420bae321f5c7f7f4af5f",
+    "base": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe",
+    "files": {
+      "crates/foundation/rvoip-core/src/staged_streams/old_video_freeze/restore.rs": {
+        "before": "10c0db459d7883b3cc511489d2c65d4147dacb372a3021a17c0b539d51e1e900",
+        "after": "bd935815f8d993917cb300b9743eac1cd0b0445031c0444199acf28da5e3b405"
+      },
+      "crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs": {
+        "before": "39ffd810cfba195224a9d3d016a2cc2fcd2c6aaf4bdb5a9cc786ebbd67ea9a80",
+        "after": "5bd19bcd65bb1df2e1caf69c37bf4027078eb7eeeeed9553c56fd08216638826"
+      }
+    },
+    "case": "cancelled_overlapping_native_receiver_keeps_eligible_old_and_checks_only_post_seal_writes",
+    "before": "Media(NotReady) after a legitimate Native write during overlap",
+    "after": "Current restoration metadata under the original authority before/after seal. A post-seal equal-ordinal write still invalidates custody.",
+    "red_sha256": "e9d82ff4996430b80b266fa8b3a6f41ee40d6579027e013a55903d94064542d5",
+    "green_sha256": "007a4a7912aab4475483337ba3a35cd1a2f658dbec32f9ffed09702a8549437e",
+    "green_passed": 3,
+    "matrix": false
   }
 }

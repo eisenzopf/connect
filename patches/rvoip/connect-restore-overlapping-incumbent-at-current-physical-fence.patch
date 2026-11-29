@@ -1,0 +1,92 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze/restore.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze/restore.rs
+@@ -60,7 +60,7 @@
+             || owner.frontier.target_connection()!=&preparation.intent().replacement {
+             return Err(StreamControlError::Authority);
+         }
+-        if owner.native.as_ref().is_some_and(|witness|!witness.is_current()) {
++        if !owner.frontier.physical_current(owner.native.as_ref()) {
+             return Err(StreamControlError::NotReady);
+         }
+         let old=owner.old.upgrade().ok_or(StreamControlError::Cancelled)?;
+@@ -98,8 +98,8 @@
+                 .ok_or(StreamControlError::Unsupported)?;
+             if !physical.coverage_complete || physical.physical_family!=original.family
+                 || physical.realm_incarnation!=Some(owner.frontier.realm_incarnation())
+-                || physical.maximum_potential_ordinal>owner.frontier.ordinal()
+-                || physical.inherited_potential_ordinal>owner.frontier.ordinal() {
++                || owner.frontier.final_ordinal().is_some_and(|floor|
++                    physical.maximum_potential_ordinal > floor || physical.inherited_potential_ordinal > floor) {
+                 return Err(StreamControlError::Authority);
+             }
+         }
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/native_restore_witness_controls.rs
+@@ -137,3 +137,67 @@
+     if let Err(error)=result {resume_unwind(error)}
+     assert!(ended_a&&ended_b&&clean_a&&clean_b&&survivor,"one retired Session must not invalidate another actual frozen owner; ended_a={ended_a} ended_b={ended_b} clean_a={clean_a} clean_b={clean_b} survivor={survivor}");
+ }
++
++#[tokio::test]
++async fn cancelled_overlapping_native_receiver_keeps_eligible_old_and_checks_only_post_seal_writes() {
++    for seal_before_cancel in [false, true] {
++        let mut room = ManagedRoom::with_video(true).await;
++        let result = catch_original(async {
++            let alice = domain(&room.conversation,&room.session,"overlap-owner","alice");
++            let bob = domain(&room.conversation,&room.session,"overlap-publisher","bob");
++            let coverage = Arc::new(PhysicalVideoExposureCoverage::new(false));
++            let native = native_activation::NativeVideoPhysicalDomain::new(coverage.clone());
++            let old = room.initial_with_native_video_profile(alice.clone(), Some((native,coverage.clone()))).await;
++            let source = room.initial(bob).await;
++            for (receiver,publisher) in [(&old,&source),(&source,&old)] {
++                room.select(receiver,vec![AudioSubscription::Connection(publisher.clone())]).await;
++            }
++            let receiver = &room.nodes[&old].controller;
++            let publisher = &room.nodes[&source].controller;
++            let logical = desired(Medium::Video).logical_id;
++            receiver.change_direct_subscriptions(receiver.revision(), DirectSubscriptionChange::Subscribe(vec![
++                DirectSubscription::new(publisher,logical.clone(),logical)]),deadline(),CancellationToken::new(),None).await.unwrap();
++            let ready = prepared(&mut room,&alice,&old,&source).await;
++            let held = Command::Audience {root:ready.grant.clone(),plan:ready.plan.media().audience().clone()};
++            let backend = room.nodes[&old].backend.clone();
++            let port = backend.port(Medium::Video);
++            let ticket = port.0.ticket(TicketSide::Egress);
++            let mut output = port.take_egress().unwrap();
++            let anchor = room.orch.try_anchor_staged_public_video_with_reservation(&ready.plan,&ready.reservation,&held)
++                .await.unwrap().unwrap();
++            let (packet, original) = video_packet(&room.nodes[&source],93000,None);
++            let original = original.unwrap();
++            publish_packet(&room.nodes[&source], packet, Some(original.clone())).await;
++            outgoing(&mut output).await.deliver(|_| async {
++                let mut writers = backend.native_writers.lock().unwrap();
++                let writer = writers.get_mut(&port.binding().transport_id).unwrap();
++                writer.observe_video_potential(Some(&original));
++                writer.reserve_next()?;
++                Ok(())
++            }).await.unwrap();
++            assert!(original.frame_realm().unwrap().ordinal() > anchor.warm_ordinal());
++            if seal_before_cancel {
++                room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan,&anchor,&held).await.unwrap();
++                assert_eq!(anchor.final_ordinal(),Some(original.frame_realm().unwrap().ordinal()));
++            }
++            assert!(ready.root.cancel());
++            let status = room.orch.staged_old_video_restore_readiness(&ready.plan).unwrap();
++            assert_eq!(status.resource_state(), old_video_freeze::OldVideoRestoreResourceState::Ready);
++            assert_eq!(status.sources()[0].connection,source);
++            assert!(room.orch.staged_old_video_restore_source_hints(&ready.plan).is_ok());
++            assert_eq!(ticket.is_active(), !seal_before_cancel);
++            assert!(!coverage.mark_escaped());
++            if seal_before_cancel {
++                // A write after physical cut still invalidates restoration, even when the
++                // adapter observes exactly the same original frame/ordinal again.
++                backend.native_writers.lock().unwrap().get_mut(&port.binding().transport_id).unwrap()
++                    .observe_video_potential(Some(&original));
++                assert!(room.orch.staged_old_video_restore_readiness(&ready.plan).is_err());
++                assert!(!ticket.is_active());
++            }
++        }).await;
++        let cleanup = room.close_originals().await;
++        if let Err(error) = result { resume_unwind(error); }
++        assert!(cleanup.into_iter().all(|done|done));
++    }
++}

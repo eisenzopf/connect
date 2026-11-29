@@ -1,0 +1,463 @@
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -325,6 +325,7 @@
+     connection_id: ConnectionId,
+     session_id: SessionId,
+     lifecycle_handle: OnceLock<SessionRegistryHandle>,
++    media_mapping_admitted: AtomicBool,
+     target: String,
+     context: Arc<SipOriginateContext>,
+     sip_call_id: Arc<str>,
+@@ -365,6 +366,7 @@
+             connection_id,
+             session_id,
+             lifecycle_handle: OnceLock::new(),
++            media_mapping_admitted: AtomicBool::new(false),
+             target,
+             context,
+             sip_call_id,
+@@ -402,6 +404,12 @@
+         self.lifecycle_handle.set(handle).is_ok()
+     }
+ 
++    fn admitted_media_current(&self) -> bool {
++        !self.final_cancelled.load(Ordering::Acquire)
++            && self.media_mapping_admitted.load(Ordering::Acquire)
++            && self.lifecycle_handle.get().is_some_and(|handle| self.stream.bound_writer_current(handle))
++    }
++
+     fn cancel_route(&self) {
+         self.final_cancelled.store(true,Ordering::Release);
+         self.cancel.send_replace(true);
+@@ -477,6 +485,7 @@
+                     if state.terminal.is_none() {
+                         state.terminal = Some(event);
+                     }
++                    self.final_cancelled.store(true, Ordering::Release);
+                     state.phase = SipOutboundRoutePhase::Terminating;
+                 } else if state.terminal.is_none() {
+                     if state.events.len() == SIP_OUTBOUND_EVENT_STAGE_CAPACITY {
+@@ -493,6 +502,7 @@
+                     if state.terminal.is_none() {
+                         state.terminal = Some(event);
+                     }
++                    self.final_cancelled.store(true, Ordering::Release);
+                     state.phase = SipOutboundRoutePhase::Terminating;
+                     SipRouteStageDisposition::Retained
+                 } else if state.remote_terminal_seen {
+@@ -577,6 +587,7 @@
+                     None => {
+                         let remote_terminal = state.remote_terminal_seen;
+                         state.phase = if remote_terminal {
++                            self.final_cancelled.store(true, Ordering::Release);
+                             SipOutboundRoutePhase::Terminating
+                         } else {
+                             SipOutboundRoutePhase::Active
+@@ -621,6 +632,7 @@
+                     state.phase,
+                     SipOutboundRoutePhase::Terminating | SipOutboundRoutePhase::Terminated
+                 ) {
++                    self.final_cancelled.store(true, Ordering::Release);
+                     state.phase = SipOutboundRoutePhase::Failed;
+                 }
+                 true
+@@ -688,6 +700,7 @@
+                     state.cleanup_event = Some(event);
+                 }
+             }
++            self.final_cancelled.store(true, Ordering::Release);
+             state.phase = match state.phase {
+                 SipOutboundRoutePhase::Terminated => SipOutboundRoutePhase::Terminated,
+                 _ => SipOutboundRoutePhase::Terminating,
+@@ -747,6 +760,7 @@
+             .state
+             .lock()
+             .unwrap_or_else(|poisoned| poisoned.into_inner());
++        self.final_cancelled.store(true, Ordering::Release);
+         state.phase = SipOutboundRoutePhase::Terminated;
+         // Once local cleanup has started with an explicit cause, subsequent
+         // signaling teardown is an effect of that cause. Preserve the local
+@@ -2032,6 +2046,7 @@
+                         owner,
+                     },
+                 );
++                route.media_mapping_admitted.store(true, Ordering::Release);
+                 Some(SipRouteEpoch {
+                     session_id: epoch.session_id,
+                     connection_id: epoch.connection_id,
+@@ -2196,6 +2211,13 @@
+             | AdapterEvent::StepUpResponse { connection_id, .. } => Some(connection_id),
+             _ => None,
+         }
++    }
++
++    #[cfg(feature = "test-hooks")]
++    #[doc(hidden)]
++    pub fn with_mapping_writer_for_test<T>(&self, hold: impl FnOnce() -> T) -> T {
++        let _mapping = self.mapping_lock.lock().unwrap_or_else(|p| p.into_inner());
++        hold()
+     }
+ 
+     /// Configure the maximum number of active SIP mappings. The second value
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement.rs
+@@ -45,6 +45,14 @@
+     controller: Arc<rvoip_core::staged_streams::StreamController>,
+ }
+ impl Context {
++    fn packet_route_current(&self) -> bool {
++        replacement_lifetime_current(self) && !self.principal.is_expired()
++            && self.adapter.upgrade().is_some()
++            && self.route.get().and_then(Weak::upgrade).is_some_and(|route| {
++                route.admitted_media_current()
++                    && route.replacement.get().is_some_and(|current| std::ptr::eq(self, current.as_ref()))
++            })
++    }
+     fn media_route_current(&self) -> bool {
+         if !replacement_lifetime_current(self) || self.principal.is_expired() {
+             return false;
+@@ -84,11 +92,19 @@
+     }
+ }
+ impl SipDeviceReplacementContext {
++    /// Hold the real signaling mapping writer for this physical context.
++    #[cfg(feature = "test-hooks")]
++    #[doc(hidden)]
++    pub fn with_mapping_writer_for_test(&self, hold: impl FnOnce()) -> bool {
++        let Some(adapter) = self.inner.adapter.upgrade() else { return false; };
++        adapter.with_mapping_writer_for_test(hold);
++        true
++    }
+     /// Actual currently bound SIP audio negotiation. This is metadata only:
+     /// it grants no packet, decoder, preparation or confirmation authority.
+     /// Dormant, expired and retired route contexts cannot report a codec.
+     pub fn negotiated_audio_codec(&self) -> CoreResult<rvoip_core::capability::CodecInfo> {
+-        if !self.inner.media_route_current() {
++        if !self.inner.packet_route_current() {
+             return Err(RvoipError::InvalidState(
+                 "SIP replacement media is not bound",
+             ));
+@@ -139,7 +155,7 @@
+             return Err(StreamControlError::NotReady);
+         }
+         let weak = Arc::downgrade(&self.inner);
+-        let current = Arc::new(move || weak.upgrade().is_some_and(|c| c.media_route_current()));
++        let current = Arc::new(move || weak.upgrade().is_some_and(|c| c.packet_route_current()));
+         let pending = &self.inner.pending;
+         let conversation = self
+             .inner
+--- a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
++++ b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+@@ -198,6 +198,13 @@
+                 *route.initial_signaling.borrow() == Signaling::Answered && !*route.cancel.borrow()
+             })
+     }
++    fn packet_route_current(&self) -> bool {
++        self.prepared.ticket_is_current() && self.adapter.upgrade().is_some()
++            && self.route.upgrade().is_some_and(|route| {
++                route.admitted_media_current()
++                    && route.initial_participant.get().is_some_and(|current| std::ptr::eq(self, current.as_ref()))
++            })
++    }
+     fn route_current(&self) -> bool {
+         if !self.prepared.is_current() {
+             return false;
+@@ -365,6 +372,14 @@
+     }
+ }
+ impl SipInitialParticipantContext {
++    /// Hold the real signaling mapping writer for this physical context.
++    #[cfg(feature = "test-hooks")]
++    #[doc(hidden)]
++    pub fn with_mapping_writer_for_test(&self, hold: impl FnOnce()) -> bool {
++        let Some(adapter) = self.inner.adapter.upgrade() else { return false; };
++        adapter.with_mapping_writer_for_test(hold);
++        true
++    }
+     /// Await a real remote answer on this exact route, including an answer
+     /// captured before context installation. A timeout/cancellation consumes
+     /// no answer; at most one successful waiter receives the opaque fact.
+@@ -400,7 +415,7 @@
+     }
+     /// Actual negotiated route metadata only; it grants no media publication.
+     pub fn negotiated_audio_codec(&self) -> CoreResult<rvoip_core::capability::CodecInfo> {
+-        if !self.inner.route_current() {
++        if !self.inner.packet_route_current() {
+             return Err(RvoipError::InvalidState("initial SIP route retired"));
+         }
+         let route = self
+@@ -446,7 +461,7 @@
+             .ok_or(StreamControlError::Cancelled)?;
+         let prepared = &self.inner.prepared;
+         let weak = Arc::downgrade(&self.inner);
+-        let current = Arc::new(move || weak.upgrade().is_some_and(|c| c.route_current()));
++        let current = Arc::new(move || weak.upgrade().is_some_and(|c| c.packet_route_current()));
+         let bridge = crate::media_stream::guarded::SipGuardedMedia::new(
+             route.stream.clone(),
+             (
+--- a/crates/sip/rvoip-sip/src/media_stream.rs
++++ b/crates/sip/rvoip-sip/src/media_stream.rs
+@@ -417,9 +417,24 @@
+ /// One-take wrapper for the inbound `MediaFrame` receiver — mirrors the
+ /// `WebRtcMediaStream` shape so consumers calling `frames_in()` twice get
+ /// a closed channel on the second call instead of a panic.
++struct PublishedCodec {
++    writer: RwLock<CodecInfo>,
++    current: arc_swap::ArcSwap<CodecInfo>,
++}
++impl PublishedCodec {
++    fn new(value: CodecInfo) -> Self {
++        Self { writer: RwLock::new(value.clone()), current: arc_swap::ArcSwap::from_pointee(value) }
++    }
++    fn set(&self, value: CodecInfo) {
++        let mut writer = self.writer.write().unwrap_or_else(|p| p.into_inner());
++        *writer = value.clone();
++        self.current.store(Arc::new(value));
++    }
++}
++
+ struct SipMediaStreamInner {
+     stream_id: StreamId,
+-    codec: Arc<RwLock<CodecInfo>>,
++    codec: Arc<PublishedCodec>,
+     direction: Direction,
+     frames_in_rx: Mutex<Option<mpsc::Receiver<MediaFrame>>>,
+     frames_in_tx: Mutex<Option<mpsc::Sender<MediaFrame>>>,
+@@ -478,6 +493,8 @@
+ }
+ 
+ struct SipMediaLifecycleState {
++    bound: AtomicBool,
++    writer: std::sync::OnceLock<(crate::session_registry::SessionRegistryHandle, Weak<crate::adapters::media_adapter::BoundAudioWriter>)>,
+     state: Mutex<SipMediaLifecycle>,
+     updates: watch::Sender<SipMediaLifecycle>,
+ }
+@@ -486,6 +503,8 @@
+     fn new() -> Self {
+         let (updates, _) = watch::channel(SipMediaLifecycle::Dormant);
+         Self {
++            bound: AtomicBool::new(false),
++            writer: std::sync::OnceLock::new(),
+             state: Mutex::new(SipMediaLifecycle::Dormant),
+             updates,
+         }
+@@ -514,6 +533,7 @@
+         if !allowed(*state) {
+             return false;
+         }
++        self.bound.store(next == SipMediaLifecycle::Bound, Ordering::Release);
+         *state = next;
+         self.updates.send_replace(next);
+         true
+@@ -577,6 +597,14 @@
+ }
+ 
+ impl SipMediaStream {
++    /// Lock-free observation of the exact writer bound by the audio driver.
++    /// The registry slot, session generation and physical resource each revoke it.
++    pub(crate) fn bound_writer_current(&self, handle: &crate::session_registry::SessionRegistryHandle) -> bool {
++        self.source_ready() && self.inner.lifecycle.writer.get().is_some_and(|(original, writer)| {
++            original == handle && writer.upgrade().is_some_and(|writer| writer.is_current())
++        })
++    }
++
+     #[cfg(feature = "test-hooks")]
+     pub(crate) fn inject_failure_for_test(&self) -> bool {
+         self.inner.lifecycle.mark_failed()
+@@ -643,7 +671,7 @@
+         Arc::new(Self {
+             inner: Arc::new(SipMediaStreamInner {
+                 stream_id,
+-                codec: Arc::new(RwLock::new(codec)),
++                codec: Arc::new(PublishedCodec::new(codec)),
+                 direction,
+                 frames_in_rx: Mutex::new(Some(frames_in_rx)),
+                 frames_in_tx: Mutex::new(Some(frames_in_tx)),
+@@ -898,11 +926,7 @@
+                 owner.retire();
+             }
+         }
+-        *self
+-            .inner
+-            .codec
+-            .write()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = descriptor.clone();
++        self.inner.codec.set(descriptor.clone());
+         self.inner
+             .codec_updates
+             .send_replace(Some(SipMediaCodecRuntime {
+@@ -1105,7 +1129,7 @@
+     coordinator: Arc<UnifiedCoordinator>,
+     session_id: SessionId,
+     stream_id: StreamId,
+-    codec_descriptor_slot: Arc<RwLock<CodecInfo>>,
++    codec_descriptor_slot: Arc<PublishedCodec>,
+     codec_updates: watch::Sender<Option<SipMediaCodecRuntime>>,
+     frames_in_tx: mpsc::Sender<MediaFrame>,
+     frames_out_rx: mpsc::Receiver<MediaFrame>,
+@@ -1214,9 +1238,7 @@
+             return;
+         }
+     };
+-    *codec_descriptor_slot
+-        .write()
+-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = resolved_descriptor;
++    codec_descriptor_slot.set(resolved_descriptor);
+     let runtime = SipMediaCodecRuntime {
+         negotiated,
+         payload_type,
+@@ -1255,7 +1277,8 @@
+         lifecycle.mark_failed();
+         return;
+     }
+-    if !lifecycle.mark_bound() {
++    let target = Arc::new(target);
++    if lifecycle.writer.set((handle.clone(), Arc::downgrade(&target))).is_err() || !lifecycle.mark_bound() {
+         return;
+     }
+ 
+@@ -1420,7 +1443,7 @@
+ }
+ 
+ struct SipAudioWriter {
+-    target: crate::adapters::media_adapter::BoundAudioWriter,
++    target: Arc<crate::adapters::media_adapter::BoundAudioWriter>,
+     runtime: SipMediaCodecRuntime,
+     decoder: SipPayloadCodec,
+     channels: u8,
+@@ -1452,7 +1475,7 @@
+     }
+ }
+ async fn run_outbound_pump(
+-    target: crate::adapters::media_adapter::BoundAudioWriter,
++    target: Arc<crate::adapters::media_adapter::BoundAudioWriter>,
+     runtime: SipMediaCodecRuntime,
+     mut codec_updates: watch::Receiver<Option<SipMediaCodecRuntime>>,
+     mut frames_out_rx: mpsc::Receiver<MediaFrame>,
+@@ -1549,7 +1572,7 @@
+             Err(std::sync::TryLockError::Poisoned(error))=>error.into_inner(),
+         };
+         if *lifecycle!=SipMediaLifecycle::Bound {return Err(Error::Unavailable);}
+-        let codec=match self.inner.codec.try_read() {
++        let codec=match self.inner.codec.writer.try_read() {
+             Ok(value)=>value,Err(std::sync::TryLockError::WouldBlock)=>return Err(Error::Busy),
+             Err(std::sync::TryLockError::Poisoned(error))=>error.into_inner(),
+         };
+@@ -1568,11 +1591,7 @@
+     }
+ 
+     fn codec(&self) -> CodecInfo {
+-        self.inner
+-            .codec
+-            .read()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+-            .clone()
++        self.inner.codec.current.load().as_ref().clone()
+     }
+ 
+     fn direction(&self) -> Direction {
+@@ -1580,7 +1599,7 @@
+     }
+ 
+     fn source_ready(&self) -> bool {
+-        self.inner.lifecycle.current() == SipMediaLifecycle::Bound
++        self.inner.lifecycle.bound.load(Ordering::Acquire)
+     }
+ 
+     fn frames_in(&self) -> mpsc::Receiver<MediaFrame> {
+@@ -2484,16 +2503,31 @@
+         let lifecycle=stream.inner.lifecycle.state.lock().unwrap();
+         assert!(matches!(stream.try_with_current_bound_codec(|_|Ok(())),Err(CurrentMetadataError::Busy)));
+         drop(lifecycle);
+-        let codec=stream.inner.codec.write().unwrap();
++        // Ordinary established readers continue on the published format while
++        // final control legitimately excludes a competing metadata cut.
++        let expected = stream.codec();
++        let (seen, received) = std::sync::mpsc::channel();
++        let result = std::thread::scope(|scope| {
++            let state = stream.inner.lifecycle.state.lock().unwrap();
++            let metadata = stream.inner.codec.writer.write().unwrap();
++            let source = &stream;
++            scope.spawn(move || { let _ = seen.send((source.source_ready(), source.codec())); });
++            let result = received.recv_timeout(std::time::Duration::from_secs(2));
++            drop(metadata);
++            drop(state);
++            result
++        });
++        assert_eq!(result.unwrap(), (true, expected));
++        let codec=stream.inner.codec.writer.write().unwrap();
+         assert!(matches!(stream.try_with_current_bound_codec(|_|Ok(())),Err(CurrentMetadataError::Busy)));
+         drop(codec);
+         stream.try_with_current_bound_codec(|actual| {
+-            assert_eq!(actual,&*stream.inner.codec.try_read().unwrap());
+-            assert!(stream.inner.codec.try_write().is_err());
++            assert_eq!(actual,&*stream.inner.codec.writer.try_read().unwrap());
++            assert!(stream.inner.codec.writer.try_write().is_err());
+             assert!(stream.inner.lifecycle.state.try_lock().is_err());
+             Ok(())
+         }).unwrap();
+-        assert!(stream.inner.codec.try_write().is_ok());assert!(stream.inner.lifecycle.state.try_lock().is_ok());
++        assert!(stream.inner.codec.writer.try_write().is_ok());assert!(stream.inner.lifecycle.state.try_lock().is_ok());
+         stream.inner.lifecycle.mark_closed();
+         assert!(matches!(stream.try_with_current_bound_codec(|_|Ok(())),Err(CurrentMetadataError::Unavailable)));
+     }
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -124,3 +124,24 @@
+     assert!(!failure.is_busy());failure.finish();assert_eq!(calls,0);drop(resource);
+     foreign.close().await;f.close().await;
+ }
++
++#[tokio::test]
++async fn bound_codec_without_a_real_writer_cannot_arm_managed_packets() {
++    let f = Fixture::new("no-packet-writer").await;
++    assert!(f.route.stream.source_ready());
++    let (tx, rx) = std::sync::mpsc::channel();
++    let result = std::thread::scope(|scope| {
++        let mapping = f.adapter.mapping_lock.lock().unwrap();
++        let state = f.route.state.lock().unwrap();
++        let context = &f.context;
++        scope.spawn(move || {
++            let _ = tx.send(context.negotiated_audio_codec().is_ok());
++        });
++        let result = rx.recv_timeout(Duration::from_secs(2));
++        drop(state);
++        drop(mapping);
++        result
++    });
++    assert_eq!(result.unwrap(), false);
++    f.close().await;
++}
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/outbound.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/outbound.rs
+@@ -102,10 +102,9 @@
+         self.cancellation.clone()
+     }
+ 
+-    /// Resource liveness only. Every signaling/media write still needs a fresh
+-    /// host policy read. After admission the preparation deadline no longer
+-    /// governs an established route's separately authorized lifetime.
+-    pub fn is_current(&self) -> bool {
++    /// The issuing Core ticket still owns its original generation and deadline.
++    /// An adapter must independently verify its exact physical route before IO.
++    pub fn ticket_is_current(&self) -> bool {
+         let decision = self.shared.decision.load(Ordering::Acquire);
+         matches!(
+             decision,
+@@ -115,9 +114,13 @@
+             && !self.cancellation.is_cancelled()
+             && !self.principal.is_expired()
+             && self.owner.strong_count() != 0
+-            && self
+-                .adapter
+-                .upgrade()
++            && self.adapter.strong_count() != 0
++    }
++
++    /// Full control-side observation, including the adapter route registry.
++    pub fn is_current(&self) -> bool {
++        self.ticket_is_current()
++            && self.adapter.upgrade()
+                 .is_some_and(|adapter| adapter.is_connection_live(&self.lifecycle.connection_id))
+     }
+     // A provisional route is deliberately unavailable through Core's ordinary

@@ -3511,6 +3511,21 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-verify-webrtc-fanout-through-port-observation.patch",
       "sha256": "30a2a48cefe4f9cd020514cb8a26189ca1ef81981270ef322a3a04c76c998da3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-observe-admitted-managed-audio.patch",
+      "sha256": "4505d54bd3041c321f9ca30b36019e9763343c90cbc6b74215dcbd2814c5f8e6"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-overlap-incumbent-video-until-signed-receiver-readiness.patch",
+      "sha256": "6eaa227b3bb0d05de2a4afeb2c561d73626d6b41091b0079fb36152639bd82e8"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-restore-overlapping-incumbent-at-current-physical-fence.patch",
+      "sha256": "10350578295813cbdeb1010cb79fd3ea32ecfe6d217022aba79c8427e5347488"
     }
   ]
 }

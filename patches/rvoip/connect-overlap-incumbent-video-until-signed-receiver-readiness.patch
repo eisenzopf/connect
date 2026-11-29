@@ -1,0 +1,850 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
+@@ -5,7 +5,7 @@
+     pub async fn freeze_staged_device_replacement_video_with_held(
+         self:&Arc<Self>,plan:&ManagedAudioDeviceReplacementPlan,held:&(dyn Any+Send+Sync),
+     )->ControlResult<Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>> {
+-        self.freeze_public_video_inner(plan,None,held,false).await?
++        self.freeze_public_video_inner(plan,None,held,false,false).await?
+             .ok_or(ParticipantControlError::Media(StreamControlError::NotReady))
+     }
+     /// SAME pre-cut B reservation is required for the public warm workflow.
+@@ -15,7 +15,7 @@
+         reservation:&crate::staged_streams::public_video_reservation::PublicVideoReservationPreparation,
+         held:&(dyn Any+Send+Sync),
+     )->ControlResult<Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>> {
+-        self.freeze_public_video_inner(plan,Some(reservation),held,false).await?
++        self.freeze_public_video_inner(plan,Some(reservation),held,false,false).await?
+             .ok_or(ParticipantControlError::Media(StreamControlError::NotReady))
+     }
+     /// None ONLY typed MetadataBusy with the SAME exact freeze slot still
+@@ -25,7 +25,41 @@
+         reservation:&crate::staged_streams::public_video_reservation::PublicVideoReservationPreparation,
+         held:&(dyn Any+Send+Sync),
+     )->ControlResult<Option<Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>>> {
+-        self.freeze_public_video_inner(plan,Some(reservation),held,true).await
++        self.freeze_public_video_inner(plan,Some(reservation),held,true,false).await
++    }
++    /// Reserve the private decoder watermark while the incumbent remains eligible.
++    pub async fn try_anchor_staged_public_video_with_reservation(
++        self: &Arc<Self>, plan: &ManagedAudioDeviceReplacementPlan,
++        reservation: &crate::staged_streams::public_video_reservation::PublicVideoReservationPreparation,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<Option<Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>>> {
++        self.freeze_public_video_inner(plan, Some(reservation), held, true, true).await
++    }
++
++    /// Seal only this original incumbent's physical video egress after target readiness.
++    pub async fn seal_staged_public_video_after_ready_with_held(
++        self: &Arc<Self>, plan: &ManagedAudioDeviceReplacementPlan,
++        anchor: &Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<()> {
++        let p = &plan.preparation;
++        self.owns_replacement(p)?;
++        p.check()?;
++        let _flight = p.flight.clone().try_acquire_owned().map_err(|_|ParticipantTransitionError::Conflict)?;
++        let request = scope(p, ReplacementPhase::FreezeVideo, Some(&plan.media));
++        let control = p.runtime.policy.current_replacement_control(&request, held)?;
++        let validate = || -> std::result::Result<(), StreamControlError> {
++            self.owns_replacement(p).map_err(handoff::media_error)?;
++            p.check().map_err(handoff::media_error)?;
++            let authority = control.current(&request).map_err(handoff::media_error)?;
++            check_authority(&request, &authority).map_err(handoff::media_error)?;
++            if plan.media.old_may_speak() && !authority.may_send_audio { return Err(StreamControlError::Authority); }
++            Ok(())
++        };
++        validate()?;
++        let deadline = deadline_for(&p.principal, p.deadline.min(control.deadline));
++        let scene = p.runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
++        Ok(scene.seal_old_video_anchor(&plan.media, anchor, deadline, &control.cancellation, &validate).await?)
+     }
+     #[cfg(test)]
+     pub(crate) fn set_after_staged_public_video_frozen_for_test(
+@@ -40,7 +74,7 @@
+     async fn freeze_public_video_inner(
+         self:&Arc<Self>,plan:&ManagedAudioDeviceReplacementPlan,
+         reservation:Option<&crate::staged_streams::public_video_reservation::PublicVideoReservationPreparation>,
+-        held:&(dyn Any+Send+Sync),defer_metadata:bool,
++        held:&(dyn Any+Send+Sync),defer_metadata:bool,overlap:bool,
+     )->ControlResult<Option<Arc<crate::staged_streams::old_video_freeze::FrozenOldVideoFrontier>>> {
+         let p=&plan.preparation;
+         self.owns_replacement(p)?;p.check()?;
+@@ -78,7 +112,7 @@
+             scene.preflight_old_video_initial_picture_sources(&plan.media)?;
+             validate()?;
+         }
+-        let frozen=scene.freeze_old_video_pinned(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight).await?;
++        let frozen=scene.freeze_old_video_pinned_mode(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight,overlap).await?;
+         let frontier=frozen.frontier_metadata();
+         #[cfg(test)]
+         if reservation.is_some() {scene.after_old_video_frozen_for_test(&plan.media,&frontier);}
+--- a/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
+@@ -35,14 +35,24 @@
+ /// Opaque SAME-realm conservative potential-exposure ceiling. No public ctor,
+ /// Deserialize or Clone. Scalars alone are not a current freeze/IO grant.
+ pub struct FrozenOldVideoFrontier {
+-    operation:String,source:ConnectionId,target:ConnectionId,realm:u128,ordinal:u64,
++    operation:String,source:ConnectionId,target:ConnectionId,realm:u128,ordinal:u64,overlap:bool,final_floor:std::sync::OnceLock<u64>,sealed_native:std::sync::OnceLock<native_activation::NativeFrozenPhysicalWitness>,
+ }
+ impl FrozenOldVideoFrontier {
+     pub fn operation_id(&self)->&str {&self.operation}
+     pub fn source_connection(&self)->&ConnectionId {&self.source}
+     pub fn target_connection(&self)->&ConnectionId {&self.target}
+     pub fn realm_incarnation(&self)->u128 {self.realm}
+-    pub fn ordinal(&self)->u64 {self.ordinal}
++    pub fn warm_ordinal(&self)->u64 { self.ordinal }
++    pub fn final_ordinal(&self)->Option<u64> {
++        if self.overlap { self.final_floor.get().copied() } else { Some(self.ordinal) }
++    }
++    fn physical_current(&self, native:Option<&native_activation::NativeFrozenPhysicalWitness>)->bool {
++        if !self.overlap { return native.is_none_or(native_activation::NativeFrozenPhysicalWitness::is_current); }
++        if let Some(sealed)=self.sealed_native.get() { return sealed.is_current(); }
++        native.is_none_or(native_activation::NativeFrozenPhysicalWitness::anchor_current)
++    }
++    pub fn requires_final_seal(&self)->bool { self.overlap }
++    pub fn ordinal(&self)->u64 { self.final_ordinal().unwrap_or(self.ordinal) }
+ }
+ /// Historical exact original-slot resources, never a current permission or IO grant.
+ #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+@@ -84,6 +94,7 @@
+ /// Actual nonclone held resources live once in this object, never in a cloned
+ /// metadata receipt. Plan clones share only ONE owner/slot.
+ struct HeldOldVideo {
++    unsealed_anchor:bool,
+     ports:Vec<FrozenPort>,
+     guards:Vec<PeerQuiescenceGuard>,
+     seal:Option<FrozenProtection>,
+@@ -96,6 +107,10 @@
+     fn drop(&mut self) {
+         // Do NOT let ordinary PeerQuiescenceGuard::Drop resume an uncertain B
+         // handoff. Exact ticket retirement cannot touch a successor generation.
++        if self.unsealed_anchor {
++            if let Some(seal) = self.seal.take() { seal.release_unmoved_incumbent(); }
++            return;
++        }
+         for old in &self.ports {old.ticket.retire_if_current();}
+         if let Some(seal)=self.seal.take() {seal.retire();}
+         // guards and original controller flight release only after retirement.
+@@ -131,7 +146,7 @@
+         self.live.load(Ordering::Acquire) && !self.cancellation.is_cancelled()
+             && tokio::time::Instant::now()<self.deadline && self.seal.is_current()
+             && self.tickets.iter().all(PeerRouteTicket::is_current)
+-            && self.native.as_ref().is_none_or(native_activation::NativeFrozenPhysicalWitness::is_current)
++            && self.frontier.physical_current(self.native.as_ref())
+     }
+ }
+ impl FrozenOldVideo {
+@@ -144,7 +159,7 @@
+             return Err(StreamControlError::Authority);
+         }
+         if self.cancellation.is_cancelled() {return Err(StreamControlError::Cancelled);}
+-        if self.native.as_ref().is_some_and(|witness|!witness.is_current()){return Err(StreamControlError::NotReady);}
++        if !self.frontier.physical_current(self.native.as_ref()){return Err(StreamControlError::NotReady);}
+         if tokio::time::Instant::now()>=self.deadline {return Err(StreamControlError::Deadline);}
+         let old=self.old.upgrade().ok_or(StreamControlError::Cancelled)?;
+         old.check_credential_snapshot(&self.credential)?;
+@@ -161,7 +176,7 @@
+         self.validate_old_state_with(state,&validate_port)
+     }
+     fn validate_old_state_with(&self,state:&State,validate:&dyn Fn(&Arc<Port>,&PeerRouteTicket)->ControlResult<()>)->ControlResult<()> {
+-        if self.native.as_ref().is_some_and(|witness|!witness.is_current()){return Err(StreamControlError::NotReady);}
++        if !self.frontier.physical_current(self.native.as_ref()){return Err(StreamControlError::NotReady);}
+         if state.closed || state.model.revision()!=self.revision {return Err(MediaTransitionError::Conflict.into());}
+         let held=self.held.lock().map_err(|_|StreamControlError::Authority)?;
+         let held=held.as_ref().ok_or(StreamControlError::Cancelled)?;
+@@ -176,8 +191,7 @@
+                 .ok_or_else(||unsupported_leaf(Some(&self.frontier.operation),"frozen-old-validation-snapshot","existing-frozen-owner",Some(self.frontier.realm),old.port.video_exposure.get()))?;
+             if !snapshot.coverage_complete || snapshot.physical_family!=old.family ||
+                 snapshot.realm_incarnation!=Some(self.frontier.realm) ||
+-                snapshot.maximum_potential_ordinal>self.frontier.ordinal ||
+-                snapshot.inherited_potential_ordinal>self.frontier.ordinal {
++                self.frontier.final_ordinal().is_some_and(|floor| snapshot.maximum_potential_ordinal>floor || snapshot.inherited_potential_ordinal>floor) {
+                 return Err(StreamControlError::Authority);
+             }
+         }
+@@ -243,10 +257,11 @@
+         ports:&super::control_port_guards::PortCutGuards<'_>,tickets:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>,
+     )->ControlResult<()> {
+         let Some(owner)=&self.facts.owner else {return Ok(());};
++        if owner.frontier.final_ordinal().is_none() { return Err(StreamControlError::NotReady); }
+         if owner.intent.upgrade().is_none_or(|original|!std::ptr::eq(original.as_ref(),intent)) {return Err(StreamControlError::Authority);}
+         if owner.cancellation.is_cancelled() {return Err(StreamControlError::Cancelled);}
+         if tokio::time::Instant::now()>=owner.deadline {return Err(StreamControlError::Deadline);}
+-        if owner.native.as_ref().is_some_and(|native|!native.is_current()) {return Err(StreamControlError::NotReady);}
++        if !owner.frontier.physical_current(owner.native.as_ref()) {return Err(StreamControlError::NotReady);}
+         let old=owner.old.upgrade().ok_or(StreamControlError::Cancelled)?;
+         old.check_credential_snapshot(&owner.credential)?;
+         if old.shutdown.is_cancelled() {return Err(StreamControlError::Cancelled);}
+@@ -267,8 +282,7 @@
+             let snapshot=AdapterMediaPort(old.port.clone()).physical_video_exposure_sealed(seal.as_seal()).ok_or_else(||unsupported_leaf(Some(&owner.frontier.operation),"frozen-target-validation-snapshot","existing-frozen-owner",Some(owner.frontier.realm),old.port.video_exposure.get()))?;
+             if !snapshot.coverage_complete || snapshot.physical_family!=old.family
+                 || snapshot.realm_incarnation!=Some(owner.frontier.realm)
+-                || snapshot.maximum_potential_ordinal>owner.frontier.ordinal
+-                || snapshot.inherited_potential_ordinal>owner.frontier.ordinal {return Err(StreamControlError::Authority);}
++                || owner.frontier.final_ordinal().is_some_and(|floor| snapshot.maximum_potential_ordinal>floor || snapshot.inherited_potential_ordinal>floor) {return Err(StreamControlError::Authority);}
+         }
+         Ok(())
+     }
+@@ -282,7 +296,7 @@
+         self.live.load(Ordering::Acquire) && !self.cancellation.is_cancelled()
+             && tokio::time::Instant::now()<self.deadline && self.seal.is_current()
+             && self.tickets.iter().all(|ticket|tickets.is_current(ticket))
+-            && self.native.as_ref().is_none_or(native_activation::NativeFrozenPhysicalWitness::is_current)
++            && self.frontier.physical_current(self.native.as_ref())
+     }
+ }
+ impl Default for OldVideoFreezeSlot {fn default()->Self {Self {
+@@ -377,6 +391,68 @@
+     Ok(())
+ }
+ impl media_scene::GuardedMediaScene {
++    pub(crate) async fn seal_old_video_anchor(
++        &self, plan: &device_replacement::AudioDeviceReplacementPlan,
++        anchor: &Arc<FrozenOldVideoFrontier>, deadline: tokio::time::Instant,
++        control_cancel: &CancellationToken, original_control: &(dyn Fn()->ControlResult<()>+Send+Sync)
++    ) -> ControlResult<()> {
++        let intent = plan.audience().replacement.as_ref().ok_or(StreamControlError::Authority)?;
++        let owner = intent.video_freeze.owner().ok_or(StreamControlError::NotReady)?;
++        if !anchor.overlap || !Arc::ptr_eq(&owner.frontier, anchor) { return Err(StreamControlError::Authority); }
++        owner.current(intent)?;
++        original_control()?;
++        if anchor.final_ordinal().is_some() {return Ok(());}
++        let deadline = deadline.min(owner.deadline);
++        let old = owner.old.upgrade().ok_or(StreamControlError::Cancelled)?;
++        let tickets = {
++            let held = owner.held.lock().map_err(|_|StreamControlError::Authority)?;
++            let held = held.as_ref().ok_or(StreamControlError::Cancelled)?;
++            if !held.unsealed_anchor || !held.guards.is_empty() {return Err(StreamControlError::NotReady);}
++            held.ports.iter().map(|port|port.ticket.clone()).collect::<Vec<_>>()
++        };
++        // Each pause guard restores its preexisting eligibility if cancelled
++        // before the entire physical census and original authority are verified.
++        let mut guards = Vec::with_capacity(tickets.len());
++        for ticket in &tickets {
++            guards.push(tokio::select! {biased;
++                _=owner.cancellation.cancelled()=>return Err(StreamControlError::Cancelled),
++                _=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),
++                _=old.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),
++                result=tokio::time::timeout_at(deadline,ticket.quiesce())=>
++                    result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?,
++            });
++        }
++        original_control()?;
++        owner.current(intent)?;
++        let mut held = owner.held.lock().map_err(|_|StreamControlError::Authority)?;
++        let held = held.as_mut().ok_or(StreamControlError::Cancelled)?;
++        if !held.unsealed_anchor || !held.guards.is_empty() {return Err(StreamControlError::NotReady);}
++        let seal = held.seal.as_ref().ok_or(StreamControlError::Cancelled)?.as_seal();
++        let mut ceiling = anchor.warm_ordinal();
++        let ports = held.ports.iter().map(|p|p.port.clone()).collect::<Vec<_>>();
++        let mut sealed_native = None;
++        if let Some(pin) = &held.native_pin {
++            let physical = pin.capture(&ports,seal,anchor.realm)?;
++            if owner.native.as_ref().is_none_or(|before|!before.same_inventory(&physical)) { return Err(StreamControlError::Authority); }
++            ceiling = ceiling.max(physical.ordinal());
++            sealed_native = Some(physical);
++        }
++        for port in &held.ports {
++            validate_port(&port.port,&port.ticket)?;
++            let observed = AdapterMediaPort(port.port.clone()).physical_video_exposure_sealed(seal)
++                .ok_or(StreamControlError::Unsupported)?;
++            if !observed.coverage_complete || observed.realm_incarnation!=Some(anchor.realm)
++                || observed.physical_family!=port.family {return Err(StreamControlError::Authority);}
++            ceiling = ceiling.max(observed.maximum_potential_ordinal).max(observed.inherited_potential_ordinal);
++        }
++        original_control()?;
++        if let Some(native)=sealed_native { anchor.sealed_native.set(native).map_err(|_|StreamControlError::Authority)?; }
++        held.guards = guards;
++        held.unsealed_anchor = false;
++        anchor.final_floor.set(ceiling).map_err(|_|StreamControlError::Authority)?;
++        Ok(())
++    }
++
+     pub(crate) fn old_video_freeze_custody(
+         &self,plan:&device_replacement::AudioDeviceReplacementPlan,
+         preparation:&Arc<crate::orchestrator::participant_control::replacement::DeviceReplacementPreparation>,
+@@ -501,6 +577,14 @@
+         original_control:&(dyn Fn()->ControlResult<()>+Send+Sync),
+         pin:&FreezeStructuralPin<'_>,flight:OwnedSemaphorePermit,
+     )->ControlResult<Arc<FrozenOldVideo>> {
++        self.freeze_old_video_pinned_mode(plan,realm,deadline,cancel,held,original_control,pin,flight,false).await
++    }
++    pub(crate) async fn freeze_old_video_pinned_mode(
++        &self,plan:&device_replacement::AudioDeviceReplacementPlan,realm:u128,
++        deadline:tokio::time::Instant,cancel:CancellationToken,held:&(dyn Any+Send+Sync),
++        original_control:&(dyn Fn()->ControlResult<()>+Send+Sync),
++        pin:&FreezeStructuralPin<'_>,flight:OwnedSemaphorePermit,overlap:bool,
++    )->ControlResult<Arc<FrozenOldVideo>> {
+         if !pin.same_plan(plan) {return Err(StreamControlError::Authority);}
+         pin.validate()?;
+         original_control()?;
+@@ -532,7 +616,7 @@
+         // Full Native coverage has an additional whole-physical writer set.
+         // Unjoined retired/quarantined/foreign families refuse effect-free;
+         // their original cleanup must complete outside FreezeVideo custody.
+-        let native_pin=native_activation::pin_native_domain(&ports,seal.as_seal(),realm)
++        let native_pin=native_activation::pin_native_domain(&ports,seal.as_seal(),realm,overlap)
+             .inspect_err(|error|observe_unsupported(error,Some(&intent.request.operation_id),"freeze-native-domain-pin","pre-attempt",Some(realm)))?;
+         let native_pre=native_pin.as_ref().map(native_activation::NativeInventoryPin::before);
+         // Known capability failures are effect-free: provisional raw seal and
+@@ -558,9 +642,10 @@
+         // capability preflight and the original one-shot slot claim. No new B
+         // IO may begin through the old selection while OLD is being drained.
+         pin.begin_bridge_withdrawal()?;
+-        let mut owned=HeldOldVideo {ports:checked_ports,guards:vec![],seal:Some(seal.freeze()),_flight:flight,native_pin};
++        let mut owned=HeldOldVideo {unsealed_anchor:overlap,ports:checked_ports,guards:vec![],seal:Some(seal.freeze()),_flight:flight,native_pin};
+         for old_port in &owned.ports {
+             pin.validate_old_port(&old_port.port,&old_port.ticket)?;
++            if overlap { continue; }
+             owned.guards.push(tokio::select! {biased;
+                 _=cancel.cancelled()=>return Err(StreamControlError::Cancelled),
+                 _=control.cancellation.cancelled()=>return Err(StreamControlError::Cancelled),
+@@ -579,7 +664,7 @@
+             return Err(StreamControlError::Cancelled);
+         }
+         let native_ports=owned.ports.iter().map(|entry|entry.port.clone()).collect::<Vec<_>>();
+-        let native_post=owned.native_pin.as_ref().map(|pin|pin.capture(&native_ports,owned.seal.as_ref().ok_or(StreamControlError::Authority)?.as_seal(),realm)).transpose()
++        let native_post=owned.native_pin.as_ref().map(|pin|if overlap { Ok(pin.before()) } else { pin.capture(&native_ports,owned.seal.as_ref().ok_or(StreamControlError::Authority)?.as_seal(),realm) }).transpose()
+             .inspect_err(|error|observe_unsupported(error,Some(&intent.request.operation_id),"freeze-native-post-drain-capture","post-attempt",Some(realm)))?;
+         let native=match (native_pre,native_post) {
+             (None,None)=>None,
+@@ -600,7 +685,7 @@
+         original_control()?;control.valid()?;
+         let owner=Arc::new(FrozenOldVideo {native,warm_live:Arc::new(AtomicBool::new(true)),intent:Arc::downgrade(&intent),old:Arc::downgrade(&old),revision,credential,
+             deadline,cancellation:cancel,frontier:Arc::new(FrozenOldVideoFrontier {operation:intent.request.operation_id.clone(),
+-                source:intent.request.source.clone(),target:intent.request.admitted.clone(),realm,ordinal:maximum}),held:Mutex::new(Some(owned))});
++                source:intent.request.source.clone(),target:intent.request.admitted.clone(),realm,ordinal:maximum,overlap,final_floor:std::sync::OnceLock::new(),sealed_native:std::sync::OnceLock::new()}),held:Mutex::new(Some(owned))});
+         owner.current(&intent)?;
+         {
+             let state=pin.old_state();
+--- a/crates/foundation/rvoip-core/src/staged_streams/native_activation/physical_domain.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/native_activation/physical_domain.rs
+@@ -142,25 +142,25 @@
+         // Reservation already advanced inventory under this SAME exclusion.
+         Ok(())
+     }
+-    fn pin(self:&Arc<Self>,ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128)->ControlResult<NativeInventoryPin> {
++    fn pin(self:&Arc<Self>,ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128,overlap:bool)->ControlResult<NativeInventoryPin> {
+         let mut inventory=self.families.try_lock().map_err(metadata_lock_error)?;
+         if self.pin.load(Ordering::Acquire)!=0||!inventory.pending.is_empty(){return Err(StreamControlError::NotReady);}
+         // Validate complete OLD set before claiming anything; known capability
+         // refusal is effect-free and does not pause existing media.
+-        let _before=self.capture_locked(&mut inventory,ports,seal,realm,None)?;
++        let _before=self.capture_locked(&mut inventory,ports,seal,realm,None,overlap)?;
+         let claim=self.next_pin.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1)).map_err(|_|{self.unknown();StreamControlError::Unsupported})?;
+         self.pin.store(claim,Ordering::Release);
+         let mut owner=NativeInventoryPin {domain:self.clone(),claim,before:_before};
+         // On any refusal/unwind, exact own claim is released. No IO pause or
+         // raw seal is released here; those have separate original owners.
+-        owner.before=self.capture_locked(&mut inventory,ports,seal,realm,Some(claim))?;
++        owner.before=self.capture_locked(&mut inventory,ports,seal,realm,Some(claim),overlap)?;
+         Ok(owner)
+     }
+     fn capture(self:&Arc<Self>,ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128,claim:Option<u64>)->ControlResult<NativeFrozenPhysicalWitness> {
+         let mut inventory=self.families.try_lock().map_err(metadata_lock_error)?;
+-        self.capture_locked(&mut inventory,ports,seal,realm,claim)
+-    }
+-    fn capture_locked(self:&Arc<Self>,inventory:&mut Inventory,ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128,claim:Option<u64>)->ControlResult<NativeFrozenPhysicalWitness> {
++        self.capture_locked(&mut inventory,ports,seal,realm,claim,false)
++    }
++    fn capture_locked(self:&Arc<Self>,inventory:&mut Inventory,ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128,claim:Option<u64>,overlap:bool)->ControlResult<NativeFrozenPhysicalWitness> {
+         if self.pin.load(Ordering::Acquire)!=claim.unwrap_or(0)||!inventory.pending.is_empty(){return Err(StreamControlError::NotReady);}
+         if !seal.covers_native_session(&self.coverage,realm)||!self.progress.known()||self.progress.realm.get()!=Some(&realm) {return Err(StreamControlError::Unsupported);}
+         self.prune_joined(&mut inventory.live);
+@@ -181,7 +181,7 @@
+         }
+         let witness=NativeFrozenPhysicalWitness {domain:Arc::downgrade(self),claim,epoch,io:self.progress.io.load(Ordering::Acquire),realm,
+             maximum:self.progress.maximum.load(Ordering::Acquire).max(self.progress.inherited.load(Ordering::Acquire)),seal:seal.witness()};
+-        if !witness.is_current() {return Err(StreamControlError::NotReady);}
++        if !witness.anchor_current() || (!overlap && !witness.is_current()) {return Err(StreamControlError::NotReady);}
+         Ok(witness)
+     }
+ }
+@@ -192,6 +192,11 @@
+     domain:Weak<NativeVideoSessionDomain>,claim:Option<u64>,epoch:u64,io:u64,realm:u128,maximum:u64,seal:PhysicalVideoSealWitness,
+ }
+ impl NativeFrozenPhysicalWitness {
++    pub(crate) fn anchor_current(&self)->bool {
++        self.seal.is_current() && self.domain.upgrade().is_some_and(|root|
++            root.progress.known() && root.pin.load(Ordering::Acquire)==self.claim.unwrap_or(0)
++            && root.progress.realm.get()==Some(&self.realm) && root.inventory.load(Ordering::Acquire)==self.epoch)
++    }
+     pub(crate) fn is_current(&self)->bool {
+         self.seal.is_current()&&self.domain.upgrade().is_some_and(|root|root.progress.known()
+             &&root.pin.load(Ordering::Acquire)==self.claim.unwrap_or(0)&&root.progress.realm.get()==Some(&self.realm)&&root.inventory.load(Ordering::Acquire)==self.epoch
+@@ -216,7 +221,7 @@
+     domain.capture(ports,seal,realm,None).map(Some)
+ }
+ 
+-pub(in crate::staged_streams) fn pin_native_domain(ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128)->ControlResult<Option<NativeInventoryPin>> {
++pub(in crate::staged_streams) fn pin_native_domain(ports:&[Arc<Port>],seal:&PhysicalVideoExposureSeal,realm:u128,overlap:bool)->ControlResult<Option<NativeInventoryPin>> {
+     let Some(first)=ports.first() else{return Err(StreamControlError::Unsupported);};
+     let Some(cursor)=first.native_egress.get() else {
+         if ports.iter().any(|p|p.native_egress.get().is_some()){return Err(StreamControlError::Unsupported);}
+@@ -224,7 +229,7 @@
+     };
+     let domain=cursor.video.as_ref().and_then(|video|video.domain.as_ref()).and_then(Weak::upgrade).ok_or(StreamControlError::Unsupported)?;
+     for port in ports {let other=port.native_egress.get().and_then(|c|c.video.as_ref()).and_then(|v|v.domain.as_ref()).and_then(Weak::upgrade).ok_or(StreamControlError::Unsupported)?;if !Arc::ptr_eq(&domain,&other){return Err(StreamControlError::Unsupported);}}
+-    domain.pin(ports,seal,realm).map(Some)
++    domain.pin(ports,seal,realm,overlap).map(Some)
+ }
+ 
+ /// Test-support read-only metadata from the SAME actual capture helper. It is
+@@ -265,7 +270,7 @@
+     pub fn pin_native_video_domain_for_test(&self,logical:&[StreamId],seal:&PhysicalVideoExposureSeal,realm:u128)->ControlResult<NativeInventoryPinForTest> {
+         let ports={let state=self.state.try_lock().map_err(metadata_lock_error)?;
+             logical.iter().map(|id|state.active.get(id).cloned().ok_or(StreamControlError::NotReady)).collect::<ControlResult<Vec<_>>>()?};
+-        let pin=pin_native_domain(&ports,seal,realm)?.ok_or(StreamControlError::Unsupported)?;
++        let pin=pin_native_domain(&ports,seal,realm,false)?.ok_or(StreamControlError::Unsupported)?;
+         Ok(NativeInventoryPinForTest {pin,ports:ports.iter().map(Arc::downgrade).collect()})
+     }
+     pub fn native_video_potential_for_test(&self,logical:&StreamId)->ControlResult<NativeVideoPotentialObservation> {
+--- a/crates/foundation/rvoip-core/src/staged_streams/published_video_protection.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/published_video_protection.rs
+@@ -209,6 +209,13 @@
+     pub(super) fn is_current(&self)->bool {self.seal.as_ref().is_some_and(PhysicalVideoExposureSeal::is_current) && self.loan.as_ref().is_none_or(|key|key.slot.upgrade().is_some_and(|slot|slot.live.load(Ordering::Acquire)))}
+     pub(super) fn witness(&self)->PhysicalVideoSealWitness {self.as_seal().witness()}
+     pub(super) fn retire(self){drop(self);}
++    pub(super) fn release_unmoved_incumbent(mut self) {
++        // No old IO ticket was stopped or transferred. Return exactly the
++        // temporary coverage loan to the same ongoing incumbent.
++        if let Some(seal)=self.seal.take() {
++            if let Some(key)=&self.loan {let _=key.return_exact(seal);} else {seal.abort();}
++        }
++    }
+     /// Core-internal ownership move ONLY. The sole restore protocol validates
+     /// SAME closed-candidate proof and fresh OLD/source authority before entry.
+     /// No standalone public seal-return API or caller bool exists. The caller
+--- a/crates/foundation/rvoip-core/src/staged_streams/physical_video_exposure.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/physical_video_exposure.rs
+@@ -191,6 +191,15 @@
+         Some((family.snapshot(),family.attempted.load(Ordering::Acquire),family.untracked.load(Ordering::Acquire),state))
+     }
+     pub fn mark_untracked(&self) { if let Some(family)=self.0.upgrade() { family.mark_untracked(); } }
++    pub(crate) fn inherit_final_ceiling(&self, frontier:&super::old_video_freeze::FrozenOldVideoFrontier)->super::ControlResult<()> {
++        use super::StreamControlError;
++        let exposure=self.0.upgrade().ok_or(StreamControlError::Cancelled)?;
++        if !frontier.requires_final_seal() || frontier.final_ordinal().is_none() || exposure.expected.get()!=Some(&frontier.realm_incarnation()) {
++            return Err(StreamControlError::Authority);
++        }
++        exposure.inherit_frontier(frontier);
++        Ok(())
++    }
+     pub fn snapshot(&self) -> Option<PhysicalVideoExposureSnapshot> { Some(self.0.upgrade()?.snapshot()) }
+     /// Trusted setup-bound original family; callers supply no peer/root/ID.
+     /// Only the Core original-plan freeze uses this to acquire its no-escape
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public.rs
+@@ -90,6 +90,7 @@
+ pub struct PostCutPublicVideoScope {
+     submission_recorder_claimed:AtomicBool,
+     submission:OnceLock<Arc<PublicVideoKeyframeSubmission>>,
++    final_submission:OnceLock<Arc<PublicVideoKeyframeSubmission>>, final_submitted:tokio::sync::Notify,
+     owner:Weak<dyn WarmOwnerAuthority>,
+     published:OnceLock<PublishedVideoFloor>,
+     original:ParticipantReplacementMutation,
+@@ -108,6 +109,32 @@
+     /// token transfer; callers separately require Warm or published-current.
+     pub fn successful_keyframe_submission(&self)->Option<&Arc<PublicVideoKeyframeSubmission>> {
+         self.submission.get()
++    }
++    pub fn successful_final_keyframe_submission(&self)->Option<&Arc<PublicVideoKeyframeSubmission>> {
++        self.final_submission.get()
++    }
++    fn require_final_submission_for_adoption(&self) -> ControlResult<()> {
++        if !self.frontier.requires_final_seal() { return Ok(()); }
++        let floor = self.frontier.final_ordinal().ok_or(StreamControlError::NotReady)?;
++        let submitted = self.final_submission.get().ok_or(StreamControlError::NotReady)?;
++        if submitted.matches_scope(self) && submitted.original_frame().frame_realm().is_some_and(|p|p.ordinal() > floor) {
++            Ok(())
++        } else {
++            Err(StreamControlError::Authority)
++        }
++    }
++    pub async fn wait_final_keyframe_submission(&self)->ControlResult<()> {
++        if !self.frontier.requires_final_seal() || self.frontier.final_ordinal().is_none() { return Err(StreamControlError::NotReady); }
++        let owner=self.owner.upgrade().ok_or(StreamControlError::Cancelled)?;
++        let deadline=owner.cutoff();
++        let cancel=owner.cancellation();
++        let changed=self.final_submitted.notified(); tokio::pin!(changed); changed.as_mut().enable();
++        if self.final_submission.get().is_none() {
++            tokio::select! {biased; _=cancel.cancelled()=>return Err(StreamControlError::Cancelled),
++                _=tokio::time::sleep_until(deadline)=>return Err(StreamControlError::Deadline), _=changed=>{} }
++        }
++        if !self.is_current() || self.final_submission.get().is_none() {return Err(StreamControlError::NotReady);}
++        Ok(())
+     }
+     pub fn original_intent(&self)->&ParticipantReplacementMutation {&self.original}
+     pub fn conversation(&self)->&ConversationId {&self.conversation}
+@@ -179,6 +206,9 @@
+     /// this separate reservation and its original cutoff, never the initial one.
+     pub fn request_recovery_picture<'a>(&'a self)->std::pin::Pin<Box<dyn std::future::Future<Output=ControlResult<PublicVideoWarmInvocation<'a>>>+Send+'a>> {
+         Box::pin(async move {self.initial_picture.recover().await})
++    }
++    pub fn request_final_picture<'a>(&'a self)->std::pin::Pin<Box<dyn std::future::Future<Output=ControlResult<PublicVideoWarmInvocation<'a>>>+Send+'a>> {
++        Box::pin(async move {self.initial_picture.final_picture().await})
+     }
+     /// Exact plan identity only; this is not a decoded-ready or IO grant.
+     pub fn matches_original_plan(&self,plan:&crate::orchestrator::participant_control::ManagedAudioDeviceReplacementPlan)->bool {
+@@ -268,7 +298,7 @@
+         let target_descriptor=reservation.target().clone();
+         let witness=reservation.witness();
+         let owner=Arc::new(WarmOwner {phase:AtomicU8::new(0),started:AtomicBool::new(false),witness,original:Arc::downgrade(&intent),frozen,seal:Mutex::new(None),deadline,initial_authority_cutoff:OnceLock::new(),cancel:cancel.child_token(),exposed:AtomicBool::new(false)});
+-        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),owner:owner.weak_authority(),published:OnceLock::new(),original:original.clone(),conversation:target.conversation.clone(),session:target.session.clone(),source,target:target_descriptor,frontier:owner.frozen.frontier.clone()});
++        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),original:original.clone(),conversation:target.conversation.clone(),session:target.session.clone(),source,target:target_descriptor,frontier:owner.frozen.frontier.clone()});
+         let media_scope=target.scope(&credential.principal,MediaPurpose::Receive {source:scope.source()});
+         let lease=target.policy.current_public_video_warm(&media_scope,&scope,Some(held))?;
+         StreamController::check(&media_scope,lease.authority())?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/bridge_conversion.rs
+@@ -45,7 +45,7 @@
+         // retire its token instead of raw Drop reopening an exposed peer.
+         let owner=Arc::new(WarmOwner {phase:AtomicU8::new(0),started:AtomicBool::new(false),witness:parts.ownership.original_witness(),original:Arc::downgrade(&intent),
+             frozen:parts.frozen,seal:Mutex::new(None),deadline,initial_authority_cutoff:OnceLock::new(),cancel:cancel.child_token(),exposed:AtomicBool::new(true)});
+-        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),owner:owner.weak_authority(),published:OnceLock::new(),
++        let scope=Arc::new(PostCutPublicVideoScope {submission_recorder_claimed:AtomicBool::new(false),submission:OnceLock::new(),final_submission:OnceLock::new(),final_submitted:tokio::sync::Notify::new(),owner:owner.weak_authority(),published:OnceLock::new(),
+             original:parts.scope.original_intent().clone(),conversation:target.conversation.clone(),session:target.session.clone(),source:parts.scope.source().clone(),
+             target:parts.scope.target().clone(),frontier:owner.frozen.frontier.clone()});
+         let until={let media=target.scope(&credential.principal,MediaPurpose::Receive {source:scope.source()});
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/adoption.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/adoption.rs
+@@ -15,6 +15,7 @@
+     pub(in crate::staged_streams) fn cut_tickets(&self)->Vec<PeerRouteTicket> {self.owner.frozen.cut_tickets()}
+ 
+     pub(in crate::staged_streams) fn publish(&mut self,controller:&StreamController)->ControlResult<()> {
++        self.scope.require_final_submission_for_adoption()?;
+         if self.published || self.owner.phase.load(Ordering::Acquire)!=1
+             || self.owner.cancel.is_cancelled() || !self.owner.frozen.is_current()
+             || !self.owner.witness.is_current() || tokio::time::Instant::now()>=self.owner.cutoff()
+@@ -58,6 +59,7 @@
+ 
+ fn prepare_original_adoption(plan:&DirectPlan,route:&Arc<Route>,controller:&Arc<StreamController>,state:&State,intent:&Arc<device_replacement::ReplacementIntent>)->ControlResult<Option<PublicVideoAdoption>> {
+ let scope=route.post_cut.as_ref().ok_or(StreamControlError::Authority)?.clone();
++        scope.require_final_submission_for_adoption()?;
+         let owner=scope.owner.upgrade().ok_or(StreamControlError::Cancelled)?.into_owner();
+         if scope.is_published() || !scope.is_current() || !owner.started.load(Ordering::Acquire)
+             || owner.original.upgrade().is_none_or(|actual|!Arc::ptr_eq(&actual,intent))
+@@ -83,6 +85,7 @@
+ }
+ fn prepare_original_adoption_nonwaiting(plan:&DirectPlan,route:&Arc<Route>,controller:&Arc<StreamController>,state:&State,intent:&Arc<device_replacement::ReplacementIntent>)->ControlResult<Option<PublicVideoAdoption>> {
+ let scope=route.post_cut.as_ref().ok_or(StreamControlError::Authority)?.clone();
++        scope.require_final_submission_for_adoption()?;
+         let owner=scope.owner.upgrade().ok_or(StreamControlError::Cancelled)?.into_owner();
+         if owner.cancel.is_cancelled() {return Err(StreamControlError::Cancelled);}
+         if tokio::time::Instant::now()>=owner.cutoff() {return Err(StreamControlError::Deadline);}
+@@ -184,6 +187,7 @@
+     }
+ 
+     pub(in crate::staged_streams) fn validate_commit(&self,controller:&StreamController,state:&State,direct:&DirectCommit<'_>,intent:&Arc<device_replacement::ReplacementIntent>,guard:&crate::staged_streams::published_video_protection::ProtectionCommit<'_>,claim:&PublicVideoClaimGuard<'_>,tickets:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->ControlResult<()> {
++        self.scope.require_final_submission_for_adoption()?;
+         if self.published || self.owner.phase.load(Ordering::Acquire)!=if self.deferred_slot.is_some(){0}else{1}
+             || self.owner.cancel.is_cancelled() || !self.owner.frozen.current_cut(tickets) || !self.owner.witness.is_current()
+             || tokio::time::Instant::now()>=self.owner.cutoff() || self.scope.published.get().is_some()
+@@ -198,6 +202,7 @@
+         } else {self.protection.as_ref().ok_or(StreamControlError::Authority)?.validate_commit(controller,guard)}
+     }
+     pub(in crate::staged_streams) fn publish_locked(&mut self,controller:&StreamController,guard:&mut crate::staged_streams::published_video_protection::ProtectionCommit<'_>,claim:&mut PublicVideoClaimGuard<'_>,tickets:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->ControlResult<()> {
++        self.scope.require_final_submission_for_adoption()?;
+         if self.published || self.owner.phase.load(Ordering::Acquire)!=if self.deferred_slot.is_some(){0}else{1} || self.owner.cancel.is_cancelled()
+             || !self.owner.frozen.current_cut(tickets) || !self.owner.witness.is_current() || tokio::time::Instant::now()>=self.owner.cutoff()
+             || self.scope.published.get().is_some() {return Err(StreamControlError::Cancelled);}
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/initial_picture.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/initial_picture.rs
+@@ -10,7 +10,7 @@
+     source_scene:Option<scene_consumer::SceneStamp>,
+     target_scene:Option<scene_consumer::SceneStamp>,
+     direct:DirectStamp,
+-    attempted:AtomicU8,started:AtomicU8,recovery:AtomicU8,
++    attempted:AtomicU8,started:AtomicU8,recovery:AtomicU8,final_picture:AtomicU8,
+     initial_completed:OnceLock<tokio::time::Instant>,
+ }
+ /// Completion of one original warm-start or initial-picture callback. This
+@@ -32,7 +32,7 @@
+     }
+ }
+ #[derive(Clone,Copy,PartialEq,Eq)]
+-enum InvocationKind {Start,Initial,Recovery}
++enum InvocationKind {Start,Initial,Recovery,Final}
+ 
+ // 0 idle, 1 exclusively reserved before entry, 2 permanently consumed. Drop
+ // can release ONLY state1; it can never reset an entered/uncertain callback.
+@@ -198,7 +198,7 @@
+         let direct=DirectStamp {feedback:route.feedback.clone(),gate:Arc::downgrade(gate),
+             ticket:route.ticket.clone(),selection:route.selection.clone(),cancel:gate.cancel.clone(),
+             preparation:route.preparation.clone(),post_cut:route.post_cut.clone(),bridge:None};
+-        Ok(Self {bridge_origin:None,source,target,source_ticket,target_ticket,source_scene,target_scene,direct,attempted:AtomicU8::new(0),started:AtomicU8::new(0),recovery:AtomicU8::new(0),initial_completed:OnceLock::new()})
++        Ok(Self {bridge_origin:None,source,target,source_ticket,target_ticket,source_scene,target_scene,direct,attempted:AtomicU8::new(0),started:AtomicU8::new(0),recovery:AtomicU8::new(0),final_picture:AtomicU8::new(0),initial_completed:OnceLock::new()})
+     }
+     pub(super) fn with_bridge_origin(mut self,bridge:Arc<PreCutPublicVideoBridgeScope>)->ControlResult<Self> {
+         let scope=self.direct.post_cut.as_ref().ok_or(StreamControlError::Authority)?;
+@@ -238,8 +238,18 @@
+         if !self.recovery_needed()? {return Ok(PublicVideoWarmInvocation::AlreadySubmitted);}
+         self.begin(InvocationKind::Recovery).await
+     }
++    pub(super) async fn final_picture(&self)->ControlResult<PublicVideoWarmInvocation<'_>> {
++        let scope=self.direct.post_cut.as_ref().ok_or(StreamControlError::Authority)?;
++        if !scope.is_current() || !scope.frontier().requires_final_seal() || scope.frontier().final_ordinal().is_none() {
++            return Err(StreamControlError::NotReady);
++        }
++        let target=self.target.upgrade().ok_or(StreamControlError::Cancelled)?;
++        target.video_exposure.get().ok_or(StreamControlError::Unsupported)?.inherit_final_ceiling(scope.frontier())?;
++        if scope.successful_final_keyframe_submission().is_some() { return Ok(PublicVideoWarmInvocation::AlreadySubmitted); }
++        self.begin(InvocationKind::Final).await
++    }
+     async fn begin(&self,kind:InvocationKind)->ControlResult<PublicVideoWarmInvocation<'_>> {
+-        let slot=match kind {InvocationKind::Start=>&self.started,InvocationKind::Initial=>&self.attempted,InvocationKind::Recovery=>&self.recovery};
++        let slot=match kind {InvocationKind::Start=>&self.started,InvocationKind::Initial=>&self.attempted,InvocationKind::Recovery=>&self.recovery,InvocationKind::Final=>&self.final_picture};
+         let reservation=InvocationReservation::acquire(slot).map_err(|error|{terminal_refusal(self,"invoke-reservation-owned-or-consumed","before-this-invocation-adapter-entry-prior-entry-possible",&error);error})?;
+         if !self.current() {terminal_refusal(self,"invoke-initial-current","before-once-CAS-and-adapter-entry",&StreamControlError::NotReady);return Err(StreamControlError::NotReady);}
+         let scope=self.direct.post_cut.as_ref().ok_or_else(||{terminal_refusal(self,"invoke-post-cut-scope-missing","before-once-CAS-and-adapter-entry",&StreamControlError::Authority);StreamControlError::Authority})?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/submission.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/submission.rs
+@@ -33,7 +33,7 @@
+         submission_scope_matches(&self.scope,scope)
+             && self.original.frame_realm().is_some_and(|point|
+                 point.incarnation()==scope.frontier().realm_incarnation()
+-                    && point.ordinal()>scope.frontier().ordinal())
++                    && point.ordinal()>scope.frontier().warm_ordinal())
+     }
+     pub fn original_frame(&self)->&Arc<OriginalVideoFrame> {&self.original}
+     pub fn native_ssrc(&self)->u32 {self.native_ssrc}
+@@ -83,7 +83,8 @@
+         physical_family:u128,native_ssrc:u32,payload_type:u8,timestamp:u32,
+     ) {
+         let Some(scope)=self.scope.upgrade() else{return;};
+-        if scope.submission.get().is_some() {return;}
++        if scope.submission.get().is_some() && (!scope.frontier.requires_final_seal()
++            || scope.frontier.final_ordinal().is_none() || scope.final_submission.get().is_some()) {return;}
+         let Some(port)=self.target.upgrade() else{return;};
+         let Some(physical)=port.physical_video_exposure() else{return;};
+         let Some(point)=original.frame_realm() else{return;};
+@@ -103,9 +104,15 @@
+             || scope.require_original_frame(Some(&original)).is_err() {
+             return;
+         }
+-        let _=scope.submission.set(Arc::new(PublicVideoKeyframeSubmission {
++        let final_picture=scope.frontier.requires_final_seal() && scope.frontier.final_ordinal().is_some_and(|floor|point.ordinal()>floor);
++        let receipt=Arc::new(PublicVideoKeyframeSubmission {
+             scope:submission_scope_marker(&scope),original,native_ssrc,payload_type,timestamp,
+-        }));
++        });
++        if final_picture {
++            if scope.final_submission.set(receipt).is_ok(){scope.final_submitted.notify_waiters();}
++        } else {
++            let _=scope.submission.set(receipt);
++        }
+     }
+ }
+ 
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/old_video_freeze.rs
+@@ -343,3 +343,82 @@
+     drop(grant);drop(plan);finish(&f).await;
+     if let Err(error)=result {std::panic::resume_unwind(error)}
+ }
++
++#[tokio::test]
++async fn incumbent_delivers_until_ready_then_seals_actual_last_primary_and_repair() {
++    let (realm, exposure, coverage) = namespace();
++    let mut f = Preroll::new_with_physical_exposure(false, Some(exposure.clone())).await;
++    f.movement.io().await;
++    f.movement.confirm().await;
++    let plan = f.movement.plan_with_video(Some(request())).unwrap();
++    let grant = f.movement.room.grant(Approval::Audience(plan.audience().clone())).await;
++    let output = f.movement.room.nodes["alice"].adapter.port(Medium::Video).0.ticket(TicketSide::Egress);
++    let scene = f.movement.room.scene.clone();
++    let check = || Ok(());
++    let cancel = CancellationToken::new();
++    let cutoff = deadline();
++    let result = caught(async {
++        let first = realm.handle().next_point().unwrap();
++        f.publish_video("bob", 60);
++        outgoing(&mut f.old_output).await.deliver(|_| async {
++            exposure.record_potential(Some(first));
++            Ok(())
++        }).await.unwrap();
++        let anchor = {
++            let (pin, flight) = scene.capture_freeze_structure(&plan).unwrap();
++            scene.freeze_old_video_pinned_mode(&plan, first.incarnation(), cutoff, cancel.clone(),
++                &grant, &check, &pin, flight, true).await.unwrap().frontier_metadata()
++        };
++        assert_eq!(anchor.warm_ordinal(), first.ordinal());
++        assert_eq!(anchor.final_ordinal(), None);
++        assert!(output.is_active());
++        assert!(!coverage.mark_escaped());
++        let second = realm.handle().next_point().unwrap();
++        f.publish_video("bob", 61);
++        let repair = outgoing(&mut f.old_output).await.deliver_video_with_repair(|_,_| async {
++            exposure.record_potential(Some(second));
++            Ok(())
++        }).await.unwrap();
++        // Ordinary camera and microphone publishes continue while the public
++        // receiver's signed Ready request is still outstanding.
++        f.movement.room.publish("alice", 901).unwrap();
++        f.publish_video("alice", 62);
++        delivered(&mut f.bob_output, 62).await;
++        let last = realm.handle().next_point().unwrap();
++        f.publish_video("bob", 63);
++        let primary = outgoing(&mut f.old_output).await;
++        let (allow_write, write) = tokio::sync::oneshot::channel::<()>();
++        let (allow_repair, retry) = tokio::sync::oneshot::channel::<()>();
++        let mut writing = Box::pin(primary.deliver(|_| async {
++            write.await.unwrap();
++            exposure.record_potential(Some(last));
++            Ok(())
++        }));
++        let mut repairing = Box::pin(repair.repair(|_,_| async {
++            retry.await.unwrap();
++            exposure.record_potential(Some(second));
++            Ok(())
++        }));
++        poll_pending(writing.as_mut()).await;
++        poll_pending(repairing.as_mut()).await;
++        let mut sealing = Box::pin(scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &check));
++        poll_pending(sealing.as_mut()).await;
++        assert!(!output.is_active());
++        assert!(anchor.final_ordinal().is_none());
++        allow_write.send(()).unwrap();
++        writing.await.unwrap();
++        poll_pending(sealing.as_mut()).await;
++        allow_repair.send(()).unwrap();
++        repairing.await.unwrap();
++        sealing.await.unwrap();
++        assert_eq!(anchor.final_ordinal(), Some(last.ordinal()));
++        assert_eq!(anchor.warm_ordinal(), first.ordinal());
++        assert!(!output.is_active());
++        scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &check).await.unwrap();
++        assert_eq!(anchor.final_ordinal(), Some(last.ordinal()));
++    }).await;
++    drop(grant);
++    drop(plan);
++    finish(&f).await;
++    if let Err(error) = result {std::panic::resume_unwind(error)}
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
+@@ -79,3 +79,76 @@
+     let cleanup=room.close_originals().await;let clean=cleanup.into_iter().all(|done|done);
+     if let Err(error)=result {resume_unwind(error)}assert!(clean);
+ }
++
++#[tokio::test]
++async fn overlapping_warm_receipt_cannot_release_public_b_until_later_sealed_floor() {
++    let mut room = ManagedRoom::with_video(true).await;
++    let result = catch_original(async {
++        let (alice, old, source) = actors(&mut room).await;
++        let ready = prepared(&mut room, &alice, &old, &source).await;
++        let candidate = &ready.grant.intent.replacement;
++        let held = Command::Audience { root: ready.grant.clone(), plan: ready.plan.media().audience().clone() };
++        let old_port = room.nodes[&old].backend.port(Medium::Video);
++        let mut old_output = old_port.take_egress().unwrap();
++        let b = room.nodes[candidate].backend.ports.lock().unwrap()[&b_id()].clone();
++        let mut candidate_output = b.take_egress().unwrap();
++        let old_family = &room.nodes[&old].video_exposures[&desired(Medium::Video).logical_id];
++        let new_family = &room.nodes[candidate].video_exposures[&b_id()];
++        let anchor = room.orch.try_anchor_staged_public_video_with_reservation(&ready.plan, &ready.reservation, &held)
++            .await.unwrap().unwrap();
++        assert_eq!(anchor.final_ordinal(), None);
++        room.world.warm_allowed.store(true, Ordering::Release);
++        let owner = warm(&room, &ready.plan, &ready.grant).await.unwrap();
++        room.nodes[candidate].backend.mode.store(24, Ordering::Release);
++        room.nodes[&source].backend.mode.store(10, Ordering::Release);
++        assert!(matches!(owner.start().await, Ok(PublicVideoWarmInvocation::Complete)));
++        let recorder = room.nodes[candidate].backend.keyframe_recorder.lock().unwrap().take().unwrap();
++        let scope = owner.scopes()[0];
++        let origin = MediaDeliveryOrigin {connection:scope.source().connection.clone(), logical:scope.source().logical_id.clone(),
++            transport:scope.source().transport_id.clone(), generation:scope.source().stream_generation};
++        let report = |original:Arc<OriginalVideoFrame>, timestamp| {
++            let ssrc = original.ssrc();
++            recorder.observe_complete_keyframe_submission(original, &origin, ssrc, scope.target().physical_writer_incarnation, 0, 96, timestamp);
++        };
++        let (packet, warm_frame) = video_packet(&room.nodes[&source], 60000, None);
++        let warm_frame = warm_frame.unwrap();
++        publish_packet(&room.nodes[&source], packet, Some(warm_frame.clone())).await;
++        outgoing(&mut old_output).await.deliver(|_|async {old_family.record_potential(warm_frame.frame_realm());Ok(())}).await.unwrap();
++        outgoing(&mut candidate_output).await.deliver(|_|async {new_family.record_potential(warm_frame.frame_realm());Ok(())}).await.unwrap();
++        // Modeled adapter completion, after both original Core guarded deliveries.
++        // The libwebrtc writer and actual Firefox decoder are checked in live integration.
++        report(warm_frame.clone(), 60000);
++        let first = scope.successful_keyframe_submission().unwrap().clone();
++        assert!(scope.successful_final_keyframe_submission().is_none());
++        assert!(owner.request_final_picture().await.is_err());
++        let (packet, last) = video_packet(&room.nodes[&source], 63000, None);
++        let last = last.unwrap();
++        publish_packet(&room.nodes[&source], packet, Some(last.clone())).await;
++        outgoing(&mut old_output).await.deliver(|_|async {old_family.record_potential(last.frame_realm());Ok(())}).await.unwrap();
++        outgoing(&mut candidate_output).await.deliver(|_|async {new_family.record_potential(last.frame_realm());Ok(())}).await.unwrap();
++        room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held).await.unwrap();
++        assert_eq!(anchor.final_ordinal(), Some(last.frame_realm().unwrap().ordinal()));
++        assert!(first.matches_scope(scope));
++        assert!(!old_port.0.ticket(TicketSide::Egress).is_active());
++        assert!(matches!(owner.request_final_picture().await, Ok(PublicVideoWarmInvocation::Complete)));
++        report(last.clone(), 63000);
++        assert!(scope.successful_final_keyframe_submission().is_none());
++        let (packet, fresh) = video_packet(&room.nodes[&source], 66000, None);
++        let fresh = fresh.unwrap();
++        publish_packet(&room.nodes[&source], packet, Some(fresh.clone())).await;
++        outgoing(&mut candidate_output).await.deliver(|_|async {new_family.record_potential(fresh.frame_realm());Ok(())}).await.unwrap();
++        report(fresh.clone(), 66000);
++        scope.wait_final_keyframe_submission().await.unwrap();
++        let final_frame = scope.successful_final_keyframe_submission().unwrap();
++        assert_eq!(final_frame.timestamp_rtp(), 66000);
++        assert!(Arc::ptr_eq(final_frame.original_frame(), &fresh));
++        assert!(Arc::ptr_eq(first.original_frame(), &warm_frame));
++        let _cut = room.orch.commit_staged_device_replacement_with_held(ready.plan.clone(), &held).await.unwrap();
++        assert!(scope.is_published());
++        assert!(scope.require_original_frame(Some(&last)).is_err());
++        assert!(scope.require_original_frame(Some(&fresh)).is_ok());
++    }).await;
++    let cleanup = room.close_originals().await;
++    if let Err(error) = result { resume_unwind(error); }
++    assert!(cleanup.into_iter().all(|done|done));
++}
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video/public_warm.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video/public_warm.rs
+@@ -65,6 +65,7 @@
+     pub(super) scope:Arc<PostCutPublicVideoScope>,
+     progress:BootstrapProgress,
+     recorder:PublicVideoKeyframeRecorder,
++    final_progress:Option<BootstrapProgress>,pending_final:Option<BootstrapCommit>,
+ }
+ impl WarmVideo {
+     pub(super) fn new(scope:Arc<PostCutPublicVideoScope>,recorder:PublicVideoKeyframeRecorder)->Self {
+@@ -72,9 +73,17 @@
+         progress.diagnostic.context=Some((scope.original_intent().operation_id.clone(),
+             scope.source().connection.clone(),scope.original_intent().replacement.clone()));
+         progress.diagnostic.emit("original-warm-scope-armed");
+-        Self {scope,progress,recorder}
++        Self {scope,progress,recorder,final_progress:None,pending_final:None}
+     }
+     pub(super) fn preview(&mut self,source:&Source,input:&rtp::Packet,original:&Arc<rvoip_core::staged_streams::OriginalVideoFrame>)->ControlResult<Option<BootstrapCommit>> {
++        // The decoder remains warm. Inspect an independent post-cut keyframe
++        // assembly without holding or suppressing any eligible P frames.
++        self.pending_final=None;
++        if self.scope.frontier().requires_final_seal() && self.scope.frontier().final_ordinal().is_some()
++            && self.scope.successful_final_keyframe_submission().is_none() {
++            let progress=self.final_progress.get_or_insert_with(BootstrapProgress::default);
++            self.pending_final=progress.preview(source,input,original).ok();
++        }
+         self.progress.preview_for_phase(self.scope.is_published(),source,input,original)
+     }
+     pub(super) fn floor_refused(&mut self) {
+@@ -94,6 +103,16 @@
+         source:&Source,native_ssrc:u32,payload_type:u8,timestamp:u32,family:Option<u128>,
+         previously_written:bool,io:&dyn OwnedRtpIo,
+     ) {
++        if let (Some(extra),Some(progress),Some(family))=(self.pending_final.take(),self.final_progress.as_mut(),family) {
++            if let Some(frame)=progress.commit_after_io(extra,original,previously_written,io) {
++                self.recorder.observe_complete_keyframe_submission(frame,&source.origin,source.ssrc,family,native_ssrc,payload_type,timestamp);
++                // A write can win the race with publishing the target's final
++                // inherited floor. Only the recorder can certify that write.
++                if self.scope.successful_final_keyframe_submission().is_none() {
++                    *progress = BootstrapProgress::default();
++                }
++            }
++        }
+         if let Some(frame)=self.progress.commit_after_io(next,original,previously_written,io) {
+             if let Some(family)=family {
+                 self.recorder.observe_complete_keyframe_submission(
