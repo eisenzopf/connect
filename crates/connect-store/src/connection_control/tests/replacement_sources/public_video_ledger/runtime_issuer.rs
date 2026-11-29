@@ -9,7 +9,12 @@ use crate::{
     NativeReplacementPublicVideoRuntimeObservation as Observation,
     NativeReplacementPublicVideoStage as Stage,
 };
-use connect_protocol::transitions::OperationState;
+use connect_protocol::{
+    replacement_receiver_video_release::{
+        OriginalFrameFloor, PresentationFloor, ReceiverVideoRelease, PROFILE as RELEASE_PROFILE,
+    },
+    transitions::OperationState,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
@@ -42,7 +47,7 @@ impl<'a> Controlled<'a> {
             public_stream_id: r.intent().public_stream_id.clone(),
             mid: "2".into(),
             stream_generation: 3,
-            physical_writer_incarnation: "controlled-store-writer-not-native-proof".into(),
+            physical_writer_incarnation: "00000000000000000000000000000001".into(),
             connection_generation: 7,
             primary_ssrc: 0,
             payload_type: 96,
@@ -612,6 +617,7 @@ impl crate::NativeReplacementInstallationObservation for DefaultInstallation {
     }
 }
 impl crate::NativeReplacementInstallationGuard for DefaultGuard {
+    release: Option<ReceiverVideoRelease>,
     fn publish(&self, commit: Box<dyn FnOnce() -> crate::Result<()> + '_>) -> crate::Result<()> {
         commit()
     }
@@ -625,6 +631,7 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
         let s = started();
         for stage in [Stage::NegotiatedNeverFed, Stage::CutBoundPostF]
             .into_iter()
+            release: None,
             .take(count)
         {
             issue(&s.f, &s.reservation, &s.command, stage);
@@ -680,6 +687,9 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
         );
         assert!(s
             .f
+    fn released_receiver_video(&self) -> crate::Result<Option<ReceiverVideoRelease>> {
+        Ok(self.0.release.clone())
+    }
             .store
             .try_native_media_read(captured.activation().origin(), None)
             .is_err());
@@ -688,7 +698,54 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
             assert_eq!(installed.publishes.load(Ordering::SeqCst), 1);
         }
     }
-    let installed = Installation::new(&s);
+    let mut installed = Installation::new(&s);
+    let release = ReceiverVideoRelease {
+        profile: RELEASE_PROFILE.into(),
+        operation_record_id: s.reservation.operation_record_id().into(),
+        operation_id: s.command.operation_id.clone(),
+        reservation_id: s.reservation.intent().reservation_id.clone(),
+        source_connection_id: s.command.connection_id.clone().unwrap(),
+        target_connection_id: s.reservation.candidate_connection_id().into(),
+        stream_id: "public-b".into(),
+        stream_generation: 3,
+        connection_generation: 7,
+        target_generation: s.reservation.target_generation(),
+        source_cut_id: "controlled-original-cut".into(),
+        original_frame: OriginalFrameFloor {
+            realm: "00000000000000000000000000000002".into(),
+            last_old_ordinal: "84".into(),
+            ordinal: "87".into(),
+        },
+        floor: PresentationFloor::WebrtcRtp {
+            physical_writer_incarnation: "00000000000000000000000000000001".into(),
+            primary_ssrc: 0,
+            first_public_rtp_timestamp: 6000,
+        },
+    };
+    for invalid in [
+        ReceiverVideoRelease {
+            source_connection_id: "foreign-original".into(),
+            ..release.clone()
+        },
+        ReceiverVideoRelease {
+            original_frame: OriginalFrameFloor {
+                ordinal: "84".into(),
+                ..release.original_frame.clone()
+            },
+            ..release.clone()
+        },
+    ] {
+        installed.release = Some(invalid);
+        assert!(s
+            .f
+            .store
+            .project_native_replacement_committed(&captured, &installed)
+            .is_err());
+        assert_eq!(Store::inspect_snapshot(s.f.store.path()).unwrap(), before);
+    }
+
+    let mut installed = Installation::new(&s);
+    installed.release = Some(release.clone());
     let established =
         s.f.store
             .project_native_replacement_committed(&captured, &installed)
@@ -804,6 +861,10 @@ fn runtime_issuer_actual_commit_unknown_and_cancelled_terminal_refuse_new_observ
     assert_eq!(Store::inspect_snapshot(s.f.store.path()).unwrap(), before);
 
     // The internal unbound terminal kernel intentionally refuses ANY prior
+    assert_eq!(
+        completed["phase"]["receiver_video_release"],
+        serde_json::to_value(&release).unwrap()
+    );
     // public binding phase. Keep this separate original before allocation and
     // all phase issuance; never fabricate physical Discarded from a bare enum.
     let (f, key, c, prepared, _, _) = setup(1, None);

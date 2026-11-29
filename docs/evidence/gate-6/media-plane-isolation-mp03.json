@@ -345,6 +345,11 @@
         "tested": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
         "worktree": "894baca42f3dd69cc27a01359e8f5de317e86b87e4b468d59e81c3c81c2d91e7"
       }
+    },
+    "complete_export": {
+      "files": 6793,
+      "manifest_sha256": "1f58f6ce7248c0a4ef94b7f8a89d111148ac33e92b46493840ca68af62843986",
+      "scope": "All paths exported by Git plus the joint probe files, hashed on the tested ARM snapshot in bytewise lexicographic order using sha256sum. Includes source beyond crates, all examples, contracts, patches and lock files."
     }
   },
   "joint_exclusion_repeats": [

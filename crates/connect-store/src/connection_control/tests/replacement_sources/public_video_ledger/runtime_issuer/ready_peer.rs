@@ -115,7 +115,7 @@ fn public_request(m: &ReadyFixture) -> crate::PeerAuthorityRequest {
         "operation_record_id":m.scene.reservation.operation_record_id(),"public_video_readiness":{
             "reservation_id":m.scene.reservation.intent().reservation_id,"source_cut_id":"controlled-original-cut",
             "nonce":"original-public-challenge","binding":{"stream_id":"public-b","preview_stream_id":"camera-a-0","mid":"2",
-                "stream_generation":3,"physical_writer_incarnation":"controlled-store-writer-not-native-proof",
+                "stream_generation":3,"physical_writer_incarnation":"00000000000000000000000000000001",
                 "connection_generation":7,"primary_ssrc":0,"payload_type":96,"clock_rate_hz":90000,"codec":"vp8"},
             "decoded_frames":1,"decoded_keyframes":null,"decoder_startup":wire::DECODER_STARTUP}});
     request

@@ -438,28 +438,23 @@ pub(in crate::transitions::native_replacements) fn append_activated_in_publicati
     // SAME installation guard must already own actual original BReady, native
     // binding/F and Core public-adoption custody; this method performs no IO.
     installation.require_public_video_ready(&expected)?;
-    let receiver_video_release =
-        if connect_protocol::webrtc_public_video_bridge::OptIn::from_request(
-            p.selection.origin.request(),
-        )?
-        .is_some()
-        {
-            let bridge = super::bridge::project(c, &row.record)?.ok_or_else(Error::forbidden)?;
-            if bridge.decoded_ready.is_none() {
-                return Err(Error::forbidden());
-            }
-            let release = installation
-                .released_receiver_video()?
-                .ok_or_else(Error::forbidden)?;
-            if Some(release.source_connection_id.as_str())
-                != p.selection.origin.request().connection_id.as_deref()
-            {
-                return Err(Error::forbidden());
-            }
-            Some(release)
-        } else {
-            None
-        };
+    let receiver_video_release = installation.released_receiver_video()?;
+    if connect_protocol::webrtc_public_video_bridge::OptIn::from_request(
+        p.selection.origin.request(),
+    )?
+    .is_some()
+    {
+        let bridge = super::bridge::project(c, &row.record)?.ok_or_else(Error::forbidden)?;
+        if bridge.decoded_ready.is_none() || receiver_video_release.is_none() {
+            return Err(Error::forbidden());
+        }
+    }
+    if receiver_video_release.as_ref().is_some_and(|release| {
+        Some(release.source_connection_id.as_str())
+            != p.selection.origin.request().connection_id.as_deref()
+    }) {
+        return Err(Error::forbidden());
+    }
     let activated = wire::Phase::Activated {
         profile,
         reservation_id,
