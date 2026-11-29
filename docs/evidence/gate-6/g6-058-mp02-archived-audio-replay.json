@@ -4,7 +4,11 @@
   "test_overlay_sha256": "d8fa64eb7b15afb66050a6809b1732b2a02f0a1eed750915d1caf215fa063fc1",
   "test_executable_sha256": "d36865c307ded5879f42ef15ab5e242c7a2d6defc50369efbdfda0e61ae69cb5",
   "test_log_sha256": "c355b36f89a5ce25e5817569898dacdf467c8eeda8f6ddea866b3784a9147b88",
-  "fixture_code": ".local/gate-6/v223-rca/peer-ticket-isolation/archived-wire-controls.rs",
+  "fixture_code": "scripts/fixtures/transport-matrix/mp02_archived_audio.rs",
+  "runner": "scripts/replay-gate6-mp02-audio.py",
+  "instructions": "scripts/fixtures/transport-matrix/README.md",
+  "tracked_probe_sha256": "d90470e33e02a0f02db54e301b355d7514699580c0fb1fd24adaf0152d264248",
+  "tracked_runner_sha256": "b6857aa53f7e4a652e34367748882fef1fd35db8499a3d66c6aaa08c11164f73",
   "firefox": {
     "original_revision": "d5be6e690b8a32a2a787861e16480cfeebd447d5",
     "original_pcap_sha256": "16f3742873989208fc93a3d4fd6d27b6555ff7f95f74c8da244bc355ce9611ad",
@@ -91,5 +95,12 @@
     },
     "scope": "Current strict 48 kHz observer evaluated three original 20 ms windows on the same renderer clock. It reproduced the middle 880 Hz source identification failure with no zero samples."
   },
-  "matrix_cells_run": 0
+  "matrix_cells_run": 0,
+  "tracked_cargo_run": {
+    "tests_passed": 2,
+    "tests_failed": 0,
+    "selected_tests_log_sha256": "1f3473e7bd15087fbdcc7f213f02ee9ac368e6cde73aa42851dff894df7b4f85",
+    "original_decoded_inputs_match_independent_extraction": true,
+    "archived_decoder_samples": 6720
+  }
 }

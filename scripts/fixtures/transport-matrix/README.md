@@ -483,3 +483,20 @@ custody records lasting at least 500 microseconds, alongside its existing phase
 and authority logs. All raw logs and Health responses remain private. A failed
 post-workload diagnostic retains completed independent media decoding and still
 fails the overall component.
+
+## Historical G6-058 audio replay
+
+Run the archived Firefox C214 and Chromium audio controls on macOS or ARM Linux from the Connect worktree. Supply the original private Firefox `browser.pcap` and the ARM Chromium `arm-chrome-steady-audio/private/materialized-server.log`. The replay checks the SHA-256 of both originals before decoding their contents. Provide a scratch volume with room for a local Rust build.
+
+```sh
+python3 scripts/replay-gate6-mp02-audio.py \
+  --firefox-pcap "$FIREFOX_C214_PCAP" \
+  --chrome-writer-log "$ARM_CHROME_WRITER_LOG" \
+  --independent-decoded "$ARCHIVED_CHROME_DECODED_JSON" \
+  --scratch "$PRIVATE_BUILD_VOLUME" \
+  --cache "$PREPARED_CONNECT_DEPS"
+```
+
+Supply the optional independent libopus decode (`original-chrome-server-opus-decoded.json`) to check all 6,720 samples around the phase reversal. The optional dependency cache can be a previously prepared Connect dependencies directory. Cargo runs offline. Set `CARGO_TARGET_DIR` to reuse a local build directory. The runner prepares a private copy of the pinned sources, adds the test-only probe there and runs both Core controls on one test thread. The normalized inputs, runtime log and replayed PCM remain in the newly created private directory. Use `--inputs-only` to verify and extract the inputs.
+
+The Firefox recording supplies two original RTP timelines. Its encrypted payloads are represented by an authored 440 Hz signal. The Chromium recording supplies 876 original compressed writer packets, including the damaged output at sequence 873, for comparison against an independently configured Opus transcode. These are component replays. Browser handoff verification uses the live transport fixture.

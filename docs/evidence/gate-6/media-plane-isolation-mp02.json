@@ -308,6 +308,50 @@
       }
     ]
   },
+  "plan_controls": {
+    "status": "Every listed test passed",
+    "tests": {
+      "read_only_ticket_preflight": [
+        "peer_switch::media_isolation::read_only_control_guard_allows_ticket_reads_send_and_completion",
+        "peer_switch::media_isolation::guard_completion_continues_while_the_commit_preflight_is_live",
+        "media_graph::tests::ordinary_bridge_delivers_once_during_its_actual_read_only_ticket_preflight",
+        "staged_streams::tests::media_scene::subscriptions::control_guard_foundation::guarded_bridge_receives_programme_during_its_actual_read_only_ticket_preflight"
+      ],
+      "failed_compound_cut_and_rollback": [
+        "peer_switch::admission::tests::media_arriving_between_two_reservations_aborts_the_entire_cut",
+        "peer_switch::final_guard_tests::final_guard_delivery_busy_never_partially_pauses_other_peers",
+        "peer_switch::final_guard_tests::final_guard_busy_releases_all_prior_metadata_guards",
+        "peer_switch::final_guard_tests::final_guard_preserves_an_existing_original_pause_on_refusal",
+        "peer_switch::tests::quiescence_timeout_restores_admission",
+        "staged_streams::tests::direct_subscriptions::direct_canceled_drain_restores_selection_and_audience_is_current_after_dequeue"
+      ],
+      "both_directions_activate_and_retire_exact_generation": [
+        "peer_switch::media_isolation::compound_successors_become_available_together_at_publication",
+        "peer_switch::tests::staged_routes_are_silent_and_both_directions_switch_together",
+        "peer_switch::tests::in_flight_transport_delivery_fences_commit_in_both_directions",
+        "peer_switch::tests::retirement_prevents_late_commit_but_old_cleanup_preserves_successor"
+      ],
+      "real_outstanding_delivery_and_full_receiver": [
+        "peer_switch::tests::retired_drain_waits_for_the_last_admitted_local_send",
+        "peer_switch::tests::blocked_old_send_cannot_cross_the_commit_boundary",
+        "peer_switch::tests::commit_wakes_old_sender_without_freeing_transport_capacity",
+        "staged_streams::tests::direct_subscriptions::direct_unsubscribe_drains_admitted_data_send_and_invalidates_queued_generation",
+        "staged_streams::tests::guarded_mixer::target_contention::target_not_ready_preserves_original_pcm_once_without_stalling_other_recipient"
+      ],
+      "exact_revocation_and_packet_cleanup": [
+        "staged_streams::tests::guarded_mixer::target_contention::recovery::pending_source_or_target_revocation_discards_old_programme_without_revival",
+        "staged_streams::tests::guarded_mixer::target_contention::recovery::pending_source_or_target_shutdown_releases_original_and_preserves_other_recipient",
+        "staged_streams::tests::direct_subscriptions::fresh_rtc_feedback_destroys_pending_io_before_current_guards_on_cutoff_or_cancel"
+      ],
+      "other_source_and_original_receiver_clock": [
+        "staged_streams::tests::guarded_mixer::late_source_catchup::late_source_catchup_mixed_older_source_does_not_shift_healthy_sibling",
+        "staged_streams::tests::guarded_mixer::late_source_catchup::forward_original_audio_gap_keeps_healthy_prefix_and_exact_missing_slot"
+      ]
+    },
+    "peer_switch_cargo_sha256": "d806f61a286678b476037a3534414698afc5600fcf41d1ec9d13c2051b3f66e9",
+    "traits_source_file_count_verified_against_final": 18
+  },
+  "historical_audio_replay": "docs/evidence/gate-6/g6-058-mp02-archived-audio-replay.json",
   "combined_core": {
     "run": "Full Core unit test binary, single test thread. The binary was linked directly with Cargo's resolved dependency artifacts.",
     "features": [
@@ -323,5 +367,15 @@
     "filtered_out": 0,
     "seconds": 78.4,
     "log_sha256": "53fe917a6c6ea1a5b4dc9ca78d1253b8c585de1eee0d791287ebf7034d982994"
+  },
+  "cargo_core": {
+    "recipe": "cargo +stable test --offline --locked -p rvoip-core --lib --features test-support,opus --no-run, followed by the emitted executable with --test-threads=1",
+    "passed": 1064,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 0,
+    "seconds": 79.09,
+    "executable_sha256": "a30689431a59c3ed8ca13ddca414c766233e435d1346e6c7d82381aaa2c14fe1",
+    "log_sha256": "285e109861099b0832743f1157dc6354b58bdacfa4b0485d6d5ed009a2e3fd4a"
   }
 }
