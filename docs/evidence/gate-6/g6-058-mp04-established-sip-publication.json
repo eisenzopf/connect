@@ -25,7 +25,39 @@
     "finding": "Both managed RTP pumps invoked adapter route callbacks which could wait for the SIP signaling mapping mutex. Initial SIP also called it indirectly through Core ticket observation. The service registration writer and the adapter mapping writer are different locks.",
     "fix": "Reuse the exact registry slot, generation and physical BoundAudioWriter already acquired by the running RTP pump. Publish admitted mapping, negotiated codec and media readiness from their writers. Initial Core ticket lifetime and adapter physical validation are combined on the packet path.",
     "patch_sha256": "4505d54bd3041c321f9ca30b36019e9763343c90cbc6b74215dcbd2814c5f8e6",
-    "status": "focused verification in progress"
+    "upstream_unit_controls": {
+      "session_registry::tests::bound_writer_delivers_pcmu_rtp_while_sip_registry_is_held": {
+        "passed": true,
+        "log_sha256": "ba4ccd760171f96e86cf9ac56bca22053c41d57ab4a587e19e478b1fe273b55b",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      },
+      "media_stream::managed_final_codec_tests::final_codec_borrows_actual_bound_state_and_negotiation_and_releases_on_refusal": {
+        "passed": true,
+        "log_sha256": "396d9ac422088db371e56a84dff1a1e991a1397776b60e290c43fafef636f676",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      },
+      "adapter::device_replacement::final_route::tests::bound_codec_without_a_real_writer_cannot_arm_managed_packets": {
+        "passed": true,
+        "log_sha256": "97c9c94d000cb51e92793d46f57804654cce1ca1defb5e24c00c1bdb8b926fb4",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      },
+      "adapter::device_replacement::final_route::tests::actual_route_mapping_and_state_fences_refuse_without_wait_and_escape_view_retires": {
+        "passed": true,
+        "log_sha256": "7db40252224f596490ed1f3ee850fc48f302e6afe4d850ac5d0583858d6f8d40",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      },
+      "adapter::device_replacement::final_route::tests::retired_original_route_and_adapter_resources_survive_helper_refusal_until_outer_owner_release": {
+        "passed": true,
+        "log_sha256": "c644b547fa9682bd975868cef3ef0390dd07cc9f759cba3a75e2978bb60f84b5",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      },
+      "session_registry::tests::retained_audio_route_ignores_held_registry_and_fences_remap_and_quiesce": {
+        "passed": true,
+        "log_sha256": "ef6b1441abd09df8c8db88433f82b9f66ea70678c18d3349d37deb3906e66761",
+        "binary_sha256": "5fc629aa8e358c60b133512ff0965883c82014b605e7532eb0bed18e2cd01cbd"
+      }
+    },
+    "status": "six focused lower checks passed; awaiting joint hosted evidence"
   },
   "store_checks": {
     "original retry and revocation": {
@@ -52,8 +84,116 @@
   },
   "fixture": {
     "selector": "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss",
-    "public_boundary": "The fixture holds the terminal journal update after eight confirmed original effects, verifies a pending signed operation and one call, then releases the same acknowledgment. Immediately after signed completion it holds the cold registration writer, requires a single distinctive first PCMU packet to decode in each direction and subsequently checks original-authority independence and actual route-key revocation. The first markers have periods of 8 and 32 samples. Each is emitted once. Subsequent packets are silent so later marked bytes cannot satisfy either witness."
+    "public_boundary": "The fixture holds the terminal journal update after eight confirmed original effects, verifies a pending signed operation and one call, then releases the same acknowledgment. Immediately after signed completion it holds the cold registration writer, requires a single distinctive first PCMU packet to decode in each direction and subsequently checks original-authority independence and actual route-key revocation. The first markers have periods of 8 and 32 samples. Each is emitted once. Subsequent packets are silent so later marked bytes cannot satisfy either witness.",
+    "sha256": "30b0fa96c64d2231229447169da8b2e487e2671756f4349587337a385f332342",
+    "locks": "The service registration writer and actual adapter mapping mutex are held through marked duplex transmission and observation. Final-ack fault injection uses its own explicit read-write connection, scoped to the original operation."
   },
   "qualification": "Focused component verification. The 32-cell matrix was not run.",
-  "status": "local verification in progress"
+  "prepared_cancellation_observation": {
+    "status": "Once-captured child implemented and tested separately after the combined 667 snapshot. No causal link to the historical hosted stall established.",
+    "prepared_data_paths": [
+      "crates/connect-service/src/telephone_replacement/media.rs: Policy::preparation_authority calls scope and raw_owners_in for prepared local audio; each observes a freshly registered cancellation child.",
+      "crates/connect-service/src/canonical_replacement/media.rs: TargetPolicy::scope is called by preparation_authority and receive_under, which includes prepared warm video and private original receive."
+    ],
+    "cold_control_paths": [
+      "crates/connect-service/src/canonical_media/replacement.rs: stage_dormant_media_routes, activate_dormant_media_routes and prepare_current_media_routes use the same fresh-child expression at publication or preparation. These are distinct from ordinary packet observations."
+    ],
+    "source": "rvoip-core orchestrator/participant_control/replacement.rs DeviceReplacementPreparation::cancellation. The locked tokio-util 0.7.19 tree_node.rs child_node allocates and links a child under the parent mutex. is_cancelled reads the node under its own mutex. Dropping the short-lived child unlinks its handle.",
+    "receipt": {
+      "scope": "Focused Mac explanation of the cancellation primitive called by prepared SIP and Native/WebRTC policy observations. Tokio-util 0.7.19 uses a new registered child and locks its parent on child_token().",
+      "kind": "dependency microbenchmark with a controlled waking task, no production media fixture",
+      "iterations_per_variant_per_round": 100000,
+      "rounds": 5,
+      "ns_per_observation": {
+        "child_each_time": [
+          398.78,
+          334.78,
+          344.53,
+          337.25,
+          331.9
+        ],
+        "existing_child": [
+          17.52,
+          17.42,
+          17.44,
+          18.34,
+          17.51
+        ]
+      },
+      "held_wake_ms": 100,
+      "observed_new_child_call_ms": 102.83,
+      "existing_child_returned_during_hold": true,
+      "unrelated_token_remained_live": true,
+      "parent_cancel_returned_with_both_children_cancelled": true,
+      "rlib_sha256": "17e205455082d686803a832864df475f9bf80c6359995d53c02fd216a7aa1cf4",
+      "probe_sha256": "34bacead5d30dcdb0f736f1e8eb6f405efe896ac528770ee72f4721743c5cb01",
+      "binary_sha256": "134a2fbe53be8269d4c5889f2de34ad6c36602503f1bec5a9f004120ef5df104"
+    },
+    "candidate_boundary": "Retain a cancellation observer for the exact preparation. Keep parent propagation, real retirement, unrelated lifetimes and cancellation by return from the original owner. A saved child removes allocation and parent registration but still acquires its own small internal mutex; full data-plane isolation needs an explicit synchronous revocation publication.",
+    "implemented": {
+      "source": "One Core child at original replacement creation, wrapped with observation-only access. Shared by the original and its test-only identity shadow. Prepared SIP audio and Native private/warm media read it directly.",
+      "checks": {
+        "scope": "Compiled the exact tracked prepared-packet observer module and its tests with locally Cargo-selected tokio-util. This change follows the 667 source snapshot.",
+        "source_sha256": "a27227eca48bd3eebc16bb69fa21a322213ae576eecd659e96b2ceb4358b64ab",
+        "binary_sha256": "5d07b2aa706ab8f380b01c1d9f4cb163df1d1947fbb9821ad52d971872bacf0c",
+        "tokio_util_sha256": "17e205455082d686803a832864df475f9bf80c6359995d53c02fd216a7aa1cf4",
+        "tests": {
+          "preparation_cancellation_preserves_original_and_external_ownership": {
+            "passed": true,
+            "log_sha256": "8277c6e017fe884cc3d5fd1c8d1dafab6fc0faa5da24b1e6e1105bf79bff20c2"
+          },
+          "packet_observation_continues_while_parent_wakes_a_different_child": {
+            "passed": true,
+            "log_sha256": "6bda7f3ab2c6606f5b0bc5b1201a1bab41731dca182f57c8888854fc1adcef93"
+          }
+        }
+      },
+      "boundary": "Existing child reads still acquire that child\u2019s internal mutex. This change removes per-observation allocation and the parent registration lock. It does not change cancellation protocol."
+    }
+  },
+  "boxed_movement_local_check": {
+    "scope": "Local focused metadata compilation of boxed cold SIP movement and concurrent original capture recording with existing lock 661 Cargo dependency selections.",
+    "duration_s": 923.62,
+    "status": "passed",
+    "exit_code": 0,
+    "movement_source_sha256": "54399b81ff4577ddde7cba3f71d898e3012fa34400d3675c60a94921eaed6250",
+    "log_sha256": "d41ff9497079670a6bee82c34c49b845137a0793a39225456335e388be497b30",
+    "diagnostic_errors": 0
+  },
+  "separate_historical_projection_outage": {
+    "scope": "Archival matched local Mac PCMA on a prior service and adapter. Prior to split terminal publication.",
+    "selector": "canonical_native_connections::consultation::groups::replacement::telephone::production_telephone_movement_actual_pcma_preserves_negotiated_codec_and_independent_lifetime",
+    "sha256": "a87ecd2bffea4d51f276ba0ef95a3f185c6cc47f2f20bda89c12191c7cc2228c",
+    "original_operation": "production-telephone-replacement",
+    "conditional_insert": "The sole trigger rejects only the original lifetime insert after the captured commit. All other SQL tables, operation records and effect writes remain available.",
+    "control": {
+      "passed": true,
+      "recovery": {
+        "elapsed_s": 7.836,
+        "event": "durable state",
+        "state": "completed",
+        "result": true,
+        "confirmed_effects": 8,
+        "physical_cut": 1,
+        "lifetimes": 1
+      },
+      "log_sha256": "63b2360534dc64dc952fda2de775c334565ea3b5d6683e40e5294b3eaf82e8ed"
+    },
+    "failure": {
+      "passed": false,
+      "last_durable_state": {
+        "elapsed_s": 9.807,
+        "event": "durable state",
+        "state": "unknown",
+        "result": false,
+        "confirmed_effects": 8,
+        "physical_cut": 1,
+        "lifetimes": 0
+      },
+      "log_sha256": "20f093be41c9c906c3a66713e53a5353d6ee734e1fe43771fc8d1f6776da42ca",
+      "writer_restored_during_test": false,
+      "limitation": "The historical fixture stops immediately on signed Unknown. It exited before the scheduled restoration. Post-restoration behavior and actual audio at that point were not observed."
+    }
+  },
+  "status": "awaiting current combined Mac build and hosted verification"
 }
