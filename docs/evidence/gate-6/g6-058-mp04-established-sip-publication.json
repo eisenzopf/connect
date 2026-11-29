@@ -1319,7 +1319,71 @@
         "ignored": 0,
         "log_sha256": "56cf12068003b970432a5af054f1b64d71cad06404bcaea826d6d776f67e48c9"
       },
-      "qualified_log_sha256": "56cf12068003b970432a5af054f1b64d71cad06404bcaea826d6d776f67e48c9"
+      "qualified_log_sha256": "56cf12068003b970432a5af054f1b64d71cad06404bcaea826d6d776f67e48c9",
+      "related_store_runtime": {
+        "passed": 114,
+        "failed": 1,
+        "ignored": 0,
+        "log_sha256": "7855c541c12af59cb1a6b93c1e3336b18f3875d24bf5c175ba6142dbb3744e89"
+      },
+      "related_store_runtime_log_sha256": "7855c541c12af59cb1a6b93c1e3336b18f3875d24bf5c175ba6142dbb3744e89",
+      "uncertain_setup_rechecks": {
+        "source": "Unchanged original-uncertainty fixture. The unexpected failure occurred before the two amended programme checkpoints, while writing an uncertainty observation for the same original.",
+        "device": "D2-2019",
+        "attempts": [
+          {
+            "label": "store-setup-ssd-baseline",
+            "returncode": 0,
+            "sha256": "72945ecda4a3d42ae7bb6108209e6846241a0839947861e500a988c360675fdb",
+            "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1890 filtered out; finished in 17.77s",
+            "site": null
+          },
+          {
+            "label": "store-setup-ssd-fixed",
+            "returncode": 101,
+            "sha256": "24c65860cc87a5158577fa08cab17648ea701574d173a6bee4ca189699a46028",
+            "result": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1890 filtered out; finished in 1.44s",
+            "site": "connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs:381:18:"
+          },
+          {
+            "label": "store-setup-ssd-mixed",
+            "returncode": 0,
+            "sha256": "0f5fea1915a4d709cc5fa6618ab09a2da8e00cb134f72d758f444b56f9eb34d5",
+            "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1890 filtered out; finished in 3.11s",
+            "site": null
+          },
+          {
+            "label": "store-setup-ssd-mixed-control",
+            "returncode": 0,
+            "sha256": "45472a6357a2524e8e0da8fb87e01a511d1f8a416667eb738b645b79005e84e6",
+            "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1890 filtered out; finished in 2.89s",
+            "site": null
+          }
+        ]
+      },
+      "post_seal_fixture": {
+        "scope": "The fixture captures the same uncertain attempt once and boundedly retries only effect-free setup contention. Signed 675 and all production code retain their sealed identities.",
+        "compile_manifest_sha256": "e83b1787583f03503fa59c73b0136586e620100eed9251c0f73e6f915d3a5301",
+        "fixture_sha256": "b0a4f3585bb2fecfb0f19c203567c299f33373a65a25411774d3a40437acee8a",
+        "matched": {
+          "result": {
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0,
+            "log_sha256": "04d6757f329f18c2d450eb802293c930d731a52f9b2dc2d84d4c4daa7a6ea48e"
+          },
+          "log_sha256": "04d6757f329f18c2d450eb802293c930d731a52f9b2dc2d84d4c4daa7a6ea48e"
+        },
+        "telephone": {
+          "result": {
+            "passed": 115,
+            "failed": 0,
+            "ignored": 0,
+            "log_sha256": "ab736dcd9af231480100ba010f2a9be009efc7c7b9f835ce8f5cbf83a725929f"
+          },
+          "log_sha256": "ab736dcd9af231480100ba010f2a9be009efc7c7b9f835ce8f5cbf83a725929f"
+        }
+      }
     },
     "separate_672_terminal_causal_probe": {
       "scope": "Independent terminal-only fault diagnosis. Both 220 ms quality assertions still govern the separate signed quality selectors.",
