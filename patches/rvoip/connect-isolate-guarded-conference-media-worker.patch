@@ -1,0 +1,542 @@
+--- a/crates/foundation/rvoip-core/src/conference.rs
++++ b/crates/foundation/rvoip-core/src/conference.rs
+@@ -251,13 +251,29 @@
+ impl Conference {
+     /// Start a conference mixing at `mix_rate_hz`.
+     pub(crate) fn start(mix_rate_hz: u32) -> Self {
+-        Self::start_inner(mix_rate_hz, None)
+-    }
++        Self::start_inner(mix_rate_hz, None, None)
++    }
++    #[cfg(test)]
+     pub(crate) fn start_staged(
+         mix_rate_hz: u32,
+         conversation: crate::ids::ConversationId,
+         session: crate::ids::SessionId,
+         policy: Arc<dyn crate::staged_streams::MediaPolicy>,
++    ) -> Self {
++        Self::start_staged_on(
++            mix_rate_hz,
++            conversation,
++            session,
++            policy,
++            tokio::runtime::Handle::current(),
++        )
++    }
++    pub(crate) fn start_staged_on(
++        mix_rate_hz: u32,
++        conversation: crate::ids::ConversationId,
++        session: crate::ids::SessionId,
++        policy: Arc<dyn crate::staged_streams::MediaPolicy>,
++        media_executor: tokio::runtime::Handle,
+     ) -> Self {
+         Self::start_inner(
+             mix_rate_hz,
+@@ -267,11 +283,13 @@
+                 policy,
+                 mix_rate_hz,
+             )),
++            Some(media_executor),
+         )
+     }
+     fn start_inner(
+         mix_rate_hz: u32,
+         staged: Option<Arc<crate::staged_streams::media_scene::GuardedMediaScene>>,
++        media_executor: Option<tokio::runtime::Handle>,
+     ) -> Self {
+         let members: Arc<Mutex<HashMap<ConnectionId, ConferenceMember>>> =
+             Arc::new(Mutex::new(HashMap::new()));
+@@ -294,7 +312,8 @@
+         let tick_gate_for_test = tick_gate::new_slot();
+         #[cfg(test)]
+         let original_tick_gate = tick_gate_for_test.clone();
+-        let task = tokio::spawn(async move {
++        let media_executor = media_executor.unwrap_or_else(tokio::runtime::Handle::current);
++        let task = media_executor.spawn(async move {
+             #[cfg(test)]
+             let _original_future_owner = original_future_owner;
+             #[cfg(test)]
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -1673,6 +1673,8 @@
+ }
+ 
+ pub struct Orchestrator {
++    guarded_media_executor: Option<tokio::runtime::Handle>,
++    guarded_conferences_closed: AtomicBool,
+     pub config: Config,
+     pub bridges: BridgeManager,
+     /// Cross-transport bridges — siblings of `bridges` (which holds the
+@@ -2137,11 +2139,29 @@
+ 
+ impl Orchestrator {
+     pub fn new(config: Config) -> Arc<Self> {
++        Self::new_with_optional_guarded_executor(config, None)
++    }
++
++    /// Run guarded conference audio/video on the host's long-lived media scheduler.
++    /// The host joins this scheduler after draining the original conference workers.
++    pub fn new_with_guarded_media_executor(
++        config: Config,
++        media: tokio::runtime::Handle,
++    ) -> Arc<Self> {
++        Self::new_with_optional_guarded_executor(config, Some(media))
++    }
++
++    fn new_with_optional_guarded_executor(
++        config: Config,
++        guarded_media_executor: Option<tokio::runtime::Handle>,
++    ) -> Arc<Self> {
+         let setup_capacity = config.max_concurrent_setups;
+         let max_direct_subscribers = config.max_direct_subscribers;
+         let admission = Arc::new(Semaphore::new(setup_capacity));
+         let (events, _rx) = broadcast::channel(1024);
+         let orchestrator = Arc::new(Self {
++            guarded_media_executor,
++            guarded_conferences_closed: AtomicBool::new(false),
+             config,
+             bridges: BridgeManager::new(),
+             cross_bridges: Arc::new(DashMap::new()),
+@@ -2226,6 +2246,8 @@
+         let admission = Arc::new(Semaphore::new(setup_capacity));
+         let (events, _rx) = broadcast::channel(1024);
+         let orchestrator = Arc::new(Self {
++            guarded_media_executor: None,
++            guarded_conferences_closed: AtomicBool::new(false),
+             config,
+             bridges: BridgeManager::new(),
+             cross_bridges: Arc::new(DashMap::new()),
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -379,6 +379,9 @@
+             .connection_registry_lock
+             .lock()
+             .unwrap_or_else(|p| p.into_inner());
++        if media.is_some() && self.guarded_conferences_closed.load(Ordering::Acquire) {
++            return Err(RvoipError::InvalidState("guarded conference workers are draining").into());
++        }
+         let session = session.write().expect("session lock poisoned");
+         if session.state != SessionState::Initiating
+             || !session.participants.is_empty()
+@@ -414,11 +417,14 @@
+                 frame_realm,
+                 policy,
+                 mixer: Arc::new(match media {
+-                    Some(media) => Conference::start_staged(
++                    Some(media) => Conference::start_staged_on(
+                         limits.mix_rate_hz,
+                         conversation.id.clone(),
+                         session_id.clone(),
+                         media,
++                        self.guarded_media_executor
++                            .clone()
++                            .unwrap_or_else(tokio::runtime::Handle::current),
+                     ),
+                     None => Conference::start(limits.mix_rate_hz),
+                 }),
+@@ -439,6 +445,35 @@
+                 ),
+             }),
+         );
++        Ok(())
++    }
++
++    /// Fence new guarded admissions, then stop and join the original registered
++    /// workers. No registry lock or participant state crosses the await.
++    pub async fn drain_guarded_conference_workers_until(
++        &self,
++        until: tokio::time::Instant,
++    ) -> Result<()> {
++        let owners: Vec<_> = {
++            let _registry = self
++                .connection_registry_lock
++                .lock()
++                .unwrap_or_else(|p| p.into_inner());
++            self.guarded_conferences_closed.store(true, Ordering::Release);
++            self.participant_sessions
++                .iter()
++                .filter(|entry| entry.mixer.staged.is_some())
++                .map(|entry| entry.mixer.clone())
++                .collect()
++        };
++        for mixer in &owners {
++            mixer.task.abort();
++        }
++        for mixer in owners {
++            tokio::time::timeout_at(until, mixer.task.join())
++                .await
++                .map_err(|_| RvoipError::InvalidState("guarded conference worker drain deadline expired"))??;
++        }
+         Ok(())
+     }
+ 
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/terminal_release_tests.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/terminal_release_tests.rs
+@@ -380,3 +380,106 @@
+         None
+     );
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn guarded_executor_drain_fences_restarts_and_joins_original_workers_outside_registry() {
++    use crate::conversation::ConversationPolicy;
++    let fixture = Fixture::new().await;
++    let media = tokio::runtime::Builder::new_multi_thread()
++        .worker_threads(1)
++        .enable_time()
++        .build()
++        .unwrap();
++    let host = Orchestrator::new_with_guarded_media_executor(
++        crate::Config::default(),
++        media.handle().clone(),
++    );
++    let conversation = host
++        .open_conversation(
++            crate::ids::TenantId::from_string("guarded-drain"),
++            ConversationPolicy::Persistent,
++            Default::default(),
++        )
++        .await
++        .unwrap();
++    let mut sessions = Vec::new();
++    for _ in 0..3 {
++        sessions.push(
++            host.start_session(conversation.clone(), SessionMedium::Voice, vec![])
++                .await
++                .unwrap(),
++        );
++    }
++    for session in &sessions[..2] {
++        host.enable_staged_participant_control(
++            session,
++            fixture.policy.clone(),
++            Arc::new(RefuseMedia),
++            ParticipantLimits::default(),
++        )
++        .unwrap();
++    }
++    let owner = host.participant_runtime(&sessions[0]).unwrap();
++    owner.mixer.started_for_test.notified().await;
++    let other = host.participant_runtime(&sessions[1]).unwrap();
++    other.mixer.started_for_test.notified().await;
++    let id = owner.mixer.task.original_id();
++    let future = owner.mixer.future_owner_for_test.clone();
++    let other_future = other.mixer.future_owner_for_test.clone();
++    {
++        let mut ticks = owner
++            .mixer
++            .control_original_ticks_for_test(tokio::time::Instant::now() + Duration::from_secs(2))
++            .unwrap();
++        let registry = host.connection_registry_lock.lock().unwrap();
++        ticks.entered(1).await.unwrap();
++        ticks.step().unwrap();
++        ticks.completed(1).await.unwrap();
++        drop(registry);
++    }
++    let mut finalizer = owner.mixer.hold_original_finalizer_for_test();
++    let task = tokio::spawn({
++        let host = host.clone();
++        async move {
++            host.drain_guarded_conference_workers_until(
++                tokio::time::Instant::now() + Duration::from_secs(2),
++            )
++            .await
++        }
++    });
++    tokio::time::timeout(Duration::from_secs(1), finalizer.entered())
++        .await
++        .unwrap();
++    drop(
++        host.connection_registry_lock
++            .try_lock()
++            .expect("drain awaited a worker under the admission registry"),
++    );
++    task.abort();
++    assert!(task.await.unwrap_err().is_cancelled());
++    assert_eq!(id, owner.mixer.task.original_id());
++    assert!(host
++        .enable_staged_participant_control(
++            &sessions[2],
++            fixture.policy.clone(),
++            Arc::new(RefuseMedia),
++            ParticipantLimits::default()
++        )
++        .is_err());
++    finalizer.release();
++    host.drain_guarded_conference_workers_until(
++        tokio::time::Instant::now() + Duration::from_secs(2),
++    )
++    .await
++    .unwrap();
++    assert!(future.upgrade().is_none() && other_future.upgrade().is_none());
++    host.drain_guarded_conference_workers_until(
++        tokio::time::Instant::now() + Duration::from_secs(2),
++    )
++    .await
++    .unwrap();
++    assert_eq!(id, owner.mixer.task.original_id());
++    tokio::task::spawn_blocking(move || drop(media))
++        .await
++        .unwrap();
++}
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene.rs
+@@ -625,3 +625,6 @@
+         Ok(())
+     }).await.unwrap();
+ }
++
++#[path = "media_scene/guarded_executor.rs"]
++mod guarded_executor;
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/guarded_executor.rs
+@@ -0,0 +1,249 @@
++use super::*;
++
++#[tokio::test(flavor = "current_thread")]
++async fn programme_continues_during_single_control_worker_hold() {
++    exercise(true, 0).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn programme_continues_when_all_four_control_workers_are_occupied() {
++    exercise(true, 4).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn ambient_control_with_one_of_four_workers_occupied_still_delivers() {
++    exercise(false, 1).await;
++}
++
++async fn exercise(isolate: bool, occupied_workers: usize) {
++    let f = Fixture::new(16);
++    f.start_unsubscribed(&[Medium::Audio, Medium::Video, Medium::Data])
++        .await;
++    let media = isolate.then(|| {
++        tokio::runtime::Builder::new_multi_thread()
++            .worker_threads(1)
++            .enable_all()
++            .thread_name("guarded-scene-media")
++            .build()
++            .unwrap()
++    });
++    let conference = crate::conference::Conference::start_staged_on(
++        8000,
++        ConversationId::from_string("conversation"),
++        SessionId::from_string("session"),
++        f.policy.clone(),
++        media
++            .as_ref()
++            .map(|runtime| runtime.handle().clone())
++            .unwrap_or_else(tokio::runtime::Handle::current),
++    );
++    conference.started_for_test.notified().await;
++    let scene = Scene {
++        f,
++        scene: conference.staged.as_ref().unwrap().clone(),
++    };
++    for controller in [&scene.f.a, &scene.f.b] {
++        let mut member = scene.scene.prepare(controller.clone()).unwrap();
++        member
++            .quiesce(deadline(), CancellationToken::new())
++            .await
++            .unwrap();
++        scene
++            .scene
++            .insert(controller.connection.clone(), member, true);
++    }
++    scene.subscribe(Medium::Video).await;
++    scene.subscribe(Medium::Data).await;
++    let data_in = scene.f.aa.port(Medium::Data);
++    let mut data_out = scene.f.ba.port(Medium::Data).take_egress().unwrap();
++    scene
++        .scene
++        .change_subscriptions(
++            &scene.f.b.connection,
++            scene.f.b.revision(),
++            AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Participant(
++                scene.f.a.origin_member.participant().clone(),
++            )]),
++            deadline(),
++            CancellationToken::new(),
++            None,
++        )
++        .await
++        .unwrap();
++    let video_in = scene.f.aa.port(Medium::Video);
++    let audio_in = scene.f.aa.port(Medium::Audio);
++    let mut video_out = scene.f.ba.port(Medium::Video).take_egress().unwrap();
++    let mut audio_out = scene.f.ba.port(Medium::Audio).take_egress().unwrap();
++    // The original worker must complete a real tick before the control hold.
++    scene.publish(Medium::Video, 90_000);
++    outgoing(&mut video_out)
++        .await
++        .deliver(|f| async move {
++            assert_eq!(f.timestamp_rtp, 90_000);
++            Ok(())
++        })
++        .await
++        .unwrap();
++    while audio_out.try_recv().is_ok() {}
++    // The ambient four-worker control has a live neighbor in its one-busy
++    // control. Only the four-busy case exhausts that control executor.
++    let entered = std::sync::Arc::new(std::sync::Barrier::new(occupied_workers + 1));
++    let blocked = std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
++    let mut blockers = Vec::new();
++    for _ in 0..occupied_workers {
++        let entered = entered.clone();
++        let blocked = blocked.clone();
++        blockers.push(tokio::spawn(async move {
++            entered.wait();
++            let guard = blocked.0.lock().unwrap();
++            let (_guard, timeout) = blocked
++                .1
++                .wait_timeout_while(guard, Duration::from_secs(2), |busy| *busy)
++                .unwrap();
++            assert!(!timeout.timed_out());
++        }));
++    }
++    entered.wait();
++    let (armed, ready) = std::sync::mpsc::sync_channel(0);
++    let control_hold = std::time::Duration::from_millis(260);
++    let (audio, video) = std::thread::scope(|scope| {
++        let witness = scope.spawn(|| {
++            let receiver = tokio::runtime::Builder::new_current_thread()
++                .enable_time()
++                .build()
++                .unwrap();
++            let t0 = std::time::Instant::now();
++            armed.send(()).unwrap();
++            receiver.block_on(async {
++                for seq in [9, 10] {
++                    data_in.try_publish(&frame(&data_in, seq)).unwrap();
++                }
++                let mut audio_seen = 0;
++                let mut video_seen = Vec::new();
++                // Each original video frame is acknowledged before publishing the next.
++                // Counting only non-silent decoded samples excludes steady mixer silence.
++                let until = tokio::time::Instant::from_std(t0 + Duration::from_millis(225));
++                for i in 0..8_u32 {
++                    let ts = 93_000 + 3_000 * i;
++                    video_in.try_publish(&frame(&video_in, ts)).unwrap();
++                    audio_in
++                        .try_publish(&frame(&audio_in, 160 * (i + 1)))
++                        .unwrap();
++                    let Ok(Some(packet)) = tokio::time::timeout_at(until, video_out.recv()).await
++                    else {
++                        break;
++                    };
++                    packet
++                        .deliver(|f| async move {
++                            assert_eq!(f.timestamp_rtp, ts);
++                            Ok(())
++                        })
++                        .await
++                        .unwrap();
++                    video_seen.push(ts);
++                    loop {
++                        let Ok(Some(packet)) =
++                            tokio::time::timeout_at(until, audio_out.recv()).await
++                        else {
++                            return (audio_seen, video_seen);
++                        };
++                        let voiced = std::sync::atomic::AtomicBool::new(false);
++                        let voiced_ref = &voiced;
++                        packet
++                            .deliver(|f| async move {
++                                let mut codec =
++                                    rvoip_media_core::codec::factory::CodecFactory::create_codec(
++                                        0,
++                                        Some(8000),
++                                        Some(1),
++                                    )
++                                    .unwrap();
++                                let decoded = codec.decode(&f.payload).unwrap();
++                                voiced_ref.store(
++                                    decoded.samples.iter().any(|s| *s > 1000),
++                                    std::sync::atomic::Ordering::Release,
++                                );
++                                Ok(())
++                            })
++                            .await
++                            .unwrap();
++                        if voiced.load(std::sync::atomic::Ordering::Acquire) {
++                            audio_seen += 1;
++                            break;
++                        }
++                    }
++                }
++                if isolate {
++                    assert!(
++                        data_out.try_recv().is_err(),
++                        "reliable data moved to the guarded A/V executor"
++                    );
++                }
++                (audio_seen, video_seen)
++            })
++        });
++        ready.recv().unwrap();
++        // Occupy the sole signaling executor synchronously. A separate normal
++        // OS receiver owns the media IO. No scene tick or runtime is manually driven here.
++        std::thread::sleep(control_hold);
++        witness.join().unwrap()
++    });
++    *blocked.0.lock().unwrap() = false;
++    blocked.1.notify_all();
++    for blocker in blockers {
++        blocker.await.unwrap();
++    }
++    for seq in [9, 10] {
++        outgoing(&mut data_out)
++            .await
++            .deliver(|f| async move {
++                assert_eq!(
++                    serde_json::from_slice::<serde_json::Value>(&f.payload).unwrap()["sequence"],
++                    seq
++                );
++                Ok(())
++            })
++            .await
++            .unwrap();
++    }
++    // A fresh marker after releasing control proves that this original route
++    // remains usable and distinguishes a wakeup stall from missing membership.
++    let marker = 150_000;
++    scene.publish(Medium::Video, marker);
++    tokio::time::timeout(Duration::from_millis(500), async {
++        loop {
++            let packet = video_out.recv().await.unwrap();
++            let matched = std::sync::atomic::AtomicBool::new(false);
++            let observed = &matched;
++            if packet
++                .deliver(|f| async move {
++                    observed.store(
++                        f.timestamp_rtp == marker,
++                        std::sync::atomic::Ordering::Release,
++                    );
++                    Ok(())
++                })
++                .await
++                .is_ok()
++                && matched.load(std::sync::atomic::Ordering::Acquire)
++            {
++                break;
++            }
++        }
++    })
++    .await
++    .expect("original video resumed after control release");
++    conference.task.abort();
++    conference.task.join().await.unwrap();
++    if let Some(media) = media {
++        tokio::task::spawn_blocking(move || drop(media))
++            .await
++            .unwrap();
++    }
++    eprintln!("guarded scene control hold={}ms authenticated decoded programme={} ordered video={video:?}",control_hold.as_millis(),audio);
++    assert_eq!(
++        video,
++        (0..8).map(|i| 93_000 + 3_000 * i).collect::<Vec<_>>()
++    );
++    assert_eq!(audio, 8);
++}

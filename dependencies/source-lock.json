@@ -3556,6 +3556,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-observe-admitted-sip-dialog-lifetime.patch",
       "sha256": "8ff272e11993497f3c79db31afe858e46601592177cedf31060df7fe7b4e2809"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-isolate-guarded-conference-media-worker.patch",
+      "sha256": "c7b1cdbdf3e4a4a5b0fe6bf6624dea538c5577f1d71034d62c92ee0ea14a01f3"
     }
   ]
 }
