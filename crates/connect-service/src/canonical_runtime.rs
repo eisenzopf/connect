@@ -1,6 +1,7 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
 mod control_work;
+mod guarded_media;
 #[cfg(test)]
 mod packet_observers;
 use crate::StoreInvocationAuthority;
@@ -62,6 +63,7 @@ pub struct CanonicalRuntimeSnapshot {
 pub(crate) struct Runtime {
     // Lifecycle custody only; media readers never take this mutex.
     pub(crate) media_authorization_watcher: Mutex<Option<connect_store::MediaAuthorizationWatcher>>,
+    pub(crate) guarded_media: guarded_media::GuardedMediaExecutor,
     pub(crate) webrtc: std::sync::OnceLock<Arc<dyn crate::canonical_webrtc::Host>>,
     pub(crate) routes: std::sync::OnceLock<Arc<rvoip_uctp::v2::reachability::ReachabilityRegistry>>,
     pub(crate) invitation_jobs: Mutex<std::collections::BTreeSet<String>>,
@@ -258,12 +260,16 @@ impl Runtime {
                 "Canonical media capacity exceeds the supported engine profile",
             ));
         }
-        let core = Orchestrator::new(rvoip_core::Config {
-            vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
-            max_concurrent_setups: limits.connections,
-            max_direct_subscribers: limits.connections,
-            ..Default::default()
-        });
+        let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
+        let core = Orchestrator::new_with_guarded_media_executor(
+            rvoip_core::Config {
+                vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
+                max_concurrent_setups: limits.connections,
+                max_direct_subscribers: limits.connections,
+                ..Default::default()
+            },
+            guarded_media.handle(),
+        );
         let native = CanonicalNativeAdapter::new_with_media_diagnostics(
             Transport::Quic,
             core.media_diagnostics(),
@@ -321,6 +327,7 @@ impl Runtime {
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
+            guarded_media,
             webrtc: Default::default(),
             routes: Default::default(),
             invitation_jobs: Mutex::new(Default::default()),

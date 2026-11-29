@@ -860,6 +860,21 @@ impl Service {
                 incomplete = true;
                 tracing::debug!(target: "connect_service::canonical_runtime_drain", stage = "core-lifecycle", ?error, retained_tasks = runtime.core.connection_lifecycle_task_count(), "Original lifecycle drain remains incomplete");
             }
+            // ConferenceTask keeps custody through cancelled or concurrent joins.
+            // Shut down its scheduler only after every original guarded worker has joined.
+            if runtime
+                .core
+                .drain_guarded_conference_workers_until(deadline)
+                .await
+                .is_ok()
+            {
+                incomplete |= !matches!(
+                    tokio::time::timeout_at(deadline, runtime.guarded_media.join()).await,
+                    Ok(Ok(()))
+                );
+            } else {
+                incomplete = true;
+            }
             // The periodic owner has joined and original physical/query users
             // are drained. At most four read-only closes, no query, no held
             // registry/authority guard, no detached or cancellable child task.
