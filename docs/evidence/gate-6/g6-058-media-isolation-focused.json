@@ -315,6 +315,15 @@
         "interval_audio_jitter_buffer_ms_after_9_seconds": 98
       },
       "interpretation": "The measured startup skew follows the receiver audio delay and acceleration as the buffer drains. The data identify local playout behavior. They do not establish what filled the buffer."
+    },
+    "chrome_signed_hold_repeat": {
+      "passed": true,
+      "binary_sha256": "97d076256401e2e8dc54749fab1db384d7bc3a4b3292e6a287f9dc4e6a3fba1c",
+      "log_sha256": "2c097e7d493af6e2f974875657e5c02f3f8775dffe20348cefc40a79c20db4ac",
+      "chrome_av_sync_p95_ms": [
+        72.9,
+        61.7
+      ]
     }
   }
 }
