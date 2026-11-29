@@ -1,0 +1,41 @@
+{
+  "scope": "Isolated Mac arm64 Firefox and Native QUIC handoffs, using the public signed operation and physical decoded media. These are focused cases.",
+  "matrix_cells_run": 0,
+  "forward": {
+    "passed": false,
+    "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder",
+    "test_summary": "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 39.82s",
+    "binary_sha256": "70fd2970eee417b190267d654dad839c8d53f9f3cd43da4114b059bcb307c3a9",
+    "prepared_source_lock_sha256": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba",
+    "log_sha256": "a59d0cc20410de1d3db9c5ffbdf4d42436afa611af9ac5bdba21835154fd61c4",
+    "evidence_sha256": {
+      "sdp-held.ack": "3da040a7036756437246b6f8cf19ad315f89cd481ab91f32774df6cc0120dd06",
+      "owned-stun": "0dd4f955059f3737b4dba525cb1edc5ba7f520e4659e2ce7efc12b17a16509e8",
+      "original-browser-closure": "b57eddd4869285c0afea482fe1ab197ccf727f9e1d3438301ee7a4f5b9f2dd4b",
+      "capture": "a963a43472caf64d6aac6e767b5829ae1c99028da608de943d132763aff75421"
+    },
+    "observed": "Both original Native routes advanced marked PCM and decoded VP8 under the SDP hold. After Firefox candidate decoder warmup, the one-second playout assertion failed during the signed readiness hold. This binary recorded the failed assertion without identifying the stalled receiver and medium.",
+    "source_finding": "Core pre-cut freeze disables the incumbent receiver’s video egress ticket before the final signed public readiness wait. The previous Core test explicitly required this disabled ticket during pre-cut freeze."
+  },
+  "reverse": {
+    "passed": true,
+    "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_webrtc_returns_to_original_native_device_with_overlapping_decoders",
+    "test_summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 35.86s",
+    "binary_sha256": "70fd2970eee417b190267d654dad839c8d53f9f3cd43da4114b059bcb307c3a9",
+    "prepared_source_lock_sha256": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba",
+    "log_sha256": "7bfbed3048554e898f6a488493041fd5c2a38258ae2dfd914bfa163eb65d124c",
+    "evidence_sha256": {
+      "before-public-ready.ack": "f946994593b254160fee95b6ef594cfb87aecbad2d0087dcad7bb353f7f6d6f1",
+      "public-rendered": "d16f247d8ac2527ab24ac3e8257d5443661decabe4aba9c75f5f36481e0d7e81",
+      "retired-native-fence": "a1ec1092602af4e70cec0bb6ed4df64a9210c0ba5df7dfe20e0f86fdb6564b08",
+      "owned-stun": "0dd4f955059f3737b4dba525cb1edc5ba7f520e4659e2ce7efc12b17a16509e8",
+      "return-started.ack": "605115820eb963d3129b714f75555063fa8b0008a286382933165d55cede7576",
+      "return-overlap": "449b33e1eab6856a027cdde7b5567b07d14959834337038352977fbf9c754501",
+      "return-finished": "1273e58d70ecae81a7106a7cf562fcbb5ccd51f4d279cefb858f15f504137ed7",
+      "return-finished.ack": "f62b4c1c3c09cb2e4a044dfe95ad4ca38eff8f42d53249eeb519c3a4e826f0eb",
+      "original-browser-closure": "cc02e97de1e81c45477a869e4a5ba60ef3ed05f7aaa1b419bbf04e21171fdae6",
+      "capture": "cf67eb7b234e523407b07b4ca030b0b637e668b86e4182ebaee01b7f8ceb7ee9"
+    },
+    "observed": "During overlap the incoming Native target decoded private audio and video. The incumbent Firefox continued to decode three frames and 2,880 PCM samples. The signed cut closed the old peer connection and capture. The new Native endpoint then decoded four public frames and 6,720 public PCM samples."
+  }
+}
