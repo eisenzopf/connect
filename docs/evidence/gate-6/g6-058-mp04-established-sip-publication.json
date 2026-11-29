@@ -172,7 +172,7 @@
           }
         }
       },
-      "boundary": "Existing child reads still acquire that child’s internal mutex. This change removes per-observation allocation and the parent registration lock. It does not change cancellation protocol."
+      "boundary": "Existing child reads still acquire that child\u2019s internal mutex. This change removes per-observation allocation and the parent registration lock. It does not change cancellation protocol."
     }
   },
   "boxed_movement_local_check": {
@@ -317,11 +317,159 @@
       "Old preparation expiry no longer reclassifies a matched confirmed telephone cut in the same runtime. Operation expiry and foreign runtime recovery retain their original handling.",
       "The original movement owner retains the confirmed cut through transient private projection failure. Actual route revocation refuses programme traffic."
     ],
-    "pending_tests": [
-      "known_sip_cut_recovers_original_projection_after_unrelated_writer_outage",
-      "known_sip_cut_revoked_during_projection_outage_retires_without_programme"
-    ],
-    "status": "correction implemented, awaiting focused corrected hosted tests",
+    "pending_tests": [],
+    "status": "verified on local Mac for both same-original recovery and revocation",
+    "corrected_671": {
+      "source_lock": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+      "binary_sha256": "d16edcf381bdcc159ccd59d76925b7175b4f6ccd3fa263a0bf42b31cedeee39e",
+      "inputs": {
+        "crates/connect-store/src/transitions/native_replacements.rs": "62d057c9b51d16b837a19387ebdc85a1dcfecfaa06633cce0f70c3768bf35011",
+        "crates/connect-service/src/telephone_replacement/movement.rs": "6ab2d049e0305b27118a37b224454c364403bb6dee835ca10c0ddf5cd57ee5f9",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "b169319d2c2c46b98ff72ba10c119cb23a22644bc0e4926ab1a07fa61b09c41c",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/projection_recovery.rs": "1c9f60e2a99e4acc93fce7ea1692587ebb7579015d5614754e830d9003b39362"
+      },
+      "test_only_correction": {
+        "source_lock": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+        "path": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
+        "before": "520954df3bad1e3b7e74a80048eca88ed1b750f785204cd253cf976838ca79c0",
+        "after": "b169319d2c2c46b98ff72ba10c119cb23a22644bc0e4926ab1a07fa61b09c41c",
+        "exact_sip_inputs": {
+          "crates/connect-store/src/transitions/native_replacements.rs": "62d057c9b51d16b837a19387ebdc85a1dcfecfaa06633cce0f70c3768bf35011",
+          "crates/connect-service/src/telephone_replacement/movement.rs": "6ab2d049e0305b27118a37b224454c364403bb6dee835ca10c0ddf5cd57ee5f9",
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "b169319d2c2c46b98ff72ba10c119cb23a22644bc0e4926ab1a07fa61b09c41c",
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/projection_recovery.rs": "1c9f60e2a99e4acc93fce7ea1692587ebb7579015d5614754e830d9003b39362"
+        }
+      },
+      "database_observation": "read-only SELECT of original operation under the held projection, order: session state, participant appearance, session started, no reconnect loss, reconnect row exists, durable cut present, ordinary route publication present",
+      "cases": [
+        {
+          "selector": "known_sip_cut_recovers_original_projection_after_unrelated_writer_outage",
+          "passed": true,
+          "return_code": 0,
+          "seconds": 34.36,
+          "log_sha256": "2b11a0ab3e300826bf83a0d6c1cc1f1ad199edc2d9b49c030e6b5e4876c53e76",
+          "original_appearance": [
+            {
+              "elapsed": 9.872,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                0,
+                0
+              ]
+            },
+            {
+              "elapsed": 12.806,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                1,
+                0
+              ]
+            },
+            {
+              "elapsed": 20.91,
+              "row": [
+                "accepted",
+                "joined",
+                0,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 21.133,
+              "row": [
+                "active",
+                "joined",
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 31.851,
+              "row": [
+                "active",
+                "left",
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 34.277,
+              "row": [
+                "active",
+                "left",
+                1,
+                0,
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "audio": [
+            "SIP/native audio telephone-after-compound-move: direction=sip-to-native marked=30",
+            "SIP/native audio telephone-after-compound-move: direction=native-to-sip marked=100",
+            "SIP/native audio telephone-independent-of-old-authority: direction=sip-to-native marked=30",
+            "SIP/native audio telephone-independent-of-old-authority: direction=native-to-sip marked=100",
+            "SIP/native audio telephone-after-original-preparation-expiry: direction=sip-to-native marked=28",
+            "SIP/native audio telephone-after-original-preparation-expiry: direction=native-to-sip marked=100"
+          ],
+          "assertion": null
+        },
+        {
+          "selector": "known_sip_cut_revoked_during_projection_outage_retires_without_programme",
+          "passed": true,
+          "return_code": 0,
+          "seconds": 21.74,
+          "log_sha256": "a94e49c85094d1883361087e6180e580015d6a29cc9963b1fc3dad42c8a98400",
+          "original_appearance": [
+            {
+              "elapsed": 6.015,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                0,
+                0
+              ]
+            },
+            {
+              "elapsed": 10.896,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                1,
+                0
+              ]
+            }
+          ],
+          "audio": [],
+          "assertion": null
+        }
+      ]
+    },
+    "restoration_took_place": true,
     "store_expiry_control": {
       "passed": 1,
       "failed": 0,
@@ -347,13 +495,7 @@
     }
   },
   "physical_cut_and_playout": {
-    "status": "Open. Recovery of the original after metadata restoration is a different proof from uninterrupted playout during the hold.",
-    "current_order": [
-      "telephone_replacement/movement/cold.rs prepares the original Store capture, Core cut, and exact SIP route resource while the incumbent remains active.",
-      "telephone_replacement/movement/managed_final.rs reacquires the typed SIP route proof and final authority for the original record, attempt, and effect and calls try_commit_prepared_managed_cut.",
-      "Core PreparedReplacementGuard removes the incumbent route, retires its packet permit, arms the candidate publication and marks the original handle committed in one in-memory turn.",
-      "telephone_replacement/movement.rs records the physical result and requires prepare_telephone_route_publication to persist the successor lifetime and historical projection before establishing and enrolling the first SIP programme grants. A hold on this insert can therefore outlast the physical cut."
-    ],
+    "status": "Open. Candidate 672 physically activated both successor directions and then stopped carrying marked RTP during the held projection on both PCMA and PCMU.",
     "implementation_sequence": [
       "Extend cold preparation of the exact original to stage unary and directed SIP/native permissions from the current route credential, membership, incarnation and selected peer. Reuse sealed candidate and retained authorities and keep these entries invisible to packets during private readiness.",
       "Attach those bounded dormant entries to the existing prepared managed cut. In its final proof check the exact bound SIP resource, attempt, pre-approved programme directions, selected membership and revocation generations while the incumbent remains live. If any owner is unavailable or changed, leave the incumbent installed and retry only the same still-unpublished cut.",
@@ -364,7 +506,298 @@
     "detailed_scope_and_mutator_audit": "docs/evidence/gate-6/g6-058-mp04-staged-sip-programme-grants.md",
     "authority_lifetime": "The present final Store scene holds Write on caller, conversation and active members. The successor needs overlapping Read on the conversation, selected Native and SIP route owner. Media authorization rejects Write as packet custody, and a failing writer attempt can invalidate overlapping publications. Release the broad reservation after sealing the original; revalidate read-only directional scene facts and candidate/retained incarnations, and use a disjoint original-record writer or equivalent one-shot reservation to serialize cancellation and competing cuts. The incumbent credential and its preparation deadline cannot define successor lifetime.",
     "reuse_limit": "canonical_media/replacement.rs already stages bounded dormant routes. Its activation verifies Core has committed and performs Store work, so directly inserting that existing post-cut call into the SIP path would leave the journaling dependency.",
-    "scope": "Requires Connect Store staged-grant registration, service SIP policy/route enrollment, and binding activation to the Core publication. The two current original-recovery selectors prove a separate narrower contract."
+    "scope": "Requires Connect Store staged-grant registration, service SIP policy/route enrollment, and binding activation to the Core publication. The two current original-recovery selectors prove a separate narrower contract.",
+    "order_at_failure_on_667": [
+      "telephone_replacement/movement/cold.rs prepares the original Store capture, Core cut, and exact SIP route resource while the incumbent remains active.",
+      "telephone_replacement/movement/managed_final.rs reacquires the typed SIP route proof and final authority for the original record, attempt, and effect and calls try_commit_prepared_managed_cut.",
+      "Core PreparedReplacementGuard removes the incumbent route, retires its packet permit, arms the candidate publication and marks the original handle committed in one in-memory turn.",
+      "telephone_replacement/movement.rs records the physical result and requires prepare_telephone_route_publication to persist the successor lifetime and historical projection before establishing and enrolling the first SIP programme grants. A hold on this insert can therefore outlast the physical cut."
+    ],
+    "implemented_candidate": {
+      "upstream_lock_sha256": "94f7ee172144605d356271d77059db0ecb5835e1d1e8eeed2cb12c9144aec802",
+      "core_directions_patch": {
+        "file": "patches/rvoip/connect-capture-directed-successor-audio-programmes.patch",
+        "sha256": "255e59466e5e871d44bfcda006aafa998848073ebca522c11abb476418b01fb8",
+        "managed_cut_unit_family": {
+          "passed": 12,
+          "failed": 0,
+          "ignored": 0,
+          "log_sha256": "4f5b8788b6b7185d23b8049dc6f95f97d08a66f77f2798f2796f9fdc54e91540"
+        },
+        "negative": "A valid one-way retained-to-successor scene cannot acquire a reverse successor-to-retained return edge."
+      },
+      "downstream_files": {
+        "crates/connect-service/src/telephone_replacement/programme.rs": "18a6f49bd0bb680c2ea529f49ef875dda92070b828de41d89704cf2392c8475b",
+        "crates/connect-service/src/telephone_replacement/media.rs": "70ee3719d108c7efc34eecb250b7c4bafe39c70feda20754bde753382fd6e12d",
+        "crates/connect-service/src/telephone_replacement/established.rs": "c2fb08c8673119ba0d815565f051a93288b4f14364160928ef93adee3633ba47",
+        "crates/connect-service/src/telephone_replacement/movement.rs": "c1e82fbdc81275c7ad7f0be7160c41033ed882be78d169a0719048c18240c4b9",
+        "crates/connect-service/src/telephone_replacement/movement/managed_final.rs": "7a838251f6476f8bf7e88b3615881ab35cf5971afe7a14ba5a4c1322976f4c72",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/programme_playout.rs": "e6fddd77a8babf8ba6cb0d383ca799b095bff8585ba108afc9b3272fea75eafe",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "195135a84606a910c13372013544021a0b3afa9a9cdb489a2c1809e0eb72cd03",
+        "crates/connect-server/tests/support/canonical_pcmu_marker.rs": "5d63b30d1f99c3c84d3123a33e2cc645d77eae65bc989a380a054d5e885f96d4"
+      },
+      "ownership": "Programme is installed dormant before the original Core cut. The original atomic commit bit makes staged packet leases admissible. The admitted owner is a detached current replacement resource view with exact SIP transport, incarnation, membership and revocation fences. Permanent enrolled grants replace the staged set after confirmed projection.",
+      "fixture": "Local synthetic SIP/RTP and Native QUIC carry distinct decoded markers for incumbent, retained peer and replacement. The two physical tests hold only the private journal projection for 6.5 seconds and check each new direction for at least 200 unique marked RTP packets across six seconds. Both the per-direction 220 ms clean gap and one-second handoff limit apply.",
+      "superseded_scope": "Initial 672 build staged only an already active Session with a known joined participant. Actual 667 PCMA selected two live Native streams in an accepted Session with no durable appearance. Original cut occurred before first joined and active projection. Service now stages both lifecycle forms; the Store projection must preserve the original observed appearance and Session-start semantics. The limited initial candidate was stopped before Service compilation."
+    },
+    "observed_public_lifecycle_667": {
+      "source_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe",
+      "binary_sha256": "b07a12555b5d4849be3b9f404201fa34a786968bb1e107edee780e293095bd9f",
+      "database_observation": "read-only SELECT of original operation over the ordinary PCMA handoff, with no injected write fault, order: session state, participant appearance, session started, no reconnect loss, reconnect row exists, durable cut present, ordinary route publication present",
+      "cases": [
+        {
+          "selector": "production_telephone_movement_actual_pcma_preserves_negotiated_codec_and_independent_lifetime",
+          "passed": true,
+          "return_code": 0,
+          "seconds": 27.44,
+          "log_sha256": "22b5cbe1415c7bd70b48f98d74f698921e6e19bc15b9410c8b5a7a77f1009591",
+          "original_appearance": [
+            {
+              "elapsed": 6.166,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                0,
+                0
+              ]
+            },
+            {
+              "elapsed": 13.13,
+              "row": [
+                "accepted",
+                null,
+                0,
+                1,
+                1,
+                1,
+                0
+              ]
+            },
+            {
+              "elapsed": 13.217,
+              "row": [
+                "accepted",
+                "joined",
+                0,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 13.392,
+              "row": [
+                "active",
+                "joined",
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 24.279,
+              "row": [
+                "active",
+                "left",
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "elapsed": 26.817,
+              "row": [
+                "active",
+                "left",
+                1,
+                0,
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "audio": [
+            "SIP/native audio telephone-after-compound-move: direction=sip-to-native marked=30",
+            "SIP/native audio telephone-after-compound-move: direction=native-to-sip marked=100",
+            "SIP/native audio telephone-independent-of-old-authority: direction=sip-to-native marked=30",
+            "SIP/native audio telephone-independent-of-old-authority: direction=native-to-sip marked=100",
+            "SIP/native audio telephone-after-original-preparation-expiry: direction=sip-to-native marked=29",
+            "SIP/native audio telephone-after-original-preparation-expiry: direction=native-to-sip marked=100"
+          ],
+          "assertion": null
+        }
+      ]
+    },
+    "private_prep_measurement": {
+      "fixture": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/programme_playout/early.rs",
+      "sha256": "7d5e94d6efff03ff467e64ba44676616fc5a4aee0465508722120557a2d54c72",
+      "status": "54 marked RTP packets each direction before and through the muted activation with a maximum gap of 99 ms; the follow-up private input fixture rejected queued public audio. Exact original-speaker classification is being verified.",
+      "scope": "Independent decoded incumbent Native markers in both directions before signed movement admission, through the private attach and muted activation receipts and for a further 400 ms. Both receivers must continue with a maximum 220 ms gap; the existing cancellation case then proves the incomplete candidate retires."
+    },
+    "revocation_measurement": {
+      "selector": "revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held",
+      "status": "Blocked before the credential revocation. The held two-way positive condition failed; no post-revocation result from this candidate.",
+      "scope": "Require at least 200 received successor markers per direction during the held original SQL projection, revoke the real route credential, send 40 fresh markers per direction while the identical projection is still held, require zero decoded post-revocation markers, then restore the original writer and prove BYE, original effects, physical absence and cleanup."
+    },
+    "hosted_programme_witnesses": {
+      "current": [
+        {
+          "binary_sha256": "dc27af3c9cf6053118f546951e8137a6cadfabdfb4fe2d3e5601ea6aa3fea2bb",
+          "source_lock": "94f7ee172144605d356271d77059db0ecb5835e1d1e8eeed2cb12c9144aec802",
+          "cohort": "current",
+          "cases": [
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::pcma_successor_carries_both_speakers_through_the_original_projection_hold",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 18.76,
+              "markers": [
+                "SIP held projection sip-to-native old=42 new=2 transition_ms=20 gap_ms=20 tail_ms=8491 held_after_cut_ms=8519"
+              ],
+              "assertion": "insufficient marked audio while the writer was held",
+              "log_sha256": "23da47cd206fd50278aadd1ad732e7e11d4f736ec2c5b421f97cbd8bcea03262"
+            },
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::pcmu_successor_carries_both_speakers_through_the_original_projection_hold",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 14.84,
+              "markers": [
+                "SIP held projection sip-to-native old=40 new=1 transition_ms=20 gap_ms=0 tail_ms=8612 held_after_cut_ms=8623"
+              ],
+              "assertion": "insufficient marked audio while the writer was held",
+              "log_sha256": "3c5f913ad501591c53d920f5c3a83c0e91872aa95975fa16d521b599c6d28912"
+            }
+          ]
+        }
+      ],
+      "early-672": [
+        {
+          "binary_sha256": "e5cf82c25ff763d43cd55ef9103f503f23ff6b8a064c805ddf1f157f5e4423a1",
+          "source_lock": "94f7ee172144605d356271d77059db0ecb5835e1d1e8eeed2cb12c9144aec802",
+          "cohort": "early-672",
+          "cases": [
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 19.65,
+              "markers": [
+                "SIP held projection marker counts: old_published=39 old_received=39 new_published=4 new_received=4 committed=true",
+                "SIP held projection sip-to-native old=39 new=4 transition_ms=40 gap_ms=21 tail_ms=8453 held_after_cut_ms=8519"
+              ],
+              "assertion": "insufficient marked audio while the writer was held",
+              "log_sha256": "dc41192995d891d406b7f8fa51dee63603d630b16deb5c2405238ffff9eea992"
+            }
+          ]
+        },
+        {
+          "binary_sha256": "e5cf82c25ff763d43cd55ef9103f503f23ff6b8a064c805ddf1f157f5e4423a1",
+          "source_lock": "94f7ee172144605d356271d77059db0ecb5835e1d1e8eeed2cb12c9144aec802",
+          "cohort": "early-672",
+          "cases": [
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::early::original_duplex_survives_signed_submission_private_attachment_and_muted_activation",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 9.85,
+              "markers": [
+                "SIP early control submitted_ms=241 observed=[(268, Phase { attached: false, activated: false, readiness: false }), (753, Phase { attached: true, activated: false, readiness: false }), (845, Phase { attached: true, activated: true, readiness: false })]",
+                "SIP early incumbent incumbent-to-retained total=54 before_submission=12 after_activation=21 largest_gap_ms=99 between_ms=381-480 tail_ms=2",
+                "SIP early incumbent retained-to-incumbent total=54 before_submission=12 after_activation=21 largest_gap_ms=99 between_ms=381-480 tail_ms=2"
+              ],
+              "assertion": "private SIP input leaked to native receiver 0",
+              "log_sha256": "9c9b9945dd9f854fcee93bb6bdbcb8a2d2006a9628f86b8806b8af73935d1cb9"
+            },
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 15.62,
+              "markers": [
+                "SIP held projection marker counts: old_published=41 old_received=41 new_published=0 new_received=0 committed=true"
+              ],
+              "assertion": "missing first speaker marker",
+              "log_sha256": "f375d485dc39da9ef3f58fc74a0ee93b19bf141e012b553bd72ad493b7b568c4"
+            }
+          ]
+        }
+      ],
+      "historical": [
+        {
+          "binary_sha256": "af80f36f62a32c04fe7232d5aed37f4dd4adfa0968bce8e9cc8ca88773b107bd",
+          "source_lock": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+          "cohort": "historical",
+          "cases": [
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::early::original_duplex_survives_signed_submission_private_attachment_and_muted_activation",
+              "passed": true,
+              "returncode": 0,
+              "seconds": 21.37,
+              "markers": [
+                "SIP early control submitted_ms=229 observed=[(254, Phase { attached: false, activated: false, readiness: false }), (1370, Phase { attached: true, activated: false, readiness: false }), (1520, Phase { attached: true, activated: true, readiness: false })]",
+                "SIP early incumbent incumbent-to-retained total=65 before_submission=12 after_activation=20 largest_gap_ms=120 between_ms=1210-1330 tail_ms=2",
+                "SIP early incumbent retained-to-incumbent total=65 before_submission=12 after_activation=20 largest_gap_ms=120 between_ms=1210-1330 tail_ms=2"
+              ],
+              "assertion": null,
+              "log_sha256": "0f38cfb5f307181a7c73666e14223bc6ec4ea712d6acaabf81d542179c846561"
+            }
+          ]
+        },
+        {
+          "binary_sha256": "af80f36f62a32c04fe7232d5aed37f4dd4adfa0968bce8e9cc8ca88773b107bd",
+          "source_lock": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+          "cohort": "historical",
+          "cases": [
+            {
+              "selector": "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::pcma_successor_carries_both_speakers_through_the_original_projection_hold",
+              "passed": false,
+              "returncode": 101,
+              "seconds": 26.74,
+              "markers": [
+                "archived PCMA markers old_publish=45 old_receive=46 successor_publish=0 successor_receive=0",
+                "archived PCMA confirmed-cut hold: direction=sip-to-native old=45 new=0 elapsed_ms=6730"
+              ],
+              "assertion": "missing first speaker marker",
+              "log_sha256": "c5b02b6b3e291d0c587749766283d83b1eaf38a8507219e2aea24f069001a69c"
+            }
+          ]
+        }
+      ]
+    },
+    "observed_672_stall": {
+      "cohort": "Candidate normal production 672; supplementary held-projection fixture retained the original Cargo-selected production libraries.",
+      "sealed_normal_binary_sha256": "dc27af3c9cf6053118f546951e8137a6cadfabdfb4fe2d3e5601ea6aa3fea2bb",
+      "diagnostic_binary_sha256": "e5cf82c25ff763d43cd55ef9103f503f23ff6b8a064c805ddf1f157f5e4423a1",
+      "diagnostic_log_sha256": "dc41192995d891d406b7f8fa51dee63603d630b16deb5c2405238ffff9eea992",
+      "diagnostic_markers": {
+        "original_each_way": 39,
+        "successor_each_way": 4,
+        "uninterrupted_hold_ms": 8519,
+        "missing_successor_tail_ms": 8453
+      },
+      "first_refusal_after_old_native_durable_cleanup_ms": 8.3,
+      "repeated_store_authority_busy": 844,
+      "retained_native_captured_quanta": 551,
+      "sip_target_deferred_quanta": 422,
+      "sip_source_captured_quanta": 4,
+      "interpretation": "Both genuine media directions started, then the staged Store packet authorization remained unavailable. The original retirement acquired its scoped connection and original record guard. A separate directed post-cut reauthorization is undergoing component and physical qualification."
+    },
+    "g711_test_fixture_controls": {
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "bbc23d7e35f675718d4872fe852d0be029646897c8f5fd14383568da0ebb7efd"
+    }
   },
   "arm667_established_signed_pcmu": {
     "scope": "Established signed PCMU with final journal acknowledgement and both route-registration writers held; separate from earlier private projection hold.",

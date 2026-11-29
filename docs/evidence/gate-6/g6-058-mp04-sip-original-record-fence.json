@@ -208,6 +208,29 @@
         }
       },
       "qualification": "This is Store metadata and authorization evidence. The independent early physical baseline and held successor programme use signed live fixtures."
+    },
+    "readmission_before_original_receipt": {
+      "physical_trigger": "On 672, staged successor audio initially arrived and then fell silent at the incumbent retirement boundary. Store packet admission reported that its media authorization was being refreshed.",
+      "red": {
+        "binary_sha256": "1e31dd1d75d8e99580abb5d52bf9791593508b67a70d84b6eb3f3ea21e85906f",
+        "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-refresh-red-tests.log",
+        "log_sha256": "9b2ee8f52456f5043cb3a444fc909bd84c6c78c3c10fbd78b2213ce568252b69",
+        "passed": 0,
+        "failed": 1
+      },
+      "green": {
+        "binary_sha256": "8debdc81aa24fd73025916eeaf954f7bd9902e20f0896dfac99f8eb4f11a4115",
+        "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/staged-programme-held-record-tests.log",
+        "log_sha256": "25dba29527f19d1444cbd5d7d5ccd1ccfe653cc6adec153a6190a4ea5e93fe50",
+        "passed": 1,
+        "failed": 0
+      },
+      "observed": [
+        "The original Record writer remained held and its commit observation stayed NULL during the fresh successor admission.",
+        "The fixture retired the incumbent under its actual fenced Store authority. The original epoch stopped and the exact still-current directed successor recovered before durable publication, with both directions in the duplex case.",
+        "A physically confirmed original with a separate unresolved SQL result also re-admitted the exact one-way route. The same test verified exact ordinary publication and refusal after route credential revocation."
+      ],
+      "remaining": "Real local SIP and Native playout through the next held-projection run is pending."
     }
   }
 }
