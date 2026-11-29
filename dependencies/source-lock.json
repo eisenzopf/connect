@@ -3526,6 +3526,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-restore-overlapping-incumbent-at-current-physical-fence.patch",
       "sha256": "10350578295813cbdeb1010cb79fd3ea32ecfe6d217022aba79c8427e5347488"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-authorize-incumbent-at-final-physical-video-seal.patch",
+      "sha256": "8a8224af2b48839994da5ec7752fa3d38c85606993d9964681412d0a4ab8fac7"
     }
   ]
 }

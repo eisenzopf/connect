@@ -1,0 +1,106 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs
+@@ -59,7 +59,7 @@
+         validate()?;
+         let deadline = deadline_for(&p.principal, p.deadline.min(control.deadline));
+         let scene = p.runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
+-        Ok(scene.seal_old_video_anchor(&plan.media, anchor, deadline, &control.cancellation, &validate).await?)
++        Ok(scene.seal_old_video_anchor(&plan.media, anchor, deadline, &control.cancellation, held, &validate).await?)
+     }
+     #[cfg(test)]
+     pub(crate) fn set_after_staged_public_video_frozen_for_test(
+--- a/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
+@@ -394,16 +394,32 @@
+     pub(crate) async fn seal_old_video_anchor(
+         &self, plan: &device_replacement::AudioDeviceReplacementPlan,
+         anchor: &Arc<FrozenOldVideoFrontier>, deadline: tokio::time::Instant,
+-        control_cancel: &CancellationToken, original_control: &(dyn Fn()->ControlResult<()>+Send+Sync)
++        control_cancel: &CancellationToken, held_control: &(dyn Any+Send+Sync),
++        original_control: &(dyn Fn()->ControlResult<()>+Send+Sync)
+     ) -> ControlResult<()> {
+         let intent = plan.audience().replacement.as_ref().ok_or(StreamControlError::Authority)?;
+         let owner = intent.video_freeze.owner().ok_or(StreamControlError::NotReady)?;
+         if !anchor.overlap || !Arc::ptr_eq(&owner.frontier, anchor) { return Err(StreamControlError::Authority); }
+         owner.current(intent)?;
+         original_control()?;
++        let old = owner.old.upgrade().ok_or(StreamControlError::Cancelled)?;
++        let scope = old.scope(&owner.credential.principal, MediaPurpose::Control);
++        let media_control = old.policy.current_control(
++            &scope, &MediaControlIntent::DeviceReplacement {plan:plan.audience()}, held_control,
++        )?;
++        let validate_media_control = || -> ControlResult<()> {
++            let authority = media_control.authority()?;
++            StreamController::check(&scope, &authority)?;
++            let state = old.state.try_lock().map_err(metadata_lock_error)?;
++            if state.closed || state.model.revision() != owner.revision || !authority.may_control {
++                return Err(StreamControlError::Authority);
++            }
++            state.model.authorize_binding(&authority.current())?;
++            old.check_credential_snapshot(&owner.credential)
++        };
++        validate_media_control()?;
+         if anchor.final_ordinal().is_some() {return Ok(());}
+-        let deadline = deadline.min(owner.deadline);
+-        let old = owner.old.upgrade().ok_or(StreamControlError::Cancelled)?;
++        let deadline = deadline.min(owner.deadline).min(media_control.deadline);
+         let tickets = {
+             let held = owner.held.lock().map_err(|_|StreamControlError::Authority)?;
+             let held = held.as_ref().ok_or(StreamControlError::Cancelled)?;
+@@ -417,12 +433,14 @@
+             guards.push(tokio::select! {biased;
+                 _=owner.cancellation.cancelled()=>return Err(StreamControlError::Cancelled),
+                 _=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),
++                _=media_control.cancellation.cancelled()=>return Err(StreamControlError::Cancelled),
+                 _=old.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),
+                 result=tokio::time::timeout_at(deadline,ticket.quiesce())=>
+                     result.map_err(|_|StreamControlError::Deadline)?.ok_or(StreamControlError::NotReady)?,
+             });
+         }
+         original_control()?;
++        validate_media_control()?;
+         owner.current(intent)?;
+         let mut held = owner.held.lock().map_err(|_|StreamControlError::Authority)?;
+         let held = held.as_mut().ok_or(StreamControlError::Cancelled)?;
+@@ -446,6 +464,7 @@
+             ceiling = ceiling.max(observed.maximum_potential_ordinal).max(observed.inherited_potential_ordinal);
+         }
+         original_control()?;
++        validate_media_control()?;
+         if let Some(native)=sealed_native { anchor.sealed_native.set(native).map_err(|_|StreamControlError::Authority)?; }
+         held.guards = guards;
+         held.unsealed_anchor = false;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/old_video_freeze.rs
+@@ -373,6 +373,13 @@
+         assert_eq!(anchor.final_ordinal(), None);
+         assert!(output.is_active());
+         assert!(!coverage.mark_escaped());
++        // This is a separate policy domain from the original staged participant
++        // grant. Revocation at Ready must leave the original receiver untouched.
++        f.movement.room.domain.deny_replacement.store(true, Ordering::Release);
++        assert!(scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &grant, &check).await.is_err());
++        assert!(anchor.final_ordinal().is_none());
++        assert!(output.is_active());
++        f.movement.room.domain.deny_replacement.store(false, Ordering::Release);
+         let second = realm.handle().next_point().unwrap();
+         f.publish_video("bob", 61);
+         let repair = outgoing(&mut f.old_output).await.deliver_video_with_repair(|_,_| async {
+@@ -401,7 +408,7 @@
+         }));
+         poll_pending(writing.as_mut()).await;
+         poll_pending(repairing.as_mut()).await;
+-        let mut sealing = Box::pin(scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &check));
++        let mut sealing = Box::pin(scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &grant, &check));
+         poll_pending(sealing.as_mut()).await;
+         assert!(!output.is_active());
+         assert!(anchor.final_ordinal().is_none());
+@@ -414,7 +421,7 @@
+         assert_eq!(anchor.final_ordinal(), Some(last.ordinal()));
+         assert_eq!(anchor.warm_ordinal(), first.ordinal());
+         assert!(!output.is_active());
+-        scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &check).await.unwrap();
++        scene.seal_old_video_anchor(&plan, &anchor, cutoff, &cancel, &grant, &check).await.unwrap();
+         assert_eq!(anchor.final_ordinal(), Some(last.ordinal()));
+     }).await;
+     drop(grant);

@@ -94,5 +94,34 @@
     "green_sha256": "007a4a7912aab4475483337ba3a35cd1a2f658dbec32f9ffed09702a8549437e",
     "green_passed": 3,
     "matrix": false
+  },
+  "seal_authority": {
+    "patch": {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-authorize-incumbent-at-final-physical-video-seal.patch",
+      "sha256": "8a8224af2b48839994da5ec7752fa3d38c85606993d9964681412d0a4ab8fac7"
+    },
+    "source_lock": "10775d689d8931db7595b7d034eecae487bcaa8c2220e6860551f985ff61cc09",
+    "base": "16587705fde020e2dcc2835517571cdc9e88c4055cb420bae321f5c7f7f4af5f",
+    "files": {
+      "crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/old_video_freeze.rs": {
+        "before": "14baa18cd355c9b479dc51625c429523e058b06a37c92b7bfcf6fe9dab997c00",
+        "after": "9bfb1c0ca4ef666474357a36b21b2b95d9aea859624d624f0835a061bb45191e"
+      },
+      "crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs": {
+        "before": "7cdabf3acd6abba8956c2b0c4e1340234b04e9b86718cf893dbdff6d698093f7",
+        "after": "7836eea34789208f9d6e5cc161b0824c58c973dc11f49e156ee50c65087e0c6b"
+      },
+      "crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/replacement/video/preroll/old_video_freeze.rs": {
+        "before": "f91bd16bb5983ce1f40fef5f52fbacde57ce0707d0918b740b6851f2ddca0a10",
+        "after": "0ced5a45388dcb71e626f189d6f3d56329f0eac72caacde40762d56d1ea51b38"
+      }
+    },
+    "red": "incumbent DeviceReplacement media policy denied, prior seal still admitted",
+    "green": "incumbent remains active on refusal; granted original holds A/V through Ready; final original primary and repair drain; unrelated Session and stale post-seal writes fenced",
+    "red_sha256": "478b31e5cfffbee2d3dbb0bd56d8b3b2e4b4c137cc5d999660fbb693bd6402f4",
+    "green_sha256": "4569c258bc7e9fcf4786d8e529bb92fc9d6b703a8e09c3f940ed04520e6aeb90",
+    "green_selectors": 5,
+    "matrix": false
   }
 }
