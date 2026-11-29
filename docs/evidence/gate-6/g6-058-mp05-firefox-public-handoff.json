@@ -15,7 +15,7 @@
       "capture": "a963a43472caf64d6aac6e767b5829ae1c99028da608de943d132763aff75421"
     },
     "observed": "Both original Native routes advanced marked PCM and decoded VP8 under the SDP hold. After Firefox candidate decoder warmup, the one-second playout assertion failed during the signed readiness hold. This binary recorded the failed assertion without identifying the stalled receiver and medium.",
-    "source_finding": "Core pre-cut freeze disables the incumbent receiver’s video egress ticket before the final signed public readiness wait. The previous Core test explicitly required this disabled ticket during pre-cut freeze."
+    "source_finding": "Core pre-cut freeze disables the incumbent receiver\u2019s video egress ticket before the final signed public readiness wait. The previous Core test explicitly required this disabled ticket during pre-cut freeze."
   },
   "reverse": {
     "passed": true,
@@ -232,5 +232,41 @@
       "compiled_rmeta": "f8b5700589a2d0d2a72662080dd7f9936b9d82f3cb1d7d98a98eed27a0c2b310"
     },
     "focused_runtime_receipt_sha256": "dbe8aaf1e43943359cb689864a6f8ec35566a0e07cf09ca2be7a176b1cff98fb"
+  },
+  "browser_output_renderer_and_fixture_clock": {
+    "platform": "Local Mac Studio with Firefox 158",
+    "scope": "SDK, fixture and real browser output analyser component tests. Signed mixed transport handoff is still separate.",
+    "renderer": {
+      "original": 0,
+      "requested": 0.37,
+      "restored": 0.37,
+      "red": "96449bce9ba8751990a8466b4bdb9f22adc14a22f32812ab0fc0b9d9a0501912",
+      "green": "3144a942b1a7ccc84f29f9c42c3b40e06545d998e4df130995f7f62fc72f432e",
+      "cases": 47
+    },
+    "fixture_clock": {
+      "original_ms": 3475,
+      "corrected_ms": 6975,
+      "red": "bdcf81068145e9ef5e233bc21373e1307186b2e6e37d8a45f6ff2d599c1fb8cf",
+      "green": "990fa8f65c9f7735939a0a5b9a6c23edcba2097763819e8a153fdb9521153d0e",
+      "fixture_cases": 34
+    },
+    "firefox_destination_probe": {
+      "probe": "320acbc05a7bf3553d225902cc0bfc3d7dfab59007bb8b87909de037c1fcdc29",
+      "result": "d61a8330ae275d3818ee4d01a26962da1595fc5e4959fba9c740ce8b642e6f93"
+    },
+    "source_sha256": {
+      "sdk/typescript/src/browser_sdk_webrtc.ts": "9bcffd2fffff70bf5e4aaf002e6701ea6d6046d6269e6dcf2426fd6e06e3763f",
+      "sdk/typescript/dist/browser_sdk_webrtc.js": "b6cf86321f598d1540bfb450f22d9a01a3fc8d2e7ddd895fd7f48b2be2474fec",
+      "sdk/tests/browser_webrtc_readiness.test.mjs": "bbca1739d7e0da328d7de8232a111ea36b2d23f96f3bd43f4ae8613cf7927a76",
+      "scripts/video/browser-native-public-b-target.mjs": "51dba4876776e189cfa9718824a0213ff67f18e629626568073757de57336bdb",
+      "scripts/tests/browser_owned_fixture_assets.test.mjs": "a5262c675b2f75e959b958ba53e21a97a38c5c9aebfc5d235a3fcdf7638b9703"
+    },
+    "receipt_sha256": "f0c83c02a7700cbbc6c23c5e881109c7d8c3ac990e0071894e049984c8a757d0",
+    "observations": [
+      "The adopted already-authorized graph now opens at the requested gain even while the muted media element play notification is pending.",
+      "The actual Firefox destination analyser rejected muted and wrong-source controls and accepted the authorized 660 Hz signal.",
+      "Preserve the original absolute setup deadline after IPC and keep preactivation private media muted."
+    ]
   }
 }
