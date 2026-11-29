@@ -3,6 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserClient} from '../typescript/dist/browser_client.js';
+import {validateBrowserCanonical} from '../typescript/dist/browser_canonical_validation.js';
 import {canonicalJson} from '../typescript/dist/uctp_json.js';
 import {fixture} from './fixtures/browser_control_peer.mjs';
 
@@ -124,4 +125,53 @@ test('real signed BrowserClient bridge boundary rejects absent opt-in mixed cut 
         const body=bridgeOffer();body.replacement_preparation.operation_record_id='foreign-record';await assert.rejects(client.requestReplacementContinuation('connection.offer',body,scope(),{timeoutMs:200}),e=>e.code==='refused'&&e.problem?.code===403);
     });
     await boundary(async({client,f})=>{assert.throws(()=>client.requestReplacementContinuation('connection.offer',bridgeOffer(),scope(),{timeoutMs:200}),{code:'invalid-request'});assert.equal(f.sent.filter(v=>v.type==='connection.offer').length,0);},{transport:'webtransport'});
+});
+
+
+test('canonical replacement status accepts a final receiver floor with either warmup path', () => {
+    const {webrtc_video_receive_reservation: intent, replacement_preparation} = offer();
+    const ready = replacement_preparation.public_video_readiness;
+    const binding = {...ready.binding, physical_writer_incarnation:'a'.repeat(32)};
+    const phase = {
+        profile:'connect/webrtc-public-video-phase/1', phase:'activated', reservation_id:intent.reservation_id,
+        operation_record_id:'record', operation_id:'move', target_connection_id:'target', target_generation:2,
+        binding, source_cut_id:ready.source_cut_id,
+        public_readiness:{nonce:ready.nonce, decoder_startup:ready.decoder_startup}
+    };
+    const release = {
+        profile:'connect-receiver-video-release-v1', operation_record_id:'record', operation_id:'move',
+        reservation_id:intent.reservation_id, source_connection_id:'old', target_connection_id:'target',
+        stream_id:binding.stream_id, stream_generation:binding.stream_generation,
+        connection_generation:binding.connection_generation, target_generation:2, source_cut_id:ready.source_cut_id,
+        original_frame:{realm:'b'.repeat(32), last_old_ordinal:'218', ordinal:'222'},
+        floor:{carrier:'webrtc-rtp', physical_writer_incarnation:binding.physical_writer_incarnation,
+            primary_ssrc:binding.primary_ssrc, first_public_rtp_timestamp:267000}
+    };
+    const payload = {operation_id:'move', record_id:'record', command_type:'connection.replace',
+        expected_revision:0, revision:16, state:'completed', webrtc_video_receive_reservation:intent,
+        webrtc_public_video_phase:phase, receiver_video_release:release, result:{activation_state:'ready'}};
+    const status = {v:2, type:'operation.updated', ts:'2026-11-29T04:36:00Z', id:'reply', in_reply_to:'original-get',
+        cid:'room', sid:'session', connid:'old', operation_id:'move', payload};
+    validateBrowserCanonical(status);
+    const bridge = {opt_in:bridgeOffer().webrtc_public_video_bridge_opt_in, feeding:null, decoded_ready:null};
+    validateBrowserCanonical({...status, payload:{...payload, webrtc_public_video_bridge:bridge}});
+
+    for (const change of [
+        p=>{delete p.webrtc_public_video_phase;}, p=>{delete p.webrtc_video_receive_reservation;},
+        p=>{delete p.result;}, p=>{p.command_type='session.handoff';}, p=>{p.state='preparing';},
+        p=>{p.webrtc_public_video_phase.phase='decoded-ready';}, p=>{p.result.activation_state='stopped';},
+        p=>{delete p.receiver_video_release.floor.primary_ssrc;},
+    ]) {
+        const invalid=structuredClone(status);
+        change(invalid.payload);
+        assert.throws(()=>validateBrowserCanonical(invalid));
+    }
+    const preCut=structuredClone(status);
+    delete preCut.payload.result;
+    delete preCut.payload.receiver_video_release;
+    preCut.payload.state='preparing';
+    preCut.payload.webrtc_public_video_phase.phase='cut-bound-post-f';
+    preCut.payload.receiver_video_post_cut={...release,profile:'connect-receiver-video-post-cut-v1'};
+    assert.throws(()=>validateBrowserCanonical(preCut));
+    validateBrowserCanonical({...preCut,payload:{...preCut.payload,webrtc_public_video_bridge:bridge}});
 });

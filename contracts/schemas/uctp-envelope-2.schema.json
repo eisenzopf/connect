@@ -2926,7 +2926,6 @@
           },
           "then": {
             "required": [
-              "webrtc_public_video_bridge",
               "webrtc_public_video_phase"
             ],
             "properties": {

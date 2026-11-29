@@ -3644,6 +3644,17 @@
           "webrtc_public_video_bridge": {
             "$ref": "#/components/schemas/WireWebRtcPublicVideoBridgeSnapshot"
           },
+          "receiver_video_pre_cut_keyframes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "uniqueItems": true
+          },
           "receiver_video_post_cut": {
             "$ref": "#/components/schemas/WireWebRtcReceiverVideoPostCut"
           },
@@ -3795,6 +3806,44 @@
           {
             "if": {
               "required": [
+                "receiver_video_pre_cut_keyframes"
+              ]
+            },
+            "then": {
+              "required": [
+                "webrtc_public_video_bridge",
+                "webrtc_public_video_phase"
+              ],
+              "properties": {
+                "state": {
+                  "const": "preparing"
+                },
+                "webrtc_public_video_phase": {
+                  "required": [
+                    "phase"
+                  ],
+                  "properties": {
+                    "phase": {
+                      "const": "negotiated-never-fed"
+                    }
+                  }
+                },
+                "webrtc_public_video_bridge": {
+                  "required": [
+                    "feeding"
+                  ],
+                  "properties": {
+                    "feeding": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
                 "receiver_video_post_cut"
               ]
             },
@@ -3828,7 +3877,6 @@
             },
             "then": {
               "required": [
-                "webrtc_public_video_bridge",
                 "webrtc_public_video_phase"
               ],
               "properties": {

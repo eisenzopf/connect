@@ -3531,6 +3531,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-authorize-incumbent-at-final-physical-video-seal.patch",
       "sha256": "8a8224af2b48839994da5ec7752fa3d38c85606993d9964681412d0a4ab8fac7"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-release-original-video-at-activated-nonbridge-cut.patch",
+      "sha256": "62e0338b9474273881b9087863021ddb3f34c7d7f99f419ec5697fdc8cd12e5a"
     }
   ]
 }

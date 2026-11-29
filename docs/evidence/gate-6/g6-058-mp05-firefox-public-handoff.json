@@ -140,5 +140,75 @@
       "prepared_source_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe"
     },
     "finding": "Held Ready passed in the forward fixture, with three decoded VP8 frames and 3,840 audio samples on each original endpoint. Both fixtures durably reached Completed revision 16. Signed observation remained at revision 15 because the UCTP schema requires an optional bridge snapshot when the exact final frame release is present."
+  },
+  "wire_schema_replay": {
+    "basis": "Actual retained Core+Store Activated phases and final receiver release. Reconstructed correlation envelope and required intent/result shape. A full signed browser round trip is verified separately.",
+    "source_run_lock": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe",
+    "fixed_source_lock": "71c8fa005a71c6cd18ed2d4e3be4c81fffd1cdda841c1b41cf8b2538e33e9245",
+    "original_and_repaired": {
+      "red": {
+        "actual_rvoip_validation_source": "e3d49f04a0de68d33287120d5a4177ee78f151c514ade2d1d6a43074634ab76c",
+        "schema": "1e218adc40bb6ab9860b3064fd003eba45e2754a1db4a72ca40dd4024f604d0e",
+        "checker": "1d9d80f4fd1d872cdd0251c0db6779c33dc866ec91c7b57a33d7ccda1d5309ad",
+        "replays": {
+          "forward-completed-wire-replay.json": "03a8d2512a8e575bd18d8c10a33bbeb14071d94073b5954507c191855e724042",
+          "reverse-completed-wire-replay.json": "9a59edcd734687b6a0995d73e3ef15357d30b2e333a57d8d05825b36bc2e49eb"
+        },
+        "accepted": 0,
+        "rejected": 2
+      },
+      "green": {
+        "actual_rvoip_validation_source": "e3d49f04a0de68d33287120d5a4177ee78f151c514ade2d1d6a43074634ab76c",
+        "schema": "4729027106db1df01da16b1f736d8822b579a0dbe1135a9455509dc36ea80d48",
+        "checker": "2da1ff54f43937d9d3c31adf86679a098df5e49816fe3887e88e52faf0f4b06e",
+        "replays": {
+          "forward-completed-wire-replay.json": "03a8d2512a8e575bd18d8c10a33bbeb14071d94073b5954507c191855e724042",
+          "reverse-completed-wire-replay.json": "9a59edcd734687b6a0995d73e3ef15357d30b2e333a57d8d05825b36bc2e49eb"
+        },
+        "accepted": 2,
+        "rejected": 0
+      }
+    }
+  },
+  "signed_operation_read": {
+    "fixture": "signed control only",
+    "proof": [
+      {
+        "name": "forward",
+        "algorithm": "EdDSA",
+        "operation": "native-rtc-public-b-original",
+        "revision": 16,
+        "phase": "activated",
+        "release_rtp": 267000,
+        "reads": 1
+      },
+      {
+        "name": "forward",
+        "algorithm": "ES256",
+        "operation": "native-rtc-public-b-original",
+        "revision": 16,
+        "phase": "activated",
+        "release_rtp": 267000,
+        "reads": 1
+      },
+      {
+        "name": "reverse",
+        "algorithm": "EdDSA",
+        "operation": "native-rtc-public-b-original",
+        "revision": 16,
+        "phase": "activated",
+        "release_rtp": 267000,
+        "reads": 1
+      },
+      {
+        "name": "reverse",
+        "algorithm": "ES256",
+        "operation": "native-rtc-public-b-original",
+        "revision": 16,
+        "phase": "activated",
+        "release_rtp": 267000,
+        "reads": 1
+      }
+    ]
   }
 }

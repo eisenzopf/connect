@@ -25,9 +25,9 @@ The binding fields are `stream_id`, `preview_stream_id`, actual ASCII `mid`,
 | Phase | Additional closed fields | Required original runtime boundary |
 | --- | --- | --- |
 | `negotiated-never-fed` | none | Actual original reserved B binding, never fed |
-| `cut-bound-post-f` | opaque `source_cut_id`, `public_readiness` | Same OLD F and guarded original B warm owner |
-| `decoded-ready` | same cut and challenge | Actual successful local-native submission receipt for the SAME whole post-F keyframe, plus the same signed B decoded observation and retained original lease |
-| `activated` | same cut and challenge | Same writer adopted and phase appended in the existing Completed SQL/installation commit barrier |
+| `cut-bound-post-f` | opaque `source_cut_id`, `public_readiness` | Original warmup anchor and its guarded B receiver |
+| `decoded-ready` | same cut and challenge | Complete keyframe submitted beyond the warmup anchor, signed B decoder readiness, and original lease |
+| `activated` | same cut and challenge | Same writer adopted and final release recorded in the Completed installation transaction |
 | `discarded` | required `source_cut_id` string or null, `reason` | Actual whole original physical/backend/Core joins under exact historical cleanup custody |
 
 `public_readiness` contains only its original nonce and
@@ -36,6 +36,16 @@ nonces are distinct. Generations are independent namespaces, not arithmetic
 aliases. Wire cut IDs are nonempty bounded visible ASCII strings; the original
 realm/u64 F never becomes a JSON number. Phase replay preserves every immutable
 ID/binding/cut/challenge. State/shape alone cannot supply the required owners.
+
+During ordinary replacement, Core continues delivering media to OLD while B warms. Once the
+target reports decoded readiness, Core drains OLD and records its last exposed
+original-frame ordinal. The warmed writer must submit an entire keyframe beyond
+that ordinal. On `completed` / `activated`, the signed operation response includes
+the top-level `receiver_video_release` with the final old ordinal, new keyframe
+ordinal, physical writer incarnation, primary SSRC and first public RTP timestamp.
+The warmed renderer applies that floor on the original track. Both ordinary and
+opt-in bridge handoffs use this final release. Only opt-in bridge warmup exposes
+`receiver_video_pre_cut_keyframes` and the provisional `receiver_video_post_cut`.
 
 Before negotiated B binding, terminal cleanup emits no wire Phase or invented
 MID/SSRC. A known physical move that stopped may settle as stopped without

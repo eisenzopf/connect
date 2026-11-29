@@ -1,0 +1,10 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
++++ b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
+@@ -2926,7 +2926,6 @@
+           },
+           "then": {
+             "required": [
+-              "webrtc_public_video_bridge",
+               "webrtc_public_video_phase"
+             ],
+             "properties": {
