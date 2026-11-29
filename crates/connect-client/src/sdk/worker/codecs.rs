@@ -217,6 +217,7 @@ pub(super) fn record(
     entry.wire_handles = prepared.wire_handles.clone();
     entry.gates.extend(prepared.gates.clone());
     entry.prepared = None;
+    media.routes.publish(conn, entry);
     Ok(())
 }
 pub(super) fn failed(cache: &std::sync::Mutex<NativeCache>, key: &OperationKey) -> Result<()> {

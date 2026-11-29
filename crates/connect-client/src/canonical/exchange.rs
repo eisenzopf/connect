@@ -100,7 +100,16 @@ impl CanonicalClient {
         exchange: &mut Exchange,
         frame: Envelope,
     ) -> Result<bool> {
-        if tokio::time::Instant::now() >= exchange.deadline {
+        self.accept_exchange_frame_at(exchange, frame, tokio::time::Instant::now(), None)
+    }
+    pub(crate) fn accept_exchange_frame_at(
+        &mut self,
+        exchange: &mut Exchange,
+        frame: Envelope,
+        received_at: tokio::time::Instant,
+        late_observation_until: Option<tokio::time::Instant>,
+    ) -> Result<bool> {
+        if received_at >= late_observation_until.unwrap_or(exchange.deadline) {
             return Err(ClientError::Timeout);
         }
         if frame.scope(Scope::Reply) != Some(exchange.id.as_str()) {
@@ -108,16 +117,19 @@ impl CanonicalClient {
         }
         check_reply_scope(&frame, &exchange.scope, exchange.assigned_conversation)?;
         if frame.kind() == "identity.step-up-request" {
-            if self.step_up.is_some() {
+            if late_observation_until.is_none() && self.step_up.is_some() {
                 return Err(ClientError::Protocol);
             }
-            self.step_up = Some(step_up::Challenge::new(
+            let challenge = step_up::Challenge::new(
                 &frame,
                 &exchange.id,
                 exchange.scope.clone(),
                 exchange.deadline,
                 exchange.assigned_conversation,
-            )?);
+            )?;
+            if late_observation_until.is_none() {
+                self.step_up = Some(challenge);
+            }
         }
         exchange.bytes = exchange
             .bytes

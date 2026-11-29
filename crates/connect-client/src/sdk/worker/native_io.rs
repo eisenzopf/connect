@@ -21,7 +21,6 @@ pub(super) async fn catch_work<T>(
 
 pub(super) async fn run(
     io: crate::canonical::OwnedNativeIo,
-    cache: Arc<std::sync::Mutex<NativeCache>>,
     inbox: Arc<media::Inbox>,
     mut requests: mpsc::Receiver<MediaCommand>,
     stop: CancellationToken,
@@ -31,6 +30,9 @@ pub(super) async fn run(
         let wakeup = pending.as_ref().map(|p| p.wakeup());
         tokio::select! {
             _ = stop.cancelled() => break ErrorKind::Cancelled,
+            result = inbox.service_route_changes() => {
+                if let Err(error)=result {break error.kind;}
+            },
             packet = io.receive() => match packet {
                 Ok(bytes) => if let Err(error) = inbox.push(bytes) { break error.kind; },
                 Err(crate::ClientError::Protocol) => {
@@ -41,7 +43,7 @@ pub(super) async fn run(
             },
             _ = tokio::time::sleep_until(wakeup.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(60))), if wakeup.is_some() => {
                 let mut original = pending.take().expect("one original pending media owner");
-                match original.try_send(&io, &cache, &stop) {
+                match original.try_send(&io, &stop) {
                     Ok(None) => pending = Some(original),
                     Ok(Some(value)) => original.finish(Ok(value)),
                     Err(error) => original.finish(Err(error)),
@@ -58,16 +60,16 @@ pub(super) async fn run(
                 match &command.packet {
                     MediaSend::Packet(_) => {
                         let mut original = media_admission::Pending::new(command);
-                        match original.try_send(&io, &cache, &stop) {
+                        match original.try_send(&io, &stop) {
                             Ok(None) => pending = Some(original),
                             Ok(Some(value)) => original.finish(Ok(value)),
                             Err(error) => original.finish(Err(error)),
                         }
                     },
-                    MediaSend::Keyframe(target) => {
+                    MediaSend::Keyframe{route,target} => {
                         // Exactly one feedback serial. No retry of an entered callback.
-                        let result = native_binding(&cache, &command.key).and_then(|binding|
-                            inbox.send_keyframe(&binding, target, |bytes|
+                        let result = route.deliver(||
+                            inbox.send_keyframe(&route.binding, target, |bytes|
                                 io.send_feedback(bytes).map_err(|error|
                                     Error::media(Error::transport(error, None).kind, false))));
                         let _ = command.reply.send(result);

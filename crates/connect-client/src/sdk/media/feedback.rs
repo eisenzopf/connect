@@ -73,7 +73,7 @@ impl Inbox {
             s.stats.malformed_datagrams = s.stats.malformed_datagrams.saturating_add(1);
             return;
         };
-        let Some(key) = s.handles.get(&request.stream_local_id) else {
+        let Some(key) = s.applied.handles.get(&request.stream_local_id) else {
             s.stats.unknown_handles = s.stats.unknown_handles.saturating_add(1);
             return;
         };
@@ -103,10 +103,7 @@ impl Inbox {
     }
 
     pub(crate) fn keyframe_target(&self, key: &StreamKey) -> Result<KeyframeTarget> {
-        let s = self
-            .state
-            .lock()
-            .map_err(|_| Error::media(ErrorKind::Protocol, false))?;
+        let s = self.lock_media()?;
         if s.ended {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
@@ -135,13 +132,17 @@ impl Inbox {
         target: &KeyframeTarget,
         send: impl FnOnce(&[u8]) -> Result<()>,
     ) -> Result<LocalMediaSubmission> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::media(ErrorKind::Protocol, false))?;
+        let mut s = self.lock_media()?;
         if s.ended {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
+        let fence = s
+            .feedback_fence(&target.key)
+            .ok_or_else(|| Error::media(ErrorKind::Unsupported, false))?;
+        let _current = fence
+            .try_read()
+            .filter(|active| **active)
+            .ok_or_else(|| Error::media(ErrorKind::Conflict, false))?;
         let queue = s
             .queues
             .get_mut(&target.key)
@@ -181,10 +182,7 @@ impl Inbox {
         key: &StreamKey,
         request: &VideoKeyframeRequest,
     ) -> Result<bool> {
-        let s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let s = self.lock_media()?;
         Ok(!s.ended
             && &request.key == key
             && Instant::now() < request.expires
@@ -218,10 +216,7 @@ impl Inbox {
             changed.as_mut().enable();
             let mut expiry = None;
             {
-                let mut s = self
-                    .state
-                    .lock()
-                    .map_err(|_| Error::local(ErrorKind::Protocol))?;
+                let mut s = self.lock_media()?;
                 if s.ended {
                     return Err(Error::media(ErrorKind::Cancelled, false));
                 }

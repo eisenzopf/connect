@@ -5,6 +5,7 @@ mod controls;
 mod data;
 mod events;
 mod media_admission;
+pub(super) mod media_routes;
 mod native_io;
 mod reconciliations;
 mod selections;
@@ -51,22 +52,71 @@ pub(super) struct Shared {
 }
 enum MediaSend {
     Packet(media_admission::Encoded),
-    Keyframe(media::feedback::KeyframeTarget),
+    Keyframe {
+        route: Arc<media_routes::Route>,
+        target: media::feedback::KeyframeTarget,
+    },
 }
 struct MediaCommand {
-    key: streams::StreamKey,
     packet: MediaSend,
     expires: tokio::time::Instant,
     signal: CancellationToken,
     reply: oneshot::Sender<Result<LocalMediaSubmission>>,
 }
 struct InFlight {
+    observe_until: Option<tokio::time::Instant>,
     exchange: crate::canonical::exchange::Exchange,
     key: Option<OperationKey>,
     reply: Option<oneshot::Sender<Result<ReplyBatch>>>,
     native: Option<native_negotiation::Pending>,
     control: Option<(Value, u64)>,
     _slot: OwnedSemaphorePermit,
+}
+/// Expired requests surrender their caller at the original deadline. A live
+/// media peer keeps the exact signed correlations solely for late observation.
+fn expire_requests(
+    active: &mut Vec<InFlight>,
+    late: &mut Vec<InFlight>,
+    peer: &CanonicalClient,
+    routes: &media_routes::Routes,
+    now: tokio::time::Instant,
+) -> Result<()> {
+    if late
+        .iter()
+        .any(|p| p.observe_until.is_some_and(|until| now >= until))
+    {
+        return Err(Error::local(ErrorKind::Authentication));
+    }
+    if active.iter().all(|p| now < p.exchange.deadline) {
+        return Ok(());
+    }
+    if !routes.has_admitted_media() {
+        return Err(Error::local(ErrorKind::Deadline));
+    }
+    let expires = peer
+        .sdk_authority_expires()
+        .map_err(|e| Error::transport(e, None))?;
+    let authority_deadline = now + (expires - chrono::Utc::now()).to_std().unwrap_or_default();
+    let mut index = 0;
+    while index < active.len() {
+        if now < active[index].exchange.deadline {
+            index += 1;
+            continue;
+        }
+        let mut expired = active.swap_remove(index);
+        if let Some(reply) = expired.reply.take() {
+            let _ = reply.send(Err(Error::request(
+                ErrorKind::Deadline,
+                expired.key.as_ref(),
+                true,
+            )));
+        }
+        // Acknowledgements never resubmit a request, extend a credential, or
+        // answer a new negotiation. The original permit bounds this state.
+        expired.observe_until = Some(authority_deadline);
+        late.push(expired);
+    }
+    Ok(())
 }
 struct Command {
     events: Option<Arc<super::events::Inbox>>,
@@ -135,7 +185,6 @@ impl Shared {
         let task = tokio::spawn(async move {
             let mut media_task = tokio::spawn(native_io::run(
                 io,
-                owned_native.clone(),
                 owned_media.clone(),
                 media_receiver,
                 stopping.clone(),
@@ -143,6 +192,9 @@ impl Shared {
             let mut media_joined = false;
             let mut media_join_failed = false;
             let mut active: Vec<InFlight> = Vec::new();
+            // Keep only the original signed correlations for late settlement.
+            // Their existing permits bound active and late entries together.
+            let mut late: Vec<InFlight> = Vec::new();
             let mut reconciliations = reconciliations::Driver::default();
             let mut events = events::Driver::default();
             let work = native_io::catch_work(async { loop {
@@ -159,17 +211,15 @@ impl Shared {
                 }
                 let event_wakeup = events.wakeup();
                 let reconciliation_wakeup = reconciliations.wakeup();
-                let next_deadline = active
-                    .iter()
-                    .map(|pending| pending.exchange.deadline)
-                    .min()
-                    .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(60));
+                let now = tokio::time::Instant::now();
                 if stopping.is_cancelled() {
                     break ErrorKind::Cancelled;
                 }
-                if !active.is_empty() && tokio::time::Instant::now() >= next_deadline {
-                    break ErrorKind::Deadline;
+                if let Err(error)=expire_requests(&mut active,&mut late,&peer,&owned_media.routes,now) {
+                    break error.kind;
                 }
+                let next_deadline = active.iter().chain(&late)
+                    .map(|p| p.observe_until.unwrap_or(p.exchange.deadline)).min();
                 // Fair selection keeps both packet directions and control live.
                 tokio::select! {
                     _=stopping.cancelled()=>break ErrorKind::Cancelled,
@@ -177,13 +227,17 @@ impl Shared {
                         media_joined=true;
                         match result {Ok(kind)=>break kind, Err(_)=>{media_join_failed=true;break ErrorKind::Protocol;}}
                     },
-                    _=tokio::time::sleep_until(next_deadline), if !active.is_empty()=>break ErrorKind::Deadline,
+                    _=tokio::time::sleep_until(next_deadline.unwrap_or_else(||now+Duration::from_secs(60))), if next_deadline.is_some()=>continue,
                     _=tokio::time::sleep_until(reconciliation_wakeup.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(60))), if reconciliation_wakeup.is_some()=>{},
                     _=tokio::time::sleep_until(event_wakeup.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(60))),if event_wakeup.is_some()=>{},
                     frame=peer.receive_owned_frame()=> {
                         let frame = match frame { Ok(frame)=>frame, Err(error)=>break Error::transport(error,None).kind };
                         if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
                             break ErrorKind::Authentication;
+                        }
+                        let received_at=tokio::time::Instant::now();
+                        if let Err(error)=expire_requests(&mut active,&mut late,&peer,&owned_media.routes,received_at) {
+                            break error.kind;
                         }
                         match video_epochs::frame(&owned_native,&owned_media,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         if owned_invitations.frame(&frame) {continue;}
@@ -193,6 +247,18 @@ impl Shared {
                         match reconciliation {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         match reconciliations.hint(&owned_native,&frame) {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
                         if frame.kind()=="connection.offer" {
+                            // A delayed callback belongs to the exact original
+                            // offer. Validate an expired initial negotiation
+                            // before discarding it, without signing an answer
+                            // or lending its callback to a retried request.
+                            let original=frame.original()["payload"]["substrate_setup"]["offer_id"].as_str();
+                            if let Some(index)=late.iter().position(|p|p.native.is_some() && original==Some(p.exchange.id.as_str())) {
+                                if let Err(error)=late[index].native.as_ref().unwrap().confirmation(&frame) {
+                                    break error.kind;
+                                }
+                                late.swap_remove(index);
+                                continue;
+                            }
                             if let Some(index)=active.iter().position(|p|p.native.is_some() && p.key.as_ref().and_then(|k|k.scope.connection_id.as_ref()).map(|v|v.as_str())==frame.scope(crate::canonical::Scope::Connection)) {
                                 let until=active[index].exchange.deadline;
                                 let result=tokio::select! { biased;
@@ -207,7 +273,9 @@ impl Shared {
                                 let reserved_handles=wire_handles.values().copied().collect();
                                 let generations=selected.streams.iter().map(|s|(s.id.clone(),1)).collect();
                                 let known_revision=selected.stream_revision;
-                                cache.insert(conn,NativeConnection{session:sid,conversation:cid,selected,ended:false,known_revision,participant,wire_handles,local_capabilities,server_capabilities,reserved_handles,generations,prepared:None,gates:Default::default(),selectors:Default::default(),reconciliation:None});
+                                let std::collections::btree_map::Entry::Vacant(slot)=cache.entry(conn.clone()) else {break ErrorKind::Protocol;};
+                                let entry=slot.insert(NativeConnection{session:sid,conversation:cid,selected,ended:false,known_revision,participant,wire_handles,local_capabilities,server_capabilities,reserved_handles,generations,prepared:None,gates:Default::default(),selectors:Default::default(),reconciliation:None});
+                                owned_media.routes.publish(&conn,entry);
                                 continue;
                             }
                         }
@@ -226,21 +294,26 @@ impl Shared {
                         }
                         let reconciliation=tokio::select! {biased;_=stopping.cancelled()=>break ErrorKind::Cancelled,result=reconciliations.offer(&mut peer,&owned_native,&owned_slots,&frame)=>result};
                         match reconciliation {Ok(true)=>continue,Ok(false)=>(),Err(error)=>break error.kind}
-                        let index = active.iter().position(|pending| frame.scope(crate::canonical::Scope::Reply) == Some(pending.exchange.id.as_str()));
+                        let reply_id=frame.scope(crate::canonical::Scope::Reply);
+                        let pending_list = if late.iter().any(|pending|reply_id==Some(pending.exchange.id.as_str())) {
+                            &mut late
+                        } else { &mut active };
+                        let index = pending_list.iter().position(|pending| reply_id == Some(pending.exchange.id.as_str()));
                         if let Some(index) = index {
-                            let native_answer=active[index].native.is_some() && frame.kind()=="connection.answer";
+                            let native_answer=pending_list[index].native.is_some() && frame.kind()=="connection.answer";
                             if native_answer {
-                                let pending=&mut active[index];
+                                let pending=&mut pending_list[index];
                                 if let Err(error)=pending.native.as_mut().expect("native pending").answer(&frame,&pending.exchange.id){break error.kind;}
                             }
                             let native_frame=native_answer.then(||frame.clone());
-                            let ending = active[index].key.as_ref()
+                            let ending = pending_list[index].key.as_ref()
                                 .filter(|k| k.command=="connection.end" && frame.kind()=="operation.updated")
                                 .map(|k| (k.clone(),frame.clone()));
-                            let updating=active[index].control.as_ref().zip(active[index].key.as_ref())
+                            let updating=pending_list[index].control.as_ref().zip(pending_list[index].key.as_ref())
                                 .filter(|_|frame.kind()=="operation.updated")
                                 .map(|((intent,expected),key)|(key.clone(),intent.clone(),*expected,frame.clone()));
-                            let accepted=peer.accept_exchange_frame(&mut active[index].exchange,frame);
+                            let until=pending_list[index].observe_until;
+                            let accepted=peer.accept_exchange_frame_at(&mut pending_list[index].exchange,frame,received_at,until);
                             if accepted.is_ok() {
                                 if let Some((key,frame))=ending {
                                     if let Err(error)=observe_end(&owned_native,&owned_media,&key,&frame){break error.kind;}
@@ -252,12 +325,12 @@ impl Shared {
                             }
                             match accepted {
                                 Ok(true)=> {
-                                    let pending=active.swap_remove(index);
+                                    let pending=pending_list.swap_remove(index);
                                     if let Some(reply)=pending.reply {let _=reply.send(Ok(pending.exchange.finish()));}
                                 }
                                 Ok(false)=>{
                                     if let Some(frame)=native_frame {
-                                        let pending=&mut active[index];
+                                        let pending=&mut pending_list[index];
                                         if let Some(reply)=pending.reply.take(){let _=reply.send(Ok(ReplyBatch{request_id:pending.exchange.id.clone(),frames:vec![frame]}));}
                                     }
                                 },
@@ -285,7 +358,7 @@ impl Shared {
                         if let Err(error)=data_check {let _=command.reply.send(Err(Error::request(error.kind,command.key.as_ref(),false)));continue;}
                         if command.native {
                             let count=match owned_native.lock(){Ok(cache)=>cache.len(),Err(_)=>break ErrorKind::Protocol};
-                            if count+active.iter().filter(|p|p.native.is_some()).count()>=NATIVE_CONNECTION_CAPACITY {
+                            if count+active.iter().chain(&late).filter(|p|p.native.is_some()).count()>=NATIVE_CONNECTION_CAPACITY {
                                 let _=command.reply.send(Err(Error::request(ErrorKind::Configuration,command.key.as_ref(),false)));
                                 continue;
                             }
@@ -305,7 +378,7 @@ impl Shared {
                             result=peer.begin_exchange(&command.kind,command.payload,command.scope)=>result
                         };
                         match result {
-                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {exchange,key:command.key,reply:Some(command.reply),native:negotiation,control,_slot:command.slot})},
+                            Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:negotiation,control,_slot:command.slot})},
                             Err(error)=> {
                                 let error=Error::transport(peer.with_owned_signaling_cause(error),command.key.as_ref());
                                 let kind=error.kind;
@@ -420,11 +493,14 @@ impl Shared {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::request(ErrorKind::Cancelled, None, false));
         }
-        let binding =
-            native_binding(&self.native, key).map_err(|e| Error::request(e.kind, None, false))?;
-        if binding.stream.stream_local_id.is_none()
+        let binding = self
+            .media
+            .routes
+            .get(key)
+            .map_err(|e| Error::request(e.kind, None, false))?;
+        if binding.binding.stream.stream_local_id.is_none()
             || !matches!(
-                binding.stream.direction,
+                binding.binding.stream.direction,
                 Direction::Recvonly | Direction::Sendrecv
             )
         {
@@ -445,8 +521,8 @@ impl Shared {
         let expires = self.media_deadline(&options);
         // Encode ONCE under the exact current binding, before channel capacity
         // can wait. No queued command can adopt a later hop/generation/gate.
-        let encoded = media_admission::Encoded::capture(&self.native, &key, &packet)?;
-        self.queue_media(key, MediaSend::Packet(encoded), options, expires)
+        let encoded = media_admission::Encoded::capture(&self.media.routes, &key, &packet)?;
+        self.queue_media(MediaSend::Packet(encoded), options, expires)
             .await
     }
     pub(super) async fn request_keyframe(
@@ -459,9 +535,9 @@ impl Shared {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
         let expires = self.media_deadline(&options);
-        native_binding(&self.native, &key)?;
+        let route = self.media.routes.get(&key)?;
         let target = self.media.keyframe_target(&key)?;
-        self.queue_media(key, MediaSend::Keyframe(target), options, expires)
+        self.queue_media(MediaSend::Keyframe { route, target }, options, expires)
             .await
     }
     pub(super) async fn receive_video_feedback(
@@ -473,7 +549,7 @@ impl Shared {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
-        native_binding(&self.native, key)?;
+        self.media.routes.get(key)?;
         self.media.receive_feedback(key, options).await
     }
     pub(super) fn video_feedback_is_current(
@@ -484,12 +560,12 @@ impl Shared {
         if self.closed.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let binding = match native_binding(&self.native, key) {
+        let binding = match self.media.routes.get(key) {
             Ok(b) => b,
             Err(_) => return Ok(false),
         };
         if !matches!(
-            binding.stream.direction,
+            binding.binding.stream.direction,
             Direction::Sendonly | Direction::Sendrecv
         ) {
             return Ok(false);
@@ -508,7 +584,6 @@ impl Shared {
     }
     async fn queue_media(
         &self,
-        key: streams::StreamKey,
         packet: MediaSend,
         options: RequestOptions,
         expires: tokio::time::Instant,
@@ -519,7 +594,6 @@ impl Shared {
         };
         let (reply, response) = oneshot::channel();
         permit.send(MediaCommand {
-            key,
             packet,
             expires,
             signal: options.signal.clone(),
@@ -740,56 +814,6 @@ async fn confirm_native(
     Ok((selected, context))
 }
 
-fn native_binding(
-    cache: &std::sync::Mutex<NativeCache>,
-    key: &streams::StreamKey,
-) -> Result<media::Binding> {
-    let cache = cache
-        .lock()
-        .map_err(|_| Error::media(ErrorKind::Protocol, false))?;
-    native_binding_in(&cache, key).map(|(binding, _)| binding)
-}
-fn native_binding_in(
-    cache: &NativeCache,
-    key: &streams::StreamKey,
-) -> Result<(media::Binding, Option<(u64, Option<u64>)>)> {
-    let entry = cache
-        .get(&key.connection_id)
-        .ok_or_else(|| Error::media(ErrorKind::Unsupported, false))?;
-    if entry.session != key.session_id || entry.conversation != key.conversation_id {
-        return Err(Error::media(ErrorKind::Validation, false));
-    }
-    if entry.ended {
-        return Err(Error::media(ErrorKind::Unsupported, false));
-    }
-    let mut stream = entry
-        .selected
-        .streams
-        .iter()
-        .find(|s| s.id == key.stream_id)
-        .cloned()
-        .ok_or_else(|| Error::media(ErrorKind::Unsupported, false))?;
-    if let Some(gate) = entry.gates.get(&key.stream_id) {
-        stream.direction = gate.direction(stream.direction);
-    }
-    let generation = entry.generations.get(&key.stream_id).map(|generation| {
-        (
-            *generation,
-            entry
-                .gates
-                .get(&key.stream_id)
-                .map(controls::LocalGate::stamp),
-        )
-    });
-    Ok((
-        media::Binding {
-            stream,
-            clock: entry.selected.source_clock,
-        },
-        generation,
-    ))
-}
-
 fn observe_end(
     cache: &std::sync::Mutex<NativeCache>,
     media: &media::Inbox,
@@ -827,6 +851,7 @@ fn retire_native(
         }
         media.retire(cid, sid, conn)?;
         entry.ended = true;
+        media.routes.publish(conn, entry);
         entry.prepared = None;
     }
     Ok(())

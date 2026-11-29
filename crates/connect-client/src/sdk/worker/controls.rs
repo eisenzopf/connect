@@ -173,6 +173,7 @@ pub(super) fn record(
     }
     media.apply_directions(&directions)?;
     entry.gates.extend(gates);
+    media.routes.publish(conn, entry);
     if entry.prepared.is_none() {
         entry.selected.stream_revision = entry.known_revision;
     }

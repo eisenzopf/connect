@@ -1,5 +1,6 @@
 //! One bounded native receive inbox; slow media readers cannot block control.
 pub(super) mod feedback;
+mod routing;
 use super::streams::StreamKey;
 use super::video_feedback::epochs::{Notice, Role};
 use super::*;
@@ -35,6 +36,7 @@ pub struct MediaStats {
     pub queued_packets: usize,
     pub queued_bytes: usize,
 }
+#[derive(Clone)]
 pub(super) struct Binding {
     pub stream: NegotiatedStream,
     pub clock: bool,
@@ -51,8 +53,8 @@ struct Queue {
 }
 #[derive(Default)]
 struct State {
+    applied: std::sync::Arc<routing::Directory>,
     queues: BTreeMap<StreamKey, Queue>,
-    handles: BTreeMap<u16, StreamKey>,
     bytes: usize,
     packets: usize,
     ended: bool,
@@ -60,92 +62,14 @@ struct State {
 }
 #[derive(Default)]
 pub(super) struct Inbox {
+    routing: routing::Routing,
+    pub(super) routes: worker::media_routes::Routes,
     state: Mutex<State>,
     changed: Notify,
 }
 impl Inbox {
-    pub fn install(
-        &self,
-        cid: &ConversationId,
-        sid: &SessionId,
-        conn: &ConnectionId,
-        selected: &NativeNegotiation,
-    ) -> Result<()> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        for stream in &selected.streams {
-            let Some(handle) = stream.stream_local_id else {
-                continue;
-            };
-            if s.handles.contains_key(&handle) {
-                return Err(Error::local(ErrorKind::Protocol));
-            }
-            let key = StreamKey {
-                conversation_id: cid.clone(),
-                session_id: sid.clone(),
-                connection_id: conn.clone(),
-                stream_id: stream.id.clone(),
-            };
-            s.handles.insert(handle, key.clone());
-            s.queues.insert(
-                key,
-                Queue {
-                    feedback: Default::default(),
-                    video: selected.video_feedback.get(&stream.id).cloned(),
-                    receiver_epoch: None,
-                    receiver_epoch_active: false,
-                    publisher_epoch: None,
-                    binding: Binding {
-                        stream: stream.clone(),
-                        clock: selected.source_clock,
-                    },
-                    items: VecDeque::new(),
-                    gap: 0,
-                },
-            );
-        }
-        Ok(())
-    }
-    pub fn install_epoch(&self, notice: Notice) -> Result<()> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        let Some(queue) = s.queues.get_mut(&notice.key) else {
-            return Ok(());
-        };
-        if queue.video.as_ref() != Some(&notice.allocation)
-            || !notice.matches_stream(&queue.binding.stream)
-        {
-            return Ok(());
-        }
-        let slot = match notice.role {
-            Role::Receiver => &mut queue.receiver_epoch,
-            Role::Publisher => &mut queue.publisher_epoch,
-        };
-        if slot
-            .as_ref()
-            .is_none_or(|old| old.history.revision < notice.history.revision)
-        {
-            let receiver = notice.role == Role::Receiver;
-            *slot = Some(notice);
-            if receiver {
-                queue.receiver_epoch_active = true;
-            } else {
-                queue.feedback.announce_publisher();
-            }
-        }
-        drop(s);
-        self.changed.notify_waiters();
-        Ok(())
-    }
     pub fn stats(&self) -> Result<MediaStats> {
-        let s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let s = self.lock_media()?;
         Ok(MediaStats {
             queued_packets: s.packets,
             queued_bytes: s.bytes,
@@ -153,10 +77,7 @@ impl Inbox {
         })
     }
     pub fn malformed(&self) -> Result<()> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let mut s = self.lock_media()?;
         s.stats.received_datagrams = s.stats.received_datagrams.saturating_add(1);
         s.stats.malformed_datagrams = s.stats.malformed_datagrams.saturating_add(1);
         Ok(())
@@ -165,10 +86,7 @@ impl Inbox {
         use crate::canonical::{
             observe_native_media_datagram, ObservedNativeMediaDatagram as Native,
         };
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let mut s = self.lock_media()?;
         if s.ended {
             return Ok(());
         }
@@ -206,7 +124,7 @@ impl Inbox {
             Native::Rtp(p) => p.stream_local_id,
             Native::Clock(p) => p.stream_local_id,
         };
-        let Some(key) = s.handles.get(&handle).cloned() else {
+        let Some(key) = s.applied.handles.get(&handle).cloned() else {
             s.stats.unknown_handles = s.stats.unknown_handles.saturating_add(1);
             return Ok(());
         };
@@ -271,209 +189,6 @@ impl Inbox {
         self.changed.notify_waiters();
         Ok(())
     }
-    pub fn reconfigure(
-        &self,
-        cid: &ConversationId,
-        sid: &SessionId,
-        conn: &ConnectionId,
-        selected: &NativeNegotiation,
-        directions: &BTreeMap<StreamId, Direction>,
-    ) -> Result<()> {
-        let bad = || Error::local(ErrorKind::Protocol);
-        let mut s = self.state.lock().map_err(|_| bad())?;
-        let key = |id: &StreamId| StreamKey {
-            conversation_id: cid.clone(),
-            session_id: sid.clone(),
-            connection_id: conn.clone(),
-            stream_id: id.clone(),
-        };
-        for stream in &selected.streams {
-            if let Some(handle) = stream.stream_local_id {
-                let key = key(&stream.id);
-                if !directions.contains_key(&stream.id)
-                    || s.handles.get(&handle).is_some_and(|old| old != &key)
-                {
-                    return Err(bad());
-                }
-            }
-        }
-        let retained: std::collections::BTreeSet<_> = selected
-            .streams
-            .iter()
-            .filter(|s| s.stream_local_id.is_some())
-            .map(|s| s.id.clone())
-            .collect();
-        let removed: Vec<_> = s
-            .queues
-            .keys()
-            .filter(|k| {
-                &k.conversation_id == cid
-                    && &k.session_id == sid
-                    && &k.connection_id == conn
-                    && !retained.contains(&k.stream_id)
-            })
-            .cloned()
-            .collect();
-        for key in removed {
-            if let Some(queue) = s.queues.remove(&key) {
-                if let Some(handle) = queue.binding.stream.stream_local_id {
-                    s.handles.remove(&handle);
-                }
-                s.packets = s.packets.saturating_sub(queue.items.len());
-                s.bytes = s
-                    .bytes
-                    .saturating_sub(queue.items.iter().map(|(_, n, _)| *n).sum::<usize>());
-                s.stats.binding_change_drops = s
-                    .stats
-                    .binding_change_drops
-                    .saturating_add(queue.items.len() as u64);
-            }
-        }
-        for stream in &selected.streams {
-            let Some(handle) = stream.stream_local_id else {
-                continue;
-            };
-            let key = key(&stream.id);
-            let queue = s.queues.entry(key.clone()).or_insert_with(|| Queue {
-                feedback: Default::default(),
-                video: selected.video_feedback.get(&stream.id).cloned(),
-                receiver_epoch: None,
-                receiver_epoch_active: false,
-                publisher_epoch: None,
-                binding: Binding {
-                    stream: stream.clone(),
-                    clock: selected.source_clock,
-                },
-                items: VecDeque::new(),
-                gap: 0,
-            });
-            let changed = queue.binding.stream.stream_local_id != Some(handle)
-                || queue.binding.stream.codec != stream.codec
-                || queue.binding.clock != selected.source_clock
-                || queue.video.as_ref() != selected.video_feedback.get(&stream.id);
-            let direction = *directions.get(&stream.id).ok_or_else(bad)?;
-            if !matches!(direction, Direction::Recvonly | Direction::Sendrecv) {
-                queue.receiver_epoch_active = false;
-            }
-            if !matches!(direction, Direction::Sendonly | Direction::Sendrecv) {
-                queue.feedback.disable_publisher();
-            }
-            let lost = if changed || !matches!(direction, Direction::Recvonly | Direction::Sendrecv)
-            {
-                let count = queue.items.len();
-                let bytes: usize = queue.items.iter().map(|(_, n, _)| *n).sum();
-                queue.items.clear();
-                queue.gap = queue.gap.saturating_add(count as u64);
-                Some((count, bytes))
-            } else {
-                None
-            };
-            if changed {
-                queue.receiver_epoch = None;
-                queue.receiver_epoch_active = false;
-                queue.publisher_epoch = None;
-                queue.feedback = Default::default();
-            }
-            queue.video = selected.video_feedback.get(&stream.id).cloned();
-            let old = queue.binding.stream.stream_local_id;
-            queue.binding = Binding {
-                stream: stream.clone(),
-                clock: selected.source_clock,
-            };
-            queue.binding.stream.direction = direction;
-            if let Some(old) = old {
-                s.handles.remove(&old);
-            }
-            s.handles.insert(handle, key);
-            if let Some((packets, bytes)) = lost {
-                s.packets = s.packets.saturating_sub(packets);
-                s.bytes = s.bytes.saturating_sub(bytes);
-                if changed {
-                    s.stats.binding_change_drops =
-                        s.stats.binding_change_drops.saturating_add(packets as u64);
-                } else {
-                    s.stats.control_drops = s.stats.control_drops.saturating_add(packets as u64);
-                }
-            }
-        }
-        drop(s);
-        self.changed.notify_waiters();
-        Ok(())
-    }
-    pub fn apply_directions(&self, updates: &[(StreamKey, Direction)]) -> Result<()> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        if updates.iter().any(|(key, _)| !s.queues.contains_key(key)) {
-            return Err(Error::local(ErrorKind::Protocol));
-        }
-        for (key, direction) in updates {
-            let queue = s
-                .queues
-                .get_mut(key)
-                .ok_or_else(|| Error::local(ErrorKind::Protocol))?;
-            queue.binding.stream.direction = *direction;
-            if !matches!(direction, Direction::Sendonly | Direction::Sendrecv) {
-                queue.feedback.disable_publisher();
-            }
-            if !matches!(direction, Direction::Recvonly | Direction::Sendrecv) {
-                queue.receiver_epoch_active = false;
-                let packets = queue.items.len();
-                let bytes: usize = queue.items.iter().map(|(_, bytes, _)| *bytes).sum();
-                queue.items.clear();
-                queue.gap = queue.gap.saturating_add(packets as u64);
-                s.packets = s.packets.saturating_sub(packets);
-                s.bytes = s.bytes.saturating_sub(bytes);
-                s.stats.control_drops = s.stats.control_drops.saturating_add(packets as u64);
-            }
-        }
-        drop(s);
-        self.changed.notify_waiters();
-        Ok(())
-    }
-    pub fn retire(
-        &self,
-        cid: &ConversationId,
-        sid: &SessionId,
-        connection: &ConnectionId,
-    ) -> Result<()> {
-        let mut s = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        let keys: Vec<_> = s
-            .queues
-            .keys()
-            .filter(|k| {
-                &k.conversation_id == cid && &k.session_id == sid && &k.connection_id == connection
-            })
-            .cloned()
-            .collect();
-        for key in keys {
-            if let Some(queue) = s.queues.remove(&key) {
-                if let Some(handle) = queue.binding.stream.stream_local_id {
-                    s.handles.remove(&handle);
-                }
-                s.packets = s.packets.saturating_sub(queue.items.len());
-                let bytes: usize = queue.items.iter().map(|(_, bytes, _)| *bytes).sum();
-                s.bytes = s.bytes.saturating_sub(bytes);
-            }
-        }
-        drop(s);
-        self.changed.notify_waiters();
-        Ok(())
-    }
-    pub fn end(&self) {
-        if let Ok(mut s) = self.state.lock() {
-            s.ended = true;
-            s.queues.clear();
-            s.handles.clear();
-            s.packets = 0;
-            s.bytes = 0;
-        }
-        self.changed.notify_waiters();
-    }
     pub async fn receive(&self, key: &StreamKey, options: RequestOptions) -> Result<MediaPacket> {
         options.validate()?;
         let until = tokio::time::Instant::now() + options.timeout;
@@ -489,10 +204,7 @@ impl Inbox {
             changed.as_mut().enable();
             let mut epoch_wakeup = None;
             {
-                let mut s = self
-                    .state
-                    .lock()
-                    .map_err(|_| Error::local(ErrorKind::Protocol))?;
+                let mut s = self.lock_media()?;
                 if s.ended {
                     return Err(Error::request(ErrorKind::Cancelled, None, false));
                 }
@@ -660,6 +372,33 @@ mod tests {
     fn options() -> RequestOptions {
         RequestOptions::new(Duration::from_secs(1)).unwrap()
     }
+    #[tokio::test]
+    async fn hold_and_resume_without_a_media_tick_flush_only_the_affected_route() {
+        let inbox = inbox(2);
+        inbox.push(wire(1, 11, 160)).unwrap();
+        inbox.push(wire(2, 12, 160)).unwrap();
+        inbox
+            .apply_directions(&[(key(0), Direction::Inactive)])
+            .unwrap();
+        inbox
+            .apply_directions(&[(key(0), Direction::Sendrecv)])
+            .unwrap();
+        assert!(
+            matches!(inbox.receive(&key(1),options()).await.unwrap(),MediaPacket::Rtp(p) if p.datagram_sequence==12)
+        );
+        assert!(matches!(
+            inbox.receive(&key(0), options()).await.unwrap(),
+            MediaPacket::Gap { dropped_packets: 1 }
+        ));
+        inbox.push(wire(1, 13, 160)).unwrap();
+        assert!(
+            matches!(inbox.receive(&key(0),options()).await.unwrap(),MediaPacket::Rtp(p) if p.datagram_sequence==13)
+        );
+        let stats = inbox.stats().unwrap();
+        assert_eq!(stats.control_drops, 1);
+        assert_eq!((stats.queued_bytes, stats.queued_packets), (0, 0));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn paused_receiver_discards_expired_packets_before_resuming_current_media() {
         let inbox = inbox(2);

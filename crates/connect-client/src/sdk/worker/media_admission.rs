@@ -3,26 +3,23 @@ use super::*;
 pub(super) struct Encoded {
     bytes: Vec<u8>,
     sequence: u32,
-    binding: media::Binding,
-    generation: (u64, Option<u64>),
+    route: Arc<media_routes::Route>,
 }
 impl Encoded {
     pub(super) fn capture(
-        cache: &std::sync::Mutex<NativeCache>,
+        routes: &media_routes::Routes,
         key: &streams::StreamKey,
         packet: &MediaPacket,
     ) -> Result<Self> {
-        let cache = cache
-            .lock()
-            .map_err(|_| Error::media(ErrorKind::Protocol, false))?;
-        let (binding, generation) = native_binding_in(&cache, key)?;
-        let generation = generation.ok_or_else(|| Error::media(ErrorKind::Protocol, false))?;
-        let (bytes, sequence) = media::encode(&binding, packet)?;
+        let route = routes.get(key)?;
+        route
+            .generation
+            .ok_or_else(|| Error::media(ErrorKind::Protocol, false))?;
+        let (bytes, sequence) = media::encode(&route.binding, packet)?;
         Ok(Self {
             bytes,
             sequence,
-            binding,
-            generation,
+            route,
         })
     }
 }
@@ -56,21 +53,30 @@ impl Pending {
     pub(super) fn try_send(
         &mut self,
         peer: &crate::canonical::OwnedNativeIo,
-        cache: &std::sync::Mutex<NativeCache>,
         stop: &CancellationToken,
     ) -> Result<Option<LocalMediaSubmission>> {
-        self.try_send_with(cache, stop, |bytes| peer.send(bytes))
+        self.try_send_with(stop, |bytes| peer.send(bytes))
     }
     fn try_send_with(
         &mut self,
-        cache: &std::sync::Mutex<NativeCache>,
         stop: &CancellationToken,
         send: impl FnOnce(&[u8]) -> crate::Result<()>,
     ) -> Result<Option<LocalMediaSubmission>> {
-        let result = self.attempt_with(cache, stop, send);
-        if matches!(&result, Ok(None)) {
-            // Only an ACTUAL refused attempt can schedule the next retry.
-            // Unrelated receive/control branches must not renew this wakeup.
+        self.require_current(stop)?;
+        let MediaSend::Packet(encoded) = &self.command.packet else {
+            return Err(Error::media(ErrorKind::Protocol, false));
+        };
+        let result = encoded.route.deliver(|| {
+            self.require_current(stop)?;
+            match send(&encoded.bytes) {
+                Ok(()) => Ok(Some(LocalMediaSubmission {
+                    datagram_sequence: encoded.sequence,
+                })),
+                Err(crate::ClientError::MediaBackpressure) => Ok(None),
+                Err(error) => Err(Error::media(Error::transport(error, None).kind, false)),
+            }
+        });
+        if matches!(result, Ok(None)) {
             self.next_retry_at = self
                 .command
                 .expires
@@ -78,44 +84,11 @@ impl Pending {
         }
         result
     }
-    fn attempt_with(
-        &self,
-        cache: &std::sync::Mutex<NativeCache>,
-        stop: &CancellationToken,
-        send: impl FnOnce(&[u8]) -> crate::Result<()>,
-    ) -> Result<Option<LocalMediaSubmission>> {
-        self.require_current(stop)?;
-        let cache = match cache.try_lock() {
-            Ok(cache) => cache,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(Error::media(ErrorKind::Protocol, false))
-            }
-        };
-        let MediaSend::Packet(encoded) = &self.command.packet else {
-            return Err(Error::media(ErrorKind::Protocol, false));
-        };
-        let (current, generation) = native_binding_in(&cache, &self.command.key)?;
-        if generation != Some(encoded.generation) || !same_binding(&current, &encoded.binding) {
-            return Err(Error::media(ErrorKind::Conflict, false));
-        }
-        // Budget may have elapsed during lock acquisition/preemption. Check
-        // AGAIN immediately before the single atomic enqueue, with exact
-        // metadata still pinned. No reader/lock survives a pending return.
-        self.require_current(stop)?;
-        match send(&encoded.bytes) {
-            Ok(()) => Ok(Some(LocalMediaSubmission {
-                datagram_sequence: encoded.sequence,
-            })),
-            Err(crate::ClientError::MediaBackpressure) => Ok(None),
-            Err(error) => Err(Error::media(Error::transport(error, None).kind, false)),
-        }
-    }
     pub(super) fn finish(self, result: Result<LocalMediaSubmission>) {
         let _ = self.command.reply.send(result);
     }
 }
-fn same_binding(a: &media::Binding, b: &media::Binding) -> bool {
+pub(super) fn same_binding(a: &media::Binding, b: &media::Binding) -> bool {
     a.clock == b.clock
         && a.stream.id == b.stream.id
         && a.stream.medium == b.stream.medium
@@ -128,7 +101,7 @@ fn same_binding(a: &media::Binding, b: &media::Binding) -> bool {
 mod tests {
     use super::*;
     use std::sync::{atomic::AtomicUsize, Mutex};
-    fn fixture() -> (streams::StreamKey, Mutex<NativeCache>) {
+    fn fixture() -> (streams::StreamKey, Mutex<NativeCache>, media::Inbox) {
         let key = streams::StreamKey {
             conversation_id: "room".parse().unwrap(),
             session_id: "session".parse().unwrap(),
@@ -164,14 +137,17 @@ mod tests {
             selectors: Default::default(),
             reconciliation: None,
         };
+        let inbox = media::Inbox::default();
+        inbox.routes.publish(&key.connection_id, &entry);
         (
             key.clone(),
             Mutex::new([(key.connection_id.clone(), entry)].into()),
+            inbox,
         )
     }
     fn pending(
         key: &streams::StreamKey,
-        cache: &Mutex<NativeCache>,
+        routes: &media_routes::Routes,
         until: tokio::time::Instant,
     ) -> (Pending, oneshot::Receiver<Result<LocalMediaSubmission>>) {
         let mut raw = vec![0x80, 111, 0, 42];
@@ -179,11 +155,10 @@ mod tests {
         raw.extend_from_slice(&41u32.to_be_bytes());
         raw.extend_from_slice(&[0xf8, 0xff, 0xfe]);
         let packet = MediaPacket::Rtp(RtpPacket::new(99, raw).unwrap());
-        let encoded = Encoded::capture(cache, key, &packet).unwrap();
+        let encoded = Encoded::capture(routes, key, &packet).unwrap();
         let (reply, response) = oneshot::channel();
         (
             Pending::new(MediaCommand {
-                key: key.clone(),
                 packet: MediaSend::Packet(encoded),
                 expires: until,
                 signal: CancellationToken::new(),
@@ -194,11 +169,11 @@ mod tests {
     }
     #[tokio::test]
     async fn deferred_sdk_original_retains_one_encoding_sequence_and_reply_owner() {
-        let (key, cache) = fixture();
+        let (key, cache, inbox) = fixture();
         let stop = CancellationToken::new();
         let (mut pending, response) = pending(
             &key,
-            &cache,
+            &inbox.routes,
             tokio::time::Instant::now() + Duration::from_secs(1),
         );
         let MediaSend::Packet(encoded) = &pending.command.packet else {
@@ -210,7 +185,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         for _ in 0..2 {
             let result = pending
-                .try_send_with(&cache, &stop, |bytes| {
+                .try_send_with(&stop, |bytes| {
                     calls.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(bytes, original);
                     assert_eq!(bytes.as_ptr(), pointer);
@@ -236,7 +211,7 @@ mod tests {
             assert!(tokio::time::Instant::now() >= fixed_wakeup);
         }
         let done = pending
-            .try_send_with(&cache, &stop, |bytes| {
+            .try_send_with(&stop, |bytes| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(bytes, original);
                 assert_eq!(bytes.as_ptr(), pointer);
@@ -249,31 +224,120 @@ mod tests {
         assert_eq!(response.await.unwrap().unwrap().datagram_sequence, 99);
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn public_stream_sends_and_receives_rtp_while_control_writers_are_held() {
+        let (key, cache, inbox) = fixture();
+        {
+            let control = cache.lock().unwrap();
+            let selected = &control[&key.connection_id].selected;
+            inbox
+                .install(
+                    &key.conversation_id,
+                    &key.session_id,
+                    &key.connection_id,
+                    selected,
+                )
+                .unwrap();
+        }
+        let (requests, _control_rx) = mpsc::channel(1);
+        let (media_requests, mut media_rx) = mpsc::channel(2);
+        let inbox = Arc::new(inbox);
+        let client = Client {
+            shared: Arc::new(Shared {
+                authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
+                invitations: Default::default(),
+                data: Default::default(),
+                requests,
+                stop: CancellationToken::new(),
+                closed: Default::default(),
+                slots: Arc::new(Semaphore::new(1)),
+                native: Arc::new(cache),
+                media: inbox.clone(),
+                media_requests,
+                task: tokio::sync::Mutex::new(None),
+            }),
+            tenant_id: "tenant".parse().unwrap(),
+            native_video_feedback: false,
+            application: None,
+        };
+        let stream = client
+            .conversation_by_id(key.conversation_id)
+            .session_by_id(key.session_id)
+            .connection_by_id(key.connection_id)
+            .stream_by_id(key.stream_id);
+        let wire = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let destination = peer.local_addr().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let (held, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let controls = client.shared.clone();
+        let lock_holder = std::thread::spawn(move || {
+            let _native = controls.native.lock().unwrap();
+            let _directory = controls.media.hold_route_writer();
+            held.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(3)).is_ok()
+        });
+        entered.recv_timeout(Duration::from_secs(1)).unwrap();
+        let transport = tokio::spawn(async move {
+            let mut original = Pending::new(media_rx.recv().await.unwrap());
+            let result = original
+                .try_send_with(&CancellationToken::new(), |bytes| {
+                    assert_eq!(wire.send_to(bytes, destination).unwrap(), bytes.len());
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            original.finish(Ok(result));
+            let mut bytes = [0; 256];
+            let count = peer.recv(&mut bytes).unwrap();
+            inbox.push(bytes[..count].to_vec()).unwrap();
+        });
+        let raw = vec![
+            0x80, 111, 0, 42, 0, 0, 3, 192, 0, 0, 0, 41, 0xf8, 0xff, 0xfe,
+        ];
+        let packet = RtpPacket::new(99, raw.clone()).unwrap();
+        let options = || RequestOptions::new(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            stream
+                .send_rtp(packet, options())
+                .await
+                .unwrap()
+                .datagram_sequence,
+            99
+        );
+        let MediaPacket::Rtp(received) = stream.receive_packet(options()).await.unwrap() else {
+            panic!("expected RTP");
+        };
+        assert_eq!(received.bytes(), raw);
+        assert_eq!(received.datagram_sequence, 99);
+        transport.await.unwrap();
+        release.send(()).unwrap();
+        assert!(
+            lock_holder.join().unwrap(),
+            "delivery reached the transport only after the control hold expired"
+        );
+    }
     #[test]
-    fn pending_cache_exclusion_never_blocks_control_and_expiry_or_cancel_prevents_enqueue() {
+    fn expiration_and_cancellation_prevent_enqueue_even_on_a_live_route() {
         for cancel in [false, true] {
-            let (key, cache) = fixture();
-            let stop = CancellationToken::new();
-            let until = tokio::time::Instant::now() + Duration::from_millis(200);
-            let (mut pending, _response) = pending(&key, &cache, until);
-            let held = cache.lock().unwrap();
-            let result = pending.try_send_with(&cache, &stop, |_| {
-                panic!("held-cache input reached enqueue")
-            });
-            assert!(
-                matches!(result, Ok(None)),
-                "cache contention must not park the shared worker"
-            );
-            if cancel {
-                pending.command.signal.cancel();
+            let (key, _cache, inbox) = fixture();
+            let now = tokio::time::Instant::now();
+            let deadline = if cancel {
+                now + Duration::from_secs(1)
             } else {
-                std::thread::sleep(Duration::from_millis(210));
+                now
+            };
+            let (mut original, _reply) = pending(&key, &inbox.routes, deadline);
+            if cancel {
+                original.command.signal.cancel();
             }
-            drop(held);
-            let result = pending.try_send_with(&cache, &stop, |_| {
-                panic!("expired/cancelled original reached enqueue")
-            });
-            let error = result.err().unwrap();
+            let error = original
+                .try_send_with(&CancellationToken::new(), |_| {
+                    panic!("expired/cancelled original reached enqueue")
+                })
+                .err()
+                .unwrap();
             assert_eq!(
                 error.kind,
                 if cancel {
@@ -288,11 +352,11 @@ mod tests {
     #[test]
     fn pending_binding_changes_and_noncapacity_errors_are_terminal_without_reexecution() {
         for changed in [0, 1, 2, 3] {
-            let (key, cache) = fixture();
+            let (key, cache, inbox) = fixture();
             let stop = CancellationToken::new();
             let (mut pending, _response) = pending(
                 &key,
-                &cache,
+                &inbox.routes,
                 tokio::time::Instant::now() + Duration::from_secs(1),
             );
             {
@@ -306,10 +370,10 @@ mod tests {
                     2 => entry.selected.streams[0].stream_local_id = Some(8),
                     _ => entry.selected.streams[0].direction = Direction::Recvonly,
                 }
+                inbox.routes.publish(&key.connection_id, entry);
             }
-            let result = pending.try_send_with(&cache, &stop, |_| {
-                panic!("changed binding reached local enqueue")
-            });
+            let result =
+                pending.try_send_with(&stop, |_| panic!("changed binding reached local enqueue"));
             let error = result.err().unwrap();
             assert!(matches!(
                 error.kind,
@@ -321,14 +385,13 @@ mod tests {
         // binding fields. Only its relevant gate stamp can reject this old
         // encoded original; do not let restored direction revive it.
         {
-            let (key, cache) = fixture();
+            let (key, cache, inbox) = fixture();
             let stop = CancellationToken::new();
             let (mut pending, _response) = pending(
                 &key,
-                &cache,
+                &inbox.routes,
                 tokio::time::Instant::now() + Duration::from_secs(1),
             );
-            let inbox = media::Inbox::default();
             {
                 let entries = cache.lock().unwrap();
                 let entry = entries.get(&key.connection_id).unwrap();
@@ -365,37 +428,36 @@ mod tests {
                 unreachable!()
             };
             {
-                let entries = cache.lock().unwrap();
-                let (current, stamp) = native_binding_in(&entries, &key).unwrap();
+                let current = inbox.routes.get(&key).unwrap();
+                let stamp = current.generation;
                 assert!(
-                    same_binding(&current, &encoded.binding),
+                    same_binding(&current.binding, &encoded.route.binding),
                     "hold/resume must restore exact effective direction/hop/codec"
                 );
                 let stamp = stamp.unwrap();
-                assert_eq!(stamp.0, encoded.generation.0);
+                assert_eq!(stamp.0, encoded.route.generation.unwrap().0);
                 assert_ne!(
-                    stamp.1, encoded.generation.1,
+                    stamp.1,
+                    encoded.route.generation.unwrap().1,
                     "newer actual gate stamp never reached fixture"
                 );
             }
             let error = pending
-                .try_send_with(&cache, &stop, |_| {
-                    panic!("hold/resume revived old pending media")
-                })
+                .try_send_with(&stop, |_| panic!("hold/resume revived old pending media"))
                 .err()
                 .unwrap();
             assert_eq!(error.kind, ErrorKind::Conflict);
             assert_eq!(error.certainty, Certainty::NotSubmitted);
         }
-        let (key, cache) = fixture();
+        let (key, _cache, inbox) = fixture();
         let stop = CancellationToken::new();
         let (mut pending, _response) = pending(
             &key,
-            &cache,
+            &inbox.routes,
             tokio::time::Instant::now() + Duration::from_secs(1),
         );
         let calls = AtomicUsize::new(0);
-        let result = pending.try_send_with(&cache, &stop, |_| {
+        let result = pending.try_send_with(&stop, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
             Err(crate::ClientError::Transport)
         });

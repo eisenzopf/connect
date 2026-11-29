@@ -46,6 +46,8 @@ pub(in crate::canonical) enum Case {
     Close,
     Sibling,
     Arrival,
+    LateRead,
+    LateReadForeign,
 }
 pub(super) async fn emit(
     connection: &quinn::Connection,
@@ -55,6 +57,36 @@ pub(super) async fn emit(
     signer: &Sig9421Signer,
     signal: &Notify,
 ) {
+    if matches!(case, Case::LateRead | Case::LateReadForeign) {
+        let expired = read(reader).await;
+        assert_eq!(expired.kind(), "operation.get");
+        // The client sends this original RTP only after its signed read expires.
+        let bytes = connection.read_datagram().await.unwrap();
+        assert_eq!(bytes.as_ref(), datagram(7, 488, &raw_rtp(0)));
+        connection
+            .send_datagram(datagram(8, 489, &raw_rtp(96)).into())
+            .unwrap();
+        let next = read(reader).await;
+        assert_eq!(next.kind(), "operation.get");
+        assert_ne!(expired.id(), next.id());
+        if matches!(case, Case::LateReadForeign) {
+            let mut foreign = envelope("ack", json!({}));
+            foreign["in_reply_to"] = json!(expired.id());
+            foreign["cid"] = json!("foreign-conversation");
+            let bytes = serde_json::to_vec(&signer.sign(&foreign).unwrap()).unwrap();
+            writer
+                .write_all(&(bytes.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            writer.write_all(&bytes).await.unwrap();
+            connection.closed().await;
+            return;
+        }
+        status(writer, signer, &expired, "preparing").await;
+        status(writer, signer, &next, "completed").await;
+        connection.closed().await;
+        return;
+    }
     if matches!(case, Case::Sibling) {
         let first = read(reader).await;
         assert_eq!(first.kind(), "connection.offer");
@@ -463,4 +495,53 @@ async fn native_initial_rtp_after_actual_answer_is_retained_without_early_public
     initial_arrival(0).await;
     initial_arrival(1).await;
     initial_arrival(2).await;
+}
+
+#[tokio::test]
+async fn signed_read_deadline_preserves_admitted_duplex_media_and_correlates_late_reply() {
+    exercise_late_read(Case::LateRead).await;
+}
+
+#[tokio::test]
+async fn signed_foreign_scope_on_expired_read_retires_peer_and_prevents_more_media() {
+    exercise_late_read(Case::LateReadForeign).await;
+}
+
+async fn exercise_late_read(case: Case) {
+    let (mut peer, host, _) = controlled(Fault::SdkNative(super::Case::Isolation(case))).await;
+    peer.deadline = Duration::from_secs(1);
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let session = client
+        .conversation_by_id("conv_one".parse().unwrap())
+        .session_by_id("session_one".parse().unwrap());
+    let work = caught(async {
+        let offer = session.offer_connection("connection_one".parse().unwrap(), offered(), mutation())
+            .await.unwrap();
+        assert_eq!(offer.status(options()).await.unwrap().state, sdk::OperationState::Preparing);
+        let connection = offer.wait(options()).await.unwrap().value;
+        let failure = offer.status(options()).await.err().expect("original signed query must expire");
+        assert_eq!(failure.kind, sdk::ErrorKind::Deadline);
+        assert_eq!(failure.certainty, sdk::Certainty::ReadOnly);
+        let audio = connection.stream_by_id("audio".parse().unwrap());
+        let video = connection.stream_by_id("video".parse().unwrap());
+        let packet = sdk::RtpPacket::new(488,raw_rtp(0)).unwrap();
+        assert_eq!(audio.send_rtp(packet, options()).await.unwrap().datagram_sequence, 488);
+        let received = video.receive_packet(options()).await.unwrap();
+        assert!(matches!(received, sdk::MediaPacket::Rtp(p) if p.datagram_sequence==489 && p.bytes()==raw_rtp(96)));
+        let next = offer.status(options()).await;
+        if matches!(case, Case::LateReadForeign) {
+            assert_eq!(next.err().unwrap().kind,sdk::ErrorKind::Protocol);
+            let packet = sdk::RtpPacket::new(490,raw_rtp(0)).unwrap();
+            assert_eq!(audio.send_rtp(packet,options()).await.unwrap_err().kind,sdk::ErrorKind::Cancelled);
+        } else {
+            assert_eq!(next.unwrap().state,sdk::OperationState::Completed);
+        }
+    }).await;
+    let closed = client.close(options()).await;
+    let joined = tokio::time::timeout(Duration::from_secs(3), host).await;
+    if let Err(panic) = work {
+        std::panic::resume_unwind(panic);
+    }
+    closed.unwrap();
+    joined.unwrap().unwrap();
 }

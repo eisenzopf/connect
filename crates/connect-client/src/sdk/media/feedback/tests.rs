@@ -162,6 +162,7 @@ fn queued_keyframe_request_cannot_retarget_or_retry_an_uncertain_submission() {
         ErrorKind::Conflict
     );
     let target = inbox.keyframe_target(&key).unwrap();
+    let writer = inbox.hold_route_writer();
     let result = inbox
         .send_keyframe(&binding, &target, |bytes| {
             let parsed = observe_video_feedback_datagram(bytes).unwrap();
@@ -179,6 +180,7 @@ fn queued_keyframe_request_cannot_retarget_or_retry_an_uncertain_submission() {
         })
         .unwrap();
     assert_eq!(result.datagram_sequence, 0);
+    drop(writer);
     assert_eq!(
         inbox
             .send_keyframe(&binding, &target, |_| Err(Error::media(

@@ -91,10 +91,12 @@ pub(super) fn check_send(
     key: &streams::StreamKey,
     payload: &Value,
 ) -> Result<()> {
-    let cache = cache
-        .lock()
-        .map_err(|_| Error::local(ErrorKind::Protocol))?;
-    let binding = binding(&cache, key, true)?;
+    let original = {
+        let cache = cache
+            .lock()
+            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        binding(&cache, key, true)?
+    };
     if payload.get("from").is_some()
         || payload.get("in_reply_to_msg").is_some()
         || payload.get("attachments").is_some()
@@ -104,11 +106,18 @@ pub(super) fn check_send(
     }
     api::body(
         payload,
-        binding.codec["name"]
+        original.codec["name"]
             .as_str()
             .ok_or_else(|| Error::local(ErrorKind::Protocol))?,
     )?;
-    Ok(())
+    let current = cache
+        .lock()
+        .map_err(|_| Error::local(ErrorKind::Protocol))?;
+    if binding(&current, key, true)? == original {
+        Ok(())
+    } else {
+        Err(Error::local(ErrorKind::Unsupported))
+    }
 }
 struct Queue {
     binding: Binding,
@@ -167,25 +176,22 @@ impl Inbox {
         cache: &std::sync::Mutex<NativeCache>,
         frame: &Envelope,
     ) -> Result<bool> {
+        self.frame_with_body(cache, frame, api::body)
+    }
+
+    fn frame_with_body(
+        &self,
+        cache: &std::sync::Mutex<NativeCache>,
+        frame: &Envelope,
+        body: impl FnOnce(&Value, &str) -> Result<(api::DataPayload, usize)>,
+    ) -> Result<bool> {
         if frame.kind() != "message.send"
             || frame.scope(Scope::Connection).is_none()
             || frame.scope(Scope::Reply).is_some()
         {
             return Ok(false);
         }
-        let cache = cache
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| Error::local(ErrorKind::Protocol))?;
-        state.stats.received_frames = state.stats.received_frames.saturating_add(1);
-        if state.ended {
-            return Ok(true);
-        }
-        prune(&mut state, &cache);
-        let decode = || -> Result<(streams::StreamKey, Binding, ReceivedData, usize)> {
+        let decode = || -> Result<(streams::StreamKey, Binding, ParticipantId, ReceivedData, usize)> {
             let bad = || Error::local(ErrorKind::Validation);
             if frame.scope(Scope::Reply).is_some() || frame.expected_revision().is_some() {
                 return Err(bad());
@@ -199,9 +205,15 @@ impl Inbox {
                     .ok_or_else(bad)?
                     .parse()?,
             };
-            let binding = binding(&cache, &key, false)?;
+            let (binding, local) = {
+                let cache = cache
+                    .lock()
+                    .map_err(|_| Error::local(ErrorKind::Protocol))?;
+                let selected = binding(&cache, &key, false)?;
+                let local = cache.get(&key.connection_id).ok_or_else(bad)?.participant.clone();
+                (selected, local)
+            };
             let p = &frame.original()["payload"];
-            let local = &cache.get(&key.connection_id).ok_or_else(bad)?.participant;
             if p.get("attachments")
                 .is_some_and(|a| a.as_array().is_none_or(|a| !a.is_empty()))
                 || p.get("in_reply_to_msg").is_some()
@@ -217,16 +229,32 @@ impl Inbox {
             {
                 return Err(bad());
             }
-            let (payload, size) = api::body(p, binding.codec["name"].as_str().ok_or_else(bad)?)?;
+            let (payload, size) = body(p, binding.codec["name"].as_str().ok_or_else(bad)?)?;
             let data = ReceivedData {
                 message_id: p["msg_id"].as_str().ok_or_else(bad)?.parse()?,
                 operation_id: frame.scope(Scope::Operation).ok_or_else(bad)?.parse()?,
                 from: p["from"].as_str().ok_or_else(bad)?.parse()?,
                 payload,
             };
-            Ok((key, binding, data, size))
+            Ok((key, binding, local, data, size))
         };
-        let (key, binding, data, size) = match decode() {
+        // Reliable body decoding can allocate, parse JSON or verify base64.
+        // Receive and send RTP owners share the cache and must be able to use
+        // their own current binding while this Data frame is being decoded.
+        let decoded = decode();
+        let cache = cache
+            .lock()
+            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::local(ErrorKind::Protocol))?;
+        state.stats.received_frames = state.stats.received_frames.saturating_add(1);
+        if state.ended {
+            return Ok(true);
+        }
+        prune(&mut state, &cache);
+        let (key, original, participant, data, size) = match decoded {
             Ok(value) => value,
             Err(error) => {
                 if error.kind == ErrorKind::Unsupported {
@@ -237,6 +265,14 @@ impl Inbox {
                 return Ok(true);
             }
         };
+        if !binding(&cache, &key, false).is_ok_and(|current| current == original)
+            || !cache
+                .get(&key.connection_id)
+                .is_some_and(|entry| entry.participant == participant)
+        {
+            state.stats.unowned_frames = state.stats.unowned_frames.saturating_add(1);
+            return Ok(true);
+        }
         // There are at most64 owned Connections with32 negotiated Streams each.
         if state.queues.len() >= 2048 && !state.queues.contains_key(&key) {
             return Err(Error::local(ErrorKind::Protocol));
@@ -244,7 +280,7 @@ impl Inbox {
         let full =
             state.messages >= TOTAL_MESSAGES || state.bytes.saturating_add(size) > TOTAL_BYTES;
         let queue = state.queues.entry(key).or_insert_with(|| Queue {
-            binding,
+            binding: original,
             items: VecDeque::new(),
             failed: false,
         });
@@ -264,6 +300,7 @@ impl Inbox {
             state.stats.accepted_messages = state.stats.accepted_messages.saturating_add(1);
         }
         drop(state);
+        drop(cache);
         self.changed.notify_waiters();
         Ok(true)
     }
@@ -360,9 +397,10 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
-    #[tokio::test]
-    async fn temporary_direction_changes_cannot_clear_a_reliable_gap_but_a_new_generation_can() {
+
+    fn fixture(codec: Value) -> (streams::StreamKey, std::sync::Mutex<NativeCache>, Inbox) {
         let key = streams::StreamKey {
             conversation_id: "room".parse().unwrap(),
             session_id: "session".parse().unwrap(),
@@ -370,7 +408,6 @@ mod tests {
             stream_id: "data".parse().unwrap(),
         };
         let revision = StreamRevision::try_from(1).unwrap();
-        let codec = json!({"name":"json","params":{"reliability":"reliable_ordered"}});
         let entry = NativeConnection {
             session: key.session_id.clone(),
             conversation: key.conversation_id.clone(),
@@ -400,7 +437,13 @@ mod tests {
             reconciliation: None,
         };
         let cache = std::sync::Mutex::new(NativeCache::from([(key.connection_id.clone(), entry)]));
-        let inbox = Inbox::default();
+        (key, cache, Inbox::default())
+    }
+
+    #[tokio::test]
+    async fn temporary_direction_changes_cannot_clear_a_reliable_gap_but_a_new_generation_can() {
+        let (key, cache, inbox) =
+            fixture(json!({"name":"json","params":{"reliability":"reliable_ordered"}}));
         let frame = |i| {
             Envelope::from_value(json!({"v":2,"type":"message.send","id":format!("frame-{i}"),"ts":chrono::Utc::now(),"cid":"room","sid":"session","connid":"connection","operation_id":format!("original-{i}"),"payload":{"msg_id":format!("message-{i}"),"from":"remote","to":["local"],"label":"data","content_type":"application/json","body":"{}","body_encoding":"utf8","reliability":{"mode":"reliable_ordered"}}})).unwrap()
         };
@@ -453,5 +496,57 @@ mod tests {
                 .as_str(),
             "message-34"
         );
+    }
+
+    #[tokio::test]
+    async fn reliable_body_decode_leaves_shared_media_cache_available_and_fences_the_generation() {
+        let (key, cache, inbox) =
+            fixture(json!({"name":"binary","params":{"reliability":"reliable_ordered"}}));
+        let bytes = vec![0xa5; api::MAX_BYTES];
+        let encoded = STANDARD.encode(&bytes);
+        let frame = |operation: &str| {
+            Envelope::from_value(json!({
+                "v": 2, "type": "message.send", "id": operation, "ts": chrono::Utc::now(),
+                "cid": "room", "sid": "session", "connid": "connection", "operation_id": operation,
+                "payload": {
+                    "msg_id": operation, "from": "remote", "to": ["local"], "label": "data",
+                    "content_type": "application/octet-stream", "body": encoded,
+                    "body_encoding": "base64", "reliability": {"mode": "reliable_ordered"}
+                }
+            }))
+            .unwrap()
+        };
+
+        let stale = frame("original");
+        assert!(inbox
+            .frame_with_body(&cache, &stale, |payload, codec| {
+                let mut current = cache
+                    .try_lock()
+                    .expect("body decode must leave RTP cache free");
+                current
+                    .get_mut(&key.connection_id)
+                    .unwrap()
+                    .generations
+                    .insert(key.stream_id.clone(), 2);
+                drop(current);
+                api::body(payload, codec)
+            })
+            .unwrap());
+        {
+            let state = inbox.state.lock().unwrap();
+            assert_eq!(state.stats.unowned_frames, 1);
+            assert_eq!(state.messages, 0);
+        }
+        assert!(inbox.frame(&cache, &frame("successor")).unwrap());
+        let result = inbox
+            .receive(
+                &cache,
+                &key,
+                RequestOptions::new(Duration::from_secs(1)).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.operation_id.as_str(), "successor");
+        assert_eq!(result.payload, api::DataPayload::Binary(bytes));
     }
 }
