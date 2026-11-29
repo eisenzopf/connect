@@ -240,6 +240,16 @@
         "A physically confirmed original with a separate unresolved SQL result also re-admitted the exact one-way route. The same test verified exact ordinary publication and refusal after route credential revocation."
       ],
       "remaining": "Real local SIP and Native playout through the next held-projection run is pending."
+    },
+    "incumbent_lifecycle_ordering": {
+      "cause": "Retirement of the old Native route published a participant departure before its exact physically confirmed SIP successor could project.",
+      "scope": "Production runtime wait helper compiled on the Mac Studio with the sealed candidate's Tokio libraries.",
+      "passed": 2,
+      "failed": 0,
+      "log": ".local/gate-6/v223-rca/peer-ticket-isolation/original-lifecycle-custody-tests.log",
+      "log_sha256": "0b7a55b3aa769375b8b7ecafba6a10d29475e873c6f3d377f87bb1fec734e1f6",
+      "observed": "A completed original releases the wait even if projection finishes before the waiter starts. A pending original survives another movement's notification and releases on its own projection or runtime stop.",
+      "remaining": "The focused signed RTP test must still verify continuous playout without a false participant departure, and genuine departure after revocation while the original projection is unavailable."
     }
   }
 }
