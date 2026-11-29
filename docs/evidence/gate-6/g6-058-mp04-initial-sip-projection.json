@@ -209,13 +209,13 @@
         "signed_subscription": "completed",
         "first_observed_ms": 23801
       },
-      "expected_original_fixture_duration_seconds": [
-        17.38,
-        39.45
-      ],
       "log_sha256": [
         "676b4594aa97a5bb03b238830f4662203c23b050928fb5740d8d0011b3d58ec4",
         "fa7f3d700dc64a6739b4d1daa8afcf461934d327108db20f3b2c997a96732205"
+      ],
+      "fixture_duration_seconds": [
+        17.38,
+        39.45
       ]
     },
     "root_cause": "The initial subscription was already installed in Core. Recording its child operation receipt requested write custody of the conversation and all active identities, overlapping admitted SIP packet readers. A shared conversation reader reproduced the refusal without a SIP adapter or network.",
@@ -237,8 +237,41 @@
       "green": {
         "binary": "57e20e69196796eb044fc94ce4dcfb2a5c7725ab8ef85eab0eaa4efcb6d37112",
         "log": "f07c588ecf82454bc91371ca44f8e4439db07672f952c69170a4c6b87d326012"
+      },
+      "all_initial_telephone": {
+        "passed": 52,
+        "failed": 0,
+        "filtered": 1837,
+        "seconds": 127.23,
+        "log_sha256": "1fe4bd95ea52de4f7295281a6cda72e2d9a2db14c2c79c7a581856a40fbacb59"
       }
     },
-    "watcher": "An independent 25 ms control poll also waited on the SIP adapter mapping writer. Its successor is being verified separately on the same hosted fixture."
+    "watcher": "An independent 25 ms control poll also waited on the SIP adapter mapping writer. Its successor is being verified separately on the same hosted fixture.",
+    "selected_pair": {
+      "selector": "selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is_recorded",
+      "result": "1/1; 32 fresh packet admissions through the same selected peer and original current epoch after durable recording",
+      "source_sha256": "5d12b378408c21758e2e248c3359f8ab292f519c465339a67f775dce9f7b8bbb",
+      "binary_sha256": "e5895beed6b8dd1e3a12a377cf3fff56a28943862a264ba3648a18a18fdf76a7",
+      "log_sha256": "8195f774f3913e7a004763a11ad04c91909388be062e15f9843d16b137568242"
+    },
+    "exact_row_rollback": {
+      "selector": "initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_exact",
+      "result": "The controlled nested generation mutation rolls back the new receipt and readiness revision. Removing the fault permits the original exact retry once. Wrong target or participant and mismatched receipt replay still refuse.",
+      "passed": true,
+      "binary_sha256": "42832f1e12323c9dda4cbc05912ae7dc4a8370476df552cab671b9ef85d3575f",
+      "log_sha256": "42c28a023b2dcc0b452948e0cdae6e3096a9afb925b10bc1e04639d83a2df6be",
+      "fixture_sha256": "786390c45dffa833a4553c8bd6c47844a7af723afbf1ddb55f5f850eea3c3ca5"
+    },
+    "arm_initial_telephone": {
+      "runner": "Local ARM Linux VM, exact cached Cargo-selected Store dependencies",
+      "selector": "transitions::initial_telephone::tests",
+      "passed": 52,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 24.07,
+      "binary_sha256": "75f815279bda1fae46eaf5a268b8869da804d1f2da79a9baa6cc6293e16b1d7d",
+      "log": ".local/gate-6/v223-rca/mp01-to-mp06-verification/arm-initial-receipt-suite.log",
+      "log_sha256": "f9ee1fc86d2f910a091cf75b0ca8d931a06ac70f129e78a4de866b1f3ac9df98"
+    }
   }
 }
