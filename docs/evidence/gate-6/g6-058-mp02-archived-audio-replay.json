@@ -1,0 +1,95 @@
+{
+  "scope": "Offline historical Firefox RTP and Chromium PCM/Opus replay through local macOS arm64 Core on previously captured input.",
+  "repository_source_lock_sha256": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+  "test_overlay_sha256": "d8fa64eb7b15afb66050a6809b1732b2a02f0a1eed750915d1caf215fa063fc1",
+  "test_executable_sha256": "d36865c307ded5879f42ef15ab5e242c7a2d6defc50369efbdfda0e61ae69cb5",
+  "test_log_sha256": "c355b36f89a5ce25e5817569898dacdf467c8eeda8f6ddea866b3784a9147b88",
+  "fixture_code": ".local/gate-6/v223-rca/peer-ticket-isolation/archived-wire-controls.rs",
+  "firefox": {
+    "original_revision": "d5be6e690b8a32a2a787861e16480cfeebd447d5",
+    "original_pcap_sha256": "16f3742873989208fc93a3d4fd6d27b6555ff7f95f74c8da244bc355ce9611ad",
+    "original_pcap_records": 299425,
+    "physical_input_packets_in_original_window": [
+      23,
+      30
+    ],
+    "input_ssrc_count": 2,
+    "original_receiver_clock_errors": [
+      {
+        "relative_seconds": 42.642169,
+        "step_samples": 1920,
+        "sequence_step": 1
+      },
+      {
+        "relative_seconds": 42.642237,
+        "step_samples": 1920,
+        "sequence_step": 1
+      }
+    ],
+    "replayed_publisher_packets": [
+      19,
+      11
+    ],
+    "replayed_receiver_packets": 30,
+    "new_receiver_timestamp_step_samples": 960,
+    "new_silent_quanta": 0,
+    "duplicate_quanta": 0,
+    "proof": "Replay selected the incumbent before the two historical gaps and successor afterward. Original physical RTP timestamps and sequences drove 30 admitted Core quanta with the controller and physical port writers held. The retained receiver preserved both source clock identities and their relative NTP progression. Every rendered Core quantum decoded, advanced one RTP position and appeared once.",
+    "limit": "SRTP payloads in the pcap are encrypted. Input waveforms and the absolute source NTP anchor were supplied by the fixture. This tests the original RTP timeline at Core, without reproducing browser, UDP pacing or the historical control stack."
+  },
+  "chromium_arm_writer": {
+    "archived_component_sha256": "03f180b13dc2f3acbc28f71eed43c3504494033f7ed6181745411a747d597a89",
+    "archived_server_log_sha256": "2a3335740a3d2df30a967fc67e730fcb92056fd0430d008f6cb508aad9182045",
+    "original_decoded_sha256": "7e4ce567122b8e211daf0a35f9d592be6c54792e91f61dd6ba611a56b7d4d9b7",
+    "actual_payloads": 876,
+    "current_decoder_pcm_bytes_sha256": "2a61769b09963781968408fbb8bd59a0a10b4bf192c93dbe256cff23bee17034",
+    "compared_independent_archived_float_samples": 6720,
+    "rms_error_normalized": 8.76409381812724e-06,
+    "maximum_error_normalized": 1.5257392078638077e-05,
+    "original_phase": {
+      "phase_change_radians": 3.010698,
+      "middle_rms_over_edges": 0.169493
+    },
+    "current_phase": {
+      "phase_change_radians": 3.010696,
+      "middle_rms_over_edges": 0.169445
+    },
+    "sequence_with_phase_defect": 873,
+    "current_post_mix_samples_compared_to_independent_same_profile_transcode": 840960,
+    "archived_initial_rtp_gap": {
+      "sequence": 5,
+      "source_timestamp_step_samples": 2880
+    },
+    "additional_clock_gaps_introduced": 0,
+    "duplicate_quanta": 0,
+    "proof": "All original compressed server-output packets entered the current Core programme input. The retained receiver preserved time progression across the genuine source gap and all subsequent packets. Its post-mix decoded PCM matched the independent 32 kbit/s restricted-low-delay Opus transcode sample for sample.",
+    "limit": "The archived server output already contains the damaged waveform. Source-side original pre-mix PCM was not recorded in this trace. Replaying the saved output does not establish source-side prevention of this distortion across a new handoff."
+  },
+  "chromium_mac_receiver": {
+    "raw_worklet_sha256": "ae2c8f82564c225daefeef11aa00f9abd3a1780615b1c951a9bc8a59cf29cfc9",
+    "verified_file": true,
+    "current_pcm_observer_sha256": "95848c8b96ec5310997abe241a4c9602f8740d483d135cf0848b7cd6a861400c",
+    "result": {
+      "before": {
+        "samples": 960,
+        "zero_samples": 0,
+        "identified": true,
+        "rms": 0.10404962543773266
+      },
+      "current": {
+        "samples": 960,
+        "zero_samples": 0,
+        "identified": false,
+        "rms": 0.1018293298355997
+      },
+      "after": {
+        "samples": 960,
+        "zero_samples": 0,
+        "identified": true,
+        "rms": 0.10352964133171283
+      }
+    },
+    "scope": "Current strict 48 kHz observer evaluated three original 20 ms windows on the same renderer clock. It reproduced the middle 880 Hz source identification failure with no zero samples."
+  },
+  "matrix_cells_run": 0
+}

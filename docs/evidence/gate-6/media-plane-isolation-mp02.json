@@ -1,0 +1,327 @@
+{
+  "gate": "G6-058",
+  "plan": "MP-02",
+  "runner": "macOS arm64",
+  "scope": "rvoip-core-traits and rvoip-core unit tests using actual local media endpoints, queues, codec output and physical ticket reservations.",
+  "source_lock_sha256": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+  "reproduction": {
+    "peer_ticket": [
+      {
+        "variant": "red",
+        "case": "peer_switch::media_isolation::compound_successors_become_available_together_at_publication",
+        "binary_sha256": "4bbaedb1c9faff4177051719d0a817bab65d02ba9364033d46da4767bc80280c",
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "f0712f77204a1ce8b3b46be4ee6e61af49aa0e8feac042bbdf74aab2d7bd83e7"
+      },
+      {
+        "variant": "red",
+        "case": "peer_switch::media_isolation::guard_completion_continues_while_the_commit_preflight_is_live",
+        "binary_sha256": "4bbaedb1c9faff4177051719d0a817bab65d02ba9364033d46da4767bc80280c",
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "a8c7a05a4db06de3d608e6fa67e0016055ed707b73707470dcd3b3c24b0f701f"
+      },
+      {
+        "variant": "red",
+        "case": "peer_switch::media_isolation::read_only_control_guard_allows_ticket_reads_send_and_completion",
+        "binary_sha256": "4bbaedb1c9faff4177051719d0a817bab65d02ba9364033d46da4767bc80280c",
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "5bfc4e98526b59379a216cf9b6e0c5ec8c757b3a52bcf0df777ac422019639c4"
+      },
+      {
+        "variant": "green",
+        "case": "peer_switch::",
+        "binary_sha256": "255fef4d449f068c6fba322757b49717819412f63fa0affea3106b4613f47121",
+        "passed": 24,
+        "failed": 0,
+        "log_sha256": "d806f61a286678b476037a3534414698afc5600fcf41d1ec9d13c2051b3f66e9"
+      },
+      {
+        "variant": "green",
+        "case": "peer_switch::media_isolation::",
+        "binary_sha256": "255fef4d449f068c6fba322757b49717819412f63fa0affea3106b4613f47121",
+        "passed": 3,
+        "failed": 0,
+        "log_sha256": "89df4bf258c2f16b37229fca0b256479a5fc1c867d6889633f93dae32f0d902d"
+      },
+      {
+        "variant": "green",
+        "case": "peer_switch::media_isolation::",
+        "binary_sha256": "255fef4d449f068c6fba322757b49717819412f63fa0affea3106b4613f47121",
+        "passed": 3,
+        "failed": 0,
+        "log_sha256": "89df4bf258c2f16b37229fca0b256479a5fc1c867d6889633f93dae32f0d902d"
+      }
+    ],
+    "held_writers": [
+      {
+        "test": "real_media_during_mixer_registration",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media waited on a cold mixer, role, selection or directory writer: tick=false ingress=Ok(())/Ok(()) egress=false/false",
+        "before_log": "9931e540888cc9486e10f5ec9c73a35b55ed14ae162f49e0ce869d1129dca01b",
+        "after_log": "66aad6eec28f15130e5f7594d1a2702d842b7ec3892ee605cc2cea390fc593fb"
+      },
+      {
+        "test": "real_media_during_consumer_role_writer",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media waited on a cold mixer, role, selection or directory writer: tick=false ingress=Ok(())/Ok(()) egress=false/false",
+        "before_log": "a00f60eeab55b6aa12aa9c556ce0c39debebd44de0844215a8c197a1f2baf745",
+        "after_log": "df7fd6cc0b6ad815ea9c27b0c8bb784e1be65d0e591ec092e449f15f01745a5d"
+      },
+      {
+        "test": "real_media_during_consumer_slot_writer",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media waited on a cold mixer, role, selection or directory writer: tick=false ingress=Err(Deadline)/Ok(()) egress=false/true",
+        "before_log": "63879512c4459fe5744358a2d79b894d0a8a8009b07caac90ab7c9f0abf18b86",
+        "after_log": "7deef4eadd3ff2c9316bc2bd862edc209c0714eeaa84a8c977a2fc2b07faeef7"
+      },
+      {
+        "test": "real_media_during_subscription_writer",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media waited on a cold mixer, role, selection or directory writer: tick=false ingress=Ok(())/Ok(()) egress=false/false",
+        "before_log": "ad8ed168f4d54b8af3cc02df60dabf60816f835f0141abd4da4cde8e33624ebd",
+        "after_log": "1c6e0ae2496e17e584cf6188cd76c80b3791cf4d93a3d9ac007523ec99c0beed"
+      },
+      {
+        "test": "real_media_during_direct_route_writer",
+        "before": 1,
+        "after": 0,
+        "before_reason": "called `Result::unwrap()` on an `Err` value: Deadline",
+        "before_log": "eb3b7900de1b2e6d7cf09d97892144026b56f3393b71b7ee2242f4a54b71ff9c",
+        "after_log": "a084b06037b67a73ba8a7b200e3c211810c928209e9d9687edbd759ea8fa2160"
+      },
+      {
+        "test": "programme_audio_and_video_continue_during_mix_role_subscription_and_route_writers",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media waited on a cold mixer, role, selection or directory writer: tick=false ingress=Err(Deadline)/Ok(()) egress=false/true",
+        "before_log": "89767bd03f0a699be3ba9c09f352d7cef13b278ab1fb1d8bbe79be8463fb093c",
+        "after_log": "76fec70123419483421cd339a1997f4b464f6131c525d722cc1afc542def2eb3"
+      },
+      {
+        "test": "actual_audio_and_video_cross_contended_original_and_target_port_metadata",
+        "before": 1,
+        "after": 0,
+        "before_reason": "media contended with physical or registered-consumer metadata: tick=false ingress=Err(MetadataBusy)/Ok(()) egress=false/true",
+        "before_log": "0f5897d3af0272ffdc492eb061bac65f1a62ada580a9f199a8b56eb071782e53",
+        "after_log": "078fab41031b1d64e2b5bafb5938cf2a2c222da2edbee39c5e7f0845845cf070"
+      },
+      {
+        "test": "native_rtp_and_feedback_reserve_under_held_physical_metadata",
+        "before": 1,
+        "after": 0,
+        "before_reason": "RTP/RTCP original sequence reservation waited for a control reader",
+        "before_log": "77afddb081c4fdab9abbcbb52a390f95b1c53839691bebc60244999bac5c6d3a",
+        "after_log": "03c643fd1537bab05d6019bd2a73043a1c63b9847098a06a3b9c507ecff4924b"
+      }
+    ],
+    "original_core_source_lock_sha256": "8ad0c6c383ca35c00101eade8bdb7f98e9d2f60d2501c983cd3c7ce5ee106168",
+    "first_repaired_core_source_lock_sha256": "417f90cbb53ffc6bdafba3668fad187c62ebc3051336cc7294268d523a279c85",
+    "muted_private_opus": {
+      "before": {
+        "filter": "muted_opus_probe_and_local_prompt_keep_distinct_decoded_receipts_during_control_reads",
+        "passed": 0,
+        "failed": 1,
+        "log_sha256": "2e8647164625c56ec8fcf0d157f2643239ec59c39a1a71480eaef31d822951df"
+      },
+      "after": {
+        "filter": "muted_opus_probe_and_local_prompt_keep_distinct_decoded_receipts_during_control_reads",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "6cde6390c334bc0e710790d8ab125815a2335b30525c7fdbd1a845d1bebc1b1f"
+      }
+    }
+  },
+  "focused_controls": {
+    "retained_and_bridge": [
+      {
+        "filter": "::original_ingress_custody::",
+        "passed": 12,
+        "failed": 0,
+        "log_sha256": "8d89ec72d186814a99675902bcb8c98e4ca5645dde4b6d5cba1101e3c5c6fd42"
+      },
+      {
+        "filter": "::guarded_mixer::",
+        "passed": 99,
+        "failed": 0,
+        "log_sha256": "54f08f3cf0998ea3e917fc51850fc90d96edd5c171d0373d17bcc571d995ea65"
+      },
+      {
+        "filter": "installed_audio_and_video_pass_with_both_control_models_excluded",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "4b375dab6b58ab65e935e9113b3066f3f36b538713915d8a89b48776a29a1255"
+      },
+      {
+        "filter": "muted_opus_probe_and_local_prompt_keep_distinct_decoded_receipts_during_control_reads",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "6cde6390c334bc0e710790d8ab125815a2335b30525c7fdbd1a845d1bebc1b1f"
+      },
+      {
+        "filter": "ordinary_bridge_delivers_once_during_its_actual_read_only_ticket_preflight",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "2c75c8204535a656531e2bcf722292e084e1dc7c09d5e0d20b47d9d4b00c476a"
+      },
+      {
+        "filter": "guarded_bridge_receives_programme_during_its_actual_read_only_ticket_preflight",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "e65a04860927da0c43b149fdaa6e1a006b5285212c059de7d0ac3b727e41c421"
+      }
+    ],
+    "private_and_scene": [
+      {
+        "filter": "::private_consult::original_visual_policy_retry::",
+        "passed": 6,
+        "failed": 0,
+        "log_sha256": "3f640ba4fb895f343c4d5d10b273e3d5cd94ac78a30050bbcc2dfabb0451be49"
+      },
+      {
+        "filter": "::private_consult::queued_audio_policy_retry::",
+        "passed": 3,
+        "failed": 0,
+        "log_sha256": "5f0487e811b2754497f5796a9f19dd4b64768e29e6b247c173434bade0332ed9"
+      },
+      {
+        "filter": "::private_consult::queued_visual_policy_retry::",
+        "passed": 5,
+        "failed": 0,
+        "log_sha256": "4a6a12643544c116147c2d91a69401f48692ed4246d877d8cf72f9cabfdc1916"
+      },
+      {
+        "filter": "::private_consult::retained_audio_policy_retry::",
+        "passed": 5,
+        "failed": 0,
+        "log_sha256": "d7f08cdcb4d0a8bf0af9bb16e9262618e783623803e93688f79f6b7c995ad16e"
+      },
+      {
+        "filter": "::private_consult::endpoint_preparation::",
+        "passed": 18,
+        "failed": 0,
+        "log_sha256": "6da548ad9bd43de49b464acb0cf9b3412b0ca1377b42947143ea2e10dc8b7cf0"
+      },
+      {
+        "filter": "::private_consult::replacement::consumed_probe::",
+        "passed": 3,
+        "failed": 0,
+        "log_sha256": "6e81991b875a8fa8be97a0dfdf11ffbad3c0052ad1b7854e723e81b4e69949b2"
+      },
+      {
+        "filter": "::media_scene::transient::",
+        "passed": 21,
+        "failed": 0,
+        "log_sha256": "3899f99255d42a6b75b5aa8ef0c5580ca62d7a498f68963c72589e82be44a350"
+      }
+    ],
+    "subscriptions_feedback_and_handoff": [
+      {
+        "filter": "native_rtp_and_feedback_reserve_under_held_physical_metadata",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "03c643fd1537bab05d6019bd2a73043a1c63b9847098a06a3b9c507ecff4924b"
+      },
+      {
+        "filter": "::native_cut::",
+        "passed": 11,
+        "failed": 0,
+        "log_sha256": "c8304a2f1068ae7287462d7cda3b08de7ee7c0aad59b8125c2e4afaf95650860"
+      },
+      {
+        "filter": "::private_audio_preroll_",
+        "passed": 9,
+        "failed": 0,
+        "log_sha256": "1a6ea77651a8a9ffc9ab97fd259801e447ac05d700b99e1227e3147f4a147fc3"
+      },
+      {
+        "filter": "::direct_subscriptions::",
+        "passed": 17,
+        "failed": 0,
+        "log_sha256": "0c755025c0a0c63ca73fc6881e2629a8bf98e645ec3011eab7ccc1dcc819f69f"
+      },
+      {
+        "filter": "::video_repair::",
+        "passed": 19,
+        "failed": 0,
+        "log_sha256": "1cd79946eaca502fd360bab8682f5bf4dc86dade703fe4b53eea0921532920eb"
+      },
+      {
+        "filter": "rtc_feedback_snapshot_reader_preserves_primary_video_repair_and_feedback",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "d8731d9bde76d61a5c82a8a6c7b569cf452ccaffc181640ebfd6f63f1b4b72de"
+      },
+      {
+        "filter": "private_video_feedback_reader_allows_real_writes_for_both_packets",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "95e4a6460b3b1fd8953335c079a2c01a5c12ddbde7f419aaff504df3f9b0e56e"
+      },
+      {
+        "filter": "::managed_model_cut_controls::",
+        "passed": 10,
+        "failed": 0,
+        "log_sha256": "6641285e7e41764cbcb04b45139d4ea428d80c5ba959ea0887e2e6d7b3c189e4"
+      },
+      {
+        "filter": "feedback_epochs_follow_exact_video_selection",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "92766359e61932fc12d362584641b1636e0834fd7dd245599cc723733309374b"
+      },
+      {
+        "filter": "feedback_reacquires_both_current_authorities",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "54746a24a4291cc4e09a4f7e2c96a7c923707ea38b5040a0c433e71552dbd475"
+      },
+      {
+        "filter": "fresh_rtc_feedback_",
+        "passed": 3,
+        "failed": 0,
+        "log_sha256": "0cc7b25581d3649525c32af63e0b49e237be805378fc357be9e7c3ebe8178019"
+      },
+      {
+        "filter": "replacement_preroll_public_promotion_preserves_decoder_identity",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "fc29be499561094d311a254a5bf3edf3cdcdb19cb8da7836cebdbd98fe3b7990"
+      },
+      {
+        "filter": "replacement_preroll_cancelled_identity_never_authorizes",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "e95f49b93c4236eb4591dd3ad7a0629f111a29ec90f9f5bb2d08d1909aee2cde"
+      },
+      {
+        "filter": "actual_published_b_source_switch_issues_current_feedback",
+        "passed": 1,
+        "failed": 0,
+        "log_sha256": "9d71603ebeabaff78ac2a598f6e7c0bc966587d0a349a02178d66e8b4266d883"
+      }
+    ]
+  },
+  "combined_core": {
+    "run": "Full Core unit test binary, single test thread. The binary was linked directly with Cargo's resolved dependency artifacts.",
+    "features": [
+      "test-support",
+      "opus"
+    ],
+    "source_manifest_files_compared": 711,
+    "source_manifest_mismatches": 0,
+    "executable_sha256": "6b4a49dbf08814ed935a4cbd6c805ffed6b7dcebc57e102757078263bc8a036e",
+    "passed": 1064,
+    "failed": 0,
+    "ignored": 0,
+    "filtered_out": 0,
+    "seconds": 78.4,
+    "log_sha256": "53fe917a6c6ea1a5b4dc9ca78d1253b8c585de1eee0d791287ebf7034d982994"
+  }
+}
