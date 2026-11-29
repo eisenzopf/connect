@@ -3541,6 +3541,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-keep-final-video-seal-future-sendable.patch",
       "sha256": "de3d7d03c834a0b3266dc59bbe9975637cab8cba4aee13fc5fce8db0c12d6e4a"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-capture-directed-successor-audio-programmes.patch",
+      "sha256": "255e59466e5e871d44bfcda006aafa998848073ebca522c11abb476418b01fb8"
     }
   ]
 }

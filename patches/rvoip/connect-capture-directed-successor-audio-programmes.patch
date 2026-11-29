@@ -1,0 +1,167 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -129,6 +129,9 @@
+ pub struct ManagedCutResourceRequirements {
+     pub controls: Vec<(ConnectionId, Arc<StreamController>, Vec<crate::stream_lifecycle::ReadyMediaBinding>)>,
+     pub sources: Vec<ManagedReceiveResourceRequirement>,
++    /// Candidate audio receiver/source pairs from the sealed replacement programmes.
++    /// Populated only by the directed replacement resource query.
++    pub replacement_audio_edges: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
+ }
+ pub enum ManagedReceiveResourceRequirement {
+     Concrete { connection: ConnectionId, controller: Arc<StreamController>, binding: crate::stream_lifecycle::ReadyMediaBinding },
+@@ -163,6 +166,12 @@
+ 
+     pub fn try_final_resource_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements,StreamControlError> {
+         self.audience.try_final_resource_requirements()
++    }
++
++    /// Read the final replacement's selected audio pairs alongside the normal
++    /// resource observations. Selection alone grants no packet authority.
++    pub fn try_final_replacement_audio_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements,StreamControlError> {
++        self.audience.try_resource_requirements(true)
+     }
+     /// Exact metadata-only bank requested by the private final audience turn.
+     /// This neither checks nor confers permission or a physical resource grant.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1215,6 +1215,10 @@
+     }
+ 
+     pub(crate) fn try_final_resource_requirements(&self)->ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
++        self.try_resource_requirements(false)
++    }
++
++    pub(crate) fn try_resource_requirements(&self, include_replacement_audio: bool) -> ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
+         use crate::orchestrator::participant_control::{ManagedCutResourceRequirements,ManagedReceiveResourceRequirement};
+         // New metadata each caller turn; no authority/IO or live grant is
+         // acquired, and this snapshot is never accepted as publication proof.
+@@ -1251,7 +1255,54 @@
+                 }
+             }
+         }
+-        Ok(ManagedCutResourceRequirements {controls,sources})
++        let replacement_audio_edges = if include_replacement_audio {
++            self.replacement_audio_edges(&captured)?
++        } else {
++            BTreeSet::new()
++        };
++        Ok(ManagedCutResourceRequirements {controls,sources,replacement_audio_edges})
++    }
++
++    fn replacement_audio_edges(
++        &self,
++        members: &std::collections::HashMap<ConnectionId, super::control_snapshot::CapturedMember>,
++    ) -> ControlResult<BTreeSet<(ConnectionId, ConnectionId)>> {
++        let replacement = self.plan.replacement.as_ref().ok_or(StreamControlError::Unsupported)?;
++        let source = &replacement.request.source;
++        let candidate = &replacement.request.admitted;
++        let candidate_member = members.get(candidate).ok_or(StreamControlError::Authority)?;
++        let different_member = |member: &super::control_snapshot::CapturedMember| {
++            member.controller.origin_member.participant() != candidate_member.controller.origin_member.participant()
++        };
++        let has_audio = |member: &super::control_snapshot::CapturedMember, publishing| {
++            match member.view().current_descriptor(&member.state, publishing) {
++                Ok(descriptor) => Ok(descriptor),
++                Err(StreamControlError::NotReady | StreamControlError::Cancelled) => Ok(None),
++                Err(error) => Err(error),
++            }
++        };
++        let mut edges = BTreeSet::new();
++        for receiver in &self.targets {
++            let id = &receiver.controller.connection;
++            if id == source { continue; }
++            let selected = receiver.audio.try_lock()?;
++            if id == candidate {
++                for (peer, member) in members {
++                    if !different_member(member) || !member.audio_consumer.role_snapshot().0 { continue; }
++                    let Some(track) = has_audio(member, true)? else { continue; };
++                    if selected.selects_source(&receiver.audio, &member.controller, &track.logical_id) {
++                        edges.insert((candidate.clone(), peer.clone()));
++                    }
++                }
++            } else if replacement.old_speaks {
++                let member = members.get(id).ok_or(StreamControlError::Authority)?;
++                if different_member(member) && has_audio(member, false)?.is_some()
++                    && selected.selects_source(&receiver.audio, &candidate_member.controller, &replacement.new_logical) {
++                    edges.insert((id.clone(), candidate.clone()));
++                }
++            }
++        }
++        Ok(edges)
+     }
+ 
+     pub(crate) fn refusal_cleanup(self)->AudiencePostPublication {AudiencePostPublication {prepared:Some(self),committed:false,scene:Weak::new()}}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -82,13 +82,16 @@
+ async fn model_ready(room:&mut ManagedRoom)->ModelReady {model_ready_with_future(room,false).await}
+ async fn model_ready_with_future(room:&mut ManagedRoom,future:bool)->ModelReady {model_ready_with_external(room,future,None).await}
+ async fn model_ready_with_external(room:&mut ManagedRoom,future:bool,external:Option<&Arc<StreamController>>)->ModelReady {
++    model_ready_with_selection(room, future, external, true).await
++}
++async fn model_ready_with_selection(room:&mut ManagedRoom,future:bool,external:Option<&Arc<StreamController>>,retained_receives:bool)->ModelReady {
+     let alice=domain(&room.conversation,&room.session,"managed-cut-original","alice");
+     let old=room.initial(alice.clone()).await;
+     let retained=room.initial(domain(&room.conversation,&room.session,"managed-cut-retained","bob")).await;
+     let healthy_source=room.initial(domain(&room.conversation,&room.session,"managed-cut-healthy-source","carol")).await;
+     let healthy_target=room.initial(domain(&room.conversation,&room.session,"managed-cut-healthy-target","dave")).await;
+     room.select(&old,vec![AudioSubscription::Connection(retained.clone())]).await;
+-    room.select(&retained,vec![AudioSubscription::Connection(old.clone())]).await;
++    if retained_receives { room.select(&retained,vec![AudioSubscription::Connection(old.clone())]).await; }
+     if future {
+         let controller=room.nodes[&healthy_source].controller.clone();
+         let logical=desired(Medium::Audio).logical_id;
+@@ -215,6 +218,49 @@
+             ManagedCutAttempt::Refused {error,post}|ManagedCutAttempt::EffectPossible {error,post}=> {room.orch.finish_managed_cut_publication(post).await.unwrap();panic!("final managed publication refused: {error:?}");}
+         }
+     }
++}
++
++#[tokio::test]
++async fn prepared_replacement_audio_edges_follow_the_saved_programme_and_exclude_other_members() {
++    let mut room = ManagedRoom::new().await;
++    let work = catch_original(async {
++        let ready = model_ready(&mut room).await;
++        let prepared = room.orch.prepare_staged_managed_cut(captured(&room, &ready).await).await.unwrap();
++        let candidate = ready.grant.intent.replacement.clone();
++        let expected = std::collections::BTreeSet::from([
++            (candidate.clone(), ready.retained.clone()),
++            (ready.retained.clone(), candidate.clone()),
++        ]);
++        assert!(prepared.try_final_resource_requirements().unwrap().replacement_audio_edges.is_empty());
++        let before = prepared.try_final_replacement_audio_requirements().unwrap();
++        assert_eq!(before.replacement_audio_edges, expected);
++        assert!(!ready.root.is_committed());
++        // The room also contains a healthy unrelated directional pair and the
++        // original incumbent. Neither may receive a staged successor grant.
++        for unrelated in [&ready.old, &ready.healthy_source, &ready.healthy_target] {
++            assert!(!before.replacement_audio_edges.iter().any(|(target, source)| target == unrelated || source == unrelated));
++        }
++        drop(prepared);
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|ok| ok);
++    if let Err(error) = work { resume_unwind(error); }
++    assert!(clean);
++}
++
++#[tokio::test]
++async fn staged_programme_cannot_invent_a_return_edge_for_a_one_way_selection() {
++    let mut room = ManagedRoom::new().await;
++    let result = catch_original(async {
++        let ready = model_ready_with_selection(&mut room, false, None, false).await;
++        let prepared = room.orch.prepare_staged_managed_cut(captured(&room, &ready).await).await.unwrap();
++        let candidate = ready.grant.intent.replacement.clone();
++        let edges = prepared.try_final_replacement_audio_requirements().unwrap().replacement_audio_edges;
++        assert_eq!(edges, std::collections::BTreeSet::from([(candidate, ready.retained.clone())]));
++        assert!(!ready.root.is_committed());
++    }).await;
++    let clean = room.close_originals().await.into_iter().all(|ok| ok);
++    if let Err(error) = result { resume_unwind(error); }
++    assert!(clean);
+ }
+ 
+ #[tokio::test]
