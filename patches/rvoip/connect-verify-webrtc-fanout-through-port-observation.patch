@@ -1,0 +1,121 @@
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs
+@@ -59,9 +59,9 @@
+     ports: &Arc<DashMap<StreamId, Arc<PortIo>>>,
+     sequence: u16,
+     timestamp: u32,
++    received_at: Instant,
+ ) -> (Bytes, Option<Arc<OriginalVideoFrame>>) {
+     let (ready, _) = watch::channel(None);
+-    let at = Instant::now();
+     let received = f.packet(sequence, timestamp);
+     let bytes = if f.medium == Medium::Audio {
+         received.packet.payload.clone()
+@@ -69,11 +69,11 @@
+         received.packet.marshal().unwrap().freeze()
+     };
+     let capsule = if f.medium == Medium::Audio {
+-        publish_source(received.packet, at, &f.source, ports, &ready);
++        publish_source(received.packet, received_at, &f.source, ports, &ready);
+         None
+     } else {
+         let mut output = crate::media::video_reorder::ReorderOutput::default();
+-        output.packets.push(original_video_packet(f, sequence, timestamp, at, false));
++        output.packets.push(original_video_packet(f, sequence, timestamp, received_at, false));
+         let mut mapper = original_video_mapper(&f.source, None);
+         publish_video(output, &mut mapper, &f.source, ports, &ready, &CancellationToken::new());
+         mapper.original_frame().cloned()
+@@ -93,7 +93,7 @@
+         let mut exclusion = HeldPort::start(held.port.clone());
+         let work = std::panic::AssertUnwindSafe(async {
+             let began = Instant::now();
+-            let (bytes, capsule) = publish_exact(&held, &ports, 10, 90000);
++            let (bytes, capsule) = publish_exact(&held, &ports, 10, 90000, began);
+             if medium == Medium::Video { assert!(capsule.is_some()); }
+             assert!(began.elapsed() < Duration::from_millis(80), "shared raw fanout waited on PortState");
+             // This independent worker and actual current Core path must remain
+@@ -108,21 +108,17 @@
+                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                 _ => false,
+             });
+-            tokio::time::sleep(Duration::from_millis(5)).await;
+-            assert!(held.input.try_recv().is_err(), "held Port admitted original input");
+-            assert_eq!(held.policy.original_attempts.load(Ordering::SeqCst), 0,
+-                "no source policy grant may be acquired under Port exclusion");
+-            assert!(exclusion.release(), "original holder reached its emergency fuse");
+-            let (resumed, resumed_capsule) = deliver_exact(&mut held).await;
+-            assert_eq!(resumed.payload, bytes);
+-            assert_eq!(resumed.timestamp_rtp, 90000);
+-            assert!(resumed.source_clock.as_ref().is_some_and(|clock|
++            let (admitted, held_capsule) = deliver_exact(&mut held).await;
++            assert_eq!(admitted.payload, bytes);
++            assert_eq!(admitted.timestamp_rtp, 90000);
++            assert!(admitted.source_clock.as_ref().is_some_and(|clock|
+                 clock.anchor.is_some_and(|anchor| anchor.ntp_time == 100 << 32) && (clock.is_current)()));
+-            assert!(match (capsule.as_ref(), resumed_capsule.as_ref()) {
++            assert!(match (capsule.as_ref(), held_capsule.as_ref()) {
+                 (None, None) => true,
+                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                 _ => false,
+             });
++            assert!(exclusion.release(), "original holder reached its emergency fuse");
+             assert!(held.input.try_recv().is_err() && other.input.try_recv().is_err(),
+                 "same original was published more than once");
+         }).catch_unwind().await;
+@@ -135,7 +131,7 @@
+ }
+ 
+ #[tokio::test(flavor = "current_thread")]
+-async fn rtc_raw_pending_port_preserves_original_age_and_terminal_refusal() {
++async fn rtc_port_observation_preserves_original_age_and_terminal_refusal() {
+     for medium in [Medium::Audio, Medium::Video] {
+         for terminal in [false, true] {
+             let mut f = Fixture::new(medium).await;
+@@ -144,28 +140,30 @@
+             let mut exclusion = HeldPort::start(f.port.clone());
+             let work = std::panic::AssertUnwindSafe(async {
+                 let began = Instant::now();
+-                publish_exact(&f, &ports, 10, 90000);
+-                assert!(began.elapsed() < Duration::from_millis(80));
+-                if !terminal {
+-                    // The SAME old input expires while pending; release cannot
+-                    // redate it or inherit the first successor's source clock.
+-                    tokio::time::sleep(Duration::from_millis(215)).await;
+-                }
+-                assert!(f.input.try_recv().is_err());
+-                assert!(exclusion.release());
+                 if terminal {
+-                    // current_thread: retire synchronously before the ingress
+-                    // task can retry after releasing the actual state holder.
++                    publish_exact(&f, &ports, 10, 90000, began);
++                    let original = tokio::time::timeout(Duration::from_millis(85), f.input.recv())
++                        .await.unwrap().unwrap();
++                    assert!(exclusion.release());
+                     assert!(f.port.report_terminal().unwrap());
+-                }
+-                tokio::time::sleep(Duration::from_millis(8)).await;
+-                assert!(f.input.try_recv().is_err(), "expired/retired raw input became public");
+-                if !terminal {
+-                    let (bytes, _) = publish_exact(&f, &ports, 20, 180000);
++                    assert!(original.try_forward_to(&f.b, &desired(medium).logical_id).is_err(),
++                        "already-admitted input survived physical retirement");
++                    publish_exact(&f, &ports, 20, 180000, Instant::now());
++                    assert!(!matches!(tokio::time::timeout(Duration::from_millis(30), f.input.recv()).await,
++                        Ok(Some(_))), "retired input admitted a later original");
++                    assert!(f.output.try_recv().is_err());
++                } else {
++                    // Keep the original capture instant as it crosses the real publisher.
++                    // The next packet proves the same admitted path still delivers while held.
++                    let refusals = f.source.refused.load(Ordering::Relaxed);
++                    publish_exact(&f, &ports, 10, 90000, began - Duration::from_secs(1));
++                    assert_eq!(f.source.refused.load(Ordering::Relaxed), refusals + 1);
++                    let (bytes, _) = publish_exact(&f, &ports, 20, 180000, began);
+                     let (fresh, _) = deliver_exact(&mut f).await;
+-                    assert_eq!(fresh.timestamp_rtp, 180000);
++                    assert_eq!(fresh.timestamp_rtp, 180000, "expired original gained a fresh deadline");
+                     assert_eq!(fresh.payload, bytes);
+                     assert!(f.input.try_recv().is_err());
++                    assert!(exclusion.release());
+                 }
+             }).catch_unwind().await;
+             drop(exclusion);

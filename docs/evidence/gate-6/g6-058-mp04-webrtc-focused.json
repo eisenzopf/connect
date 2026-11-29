@@ -1,0 +1,490 @@
+{
+  "scope": "G6-058 MP-04 WebRTC local focused verification. Each physical case ran on its own with real loopback peers. The older and later binaries are identified separately.",
+  "current_source_lock_sha256": "2b912eae2ea0f8f0f379b7b791e6f6481900b3cf1829904d058db5bf89f5d9b5",
+  "older_binary": {
+    "sha256": "40bb9c0832087cd2012f4fa4f1e16f5622b288bbe9fd8784e78b012e02f7807b",
+    "socket": [
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_owned_vp8_fragment_loss_repairs_before_original_expiry_without_source_pli",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "5bd673c499f2b594baf9e25793e52cb0982ab6859fe783113ebe4e9e686c6192"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_expired_vp8_fragment_nack_drives_production_feedback_and_fresh_key_recovery",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "3759e4bc62ea48f85dc0d5bd46d58e987f7a0d570f0b0ef95216a0603285ab06"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_never_sent_vp8_fragment_nack_requests_current_source_and_fresh_decode",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "11f5c500b75153fc8a278543d7075c21e44261e20ac44e7f60778fedb2528260"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::actual_rtc_audio_continues_after_video_end_and_exact_readded_stream_is_fenced",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "a1fdccaa6638e58b06e988a479304bfccd960baf4cc721b903da4aa66d9dea1a"
+      },
+      {
+        "name": "peer::session::terminal_lifetime_tests::real_connected_local_close_joins_original_waiter_without_retiring_an_unrelated_pair",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "76edf0bd277bbff262a55e768fcc18328281d1ab6fd53c6a5b61387375f4d890"
+      }
+    ],
+    "component_controls": {
+      "canonical__cleanup_tests__": {
+        "passed": 6,
+        "selectors": [
+          "canonical::cleanup_tests::absent_route_rejoins_original_close_failure_without_retry_or_success",
+          "canonical::cleanup_tests::absent_route_with_only_physical_close_never_confirms_terminal_retirement",
+          "canonical::cleanup_tests::original_owner_and_readiness_metadata_do_not_wait_for_allocation_start_custody",
+          "canonical::cleanup_tests::same_adapter_same_id_different_binding_cannot_close_current_route",
+          "canonical::cleanup_tests::unbound_pre_core_binding_is_not_a_route_cleanup_capability",
+          "canonical::cleanup_tests::wrong_original_connection_refuses_without_cancelling_or_closing_owner"
+        ],
+        "log_sha256": "75e2cf77ca72f0031955bae755bd127e053530ebe0ad10011a95dbd0c249f556"
+      },
+      "canonical__media__worker_health__": {
+        "passed": 4,
+        "selectors": [
+          "canonical::media::worker_health::currentness_tests::worker_currentness_never_owns_or_waits_for_original_setup",
+          "canonical::media::worker_health::tests::abort_before_first_poll_retires_the_captured_original_lifetime",
+          "canonical::media::worker_health::tests::metadata_observation_exclusion_is_not_worker_withdrawal",
+          "canonical::media::worker_health::tests::terminal_lifetime_cannot_be_reactivated_by_late_ready_observation"
+        ],
+        "log_sha256": "ca5684f49293d28c87a95dddbdbd29753daa2fb774c73447461c223a560c5823"
+      },
+      "media__video_reorder__": {
+        "passed": 4,
+        "selectors": [
+          "media::video_reorder::pressure_regressions::video_reorder_pressure_preserves_nearer_input_and_real_gap_across_wrap",
+          "media::video_reorder::tests::bounded_pressure_duplicate_and_new_source_never_invent_payloads",
+          "media::video_reorder::tests::expiry_preserves_real_sequence_gap_and_wrap",
+          "media::video_reorder::tests::in_order_is_immediate_and_gap_closes_without_fabrication"
+        ],
+        "log_sha256": "b2d04e7848da1df70610d1a7de9921056b8065507dcc4b8adb178ee6495185d7"
+      },
+      "rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once": {
+        "passed": 1,
+        "selectors": [
+          "canonical::media::original_ingress_tests::fanout_port_metadata::rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once"
+        ],
+        "log_sha256": "0b27589465aa412eb32b7883c4b4100e325a29415364b6d77700d5b751eb20f7"
+      },
+      "rtc_original_ingress_input_bound_and_original_stop_join_are_preserved": {
+        "passed": 1,
+        "selectors": [
+          "canonical::media::original_ingress_tests::rtc_original_ingress_input_bound_and_original_stop_join_are_preserved"
+        ],
+        "log_sha256": "6075f09f29ff17404496f6e5695728a02e54a34b5877f2320057077ae035ef13"
+      },
+      "rtc_publisher_primitive_isolates_full_target_and_later_source_turn": {
+        "passed": 1,
+        "selectors": [
+          "canonical::media::original_ingress_tests::rtc_publisher_primitive_isolates_full_target_and_later_source_turn"
+        ],
+        "log_sha256": "1bdb3e0757fe4c71442bc3a75ad7331e5126d558c38fdb06b6baf791da99a944"
+      },
+      "rtc_reordered_burst_does_not_self_drop_before_original_age": {
+        "passed": 1,
+        "selectors": [
+          "canonical::media::original_ingress_tests::rtc_reordered_burst_does_not_self_drop_before_original_age"
+        ],
+        "log_sha256": "aac963d6b74dfdc9af2fb04d65d4e2ee7d211838c58255229040fecc5538f446"
+      },
+      "rtc_video_budget_preserves_age_stop_clock_and_current_gate": {
+        "passed": 1,
+        "selectors": [
+          "canonical::media::original_ingress_tests::rtc_video_budget_preserves_age_stop_clock_and_current_gate"
+        ],
+        "log_sha256": "46b0f209bb621562f44553fbe125f28fb20368decdf46dbe2e012b25585c1891"
+      }
+    }
+  },
+  "later_binary": {
+    "sha256": "46ab96ca8cad0e597eeabf6deb16148e4bd300d82280168e8c0d4f81f3e26d6f",
+    "socket": [
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_owned_vp8_fragment_loss_repairs_before_original_expiry_without_source_pli",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "577c4acf86e329a32b690a43a2626620b2de338e0625cdec2d46fe01821c9885"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_expired_vp8_fragment_nack_drives_production_feedback_and_fresh_key_recovery",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "540c5fb26cd6e29bf748c947060978e60ac876b7bd221e41fcfef039830917f7"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_never_sent_vp8_fragment_nack_requests_current_source_and_fresh_decode",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "9d62c5237be64b8db5a24f9d20bf8ec6531981d3cf3c34cf7005a45d4bae8be4"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::actual_rtc_audio_continues_after_video_end_and_exact_readded_stream_is_fenced",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "26e6555ed6b1fc63ec0954824af1d9c8d155f94941e33cca8a8e4a1be6014896"
+      },
+      {
+        "name": "peer::session::terminal_lifetime_tests::real_connected_local_close_joins_original_waiter_without_retiring_an_unrelated_pair",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "43bb2dc45c8838f5f17163c0b3fbcf5f407c8e0f80b5b83ba9c415332ade9001"
+      }
+    ],
+    "actual_blocked_signaling_executor": {
+      "selector": "peer::session::reserved_video::tests::original_native_rtc_driver_progress_depends_on_its_bound_executor",
+      "isolated_passed": true,
+      "shared_executor_negative_control_refused": true,
+      "log_sha256": "aeccd2fedbb241b1ef10f65f311e9d40e0022633854dfaa584366d4c1c18fc6b"
+    }
+  },
+  "source_comparison": {
+    "identical_webrtc_rust_files": 94,
+    "different": [
+      "src/canonical/media.rs",
+      "src/lib.rs"
+    ],
+    "canonical_media_function_sha256": {
+      "publish_source": {
+        "current_sha256": "7da3a73fb53a73165c3f36e24db989ef308e9e304a1a9adfb7c7c035872c067f",
+        "matched": true
+      },
+      "publish_video": {
+        "current_sha256": "874db63ec1851053c839eb4f89b7bce15dbace770290ad10ae069a35d41c2f25",
+        "matched": true
+      },
+      "publish_audio": {
+        "current_sha256": "a7a9adb4a738baf0edcb63c00d8d0772076c9404edd0edc0c6130f0f0101264c",
+        "matched": true
+      },
+      "source_loop": {
+        "current_sha256": "fb200d0f7d3ea097b888091ea3bb8ea3ec2bbdd44ebcdcf498eaf53dcdc14afb",
+        "matched": true
+      },
+      "ingress": {
+        "current_sha256": "7ffe767fb47fa7e2d889e62c1a11d126ae65a0a9b13dc75e59cd1d32ab702ca3",
+        "matched": false
+      },
+      "picture_turn": {
+        "current_sha256": "550ddcdea06e8b08ac7fc9e815a225a6a251062cfaf2e16ee2e5269892a31de7",
+        "matched": true
+      },
+      "picture_feedback": {
+        "current_sha256": "ccd78447b045e845d219220adca7206d4326bfb09283ec6f661a0eb73ec3ea3d",
+        "matched": true
+      },
+      "egress_loop": {
+        "current_sha256": "73f43f9179c3d4ba5c9c4cee5c43aa54b490afba5bcf9a828e166735c8c54a34",
+        "matched": true
+      }
+    },
+    "differences": "Current ingress adds source-clock attachment for audio and original private preparation/custody handling. lib.rs adds a recursion limit."
+  },
+  "requirement_map": {
+    "rtcp_loss_reorder": "The loopback loss proxy dropped one exact VP8 fragment. A timely real NACK repaired the same RTP sequence before expiry without upstream PLI. The expired and never-sent cases elicited source-directed feedback and a newly decodable keyframe. Reorder controls covered duplicates, wrap, genuine sequence gaps and pressure.",
+    "writer_and_control": "The real driver control blocked the sole signaling worker after the existing camera and receiving track were ready. A peer on a distinct I/O executor observed the original RTP SSRC and timestamp 12000. The matched shared-executor control could not deliver it while signaling stayed blocked.",
+    "isolated_video_change": "Real audio continued through ending only the video stream. Re-adding that stream fenced the old instance.",
+    "teardown": "The closed original peer woke its exact waiter and left a concurrently connected unrelated pair alive. The adapter ingress test stopped and joined a worker with one retained packet and ten pending originals, then verified fresh traffic on the surviving route.",
+    "actual_sink_congestion": "The registered socket regression and its control verified exact protected datagram disposal, a healthy neighboring Session and timeout discrimination. See registered_socket_teardown.",
+    "wire_to_renderer": "The packet tests assert SSRC, sequence, timestamp and decoded VP8. Separate live Chrome/Firefox controls observed audio and rendered frames during a delayed signed reply. Exact association between every original RTP packet and both browser renderers under an impaired writer remains unverified."
+  },
+  "matrix_cells_run": 0,
+  "registered_socket_teardown": {
+    "source_lock_sha256": "ce5e5f44175207f18498156f971d6fd5dfcffc6f76599e9d755b9fb5f89e3e53",
+    "patch_count": 664,
+    "test_patch_sha256": "839b0f11d3d07b7a7e18d16fc89d32dc6230156f1bf71f3312d97e66b56c1b70",
+    "identical_prepared_adapter_rust_files": 97,
+    "mac_arm64_cargo_test_sha256": "335c1f2a98e7d4b03207fc2176237e55f7ca5b9043a6ca6b48a28c9b4efcf1fd",
+    "test_conditions": "Real loopback ICE, DTLS, and SRTP. A single target runtime intercepts the encrypted UDP datagram with the exact video SSRC, sequence, and RTP timestamp. All other socket traffic passes to the real implementation.",
+    "observations": "One Session shuts down with its selected SRTP write held. Its exact controller reported retirement before the held socket future dropped, it returned zero remaining resources, and ciphertext stayed unsent after release. A distinct Session received complete source VP8 frames before, during, and after teardown, with distinct RTP timestamps and successful VP8 decoding. In the control a held write expired while its controller stayed live and the same Session delivered a fresh complete VP8 frame.",
+    "scope": "The socket wait is induced by the test runtime. The checks cover physical egress cancellation and independent delivery. They do not assign cause between a bounded write deadline and cleanup cancellation after retirement.",
+    "serial_repetitions": [
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::session_teardown_drains_the_held_srtp_socket_write_and_a_neighbor_keeps_delivering",
+        "trial": 1,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "b4bcfa3ed1135da6dcd9bd5eb31258ae4e9f484b116575d982609df0780a3bc4"
+      },
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::a_socket_write_can_expire_without_retiring_its_session",
+        "trial": 1,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "32673db3bf9d0cc27b6769f32cac9a84065cc8828161ecf84f847081e56697e7"
+      },
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::session_teardown_drains_the_held_srtp_socket_write_and_a_neighbor_keeps_delivering",
+        "trial": 2,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "d2002d3a660e08da4eb3326effacd1134f91bff4224d63d2ab5c4c30ffabc1fd"
+      },
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::a_socket_write_can_expire_without_retiring_its_session",
+        "trial": 2,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "32673db3bf9d0cc27b6769f32cac9a84065cc8828161ecf84f847081e56697e7"
+      },
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::session_teardown_drains_the_held_srtp_socket_write_and_a_neighbor_keeps_delivering",
+        "trial": 3,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "d2002d3a660e08da4eb3326effacd1134f91bff4224d63d2ab5c4c30ffabc1fd"
+      },
+      {
+        "selector": "canonical::media::picture_feedback_causal_tests::stalled_socket::a_socket_write_can_expire_without_retiring_its_session",
+        "trial": 3,
+        "code": 0,
+        "passed": true,
+        "log_sha256": "32673db3bf9d0cc27b6769f32cac9a84065cc8828161ecf84f847081e56697e7"
+      }
+    ],
+    "companion_rtc_cases": [
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_owned_vp8_fragment_loss_repairs_before_original_expiry_without_source_pli",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "f23f8057f61bfb1a5d612d1732bc6edd93f8b9346972eff7ada626447326f543"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_expired_vp8_fragment_nack_drives_production_feedback_and_fresh_key_recovery",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "73c580fe5a66ec2e0ec8842fb799204a5ed8515224f0f1155d668d93a320c54b"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::canonical_never_sent_vp8_fragment_nack_requests_current_source_and_fresh_decode",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "fe7d997c4e449867e5f93a7806920e718212343eae8a9191ec60d5f6d858d62e"
+      },
+      {
+        "name": "canonical::media::picture_feedback_causal_tests::actual_rtc_audio_continues_after_video_end_and_exact_readded_stream_is_fenced",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "a9320d9fbfb95b45f31a3a9e06111c7ca0d3202e300e96d44ba9fb16203d041f"
+      },
+      {
+        "name": "peer::session::terminal_lifetime_tests::real_connected_local_close_joins_original_waiter_without_retiring_an_unrelated_pair",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "49109ff0ed3669aeffb66b5f442ec67109b8d42a8dcb53056a712c27da85c869"
+      },
+      {
+        "name": "peer::session::reserved_video::tests::original_native_rtc_driver_progress_depends_on_its_bound_executor",
+        "passed": true,
+        "exit_code": 0,
+        "log_sha256": "37ac3d75edaec3e48874df7b64a952df03ffc55d5b57ee8b5d1e945859d18504"
+      }
+    ],
+    "historical_component_comparison": {
+      "previous_expectation_source_lock": 664,
+      "selectors": {
+        "canonical::cleanup_tests::absent_route_rejoins_original_close_failure_without_retry_or_success": {
+          "passed": true,
+          "sha256": "e0df410615b2a6c0aeddd94f25450d30667810711145cb28abdbf63c84336a19"
+        },
+        "canonical::cleanup_tests::absent_route_with_only_physical_close_never_confirms_terminal_retirement": {
+          "passed": true,
+          "sha256": "75fdf8079d10b16b6c3c396bfe618a298a68746554c192c2e3613ed1170c54f4"
+        },
+        "canonical::cleanup_tests::original_owner_and_readiness_metadata_do_not_wait_for_allocation_start_custody": {
+          "passed": true,
+          "sha256": "1fb6c43b70b3bebd47b0de807a20976cf759cf9970ef84d92cb85b732aa40ef0"
+        },
+        "canonical::cleanup_tests::same_adapter_same_id_different_binding_cannot_close_current_route": {
+          "passed": true,
+          "sha256": "165c915024151a650911ec4d9c838c6e313f1932e1b0d03a657a9182fa19f8c7"
+        },
+        "canonical::cleanup_tests::unbound_pre_core_binding_is_not_a_route_cleanup_capability": {
+          "passed": true,
+          "sha256": "46ab469c5a642035a1ffba2597382190ef7ee6ff687a139010eb39e5d2cf913a"
+        },
+        "canonical::cleanup_tests::wrong_original_connection_refuses_without_cancelling_or_closing_owner": {
+          "passed": true,
+          "sha256": "4256fef145c88f4cd09b0b60406d6060b0bf3263d28db7bf9165104136076506"
+        },
+        "canonical::media::worker_health::currentness_tests::worker_currentness_never_owns_or_waits_for_original_setup": {
+          "passed": true,
+          "sha256": "90f839d9078d72e36a05c0ddea053b2de98454a48e7c35e65690eeafdbeb7107"
+        },
+        "canonical::media::worker_health::tests::abort_before_first_poll_retires_the_captured_original_lifetime": {
+          "passed": true,
+          "sha256": "592c20c0e9a36b1087e5672b071f5d7111a9b3eac7d22b29f15fbda4b7cd796e"
+        },
+        "canonical::media::worker_health::tests::metadata_observation_exclusion_is_not_worker_withdrawal": {
+          "passed": true,
+          "sha256": "55a3b2297241f4dea217cb5d4a115b0df433bfced567094a730ad7aebffc5bd7"
+        },
+        "canonical::media::worker_health::tests::terminal_lifetime_cannot_be_reactivated_by_late_ready_observation": {
+          "passed": true,
+          "sha256": "24f54e0b064ac16e49532de507733cc67ec9b392983ff88b969065865e1c33b1"
+        },
+        "media::video_reorder::pressure_regressions::video_reorder_pressure_preserves_nearer_input_and_real_gap_across_wrap": {
+          "passed": true,
+          "sha256": "b7b56f3ca949eaa7d79dcf0ba0cdebfe032542614a189ae2b4aeeda5216ddda1"
+        },
+        "media::video_reorder::tests::bounded_pressure_duplicate_and_new_source_never_invent_payloads": {
+          "passed": true,
+          "sha256": "022405030dff699460eeb2925cd7b238911d7b19fbbb30d103fd54e5c9e9654d"
+        },
+        "media::video_reorder::tests::expiry_preserves_real_sequence_gap_and_wrap": {
+          "passed": true,
+          "sha256": "9b3640a530215c463b54ebbd7912c78aadf8a9a122db80b2f3bbf82a1266be3d"
+        },
+        "media::video_reorder::tests::in_order_is_immediate_and_gap_closes_without_fabrication": {
+          "passed": true,
+          "sha256": "f1acd3e3261b0fc3607313c557abf8d43940f5ec17cc9318562048303f538354"
+        },
+        "canonical::media::original_ingress_tests::fanout_port_metadata::rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once": {
+          "passed": false,
+          "sha256": "a5047dd3d2ff27b7ee2e697c2b8979154b9cad6784c815ac4c33273ebaa60228"
+        },
+        "canonical::media::original_ingress_tests::rtc_original_ingress_input_bound_and_original_stop_join_are_preserved": {
+          "passed": true,
+          "sha256": "943ef9ce360ffbf9fbb5f7f22483646b35b87d8d677a5e58c54157049a638387"
+        },
+        "canonical::media::original_ingress_tests::rtc_publisher_primitive_isolates_full_target_and_later_source_turn": {
+          "passed": true,
+          "sha256": "8dafb3d720cf7ce10e77e176c83a0da48777a5ae7f1d400ddacdd528ca2a3da3"
+        },
+        "canonical::media::original_ingress_tests::rtc_reordered_burst_does_not_self_drop_before_original_age": {
+          "passed": true,
+          "sha256": "1d498c1f720ef2015277c0b0a44cac03333b20e5ec89c7ad9325d621a9ee5d93"
+        },
+        "canonical::media::original_ingress_tests::rtc_video_budget_preserves_age_stop_clock_and_current_gate": {
+          "passed": true,
+          "sha256": "5e3b02d3735f317ae60bcac18b5b4e227467f500b4fa015b70bc5cb3f8dd75f2"
+        }
+      }
+    }
+  },
+  "port_observation_regression": {
+    "source_lock_sha256": "894baca42f3dd69cc27a01359e8f5de317e86b87e4b468d59e81c3c81c2d91e7",
+    "patch_count": 665,
+    "test_patch_sha256": "30a2a48cefe4f9cd020514cb8a26189ca1ef81981270ef322a3a04c76c998da3",
+    "identical_prepared_adapter_rust_files": 97,
+    "mac_arm64_cargo_test_sha256": "4400ddc17f8dbadd5981612c32478a9570e643b9221e40edc06e29cad5e9ce32",
+    "historical_failure": {
+      "snapshot_source_lock_sha256": "ce5e5f44175207f18498156f971d6fd5dfcffc6f76599e9d755b9fb5f89e3e53",
+      "passed": 15,
+      "failed": 2,
+      "family_log_sha256": "721ce3708513fe13759355f74b037224880c79e77ae3a049f21fc1fb2c65382c",
+      "failed_checks": [
+        "rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once",
+        "rtc_raw_pending_port_preserves_original_age_and_terminal_refusal"
+      ],
+      "reason": "Both old assertions expected ingress to stall while the control-owned PortState was held. The published readiness implementation correctly delivered both media."
+    },
+    "updated_checks": [
+      "rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once",
+      "rtc_port_observation_preserves_original_age_and_terminal_refusal"
+    ],
+    "observations": "Original audio and video reached both fanout consumers with exact payload, clock and, for video, original frame identity while the PortState observer remained excluded. A previous capture instant exceeded the original age cutoff and incremented its source refusal counter once. The following fresh frame traversed the same route. After physical retirement an already-admitted packet failed forwarding, and a later input reached neither ingress nor output.",
+    "verification": {
+      "family_repetitions": [
+        {
+          "passed": 17,
+          "log_sha256": "0d84d9ce232ccebf988ac7ff6df19bcf5c15343f629fd48413b99ed2d388a235"
+        },
+        {
+          "passed": 17,
+          "log_sha256": "0d84d9ce232ccebf988ac7ff6df19bcf5c15343f629fd48413b99ed2d388a235"
+        },
+        {
+          "passed": 17,
+          "log_sha256": "796870aeacccb818ebd1dee09bca34ca7c46452c993af1dbe810d361177d59a2"
+        }
+      ],
+      "components": {
+        "canonical::cleanup_tests::absent_route_rejoins_original_close_failure_without_retry_or_success": {
+          "passed": 1,
+          "log_sha256": "e0df410615b2a6c0aeddd94f25450d30667810711145cb28abdbf63c84336a19"
+        },
+        "canonical::cleanup_tests::absent_route_with_only_physical_close_never_confirms_terminal_retirement": {
+          "passed": 1,
+          "log_sha256": "75fdf8079d10b16b6c3c396bfe618a298a68746554c192c2e3613ed1170c54f4"
+        },
+        "canonical::cleanup_tests::original_owner_and_readiness_metadata_do_not_wait_for_allocation_start_custody": {
+          "passed": 1,
+          "log_sha256": "1fb6c43b70b3bebd47b0de807a20976cf759cf9970ef84d92cb85b732aa40ef0"
+        },
+        "canonical::cleanup_tests::same_adapter_same_id_different_binding_cannot_close_current_route": {
+          "passed": 1,
+          "log_sha256": "165c915024151a650911ec4d9c838c6e313f1932e1b0d03a657a9182fa19f8c7"
+        },
+        "canonical::cleanup_tests::unbound_pre_core_binding_is_not_a_route_cleanup_capability": {
+          "passed": 1,
+          "log_sha256": "46ab469c5a642035a1ffba2597382190ef7ee6ff687a139010eb39e5d2cf913a"
+        },
+        "canonical::cleanup_tests::wrong_original_connection_refuses_without_cancelling_or_closing_owner": {
+          "passed": 1,
+          "log_sha256": "4256fef145c88f4cd09b0b60406d6060b0bf3263d28db7bf9165104136076506"
+        },
+        "canonical::media::worker_health::currentness_tests::worker_currentness_never_owns_or_waits_for_original_setup": {
+          "passed": 1,
+          "log_sha256": "90f839d9078d72e36a05c0ddea053b2de98454a48e7c35e65690eeafdbeb7107"
+        },
+        "canonical::media::worker_health::tests::abort_before_first_poll_retires_the_captured_original_lifetime": {
+          "passed": 1,
+          "log_sha256": "592c20c0e9a36b1087e5672b071f5d7111a9b3eac7d22b29f15fbda4b7cd796e"
+        },
+        "canonical::media::worker_health::tests::metadata_observation_exclusion_is_not_worker_withdrawal": {
+          "passed": 1,
+          "log_sha256": "55a3b2297241f4dea217cb5d4a115b0df433bfced567094a730ad7aebffc5bd7"
+        },
+        "canonical::media::worker_health::tests::terminal_lifetime_cannot_be_reactivated_by_late_ready_observation": {
+          "passed": 1,
+          "log_sha256": "24f54e0b064ac16e49532de507733cc67ec9b392983ff88b969065865e1c33b1"
+        },
+        "media::video_reorder::pressure_regressions::video_reorder_pressure_preserves_nearer_input_and_real_gap_across_wrap": {
+          "passed": 1,
+          "log_sha256": "b7b56f3ca949eaa7d79dcf0ba0cdebfe032542614a189ae2b4aeeda5216ddda1"
+        },
+        "media::video_reorder::tests::bounded_pressure_duplicate_and_new_source_never_invent_payloads": {
+          "passed": 1,
+          "log_sha256": "022405030dff699460eeb2925cd7b238911d7b19fbbb30d103fd54e5c9e9654d"
+        },
+        "media::video_reorder::tests::expiry_preserves_real_sequence_gap_and_wrap": {
+          "passed": 1,
+          "log_sha256": "9b3640a530215c463b54ebbd7912c78aadf8a9a122db80b2f3bbf82a1266be3d"
+        },
+        "media::video_reorder::tests::in_order_is_immediate_and_gap_closes_without_fabrication": {
+          "passed": 1,
+          "log_sha256": "f1acd3e3261b0fc3607313c557abf8d43940f5ec17cc9318562048303f538354"
+        },
+        "canonical::media::original_ingress_tests::fanout_port_metadata::rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once": {
+          "passed": 1,
+          "log_sha256": "f379a002206033e27fff766296ca5192331a9c40c8d521d973e925d58eb5f0de"
+        },
+        "canonical::media::original_ingress_tests::rtc_original_ingress_input_bound_and_original_stop_join_are_preserved": {
+          "passed": 1,
+          "log_sha256": "943ef9ce360ffbf9fbb5f7f22483646b35b87d8d677a5e58c54157049a638387"
+        },
+        "canonical::media::original_ingress_tests::rtc_publisher_primitive_isolates_full_target_and_later_source_turn": {
+          "passed": 1,
+          "log_sha256": "8dafb3d720cf7ce10e77e176c83a0da48777a5ae7f1d400ddacdd528ca2a3da3"
+        },
+        "canonical::media::original_ingress_tests::rtc_reordered_burst_does_not_self_drop_before_original_age": {
+          "passed": 1,
+          "log_sha256": "25540d761c751778eb7b907c1baf6b679824472cc80004cc9f56a98583a186ea"
+        },
+        "canonical::media::original_ingress_tests::rtc_video_budget_preserves_age_stop_clock_and_current_gate": {
+          "passed": 1,
+          "log_sha256": "5520186c8e1fb893c7c997dc5b218bc8e99b0dd9deea58264ca6325c6f95c1d9"
+        }
+      }
+    }
+  }
+}

@@ -3501,6 +3501,16 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-verify-queued-and-private-media-through-signaling.patch",
       "sha256": "5d642c2e36ce4855bb9497a9efb0f79beb125b1a7e2e37f803c327b54e1319c6"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-webrtc-stalled-socket-session-teardown.patch",
+      "sha256": "839b0f11d3d07b7a7e18d16fc89d32dc6230156f1bf71f3312d97e66b56c1b70"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-webrtc-fanout-through-port-observation.patch",
+      "sha256": "30a2a48cefe4f9cd020514cb8a26189ca1ef81981270ef322a3a04c76c998da3"
     }
   ]
 }

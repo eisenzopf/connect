@@ -1,0 +1,379 @@
+--- a/crates/webrtc/rvoip-webrtc/src/config.rs
++++ b/crates/webrtc/rvoip-webrtc/src/config.rs
+@@ -156,6 +156,10 @@
+     /// UDP bind address passed to `PeerConnectionBuilder::with_udp_addrs`.
+     /// Use `"0.0.0.0:0"` or `"127.0.0.1:0"` for ephemeral ports.
+     pub udp_bind: String,
++    // Inject socket backpressure into one actual loopback peer during unit tests.
++    #[cfg(test)]
++    #[serde(skip)]
++    pub(crate) socket_runtime: Option<std::sync::Arc<dyn webrtc::runtime::Runtime>>,
+ 
+     /// Optional per-channel audio frame cap; None preserves the 64-frame default.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -447,6 +451,8 @@
+ impl Default for WebRtcConfig {
+     fn default() -> Self {
+         Self {
++            #[cfg(test)]
++            socket_runtime: None,
+             udp_bind: "0.0.0.0:0".into(),
+             audio_queue_capacity: None,
+             require_vp8_audio_video_profile: false,
+@@ -482,6 +488,8 @@
+ impl WebRtcConfig {
+     pub fn loopback() -> Self {
+         Self {
++            #[cfg(test)]
++            socket_runtime: None,
+             udp_bind: "127.0.0.1:0".into(),
+             audio_queue_capacity: None,
+             require_vp8_audio_video_profile: false,
+--- a/crates/webrtc/rvoip-webrtc/src/peer/builder.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/builder.rs
+@@ -408,6 +408,9 @@
+         WebRtcError::Webrtc("no async runtime found (enable webrtc runtime-tokio)".into())
+     })?;
+ 
++    #[cfg(test)]
++    let runtime = config.socket_runtime.clone().unwrap_or(runtime);
++
+     let mut media_engine = build_media_engine_with_config(config)?;
+     let registry = rtc::peer_connection::configuration::interceptor_registry::register_owned_media_interceptors::<VIDEO>(&mut media_engine, sender_clock)
+         .map_err(|e| WebRtcError::Webrtc(format!("{e}")))?;
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+@@ -95,7 +95,7 @@
+         direction: StreamDirection::Both,
+     }
+ }
+-fn owner(name: &str) -> MediaOwner {
++fn owner(name: &str, session: &SessionId) -> MediaOwner {
+     let principal = principal(name);
+     let identity = IdentityBinding::from_authenticated(
+         &principal,
+@@ -112,7 +112,7 @@
+     )
+     .unwrap();
+     let presence =
+-        SessionAppearance::admit(&member, SessionId::from_string("session"), None).unwrap();
++        SessionAppearance::admit(&member, session.clone(), None).unwrap();
+     let mut endpoint = EndpointBinding::provision(
+         identity.clone(),
+         EndpointId::from_string(format!("endpoint-{name}")),
+@@ -503,6 +503,8 @@
+ // Every resource is registered before its first awaited setup operation. A
+ // work panic therefore cannot bypass the original controllers/peers/proxy joins.
+ struct Harness {
++    session: SessionId,
++    target_socket_runtime: Option<std::sync::Arc<dyn webrtc::runtime::Runtime>>,
+     initial_resource_fixture: bool,
+     policy: Arc<Policy>,
+     routes: Arc<DashMap<ConnectionId, Arc<Route>>>,
+@@ -522,13 +524,20 @@
+ }
+ impl Harness {
+     fn new() -> Self {
++        Self::new_for_session("session")
++    }
++
++    fn new_for_session(name: &str) -> Self {
++        let session = SessionId::from_string(name);
+         Proxy::verify_candidate_isolation();
+         Self {
++            session: session.clone(),
++            target_socket_runtime: None,
+             initial_resource_fixture: false,
+             policy: Arc::new(Policy {
+                 owners: [
+-                    ("alice".into(), owner("alice")),
+-                    ("bob".into(), owner("bob")),
++                    ("alice".into(), owner("alice", &session)),
++                    ("bob".into(), owner("bob", &session)),
+                 ]
+                 .into(),
+                 guard: Arc::new(RwLock::new(())),
+@@ -601,8 +610,12 @@
+                 .retain(|codec| codec.name.eq_ignore_ascii_case("opus"));
+             assert_eq!(config.capabilities.audio_codecs.len(), 1);
+         }
++        let mut server_config = config.clone();
++        if name == "bob" {
++            server_config.socket_runtime = self.target_socket_runtime.clone();
++        }
+         physical
+-            .start_peer(config.clone(), PeerRole::Offerer)
++            .start_peer(server_config, PeerRole::Offerer)
+             .unwrap();
+         let server = physical.peer_internal(until()).await.unwrap();
+         let client = RvoipPeerConnection::new(&config, PeerRole::Answerer)
+@@ -643,7 +656,7 @@
+         self.backends.push(backend.clone());
+         let controller = StreamController::new(
+             ConversationId::from_string("conversation"),
+-            SessionId::from_string("session"),
++            self.session.clone(),
+             ConnectionId::from_string(name),
+             principal,
+             policy,
+@@ -655,7 +668,7 @@
+         self.controllers.push(controller.clone());
+         let route = Arc::new(Route {
+             frame_realm: None,
+-            session: SessionId::from_string("session"),
++            session: self.session.clone(),
+             member: facts.member,
+             endpoint: facts.endpoint,
+             installation: Mutex::new(Some(Installation {
+@@ -1990,3 +2003,5 @@
+     assert!(new_timestamp && fresh_age < Duration::from_millis(200) && fresh.as_deref() == Some(KEY) && codec,
+         "Fresh guarded source keyframe did not recover actual selected receiver and decode");
+ }
++
++mod stalled_socket;
+--- /dev/null
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests/stalled_socket.rs
+@@ -0,0 +1,243 @@
++//! Pause a single SRTP datagram at the installed UDP socket's send boundary.
++use super::*;
++use std::sync::atomic::{AtomicU32, AtomicU64};
++use std::{future::Future, io, net::SocketAddr, pin::Pin};
++use webrtc::runtime::{AsyncUdpSocket, JoinHandle, Runtime};
++
++#[derive(Debug, Default)]
++struct Gate {
++    key: AtomicU64,
++    timestamp: AtomicU32,
++    entered: CancellationToken,
++    dropped: CancellationToken,
++    allow_send: CancellationToken,
++    submitted: AtomicUsize,
++    retiring_owner: std::sync::OnceLock<std::sync::Weak<StreamController>>,
++    dropped_after_retirement: std::sync::atomic::AtomicBool,
++}
++
++struct HeldWrite<'a>(&'a Gate);
++impl Drop for HeldWrite<'_> {
++    fn drop(&mut self) {
++        self.0.dropped_after_retirement.store(
++            self.0
++                .retiring_owner
++                .get()
++                .and_then(|o| o.upgrade())
++                .is_some_and(|owner| owner.retirement_requested_for_test()),
++            Ordering::Release,
++        );
++        self.0.dropped.cancel();
++    }
++}
++
++#[derive(Debug)]
++struct GateRuntime {
++    inner: Arc<dyn Runtime>,
++    gate: Arc<Gate>,
++}
++
++impl Runtime for GateRuntime {
++    fn spawn(&self, task: Pin<Box<dyn Future<Output = ()> + Send>>) -> JoinHandle {
++        self.inner.spawn(task)
++    }
++    fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
++        Ok(Arc::new(GateSocket {
++            inner: self.inner.wrap_udp_socket(socket)?,
++            gate: self.gate.clone(),
++        }))
++    }
++}
++
++#[derive(Debug)]
++struct GateSocket {
++    inner: Arc<dyn AsyncUdpSocket>,
++    gate: Arc<Gate>,
++}
++
++impl AsyncUdpSocket for GateSocket {
++    fn recv_from<'a>(
++        &'a self,
++        buf: &'a mut [u8],
++    ) -> Pin<Box<dyn Future<Output = io::Result<(usize, SocketAddr)>> + Send + 'a>> {
++        self.inner.recv_from(buf)
++    }
++    fn local_addr(&self) -> io::Result<SocketAddr> {
++        self.inner.local_addr()
++    }
++    fn send_to<'a>(
++        &'a self,
++        buf: &'a [u8],
++        target: SocketAddr,
++    ) -> Pin<Box<dyn Future<Output = io::Result<usize>> + Send + 'a>> {
++        Box::pin(async move {
++            if buf.len() >= 12 && buf[0] >> 6 == 2 && !(64..96).contains(&(buf[1] & 127)) {
++                let ssrc = u32::from_be_bytes(buf[8..12].try_into().unwrap());
++                let sequence = u16::from_be_bytes(buf[2..4].try_into().unwrap());
++                let key = (u64::from(ssrc) << 16) | u64::from(sequence);
++                if self.gate.key.load(Ordering::Acquire) == key && key != 0 {
++                    let _drop_signal = HeldWrite(&self.gate);
++                    self.gate.timestamp.store(
++                        u32::from_be_bytes(buf[4..8].try_into().unwrap()),
++                        Ordering::Release,
++                    );
++                    self.gate.entered.cancel();
++                    self.gate.allow_send.cancelled().await;
++                    let result = self.inner.send_to(buf, target).await;
++                    self.gate.submitted.fetch_add(1, Ordering::AcqRel);
++                    return result;
++                }
++            }
++            self.inner.send_to(buf, target).await
++        })
++    }
++}
++
++async fn arm_socket(h: &Harness, gate: &Gate) -> u16 {
++    let ssrc = h.physical[1]
++        .peer(until())
++        .await
++        .unwrap()
++        .local_video_ssrc()
++        .unwrap();
++    gate.retiring_owner
++        .set(Arc::downgrade(&h.controllers[1]))
++        .unwrap();
++    let sequence = h.next_sequence.wrapping_add(1);
++    gate.key.store(
++        (u64::from(ssrc) << 16) | u64::from(sequence),
++        Ordering::Release,
++    );
++    sequence
++}
++
++async fn neighbor_frame(h: &mut Harness) -> (u32, Vec<u8>) {
++    let (timestamp, sequences) = h.send_key().await;
++    let received = h.collect(timestamp, &sequences, until()).await;
++    assert_eq!(
++        received
++            .iter()
++            .map(|p| p.header.sequence_number)
++            .collect::<Vec<_>>(),
++        sequences
++    );
++    assert!(received.iter().all(|p| p.header.timestamp == timestamp));
++    let bytes = assemble(&received).expect("complete received keyframe");
++    assert_eq!(bytes, KEY);
++    (timestamp, bytes)
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn session_teardown_drains_the_held_srtp_socket_write_and_a_neighbor_keeps_delivering() {
++    let mut owned = Harness::new_for_session("stalled-writer");
++    let mut other = Harness::new_for_session("independent-writer");
++    let gate = Arc::new(Gate::default());
++    owned.target_socket_runtime = Some(Arc::new(GateRuntime {
++        inner: webrtc::runtime::default_runtime().unwrap(),
++        gate: gate.clone(),
++    }));
++    let outcome = std::panic::AssertUnwindSafe(async {
++        owned.setup().await;
++        other.setup().await;
++        owned.baseline().await;
++        other.baseline().await;
++        let sequence = arm_socket(&owned, &gate).await;
++        let (stamp, original) = owned.send_key().await;
++        assert!(original.contains(&sequence));
++        tokio::time::timeout(Duration::from_secs(2), gate.entered.cancelled())
++            .await
++            .expect("encrypted source never entered its actual socket send");
++        assert_eq!(gate.timestamp.load(Ordering::Acquire), stamp);
++        let (before, _) = neighbor_frame(&mut other).await;
++        assert!(
++            !gate.dropped.is_cancelled(),
++            "the source send expired before the neighbor delivered"
++        );
++        let close = owned.controllers[1].shutdown(until());
++        let neighbor = neighbor_frame(&mut other);
++        let (remaining, (during, during_bytes)) = tokio::join!(close, neighbor);
++        assert_eq!(
++            remaining, 0,
++            "affected controller failed to drain its own RTP writer"
++        );
++        assert!(
++            gate.dropped.is_cancelled(),
++            "cleanup returned with the physical send still pending"
++        );
++        assert_eq!(gate.submitted.load(Ordering::Acquire), 0);
++        assert!(
++            gate.dropped_after_retirement.load(Ordering::Acquire),
++            "the physical send completed before its controller retired"
++        );
++        gate.allow_send.cancel();
++        let (after, _) = neighbor_frame(&mut other).await;
++        assert_ne!(before, during);
++        assert_ne!(during, after);
++        let (joined, decoded) = decoded_key(&during_bytes).await;
++        assert!(
++            joined && decoded,
++            "neighbor keyframe failed real VP8 decoding"
++        );
++        assert_eq!(
++            gate.submitted.load(Ordering::Acquire),
++            0,
++            "retired ciphertext escaped after release"
++        );
++        assert!(!owned.controllers[1].active_bindings().iter().any(|b| b
++            .negotiated
++            .requested
++            .medium
++            == Medium::Video));
++    })
++    .catch_unwind()
++    .await;
++    gate.allow_send.cancel();
++    let owned_clean = owned.close().await;
++    let other_clean = other.close().await;
++    let clean = owned_clean && other_clean;
++    if let Err(panic) = outcome {
++        std::panic::resume_unwind(panic);
++    }
++    assert!(
++        clean,
++        "both original Sessions must join their loopback resources"
++    );
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_socket_write_can_expire_without_retiring_its_session() {
++    let mut h = Harness::new_for_session("live-timeout-control");
++    let gate = Arc::new(Gate::default());
++    h.target_socket_runtime = Some(Arc::new(GateRuntime {
++        inner: webrtc::runtime::default_runtime().unwrap(),
++        gate: gate.clone(),
++    }));
++    let outcome = std::panic::AssertUnwindSafe(async {
++        h.setup().await;
++        h.baseline().await;
++        let sequence = arm_socket(&h, &gate).await;
++        let (stamp, original) = h.send_key().await;
++        assert!(original.contains(&sequence));
++        tokio::time::timeout(Duration::from_secs(2), gate.entered.cancelled())
++            .await
++            .expect("encrypted send never reached its socket");
++        assert_eq!(gate.timestamp.load(Ordering::Acquire), stamp);
++        tokio::time::timeout(Duration::from_secs(2), gate.dropped.cancelled())
++            .await
++            .expect("expired write remained parked in the physical socket");
++        assert!(!gate.dropped_after_retirement.load(Ordering::Acquire));
++        assert_eq!(gate.submitted.load(Ordering::Acquire), 0);
++        gate.allow_send.cancel();
++        let (next, _) = neighbor_frame(&mut h).await;
++        assert_ne!(stamp, next);
++        assert_eq!(gate.submitted.load(Ordering::Acquire), 0);
++    })
++    .catch_unwind()
++    .await;
++    gate.allow_send.cancel();
++    let clean = h.close().await;
++    if let Err(panic) = outcome {
++        std::panic::resume_unwind(panic);
++    }
++    assert!(clean);
++}
