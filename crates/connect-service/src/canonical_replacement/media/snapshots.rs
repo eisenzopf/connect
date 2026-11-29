@@ -1,10 +1,10 @@
 //! Exact precommit source-set routing metadata; no inline authority refresh.
 use super::*;
 use crate::canonical_media::weak_identity::WeakIdentity;
+use crate::canonical_media::PrivateRouteEntries;
 use arc_swap::ArcSwap;
 use connect_store::{NativeReplacementSceneSnapshot, NativeReplacementSceneSnapshotLease};
 use std::{collections::BTreeMap, sync::Mutex};
-type Entry = crate::canonical_media::Connection;
 // The sole packet caller selects at most the original source, retained peer,
 // and this exact publisher. Keep this bounded identity key inline; the map
 // allocates its owned Vec only when a new route is actually enrolled.
@@ -39,12 +39,12 @@ struct Route {
     snapshot: NativeReplacementSceneSnapshot,
 }
 impl Route {
-    fn matches(&self, entries: &[Arc<Entry>]) -> bool {
-        self.entries.len() == entries.len()
+    fn matches(&self, entries: &PrivateRouteEntries) -> bool {
+        self.entries.len() == entries.iter().flatten().count()
             && self
                 .entries
                 .iter()
-                .zip(entries)
+                .zip(entries.iter().flatten())
                 .all(|(old, current)| old.matches(current))
     }
     fn live(&self) -> bool {
@@ -70,69 +70,90 @@ impl PacketEpoch for Epoch {
     }
 }
 impl Routes {
-    pub(super) fn admit(
+    fn key(
+        origin: &Arc<NativeReplacementMediaOrigin>,
+        entries: &PrivateRouteEntries,
+    ) -> connect_protocol::Result<RouteKey> {
+        RouteKey::new(
+            Arc::as_ptr(origin) as usize,
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| Arc::as_ptr(&entry.origin) as usize),
+        )
+    }
+
+    fn find(&self, key: &RouteKey, entries: &PrivateRouteEntries) -> Option<Arc<Route>> {
+        self.published
+            .load()
+            .get(key.as_slice())
+            .filter(|route| route.matches(entries))
+            .cloned()
+    }
+
+    pub(super) fn enroll(
         &self,
         store: &Arc<connect_store::Store>,
         origin: &Arc<NativeReplacementMediaOrigin>,
-        entries: &[Arc<Entry>],
+        entries: &PrivateRouteEntries,
+    ) -> connect_protocol::Result<()> {
+        let key = Self::key(origin, entries)?;
+        if self.find(&key, entries).is_some() {
+            return Ok(());
+        }
+        let _registration = self.registration.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => connect_protocol::Error::new(
+                "authority-busy",
+                "Original replacement route enrollment is busy",
+            ),
+            std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::forbidden(),
+        })?;
+        if self.find(&key, entries).is_some() {
+            return Ok(());
+        }
+        let mut next = (**self.published.load()).clone();
+        next.retain(|_, route| route.live());
+        if next.len() >= 1024 {
+            return Err(connect_protocol::Error::new(
+                "capacity-exceeded",
+                "Original replacement route capacity reached",
+            ));
+        }
+        let snapshot = store.try_register_native_replacement_scene_snapshot(
+            origin.clone(),
+            entries
+                .iter()
+                .flatten()
+                .map(|entry| entry.origin.clone())
+                .collect(),
+        )?;
+        next.insert(
+            key.as_slice().to_vec(),
+            Arc::new(Route {
+                entries: entries.iter().flatten().map(WeakIdentity::new).collect(),
+                snapshot,
+            }),
+        );
+        self.published.store(Arc::new(next));
+        Ok(())
+    }
+
+    pub(super) fn admit(
+        &self,
+        origin: &Arc<NativeReplacementMediaOrigin>,
+        entries: &PrivateRouteEntries,
         original: Option<(
             &Arc<connect_store::NativeMediaOrigin>,
             &connect_store::NativeMediaRead,
         )>,
     ) -> connect_protocol::Result<NativeReplacementSceneSnapshotLease> {
-        // Exact Arc identities include all generation/credential/physical facts.
-        // Registered factories hold origins, never their Service entry owners.
-        let key = RouteKey::new(
-            Arc::as_ptr(origin) as usize,
-            entries
-                .iter()
-                .map(|entry| Arc::as_ptr(&entry.origin) as usize),
-        )?;
-        let found = self
-            .published
-            .load()
-            .get(key.as_slice())
-            .filter(|route| route.matches(entries))
-            .cloned();
-        let route = match found {
-            Some(route) => route,
-            None => {
-                let _registration = self.registration.try_lock().map_err(|error| match error {
-                    std::sync::TryLockError::WouldBlock => connect_protocol::Error::new(
-                        "authority-busy",
-                        "Original replacement route enrollment is busy",
-                    ),
-                    std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::forbidden(),
-                })?;
-                let mut next = (**self.published.load()).clone();
-                if let Some(route) = next
-                    .get(key.as_slice())
-                    .filter(|route| route.matches(entries))
-                    .cloned()
-                {
-                    route
-                } else {
-                    if next.values().filter(|route| route.live()).count() >= 1024 {
-                        return Err(connect_protocol::Error::new(
-                            "authority-busy",
-                            "Original replacement route capacity is busy",
-                        ));
-                    }
-                    let snapshot = store.try_register_native_replacement_scene_snapshot(
-                        origin.clone(),
-                        entries.iter().map(|entry| entry.origin.clone()).collect(),
-                    )?;
-                    let route = Arc::new(Route {
-                        entries: entries.iter().map(WeakIdentity::new).collect(),
-                        snapshot,
-                    });
-                    next.retain(|_, route| route.live());
-                    next.insert(key.as_slice().to_vec(), route.clone());
-                    self.published.store(Arc::new(next));
-                    route
-                }
-            }
-        };
+        let key = Self::key(origin, entries)?;
+        let route = self.find(&key, entries).ok_or_else(|| {
+            connect_protocol::Error::new(
+                "authority-busy",
+                "Original replacement route is not published",
+            )
+        })?;
         match original {
             Some((source, read)) => route.snapshot.admit_under(source, read),
             None => route.snapshot.admit(),

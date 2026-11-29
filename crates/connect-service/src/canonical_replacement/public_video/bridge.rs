@@ -121,6 +121,10 @@ impl Runtime {
         })
         .await?;
         drop(roles);
+        crate::canonical_consultation::retry_metadata(&self.stop, || async {
+            started.policy.enroll_private_source(scope.source())
+        })
+        .await?;
         Ok(scope)
     }
 }

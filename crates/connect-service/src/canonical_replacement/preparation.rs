@@ -760,6 +760,12 @@ impl Runtime {
                     *diagnostic_stage = "private-video";
 
                     let preparation = self.prepare_private_video(root, started, &request).await?;
+                    for source in preparation.sources() {
+                        retry_metadata(&self.stop, || async {
+                            started.policy.enroll_private_source(source)
+                        })
+                        .await?;
+                    }
                     gate.preroll
                         .set(Arc::new(preparation))
                         .map_err(|_| Error::forbidden())?;
@@ -770,10 +776,40 @@ impl Runtime {
             *diagnostic_stage = "private-audio";
 
             let prepared = self.prepare_private_audio(root, started).await?;
+            for source in prepared.sources() {
+                retry_metadata(&self.stop, || async {
+                    started.policy.enroll_private_source(source)
+                })
+                .await?;
+            }
             gate.audio_preroll
                 .set(Arc::new(prepared))
                 .map_err(|_| Error::forbidden())?;
         }
+        let input = started
+            .policy
+            .origin
+            .get()
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        let snapshot = retry_metadata(&self.stop, || async {
+            self.media
+                .store
+                .try_register_native_preparation_snapshot(input.clone())
+        })
+        .await?;
+        let snapshot = Arc::new(snapshot);
+        retry_metadata(&self.stop, || {
+            let store = self.media.store.clone();
+            let snapshot = snapshot.clone();
+            store_call(move || store.try_prepare_replacement_preparation(&snapshot))
+        })
+        .await?;
+        started
+            .policy
+            .preparation_snapshot
+            .set(snapshot)
+            .map_err(|_| Error::forbidden())?;
         started
             .policy
             .preparation_operation

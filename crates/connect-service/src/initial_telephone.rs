@@ -8,6 +8,7 @@ use connect_store::InitialTelephonePolicy;
 use rvoip_core::{
     adapter::*, ids::*, orchestrator::participant_control::*, participant_transitions::*, Transport,
 };
+use rvoip_core::staged_streams::StreamControlError;
 use rvoip_sip::{SipAdapter, SipInitialCallObservation, SipOriginateContext};
 use std::{
     collections::BTreeMap,
@@ -425,6 +426,7 @@ impl Runner {
             binding: OnceLock::new(),
             proof: arc_swap::ArcSwapOption::empty(),
             snapshots: policy::snapshots::Routes::default(),
+            enrollment: Default::default(),
             admitted: OnceLock::new(),
             dtmf_registration: OnceLock::new(),
         });
@@ -556,6 +558,14 @@ impl Runner {
             .participant_revision_until(&sid, deadline, &cancel)
             .await?;
         let admission_read = loop {
+            if let Err(error) = leg.enroll_snapshot_route(&runtime.media.store, None) {
+                if matches!(error, StreamControlError::NotReady | StreamControlError::MetadataBusy)
+                    && tokio::time::Instant::now() < deadline && !cancel.is_cancelled() && !runtime.stop.is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    continue;
+                }
+                return Err(Error::forbidden());
+            }
             match leg.current_media_read() {
                 Ok(read) => break Arc::new(read),
                 Err(error)
@@ -685,6 +695,7 @@ impl Runner {
             .media
             .set(origin.clone())
             .map_err(|_| Error::forbidden())?;
+        runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
         if let Some(ready) = ready {
             ready.send_replace(Some(Ok(leg.clone())));
             return private_candidate::wait_private(runtime, &self.adapter, &leg).await;
@@ -738,11 +749,15 @@ impl Runner {
                 Err(_) => {}
                 Ok(_) => return Ok(()),
             }
+            runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
             if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
                 for source in &leg.signal.origin().source().audience {
                     if source.participant_id == leg.signal.origin().source().target.participant_id
                         || projected.contains(&source.participant_id)
                     {
+                        continue;
+                    }
+                    if runtime.media.enroll_initial_receive_participant(&leg, &source.participant_id).is_err() {
                         continue;
                     }
                     let before = controller.revision();

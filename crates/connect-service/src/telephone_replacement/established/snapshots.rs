@@ -61,53 +61,84 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl media::Policy {
-    pub(super) fn snapshot_read(
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_registration_writer_for_test(
+        &self,
+        hold: impl FnOnce(),
+    ) -> connect_protocol::Result<()> {
+        let established = self
+            .established
+            .get()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        let _writer = established
+            .snapshots
+            .registration
+            .lock()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        hold();
+        Ok(())
+    }
+
+    pub(crate) fn enroll_snapshot_route(
         &self,
         store: &Arc<connect_store::Store>,
         native: Option<&Arc<Native>>,
-    ) -> ControlResult<(Arc<Route>, TelephoneMediaSnapshotLease)> {
+    ) -> ControlResult<()> {
         let established = self.established.get().ok_or(StreamControlError::NotReady)?;
         let routes = &established.snapshots;
         let key = key(native);
-        let found = routes
+        if routes
             .published
             .load()
             .get(&key)
+            .is_some_and(|route| route.matches(native))
+        {
+            return Ok(());
+        }
+        let _registration = routes.registration.try_lock().map_err(|e| match e {
+            std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
+            std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+        })?;
+        let current = routes.published.load_full();
+        if current.get(&key).is_some_and(|route| route.matches(native)) {
+            return Ok(());
+        }
+        if current.values().filter(|route| route.live()).count() >= 1024 {
+            return Err(StreamControlError::NotReady);
+        }
+        let snapshot = store
+            .try_register_telephone_media_snapshot(
+                established.origin.clone(),
+                native.map(|n| n.origin.clone()),
+            )
+            .map_err(error)?;
+        let mut next = (*current).clone();
+        next.retain(|_, route| route.live());
+        next.insert(
+            key,
+            Arc::new(Route {
+                native: native.map(WeakIdentity::new),
+                snapshot,
+                owner: ArcSwapOption::empty(),
+            }),
+        );
+        routes.published.store(Arc::new(next));
+        Ok(())
+    }
+
+    pub(super) fn snapshot_read(
+        &self,
+        native: Option<&Arc<Native>>,
+    ) -> ControlResult<(Arc<Route>, TelephoneMediaSnapshotLease)> {
+        let established = self.established.get().ok_or(StreamControlError::NotReady)?;
+        let route = established
+            .snapshots
+            .published
+            .load()
+            .get(&key(native))
             .filter(|route| route.matches(native))
-            .cloned();
-        let route = match found {
-            Some(route) => route,
-            None => {
-                let _registration = routes.registration.try_lock().map_err(|e| match e {
-                    std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
-                    std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
-                })?;
-                let mut next = (**routes.published.load()).clone();
-                if let Some(route) = next.get(&key).filter(|r| r.matches(native)).cloned() {
-                    route
-                } else {
-                    // No removal/publication on failed enrollment.
-                    if next.values().filter(|r| r.live()).count() >= 1024 {
-                        return Err(StreamControlError::NotReady);
-                    }
-                    let snapshot = store
-                        .try_register_telephone_media_snapshot(
-                            established.origin.clone(),
-                            native.map(|n| n.origin.clone()),
-                        )
-                        .map_err(error)?;
-                    let route = Arc::new(Route {
-                        native: native.map(WeakIdentity::new),
-                        snapshot,
-                        owner: ArcSwapOption::empty(),
-                    });
-                    next.retain(|_, route| route.live());
-                    next.insert(key, route.clone());
-                    routes.published.store(Arc::new(next));
-                    route
-                }
-            }
-        };
+            .cloned()
+            .ok_or(StreamControlError::NotReady)?;
         let read = route.snapshot.admit().map_err(error)?;
         Ok((route, read))
     }

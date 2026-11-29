@@ -3,13 +3,8 @@ use super::*;
 #[cfg(feature = "test-support")]
 use rvoip_core::staged_streams::audio_diagnostic::{self, Stage};
 
-/// Retry only an unavailable current read, inside the engine's original packet
-/// admission callback. No positive grant, SQL lock or partial reader survives a
-/// failed attempt. The engine still checks its original gate/scene stamps after
-/// this callback, so a mute/retirement during contention cannot become a replay.
-/// The ten-millisecond retry window accommodates current metadata derivation at
-/// a policy-clock edge, while remaining below one twenty-millisecond audio frame.
-/// It bounds retry admission, not the duration of an individual Store read.
+// Legacy retry fixture used as a negative comparison. Production packet lookups
+// inspect the exact published handle once.
 #[cfg(test)]
 fn packet_read<T>(
     mut read: impl FnMut() -> connect_protocol::Result<T>,
@@ -17,6 +12,7 @@ fn packet_read<T>(
     let until = std::time::Instant::now() + std::time::Duration::from_millis(10);
     packet_read_until(until, &mut read)
 }
+#[cfg(test)]
 fn packet_read_until<T>(
     until: std::time::Instant,
     mut read: impl FnMut() -> connect_protocol::Result<T>,
@@ -92,6 +88,8 @@ impl Policy {
         queued: bool,
         original: bool,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        #[cfg(feature = "test-support")]
+        let _probe = self.store.observe_packet_policy_for_test();
         let result = self
             .packet_current_observed(scope, held, queued, original)
             .map_err(|error| packet_error(original, &scope.purpose, error))
@@ -178,7 +176,6 @@ impl Policy {
                 return Err(connect_protocol::Error::forbidden());
             }
             entry.snapshot_read_for(
-                &self.store,
                 source.as_ref().map(|(_, source)| source),
                 held.as_deref(),
                 target_continuation.as_ref(),

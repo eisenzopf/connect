@@ -564,7 +564,25 @@ async fn initial_selected_signal_case(
         sequence: 0,
         live: true,
     }];
+    #[cfg(feature = "test-support")]
+    let registration = if signal == Some("registration-held") {
+        let runtime_id: String = db
+            .query_row(
+                "SELECT runtime_connection_id FROM initial_telephone_operations",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        Some(hold_sip_registration(&f, runtime_id).await)
+    } else {
+        None
+    };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
+    #[cfg(feature = "test-support")]
+    if let Some((release, holder)) = registration {
+        release.send(()).unwrap();
+        holder.await.unwrap();
+    }
     if signal == Some("received-primary") {
         received::private_primary::exercise(f, peer, native, &room.id, algorithm).await;
         return;
@@ -617,6 +635,7 @@ async fn initial_selected_signal_case(
             *v,
             "subscription-binding-busy"
                 | "subscription-rehearsal"
+                | "registration-held"
                 | "received-custody"
                 | "received-rejected-timing"
                 | "received-authority"

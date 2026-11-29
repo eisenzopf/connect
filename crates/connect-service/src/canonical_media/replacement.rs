@@ -656,6 +656,7 @@ impl super::Policy {
             principal: target.principal.clone(),
             profile: target.profile.clone(),
             plan: target.plan.clone(),
+            enrollment: Default::default(),
             snapshots: Default::default(),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),

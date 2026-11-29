@@ -13,6 +13,10 @@ async fn production_ordinary_cold_route_first_fresh_packet_admits() {
     exercise(Boundary::Ordinary).await;
 }
 #[tokio::test]
+async fn production_committed_alias_admits_before_ordinary_route_registration() {
+    exercise(Boundary::CommittedAlias).await;
+}
+#[tokio::test]
 async fn production_prepared_pending_dormant_route_first_fresh_packet_admits_before_generic_prepare(
 ) {
     exercise(Boundary::PreparedPending).await;
@@ -78,7 +82,9 @@ pub(in super::super) async fn paused(
             assert_eq!(current.state, OperationState::Preparing);
             assert!(current.result.is_none());
         }
-        Boundary::Ordinary => assert_eq!(current.state, OperationState::Completed),
+        Boundary::Ordinary | Boundary::CommittedAlias => {
+            assert_eq!(current.state, OperationState::Completed)
+        }
     }
     let prepared_dormant_descriptor = pause.prepared_dormant_descriptor();
     let peer = &mut peers[2];

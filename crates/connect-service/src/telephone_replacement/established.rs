@@ -44,9 +44,8 @@ impl media::Policy {
         }
         let proof = self
             .proof
-            .try_lock()
-            .map_err(|_| StreamControlError::NotReady)?
-            .clone()
+            .get()
+            .cloned()
             .ok_or(StreamControlError::NotReady)?;
         proof.current(owner.clone())?;
         self.established
@@ -223,7 +222,7 @@ impl media::Policy {
         let base = self.base()?;
         if let MediaPurpose::Receive { source } = scope.purpose {
             let entry = base.entry(&source.connection)?;
-            let (route, read) = self.snapshot_read(&base.store, Some(&entry))?;
+            let (route, read) = self.snapshot_read(Some(&entry))?;
             if !read.permits_telephone_receive() {
                 return Err(StreamControlError::Authority);
             }
@@ -236,7 +235,7 @@ impl media::Policy {
             owner.may_route_source = true;
             return Ok(Box::new(FreshPair { owner, _read: read }));
         }
-        let (route, read) = self.snapshot_read(&base.store, None)?;
+        let (route, read) = self.snapshot_read(None)?;
         let owner = self.snapshot_owner(&route, &read)?;
         Ok(Box::new(Fresh { owner, _read: read }))
     }
@@ -246,8 +245,7 @@ impl media::Policy {
         source: &MediaSource,
         native: &Arc<crate::canonical_media::Connection>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        let base = self.base()?;
-        let (route, read) = self.snapshot_read(&base.store, Some(native))?;
+        let (route, read) = self.snapshot_read(Some(native))?;
         if !read.permits_native_receive() {
             return Err(StreamControlError::Authority);
         }

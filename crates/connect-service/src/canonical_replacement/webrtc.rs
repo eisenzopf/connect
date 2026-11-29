@@ -836,6 +836,7 @@ impl Runtime {
             public_continuation: OnceLock::new(),
             origin: OnceLock::new(),
             preparation_operation: OnceLock::new(),
+            preparation_snapshot: OnceLock::new(),
             receive_diagnostics: Default::default(),
             scene_snapshots: Default::default(),
             data_observer: None,

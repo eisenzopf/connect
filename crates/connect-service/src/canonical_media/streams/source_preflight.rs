@@ -144,12 +144,21 @@ impl Policy {
         };
         preflight.current().map_err(|_| Error::forbidden())?;
         let sid = SessionId::from_string(preflight.connection.origin.session_id().to_owned());
+        let selected = std::cell::RefCell::new(BTreeSet::new());
         core.validate_staged_media_selection_sources(
             &sid,
             id,
             plan,
-            |source, medium| preflight.receive(source, medium),
-            |source| preflight.participant(source),
+            |source, medium| {
+                preflight.receive(source, medium)?;
+                selected.borrow_mut().insert(source.connection.clone());
+                Ok(())
+            },
+            |source| {
+                preflight.participant(source)?;
+                selected.borrow_mut().insert(source.connection.clone());
+                Ok(())
+            },
         )
         .map_err(|error| match error {
             rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
@@ -171,6 +180,15 @@ impl Policy {
             ),
             _ => Error::forbidden(),
         })?;
+        for source in selected.into_inner() {
+            self.enroll_selected_route(id, Some(&source))
+                .map_err(|error| match error {
+                    StreamControlError::MetadataBusy | StreamControlError::NotReady => {
+                        Error::new("authority-busy", "Subscription route enrollment is pending")
+                    }
+                    _ => Error::forbidden(),
+                })?;
+        }
         preflight.current().map_err(|_| Error::forbidden())
     }
 }

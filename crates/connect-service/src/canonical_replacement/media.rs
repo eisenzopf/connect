@@ -38,6 +38,7 @@ pub(crate) struct TargetPolicy {
         OnceLock<Arc<crate::canonical_media::public_continuation::Continuation>>,
     pub origin: OnceLock<Arc<NativeReplacementMediaOrigin>>,
     pub preparation_operation: OnceLock<String>,
+    pub(super) preparation_snapshot: OnceLock<Arc<connect_store::ReplacementPreparationSnapshot>>,
     pub data_observer: Option<Arc<crate::canonical_media::data_writes::PendingObserver>>,
     pub(super) readiness: Option<Arc<super::readiness::ReadyGate>>,
     pub(super) receive_diagnostics: super::diagnostics::PrivateReceive,
@@ -452,18 +453,18 @@ impl TargetPolicy {
                 return Err(StreamControlError::Authority);
             }
             let read = self
-            .base
-            .store
-            .try_native_replacement_media_read(
-                self.origin.get().ok_or(StreamControlError::NotReady)?,
-            )
-            .map_err(|error| {
-                tracing::debug!(target:"connect_service::canonical_replacement",code=%error.code,"Private replacement media read deferred");
-                crate::canonical_media::packet_authority_error(error)
-            })?;
-            let mut owner = self.current_owner(&read)?;
+                .preparation_snapshot
+                .get()
+                .ok_or(StreamControlError::NotReady)?
+                .admit()
+                .map_err(crate::canonical_media::packet_authority_error)?;
+            let mut owner =
+                self.current_owner(read.native().ok_or(StreamControlError::Authority)?)?;
             owner.may_route_source = output;
-            Ok(Box::new(Fresh { owner, _read: read }) as Box<dyn MediaAuthorityLease>)
+            Ok(
+                Box::new(crate::canonical_media::preparation::CandidateAudio { owner, read })
+                    as Box<dyn MediaAuthorityLease>,
+            )
         })();
         self.receive_diagnostics.preparation_result(output, &result);
         result
@@ -825,6 +826,33 @@ impl TargetPolicy {
         self.receive_under(scope, source, None, Some(PendingVideo::PreCut(bridge)))
     }
 
+    pub(super) fn enroll_private_source(
+        &self,
+        source: &MediaSource,
+    ) -> connect_protocol::Result<()> {
+        let intent = self.pending.intent();
+        let origin = self
+            .origin
+            .get()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        let entries = self
+            .base
+            .private_route_entries(
+                source.session.as_str(),
+                [&intent.source, &intent.retained, &source.connection],
+            )
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        if !entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.origin.runtime_connection_id() == source.connection.as_str())
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        self.scene_snapshots
+            .enroll(&self.base.store, origin, &entries)
+    }
+
     fn receive_under(
         &self,
         scope: &MediaScope<'_>,
@@ -875,8 +903,16 @@ impl TargetPolicy {
                 }
             }
             leaf = 3;
-            let entries = self.base.scene_entries(scope.session.as_str())?;
-            medium = entries.get(&source.connection).and_then(|entry| {
+            let intent = self.pending.intent();
+            let route_entries = self.base.private_route_entries(
+                scope.session.as_str(),
+                [&intent.source, &intent.retained, &source.connection],
+            )?;
+            let publisher = route_entries
+                .iter()
+                .flatten()
+                .find(|entry| entry.origin.runtime_connection_id() == source.connection.as_str());
+            medium = publisher.and_then(|entry| {
                 entry
                     .plan
                     .selected()
@@ -887,24 +923,12 @@ impl TargetPolicy {
             // One physical receive needs the original replacement owners and
             // this exact publisher. Generic preparation/commit still captures
             // the full scene; unrelated peers lend no permission to this IO.
-            let intent = self.pending.intent();
-            let route_entries = entries
-                .iter()
-                .filter(|(connection, _)| {
-                    **connection == intent.source
-                        || **connection == intent.retained
-                        || **connection == source.connection
-                })
-                .map(|(_, entry)| entry.clone())
-                .collect::<Vec<_>>();
             leaf = 4;
             let origin = self.origin.get().ok_or(StreamControlError::NotReady)?;
             leaf = 5;
             let supplied_source = if let Some(held) = held {
                 leaf = 8;
-                let entry = entries
-                    .get(&source.connection)
-                    .ok_or(StreamControlError::Authority)?;
+                let entry = publisher.ok_or(StreamControlError::Authority)?;
                 leaf = 10;
                 crate::canonical_media::source_matches(source, entry, held.target())?;
                 Some((entry, held))
@@ -913,7 +937,6 @@ impl TargetPolicy {
             };
             leaf = 5;
             let result = self.scene_snapshots.admit(
-                &self.base.store,
                 origin,
                 &route_entries,
                 supplied_source.map(|(entry, original)| (&entry.origin, original)),
@@ -932,9 +955,7 @@ impl TargetPolicy {
                 return Err(StreamControlError::Authority);
             }
             leaf = 8;
-            let entry = entries
-                .get(&source.connection)
-                .ok_or(StreamControlError::Authority)?;
+            let entry = publisher.ok_or(StreamControlError::Authority)?;
             leaf = 9;
             let source_read = read
                 .existing(source.connection.as_str(), None)

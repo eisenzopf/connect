@@ -120,6 +120,7 @@ pub(crate) struct Leg {
     pub binding: OnceLock<ReadyMediaBinding>,
     pub proof: arc_swap::ArcSwapOption<PreparedMediaObservation>,
     pub snapshots: snapshots::Routes,
+    pub enrollment: crate::canonical_media::route_enrollment::EnrollmentGeneration,
     pub admitted: OnceLock<ParticipantObservation>,
     pub dtmf_registration: OnceLock<String>,
 }
@@ -718,8 +719,7 @@ impl Leg {
         source: &MediaParticipantSource,
         native: &Arc<crate::canonical_media::Connection>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        let runtime = self.runtime()?;
-        let (route, read) = self.snapshot_read(&runtime.media.store, Some(native))?;
+        let (route, read) = self.snapshot_read(Some(native))?;
         self.validate_participant_source_with_owner(
             source,
             read.phone(),
@@ -798,11 +798,10 @@ impl Leg {
         source: &MediaSource,
         native: &Arc<crate::canonical_media::Connection>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        let runtime = self.runtime()?;
         let started =
             tracing::enabled!(target: "connect_service::canonical_packet", tracing::Level::TRACE)
                 .then(std::time::Instant::now);
-        let result = self.snapshot_read(&runtime.media.store, Some(native));
+        let result = self.snapshot_read(Some(native));
         tracing::trace!(target: "connect_service::canonical_packet",
             elapsed_us = started.map(|at| at.elapsed().as_micros() as u64).unwrap_or(0),
             problem = ?result.as_ref().err(),
@@ -862,7 +861,7 @@ impl Leg {
         self.scope(scope)?;
         let runtime = self.runtime()?;
         let native = runtime.media.entry(&source.connection)?;
-        let (route, read) = self.snapshot_read(&runtime.media.store, Some(&native))?;
+        let (route, read) = self.snapshot_read(Some(&native))?;
         if !read.current()
             || !read.phone().is_connected()
             || !read.phone().may_receive()

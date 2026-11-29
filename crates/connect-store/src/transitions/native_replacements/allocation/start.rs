@@ -71,6 +71,9 @@ pub struct NativeReplacementMediaRead {
     pub(super) interval: Arc<AuthorityGuardSet>,
 }
 impl NativeReplacementMediaRead {
+    pub(crate) fn preparation_interval(&self) -> &Arc<crate::AuthorityGuardSet> {
+        &self.interval
+    }
     pub fn current(&self) -> bool {
         self.source.current()
     }

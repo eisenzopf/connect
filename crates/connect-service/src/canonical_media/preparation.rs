@@ -21,10 +21,9 @@ impl Policy {
         if output && entry.preparation()?.audience().operation_id() != operation_id {
             return Err(StreamControlError::Authority);
         }
-        let read = self
-            .store
-            .try_native_media_read(&entry.origin, None)
-            .map_err(denied)?;
+        let read = entry
+            .snapshot_read_for(None, None, None, None)
+            .map_err(packet_authority_error)?;
         if !read.current()
             || !read.target().handoff_preparation
             || read.target().private_consultation.is_some()
@@ -58,5 +57,27 @@ impl Connection {
         }
         *slot = Some(Arc::new(value));
         Ok(())
+    }
+}
+
+pub(crate) struct CandidateAudio {
+    pub(crate) owner: MediaOwner,
+    pub(crate) read: connect_store::ReplacementPreparationLease,
+}
+struct CandidateAudioEpoch(connect_store::ReplacementPreparationEpoch);
+impl rvoip_core::staged_streams::PacketEpoch for CandidateAudioEpoch {
+    fn current(&self) -> bool {
+        self.0.current()
+    }
+}
+impl MediaAuthorityLease for CandidateAudio {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::from_timestamp(self.read.expires_at(), 0)
+    }
+    fn packet_epoch(&self) -> Option<Arc<dyn rvoip_core::staged_streams::PacketEpoch>> {
+        Some(Arc::new(CandidateAudioEpoch(self.read.packet_epoch())))
     }
 }

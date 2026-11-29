@@ -492,6 +492,8 @@ impl Store {
         custody: Option<(&Arc<AuthorityGuardSet>, i64)>,
         memo: Option<&Memo<(T, i64)>>,
     ) -> Result<U> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_projection();
         let derive = std::cell::RefCell::new(derive);
         let captured = std::cell::RefCell::new(None::<Entry<(T, i64)>>);
         let sealed_metadata = std::cell::RefCell::new(None::<Arc<(T, i64)>>);
@@ -660,6 +662,8 @@ impl Store {
         derive: impl FnMut(&Connection) -> Result<(T, Vec<AuthorityScope>)>,
         finish: impl FnOnce(&Connection, &T) -> Result<()>,
     ) -> Result<(T, Arc<AuthorityGuardSet>)> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_projection();
         let memo = metadata
             .downcast_ref::<Memo<T>>()
             .ok_or_else(Error::storage)?;

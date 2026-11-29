@@ -215,7 +215,9 @@ pub(super) async fn wait_private(
 ) -> Result<()> {
     let origin = leg.origin().map_err(|_| Error::forbidden())?;
     let mut received = None;
+    let session = SessionId::from_string(leg.signal.origin().source().session_id.clone());
     loop {
+        runtime.enroll_selected_media_routes(&session, &leg.connection(), &leg.enrollment);
         if !adapter.is_connection_live(&leg.connection()) {
             return Ok(());
         }

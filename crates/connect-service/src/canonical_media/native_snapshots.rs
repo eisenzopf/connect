@@ -340,6 +340,36 @@ fn key(
         source_phase: source_phase.map(|current| phase_key(current, &current.metadata)),
     }
 }
+// Use the same exact committed registration for packet lookup and eventual
+// ordinary-route publication. The immutable map is ordered by physical source.
+fn committed_ordinary_alias<'a>(
+    routes: &'a Routes,
+    ordinary: RouteKey,
+    source: Option<&Arc<Connection>>,
+    target: &Arc<Connection>,
+) -> Option<(RouteKey, &'a RouteSnapshot)> {
+    if ordinary.target_phase.is_some() || ordinary.source_phase.is_some() {
+        return None;
+    }
+    routes
+        .range(ordinary..)
+        .take_while(|(key, _)| key.source == ordinary.source)
+        .find_map(|(key, registered)| {
+            if registered.target_phase.is_none() && registered.source_phase.is_none()
+                || !same_source_owner(registered.source.as_ref(), source)
+                || !registered
+                    .target_phase
+                    .as_ref()
+                    .is_none_or(|phase| phase.committed_ordinary(target))
+                || !registered.source_phase.as_ref().is_none_or(|phase| {
+                    source.is_some_and(|source| phase.committed_ordinary(source))
+                })
+            {
+                return None;
+            }
+            Some((*key, registered))
+        })
+}
 fn busy() -> connect_protocol::Error {
     connect_protocol::Error::new(
         "authority-busy",
@@ -538,6 +568,37 @@ impl Connection {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn verify_unregistered_packet_refusal_for_test(
+        self: &Arc<Self>,
+        phase: &Arc<Continuation>,
+    ) -> connect_protocol::Result<()> {
+        let route = key(None, Some(phase), None);
+        let absent = || -> connect_protocol::Result<()> {
+            let published = self
+                .snapshots
+                .snapshot()
+                .map_err(|_| connect_protocol::Error::storage())?;
+            if published.contains_key(&route) {
+                return Err(connect_protocol::Error::new(
+                    "conflict",
+                    "Cold packet created a registration",
+                ));
+            }
+            Ok(())
+        };
+        absent()?;
+        if !self
+            .snapshot_read_for(None, None, Some(phase), None)
+            .is_err_and(|error| error.code == "authority-busy")
+        {
+            return Err(connect_protocol::Error::new(
+                "conflict",
+                "Unprepared packet route was not refused",
+            ));
+        }
+        absent()
+    }
     /// Observes only the exact prepared pending unary descriptor. No SQL,
     /// registration, watcher refresh or descriptor fabrication occurs here.
     #[cfg(feature = "test-support")]
@@ -603,13 +664,25 @@ impl Connection {
         })
     }
 
-    fn register_snapshot_route_for(
+    pub(super) fn register_snapshot_route_for(
         self: &Arc<Self>,
         store: &Arc<Store>,
         source: Option<&Arc<Connection>>,
         target_continuation: Option<&Arc<Continuation>>,
         source_continuation: Option<&Arc<Continuation>>,
     ) -> connect_protocol::Result<()> {
+        #[cfg(feature = "test-support")]
+        Store::note_packet_registration_for_test();
+        let route = key(source, target_continuation, source_continuation);
+        if self
+            .snapshots
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::forbidden())?
+            .get(&route)
+            .is_some_and(RouteSnapshot::live)
+        {
+            return Ok(());
+        }
         let target_phase = target_continuation
             .map(|current| PhaseBinding::new(current, self))
             .transpose()?;
@@ -636,34 +709,18 @@ impl Connection {
             std::sync::TryLockError::WouldBlock => busy(),
             std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::forbidden(),
         })?;
-        let route = key(source, target_continuation, source_continuation);
         if routes.get(&route).is_some_and(RouteSnapshot::live) {
             return Ok(());
         }
         // Inspect capacity without pruning: any subsequent authority-busy is
         // definite no effect, including no withdrawal of an existing epoch.
-        let alias = if target_continuation.is_none() && source_continuation.is_none() {
-            routes.iter().find_map(|(old_key, registered)| {
-                if !same_source_owner(registered.source.as_ref(), source)
-                    || registered.target_phase.is_none() && registered.source_phase.is_none()
-                    || !registered
-                        .target_phase
-                        .as_ref()
-                        .is_none_or(|phase| phase.committed_ordinary(self))
-                    || !registered.source_phase.as_ref().is_none_or(|phase| {
-                        source.is_some_and(|source| phase.committed_ordinary(source))
-                    })
-                {
-                    return None;
-                }
+        let alias =
+            committed_ordinary_alias(&routes, route, source, self).map(|(old_key, registered)| {
                 let mut ordinary = registered.clone();
                 ordinary.target_phase = None;
                 ordinary.source_phase = None;
-                Some((*old_key, ordinary))
-            })
-        } else {
-            None
-        };
+                (old_key, ordinary)
+            });
         if alias.is_none()
             && routes.values().filter(|route| route.live()).count() >= MAX_ROUTE_SNAPSHOTS
         {
@@ -739,19 +796,66 @@ impl Connection {
         Ok(())
     }
 
+    pub(super) fn withdraw_inactive_ordinary_unary_route(&self) -> connect_protocol::Result<()> {
+        self.withdraw_unary_route(None)
+    }
+
+    fn withdraw_unary_route(
+        &self,
+        phase: Option<&Arc<Continuation>>,
+    ) -> connect_protocol::Result<()> {
+        let withdrawn = self
+            .snapshots
+            .try_lock()
+            .map_err(|_| busy())?
+            .remove(&key(None, phase, None));
+        drop(withdrawn);
+        Ok(())
+    }
+
     #[cfg(feature = "test-support")]
     pub(super) fn withdraw_unary_route_for_test(
         &self,
         phase: Option<&Arc<Continuation>>,
     ) -> connect_protocol::Result<()> {
-        let mut routes = self.snapshots.try_lock().map_err(|_| busy())?;
-        routes.remove(&key(None, phase, None));
+        self.withdraw_unary_route(phase)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn prepare_committed_unary_alias_for_test(
+        self: &Arc<Self>,
+        store: &Arc<Store>,
+        old_phase: &Arc<Continuation>,
+    ) -> connect_protocol::Result<()> {
+        let routes = self
+            .snapshots
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        if routes.contains_key(&key(None, None, None)) {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let snapshot = routes
+            .get(&key(None, Some(old_phase), None))
+            .filter(|registered| registered.live())
+            .filter(|registered| {
+                registered
+                    .target_phase
+                    .as_ref()
+                    .is_some_and(|phase| phase.committed_ordinary(self))
+            })
+            .ok_or_else(connect_protocol::Error::forbidden)?
+            .snapshot
+            .clone();
+        drop(routes);
+        store.try_prepare_native_media_snapshot(&snapshot)?;
+        // A gap before normal preparation is meaningful only when the original
+        // live registration already has authorized current ordinary facts.
+        drop(snapshot.admit()?);
         Ok(())
     }
 
     pub(super) fn snapshot_read_for(
         self: &Arc<Self>,
-        store: &Arc<Store>,
         source: Option<&Arc<Connection>>,
         original: Option<&NativeMediaRead>,
         target_continuation: Option<&Arc<Continuation>>,
@@ -762,7 +866,13 @@ impl Connection {
             .snapshots
             .snapshot()
             .map_err(|_| connect_protocol::Error::forbidden())?;
-        let Some(published) = routes.get(&route) else {
+        let direct = routes.get(&route).filter(|registered| registered.live());
+        let alias = if direct.is_none() {
+            committed_ordinary_alias(&routes, route, source, self).map(|(_, registered)| registered)
+        } else {
+            None
+        };
+        let Some(published) = direct.or(alias) else {
             drop(routes);
             #[cfg(feature = "test-support")]
             if source.is_none() {
@@ -770,37 +880,24 @@ impl Connection {
                     policy.observe_cold_unary_miss_for_test(self.origin.runtime_connection_id());
                 }
             }
-            self.register_snapshot_route_for(
-                store,
-                source,
-                target_continuation,
-                source_continuation,
-            )?;
             return Err(busy());
         };
-        if !published.live() {
-            drop(routes);
-            self.register_snapshot_route_for(
-                store,
-                source,
-                target_continuation,
-                source_continuation,
-            )?;
-            return Err(busy());
-        }
         if !same_source_owner(published.source.as_ref(), source) {
             return Err(connect_protocol::Error::forbidden());
         }
-        if !phase_matches(published.target_phase.as_ref(), target_continuation, self)
-            || match source {
-                Some(source) => {
-                    !phase_matches(published.source_phase.as_ref(), source_continuation, source)
-                }
-                None => source_continuation.is_some() || published.source_phase.is_some(),
-            }
+        if alias.is_none()
+            && (!phase_matches(published.target_phase.as_ref(), target_continuation, self)
+                || match source {
+                    Some(source) => {
+                        !phase_matches(published.source_phase.as_ref(), source_continuation, source)
+                    }
+                    None => source_continuation.is_some() || published.source_phase.is_some(),
+                })
         {
             return Err(connect_protocol::Error::forbidden());
         }
+        // An alias still admits against the original Store publication. It is
+        // subject to the same revocation, expiry and original-source checks.
         let read = published.snapshot.admit()?;
         match original {
             Some(original) => read.bound_to_original_source(

@@ -1145,6 +1145,8 @@ impl Store {
         source: Option<&NativeMediaOrigin>,
         held: Option<&Arc<AuthorityGuardSet>>,
     ) -> Result<NativeMediaRead> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_projection();
         current_owner(self, target)?;
         if let Some(source) = source {
             current_owner(self, source)?;

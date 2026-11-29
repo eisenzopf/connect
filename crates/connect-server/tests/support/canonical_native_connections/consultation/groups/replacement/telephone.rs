@@ -386,6 +386,25 @@ async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     }
     marked
 }
+#[cfg(feature = "test-support")]
+async fn hold_sip_registration(
+    f: &Fixture,
+    id: String,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let service = f.server.service.clone();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        service
+            .with_sip_route_registration_for_test(&id, || {
+                entered.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(15)).unwrap();
+            })
+            .unwrap();
+    });
+    ready.await.unwrap();
+    (release, holder)
+}
 async fn sip_native_duplex(peer: &PeerSip, peers: &mut [Peer], payload: u8, name: &str) {
     let receive = async {
         let until = tokio::time::Instant::now() + Duration::from_millis(900);
@@ -1192,7 +1211,18 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .unwrap();
         let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
         peers[1].live = false;
+        #[cfg(feature = "test-support")]
+        let registration = if matches!(stop, Stop::AnsweredPcmu) {
+            Some(hold_sip_registration(&f, candidate.as_str().to_owned()).await)
+        } else {
+            None
+        };
         sip_native_duplex(&peer, &mut peers, payload, "telephone-after-compound-move").await;
+        #[cfg(feature = "test-support")]
+        if let Some((release, holder)) = registration {
+            release.send(()).unwrap();
+            holder.await.unwrap();
+        }
         if matches!(stop, Stop::StreamControl) {
             streams::controls(&f, &cid, &mut peers, &peer, payload, &done).await;
         }

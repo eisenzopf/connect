@@ -37,10 +37,12 @@ pub(crate) struct Policy {
     pub origin: Arc<TelephoneReplacementMediaOrigin>,
     codec: CodecInfo,
     pub pending: rvoip_core::participant_transitions::PreparedParticipantReplacement,
-    pub(super) proof: Mutex<Option<Arc<PreparedMediaObservation>>>,
+    pub(super) proof: OnceLock<Arc<PreparedMediaObservation>>,
+    proof_activation: Mutex<()>,
     pub(super) established: OnceLock<Arc<super::established::Established>>,
     pub(super) binding: OnceLock<ReadyMediaBinding>,
     pub preparation_operation: OnceLock<String>,
+    pub(super) preparation_snapshot: OnceLock<Arc<connect_store::ReplacementPreparationSnapshot>>,
     pub resources: OnceLock<Arc<TelephoneReplacementResourcesCapture>>,
 }
 #[derive(Clone)]
@@ -122,23 +124,17 @@ impl Policy {
         if self.preparation_operation.get() != Some(operation_id) {
             return Err(StreamControlError::Authority);
         }
-        let runtime = self
-            .runtime
-            .upgrade()
-            .ok_or(StreamControlError::Cancelled)?;
-        let read = runtime
-            .media
-            .store
-            .try_telephone_replacement_private_read(
-                self.resources
-                    .get()
-                    .cloned()
-                    .ok_or(StreamControlError::NotReady)?,
-            )
-            .map_err(|_| StreamControlError::Authority)?;
-        let mut owner = self.owner(&read)?;
+        let read = self
+            .preparation_snapshot
+            .get()
+            .ok_or(StreamControlError::NotReady)?
+            .admit()
+            .map_err(crate::canonical_media::packet_authority_error)?;
+        let mut owner = self.owner(read.telephone().ok_or(StreamControlError::Authority)?)?;
         owner.may_route_source = output;
-        Ok(Box::new(Fresh { owner, _read: read }))
+        Ok(Box::new(
+            crate::canonical_media::preparation::CandidateAudio { owner, read },
+        ))
     }
 
     fn desired(&self) -> DesiredStream {
@@ -317,11 +313,7 @@ impl Policy {
         owner: MediaOwner,
         old: MediaOwner,
     ) -> ControlResult<MediaOwner> {
-        let proof = self
-            .proof
-            .try_lock()
-            .map_err(|_| StreamControlError::NotReady)?
-            .clone();
+        let proof = self.proof.get();
         match proof.filter(|p| p.is_committed()) {
             Some(proof) => proof.current_replacement_resources(owner, &old, &self.pending),
             None => Ok(owner),
@@ -356,15 +348,19 @@ impl MediaAuthorityLease for Held {
             .map_err(|_| StreamControlError::Authority)?;
         let policy = &self.invocation.policy;
         let (owner, old) = policy.raw_owners(&self.invocation.read)?;
-        let mut saved = policy
-            .proof
+        let _writer = policy
+            .proof_activation
             .try_lock()
             .map_err(|_| StreamControlError::NotReady)?;
-        if saved.as_ref().is_some_and(|old| !Arc::ptr_eq(old, proof)) {
+        if policy
+            .proof
+            .get()
+            .is_some_and(|old| !Arc::ptr_eq(old, proof))
+        {
             return Err(StreamControlError::Authority);
         }
         let owner = proof.activate_replacement_resources(owner, &old, &policy.pending)?;
-        *saved = Some(proof.clone());
+        policy.proof.get_or_init(|| proof.clone());
         Ok(Box::new(owner))
     }
 }
@@ -527,10 +523,12 @@ impl Runtime {
             origin: origin.clone(),
             codec,
             pending: root.handle.prepared_binding(),
-            proof: Mutex::new(None),
+            proof: OnceLock::new(),
+            proof_activation: Mutex::new(()),
             established: OnceLock::new(),
             binding: OnceLock::new(),
             preparation_operation: OnceLock::new(),
+            preparation_snapshot: OnceLock::new(),
             resources: OnceLock::new(),
         });
         self.media

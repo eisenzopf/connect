@@ -9,6 +9,7 @@ pub enum RouteEnrollmentBoundary {
     Pending,
     Ordinary,
     PreparedPending,
+    CommittedAlias,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct RouteEnrollmentMark {
@@ -88,8 +89,14 @@ impl Drop for RouteEnrollmentPause {
     }
 }
 pub(crate) struct ActivePause {
+    entry: Arc<Connection>,
     state: Arc<State>,
     candidate: String,
+}
+impl ActivePause {
+    pub(crate) fn observes_committed_alias(&self) -> bool {
+        self.state.boundary == RouteEnrollmentBoundary::CommittedAlias
+    }
 }
 // Closed actual fixture inputs only. The arbitrary synchronous lookup callback
 // is consumed before this value can enter any async state machine.
@@ -149,11 +156,12 @@ impl Policy {
             // PreparedPending observes the SAME real pending boundary, before
             // generic preparation, without withdrawing its prepared descriptor.
             state.or_else(|| {
-                if boundary == RouteEnrollmentBoundary::Pending {
-                    pauses.remove(&(record.to_owned(), RouteEnrollmentBoundary::PreparedPending))
-                } else {
-                    None
-                }
+                let alternate = match boundary {
+                    RouteEnrollmentBoundary::Pending => RouteEnrollmentBoundary::PreparedPending,
+                    RouteEnrollmentBoundary::Ordinary => RouteEnrollmentBoundary::CommittedAlias,
+                    _ => return None,
+                };
+                pauses.remove(&(record.to_owned(), alternate))
             })
         };
         let Some(state) = state else {
@@ -215,6 +223,21 @@ impl Policy {
             current.entry.withdraw_unary_route_for_test(
                 (boundary == RouteEnrollmentBoundary::Pending).then_some(&current),
             )?;
+            if boundary == RouteEnrollmentBoundary::Pending {
+                current
+                    .entry
+                    .verify_unregistered_packet_refusal_for_test(&current)?;
+            }
+            if boundary == RouteEnrollmentBoundary::CommittedAlias {
+                let entry = current.entry.clone();
+                let current = current.clone();
+                let store = self.store.clone();
+                tokio::task::spawn_blocking(move || {
+                    entry.prepare_committed_unary_alias_for_test(&store, &current)
+                })
+                .await
+                .map_err(|_| connect_protocol::Error::storage())??;
+            }
         }
         let candidate = current.metadata.origin().runtime_connection_id().to_owned();
         *state
@@ -232,7 +255,11 @@ impl Policy {
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?
             .insert(candidate.clone(), state.clone());
-        Ok(Some(ActivePause { state, candidate }))
+        Ok(Some(ActivePause {
+            state,
+            candidate,
+            entry: current.entry.clone(),
+        }))
     }
     pub(crate) async fn finish_prepared_pending_route_fixture(
         &self,
@@ -260,11 +287,37 @@ impl Policy {
         let Some(active) = active else {
             return Ok(());
         };
-        active.state.entered.cancel();
-        tokio::select! { biased;
-            _ = stop.cancelled() => {},
-            _ = tokio::time::sleep_until(until) => {},
-            _ = active.state.release.cancelled() => {},
+        let wait = {
+            let state = active.state.clone();
+            let stop = stop.clone();
+            async move {
+                state.entered.cancel();
+                tokio::select! { biased;
+                    _ = stop.cancelled() => {},
+                    _ = tokio::time::sleep_until(until) => {},
+                    _ = state.release.cancelled() => {},
+                }
+            }
+        };
+        if active.state.boundary == RouteEnrollmentBoundary::PreparedPending {
+            // This specific case sends a marked real packet through a freshly
+            // published route while both the Store worker and this actual
+            // registration writer remain held. The physical packet must finish
+            // before the caller releases them.
+            let entry = active.entry.clone();
+            let runtime = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                let _writer = entry
+                    .snapshots
+                    .lock()
+                    .map_err(|_| connect_protocol::Error::storage())?;
+                runtime.block_on(wait);
+                Ok::<_, connect_protocol::Error>(())
+            })
+            .await
+            .map_err(|_| connect_protocol::Error::storage())??;
+        } else {
+            wait.await;
         }
         self.route_enrollment_observations
             .lock()
@@ -449,5 +502,58 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(policy.route_enrollment_pauses.lock().unwrap().is_empty());
+    }
+}
+
+impl Policy {
+    pub(crate) fn with_native_registration_writers_for_test<T>(
+        &self,
+        ids: [&ConnectionId; 2],
+        hold: impl FnOnce() -> T,
+    ) -> connect_protocol::Result<T> {
+        let [publisher, recipient] = ids;
+        if publisher == recipient {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let source = self
+            .entry(publisher)
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        let target = self
+            .entry(recipient)
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        // Verify the real original route before excluding writers. These reads
+        // end here and cannot supply custody to the following network packets.
+        drop(source.snapshot_read_for(None, None, None, None)?);
+        drop(target.snapshot_read_for(Some(&source), None, None, None)?);
+        let (first, second) = if publisher < recipient {
+            (&source, &target)
+        } else {
+            (&target, &source)
+        };
+        let _first = first
+            .snapshots
+            .lock()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let _second = second
+            .snapshots
+            .lock()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        Ok(hold())
+    }
+    pub(crate) fn with_sip_route_registration_for_test(
+        &self,
+        id: &ConnectionId,
+        hold: impl FnOnce(),
+    ) -> connect_protocol::Result<()> {
+        if let Some(leg) = self
+            .initial_target(id)
+            .map_err(|_| connect_protocol::Error::forbidden())?
+        {
+            return leg.with_registration_writer_for_test(hold);
+        }
+        self.telephone_target(id)
+            .map_err(|_| connect_protocol::Error::forbidden())?
+            .ok_or_else(connect_protocol::Error::forbidden)?
+            .with_registration_writer_for_test(hold)
     }
 }

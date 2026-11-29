@@ -2,6 +2,19 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_sip_and_native_duplex_while_route_registration_is_held() {
+    initial_selected_signal_case(
+        false,
+        "EdDSA",
+        EndpointTransport::Telephone,
+        "participant",
+        false,
+        Some("registration-held"),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_subscription_signed_rehearsals_preserve_completed_route_and_replay()
 {
     for _ in 0..4 {

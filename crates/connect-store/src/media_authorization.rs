@@ -770,6 +770,20 @@ impl Registry {
         }
         Ok(())
     }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_registration_control_held_for_test<T>(
+        &self,
+        hold: impl FnOnce() -> T,
+    ) -> Result<T> {
+        let _guard = self.control.lock().map_err(|_| Error::storage())?;
+        if !matches!(
+            self.control.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            return Err(Error::storage());
+        }
+        Ok(hold())
+    }
     fn register_impl<T: SnapshotFacts>(
         self: &Arc<Self>,
         hints: &[AuthorityScope],
@@ -777,6 +791,8 @@ impl Registry {
         immediate: bool,
         dormant: bool,
     ) -> Result<Handle<T>> {
+        #[cfg(feature = "test-support")]
+        crate::Store::note_packet_registration_for_test();
         if self.stopped() {
             return Err(Error::forbidden());
         }

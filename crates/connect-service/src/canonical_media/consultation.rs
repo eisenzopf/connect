@@ -357,6 +357,23 @@ impl Policy {
             .map(|v| v.origin.clone())
             .collect())
     }
+    /// An original private receive depends on at most three physical owners.
+    pub(crate) fn private_route_entries(
+        &self,
+        session: &str,
+        mut ids: [&ConnectionId; 3],
+    ) -> ControlResult<PrivateRouteEntries> {
+        ids.sort_unstable();
+        let map = self.entries.snapshot().map_err(denied)?;
+        Ok(std::array::from_fn(|i| {
+            if i > 0 && ids[i] == ids[i - 1] {
+                return None;
+            }
+            map.get(ids[i])
+                .filter(|entry| entry.origin.session_id() == session)
+                .cloned()
+        }))
+    }
     /// Retain exact registry incarnations before acquiring Store readers or
     /// entering Core. These objects carry no current authorization by themselves.
     pub(crate) fn scene_entries(

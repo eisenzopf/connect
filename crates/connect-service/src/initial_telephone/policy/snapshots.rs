@@ -64,52 +64,77 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl Leg {
-    pub(super) fn snapshot_read(
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_registration_writer_for_test(
+        &self,
+        hold: impl FnOnce(),
+    ) -> connect_protocol::Result<()> {
+        let _registration = self
+            .snapshots
+            .registration
+            .lock()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        hold();
+        Ok(())
+    }
+    pub(crate) fn enroll_snapshot_route(
         &self,
         store: &Arc<connect_store::Store>,
         native: Option<&Arc<Native>>,
-    ) -> ControlResult<(Arc<Route>, InitialTelephoneMediaSnapshotLease)> {
+    ) -> ControlResult<()> {
         let routes = &self.snapshots;
         let key = key(native);
-        let found = routes
+        if routes
             .published
             .load()
             .get(&key)
+            .is_some_and(|route| route.matches(native))
+        {
+            return Ok(());
+        }
+        let _registration = routes.registration.try_lock().map_err(|e| match e {
+            std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
+            std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+        })?;
+        let current = routes.published.load_full();
+        if current.get(&key).is_some_and(|route| route.matches(native)) {
+            return Ok(());
+        }
+        if current.values().filter(|route| route.live()).count() >= 1024 {
+            return Err(StreamControlError::NotReady);
+        }
+        let snapshot = store
+            .try_register_initial_telephone_media_snapshot(
+                self.origin()?,
+                native.map(|n| n.origin.clone()),
+            )
+            .map_err(error)?;
+        let mut next = (*current).clone();
+        next.retain(|_, route| route.live());
+        next.insert(
+            key,
+            Arc::new(Route {
+                native: native.map(WeakIdentity::new),
+                snapshot,
+                owner: ArcSwapOption::empty(),
+            }),
+        );
+        routes.published.store(Arc::new(next));
+        Ok(())
+    }
+
+    pub(super) fn snapshot_read(
+        &self,
+        native: Option<&Arc<Native>>,
+    ) -> ControlResult<(Arc<Route>, InitialTelephoneMediaSnapshotLease)> {
+        let route = self
+            .snapshots
+            .published
+            .load()
+            .get(&key(native))
             .filter(|route| route.matches(native))
-            .cloned();
-        let route = match found {
-            Some(route) => route,
-            None => {
-                let _registration = routes.registration.try_lock().map_err(|e| match e {
-                    std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
-                    std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
-                })?;
-                let mut next = (**routes.published.load()).clone();
-                if let Some(route) = next.get(&key).filter(|r| r.matches(native)).cloned() {
-                    route
-                } else {
-                    // No removal/publication on failed enrollment.
-                    if next.values().filter(|r| r.live()).count() >= 1024 {
-                        return Err(StreamControlError::NotReady);
-                    }
-                    let snapshot = store
-                        .try_register_initial_telephone_media_snapshot(
-                            self.origin()?,
-                            native.map(|n| n.origin.clone()),
-                        )
-                        .map_err(error)?;
-                    let route = Arc::new(Route {
-                        native: native.map(WeakIdentity::new),
-                        snapshot,
-                        owner: ArcSwapOption::empty(),
-                    });
-                    next.retain(|_, route| route.live());
-                    next.insert(key, route.clone());
-                    routes.published.store(Arc::new(next));
-                    route
-                }
-            }
-        };
+            .cloned()
+            .ok_or(StreamControlError::NotReady)?;
         let read = route.snapshot.admit().map_err(error)?;
         Ok((route, read))
     }
@@ -146,7 +171,7 @@ impl Leg {
         let runtime = self.runtime()?;
         if let MediaPurpose::Receive { source } = scope.purpose {
             let native = runtime.media.entry(&source.connection)?;
-            let (route, read) = self.snapshot_read(&runtime.media.store, Some(&native))?;
+            let (route, read) = self.snapshot_read(Some(&native))?;
             let current_native = read.native().ok_or(StreamControlError::Authority)?;
             if !read.current()
                 || !read.phone().is_connected()
@@ -161,7 +186,7 @@ impl Leg {
             owner.may_route_source = true;
             return Ok(Box::new(PairLease { owner, _read: read }));
         }
-        let (route, read) = self.snapshot_read(&runtime.media.store, None)?;
+        let (route, read) = self.snapshot_read(None)?;
         if !read.phone().is_connected() || read.phone().is_private_admission() {
             return Err(StreamControlError::Authority);
         }

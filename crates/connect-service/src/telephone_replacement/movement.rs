@@ -12,7 +12,7 @@ use connect_store::{
     TelephoneMediaOrigin, TelephoneReplacementCommitUncertain, TelephoneReplacementCommitted,
 };
 use rvoip_core::{
-    adapter::EndReason, ids::ConnectionId, participant_transitions::EndpointConfirmationPolicy,
+    adapter::EndReason, ids::{ConnectionId, SessionId}, participant_transitions::EndpointConfirmationPolicy,
 };
 #[derive(Clone)]
 pub(crate) enum Capture {
@@ -181,11 +181,14 @@ impl Runtime {
         };
         let mut received = None;
         let mut next_check = tokio::time::Instant::now();
+        let session = SessionId::from_string(origin.snapshot().session_id.clone());
+        let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
         loop {
             if self.stop.is_cancelled() || signal_leg.cancelled() {
                 break;
             }
             if tokio::time::Instant::now() >= next_check {
+                self.enroll_selected_media_routes(&session, &id, &enrollment);
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.
                 let media_current = match self.media.store.try_telephone_media_read(origin.clone())

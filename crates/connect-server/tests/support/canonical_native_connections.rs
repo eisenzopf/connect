@@ -26,6 +26,9 @@ mod gates;
 mod handles;
 #[path = "canonical_native_connections/identities.rs"]
 mod identities;
+#[cfg(feature = "test-support")]
+#[path = "canonical_native_connections/joint_packet_isolation.rs"]
+mod joint_packet_isolation;
 #[path = "canonical_native_connections/journey.rs"]
 mod journey;
 #[path = "canonical_native_connections/lifecycle.rs"]
@@ -2185,17 +2188,21 @@ async fn assert_vp8_routes_from(
 }
 #[tokio::test]
 async fn production_native_video_subscription_negotiates_real_resources_and_routes_vp8() {
-    native_video_selection_case(true, false).await;
+    native_video_selection_case(true, false, false).await;
 }
 #[tokio::test]
 async fn production_native_video_claim_cannot_bypass_verified_audio_only_endpoint() {
-    native_video_selection_case(false, false).await;
+    native_video_selection_case(false, false, false).await;
 }
 #[tokio::test]
 async fn production_native_participant_video_selection_routes_real_vp8() {
-    native_video_selection_case(true, true).await;
+    native_video_selection_case(true, true, false).await;
 }
-async fn native_video_selection_case(endpoint_video: bool, participant_selector: bool) {
+async fn native_video_selection_case(
+    endpoint_video: bool,
+    participant_selector: bool,
+    _joint: bool,
+) {
     let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
     ready_endpoint(&f).await;
     let source_config = party_with_capabilities(
@@ -2245,13 +2252,15 @@ async fn native_video_selection_case(endpoint_video: bool, participant_selector:
         .as_u64()
         .unwrap() as u16;
     let mut clients = vec![source, target];
-    assert_audio_reaches_other_participant(
-        &mut clients,
-        source_audio_handle,
-        &[target_audio_handle],
-        18000,
-    )
-    .await;
+    if !_joint {
+        assert_audio_reaches_other_participant(
+            &mut clients,
+            source_audio_handle,
+            &[target_audio_handle],
+            18000,
+        )
+        .await;
+    }
     if !endpoint_video {
         clients[0].send_value("connection.offer",json!({"substrate":"quic","capabilities":av_capabilities(),"streams_offered":[{"id":"denied-camera","kind":"video","direction":"sendonly","codec_preferences":["vp8"]}]}),CommandScope{conversation_id:Some(cid.clone()),session_id:Some("native-session".into()),connection_id:Some("denied-video-slot".into()),operation_id:Some("denied-video-claim".into()),expected_revision:Some(0)}).await.unwrap();
         let failed = clients[0].receive_control().await.unwrap();
@@ -2346,13 +2355,15 @@ async fn native_video_selection_case(endpoint_video: bool, participant_selector:
     assert_eq!(preparing.effects.len(), 1);
     // The invalid signed confirmation cannot commit new resources or disturb
     // already authorized audio while the same negotiation remains pending.
-    assert_audio_reaches_other_participant(
-        &mut clients,
-        source_audio_handle,
-        &[target_audio_handle],
-        18200,
-    )
-    .await;
+    if !_joint {
+        assert_audio_reaches_other_participant(
+            &mut clients,
+            source_audio_handle,
+            &[target_audio_handle],
+            18200,
+        )
+        .await;
+    }
     clients[1]
         .answer_connection_offer(&callback, serde_json::from_value(correct).unwrap(), &scope)
         .await
@@ -2390,6 +2401,20 @@ async fn native_video_selection_case(endpoint_video: bool, participant_selector:
         .unwrap()["stream_local_id"]
         .as_u64()
         .unwrap() as u16;
+    #[cfg(feature = "test-support")]
+    if _joint {
+        joint_packet_isolation::run(
+            &f,
+            &mut clients,
+            &source_config.credential,
+            [source_audio_handle, source_handle],
+            [target_audio_handle, target_handle],
+        )
+        .await;
+        drop(clients);
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     let (sources, targets) = clients.split_at_mut(1);
     assert_vp8_routes(&sources[0], &mut targets[0], source_handle, target_handle).await;
     assert_audio_reaches_other_participant(

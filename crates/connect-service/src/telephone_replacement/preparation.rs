@@ -245,6 +245,30 @@ impl Runtime {
                     .map_err(|_| Error::forbidden())?;
             }
         }
+        let input = started
+            .policy
+            .resources
+            .get()
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        let snapshot = retry_metadata(&self.stop, || async {
+            self.media
+                .store
+                .try_register_telephone_preparation_snapshot(input.clone())
+        })
+        .await?;
+        let snapshot = Arc::new(snapshot);
+        retry_metadata(&self.stop, || {
+            let store = self.media.store.clone();
+            let snapshot = snapshot.clone();
+            store_call(move || store.try_prepare_replacement_preparation(&snapshot))
+        })
+        .await?;
+        started
+            .policy
+            .preparation_snapshot
+            .set(snapshot)
+            .map_err(|_| Error::forbidden())?;
         started
             .policy
             .preparation_operation

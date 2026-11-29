@@ -139,12 +139,62 @@ fn telephone_private_phases_are_ordered_once_and_actual_audience_revisions_are_r
     f.store
         .record_telephone_replacement_phase(&activated)
         .unwrap();
-    assert!(f
-        .store
-        .try_telephone_replacement_private_read(capture)
-        .unwrap()
-        .current());
     assert_eq!(f.count("telephone_replacement_phases"), 2);
+    let store = Arc::new(f.store);
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let descriptor = store
+        .try_register_telephone_preparation_snapshot(capture.clone())
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match store.try_prepare_replacement_preparation(&descriptor) {
+            Ok(()) => break,
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("private preparation setup failed: {error}"),
+        }
+    }
+    #[cfg(feature = "test-support")]
+    let pause = store
+        .media_authorization_registry()
+        .pause_worker_for_test()
+        .unwrap();
+    #[cfg(feature = "test-support")]
+    pause.wait_entered().unwrap();
+    let sql = store.connection().unwrap();
+    let observation = store.packet_connections.observe().unwrap();
+    let readers: Vec<_> = (0..crate::packet_observation::OBSERVERS)
+        .map(|_| store.try_packet_connection(&observation).unwrap())
+        .collect();
+    assert_eq!(
+        store
+            .try_telephone_replacement_private_read(capture)
+            .err()
+            .unwrap()
+            .code,
+        "authority-busy"
+    );
+    let lease = descriptor.admit().unwrap();
+    assert!(lease.native().is_none());
+    let exact = crate::AuthorityScope::identity(
+        &lease.telephone().unwrap().route_actor().identity_id,
+        crate::AuthorityMode::Write,
+    )
+    .unwrap();
+    let epoch = lease.packet_epoch();
+    assert!(epoch.current());
+    drop(lease);
+    drop(readers);
+    drop(sql);
+    let writer = store.try_acquire_authority(&[exact]).unwrap();
+    assert!(!epoch.current());
+    assert!(descriptor.admit().is_err());
+    drop(writer);
+    assert!(!epoch.current());
+    #[cfg(feature = "test-support")]
+    drop(pause);
+    watcher.shutdown().unwrap();
 }
 #[test]
 fn telephone_private_unknown_then_late_capture_preserves_knowledge_without_restarting() {

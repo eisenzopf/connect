@@ -424,6 +424,12 @@ impl Runtime {
                 terminal(root, "warm-owner-missing", "refused");
                 Error::forbidden()
             })?;
+            for scope in warm.scopes() {
+                crate::canonical_consultation::retry_metadata(&self.stop, || async {
+                    started.policy.enroll_private_source(scope.source())
+                })
+                .await?;
+            }
             tracing::debug!(target:"connect_service::canonical_replacement",
                 boundary="public-video-bootstrap",stage="service-first-warm-dispatch",
                 operation=%root.handle.intent().operation_id,source=%root.handle.intent().source,

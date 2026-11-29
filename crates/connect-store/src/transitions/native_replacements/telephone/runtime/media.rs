@@ -36,6 +36,9 @@ redacted!(
     TelephoneReplacementMediaRead
 );
 impl TelephoneReplacementMediaRead {
+    pub(crate) fn preparation_interval(&self) -> &Arc<crate::AuthorityGuardSet> {
+        &self.interval
+    }
     pub fn current(&self) -> bool {
         self.read.current()
     }

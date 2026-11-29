@@ -34,7 +34,7 @@ impl Runtime {
             let candidate = &request.admitted;
             let routes = self
                 .core
-                .staged_audio_route_preparation_hints(
+                .staged_media_route_preparation_hints(
                     &rvoip_core::ids::SessionId::from_string(&root.origin.request().session_id),
                     old,
                 )
@@ -69,7 +69,7 @@ impl Runtime {
             store_call(move || adoption.activate_dormant_media_routes(until, &stop)).await
         {
             tracing::debug!(target:"connect_service::canonical_replacement",code=%error.code,
-                "Dormant route activation deferred; original fresh-route fallback unchanged");
+                "Dormant route activation deferred to the current control owner");
         }
     }
 
@@ -80,7 +80,7 @@ impl Runtime {
         candidate: &rvoip_core::ids::ConnectionId,
     ) {
         // This returns only owned IDs. No Core, role or map guard enters SQL.
-        let routes = self.core.staged_audio_route_preparation_hints(
+        let routes = self.core.staged_media_route_preparation_hints(
             &rvoip_core::ids::SessionId::from_string(&root.origin.request().session_id),
             candidate,
         );
@@ -500,10 +500,18 @@ impl Runtime {
             .media
             .begin_route_enrollment_fixture(ordinary_route_fixture)
             .await?;
+        #[cfg(feature = "test-support")]
+        let observe_committed_alias = ordinary_route_fixture
+            .as_ref()
+            .is_some_and(|fixture| fixture.observes_committed_alias());
+        #[cfg(not(feature = "test-support"))]
+        let observe_committed_alias = false;
         // Ordinary has a distinct route key: prepare it after the actual SQL
         // publication, independently of the earlier pending-phase preparation.
-        self.prepare_current_replacement_routes(root, &installed.adoption, &outcome.admitted)
-            .await;
+        if !observe_committed_alias {
+            self.prepare_current_replacement_routes(root, &installed.adoption, &outcome.admitted)
+                .await;
+        }
         // Publication establishes the ordinary origin used by each fresh
         // lifecycle authorization. The original captured writer can now emit
         // packet epochs; cached metadata alone never publishes private media.
@@ -534,6 +542,11 @@ impl Runtime {
         self.media
             .finish_route_enrollment_fixture(ordinary_route_fixture, root.deadline, &self.stop)
             .await?;
+        #[cfg(feature = "test-support")]
+        if observe_committed_alias {
+            self.prepare_current_replacement_routes(root, &installed.adoption, &outcome.admitted)
+                .await;
+        }
         tracing::debug!(target:"connect_service::canonical_replacement", generation=origin.generation(),
             connection=%outcome.admitted, stage="adopted", elapsed_us=commit_began.elapsed().as_micros() as u64,
             "Replacement actual managed movement activated");

@@ -430,3 +430,97 @@ fn credential_revocation_after_attach_begin_is_checked_by_new_complete_read() {
 }
 
 mod positive_ledger;
+
+#[test]
+fn native_preparation_snapshot_admits_with_all_sql_busy_and_rejects_changed_owner() {
+    let (f, _, command, _, origin, _) = resource_fixture_scene();
+    let store = Arc::new(f.store);
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let descriptor = store
+        .try_register_native_preparation_snapshot(origin.clone())
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match store.try_prepare_replacement_preparation(&descriptor) {
+            Ok(()) => break,
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("private preparation setup failed: {error}"),
+        }
+    }
+    #[cfg(feature = "test-support")]
+    let pause = store
+        .media_authorization_registry()
+        .pause_worker_for_test()
+        .unwrap();
+    #[cfg(feature = "test-support")]
+    pause.wait_entered().unwrap();
+    let sql = store.connection().unwrap();
+    let observation = store.packet_connections.observe().unwrap();
+    let readers: Vec<_> = (0..crate::packet_observation::OBSERVERS)
+        .map(|_| store.try_packet_connection(&observation).unwrap())
+        .collect();
+    assert_eq!(
+        store
+            .try_native_replacement_media_read(&origin)
+            .err()
+            .unwrap()
+            .code,
+        "authority-busy"
+    );
+    let lease = descriptor.admit().unwrap();
+    assert!(lease.telephone().is_none());
+    assert_eq!(lease.native().unwrap().target().connection.generation, 2);
+    let epoch = lease.packet_epoch();
+    drop(lease);
+    drop(readers);
+    drop(sql);
+    let sibling =
+        crate::AuthorityScope::connection("other-physical-connection", AuthorityMode::Write)
+            .unwrap();
+    let disjoint = store.try_acquire_authority(&[sibling]).unwrap();
+    assert!(epoch.current());
+    drop(descriptor.admit().unwrap());
+    drop(disjoint);
+    let write = crate::AuthorityScope::conversation(&command.conversation_id, AuthorityMode::Write)
+        .unwrap();
+    let writer = store.try_acquire_authority(&[write]).unwrap();
+    assert!(!epoch.current());
+    assert!(descriptor.admit().is_err());
+    drop(writer);
+    assert!(!epoch.current());
+    #[cfg(feature = "test-support")]
+    drop(pause);
+    watcher.shutdown().unwrap();
+}
+
+#[test]
+fn same_session_connection_writer_retires_only_its_own_published_packet_epoch() {
+    let (f, _, _, _, _, sources) = resource_fixture_scene();
+    let store = Arc::new(f.store);
+    assert_eq!(sources[0].session_id(), sources[1].session_id());
+    assert_ne!(sources[0].connection_id(), sources[1].connection_id());
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let unchanged = source_snapshot(&store, &sources[0]);
+    let affected = source_snapshot(&store, &sources[1]);
+    let neighbor = source_admitted(&unchanged);
+    let neighbor_stamp = neighbor.snapshot_stamp().unwrap();
+    let original = source_admitted(&affected);
+    let original_epoch = original.packet_epoch().unwrap();
+    drop(original);
+    let scope =
+        AuthorityScope::connection(sources[1].connection_id(), AuthorityMode::Write).unwrap();
+    let writer = store
+        .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
+        .unwrap();
+    assert!(neighbor.current());
+    assert!(unchanged.admit_original(neighbor_stamp).unwrap().current());
+    assert!(!original_epoch.current());
+    assert!(affected.admit().is_err());
+    drop(writer);
+    drop(source_admitted(&affected));
+    assert!(!original_epoch.current());
+    drop(neighbor);
+    watcher.shutdown().unwrap();
+}

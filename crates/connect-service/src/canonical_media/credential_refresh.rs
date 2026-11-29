@@ -119,6 +119,7 @@ impl Policy {
             principal,
             profile: old.profile.clone(),
             plan: old.plan.clone(),
+            enrollment: Default::default(),
             snapshots: Default::default(),
             lifetime: Default::default(),
             negotiated_remote: Published::new(

@@ -11,6 +11,7 @@ mod native_snapshots;
 mod packet_metadata;
 mod packets;
 mod published;
+pub(crate) mod route_enrollment;
 use published::Published;
 pub(crate) mod preparation;
 #[cfg(feature = "test-support")]
@@ -70,6 +71,8 @@ pub(crate) use final_resources::{
     FinalTurnResources,
 };
 
+pub(crate) type PrivateRouteEntries = [Option<Arc<Connection>>; 3];
+
 pub(crate) struct Connection {
     domain: Weak<Policy>,
     pub origin: Arc<NativeMediaOrigin>,
@@ -78,6 +81,7 @@ pub(crate) struct Connection {
     pub plan: NativeOfferPlan,
     // Peer support established by the initial offer and actual later commits.
     // Declarations alone never remove rights from an existing usable binding.
+    pub(crate) enrollment: route_enrollment::EnrollmentGeneration,
     snapshots: Published<native_snapshots::Routes>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
@@ -955,6 +959,7 @@ impl Policy {
             principal,
             profile,
             plan,
+            enrollment: Default::default(),
             snapshots: Default::default(),
             lifetime: Default::default(),
             negotiated_remote,

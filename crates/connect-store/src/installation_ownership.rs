@@ -541,6 +541,8 @@ impl Store {
         observation: &'a crate::packet_observation::Observation,
         reservation: &'a crate::packet_observation::Reservation<'a>,
     ) -> Result<PacketConnectionGuard<'a>> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_sql();
         // Reservation itself owns no installation permit or SQL. Reacquisition
         // still checks the original runtime owner on every actual SQL interval.
         let owner = self.runtime_ownership.permit(&self.path)?;
@@ -570,6 +572,8 @@ impl Store {
         observation: &'a crate::packet_observation::Observation,
         original: Option<crate::packet_observation::ObserverId>,
     ) -> Result<PacketConnectionGuard<'a>> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_sql();
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.packet_connections.connection(observation, original)?;
         if let Some(owner) = &owner {
@@ -628,6 +632,8 @@ impl Store {
     }
     #[track_caller]
     pub(crate) fn connection(&self) -> Result<ConnectionGuard<'_>> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_sql();
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.connection.lock().map_err(|_| Error::storage())?;
         let timing = SqlCustodyTiming::capture();
@@ -649,6 +655,8 @@ impl Store {
     /// the same owned mutex and restore the ordinary timeout on every exit.
     #[track_caller]
     pub(crate) fn try_connection(&self) -> Result<ConnectionGuard<'_>> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_sql();
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.connection.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => {
@@ -678,6 +686,8 @@ impl Store {
         &self,
         wait: &crate::AuthorityWait,
     ) -> Result<ConnectionGuard<'_>> {
+        #[cfg(feature = "test-support")]
+        crate::packet_policy_probe::note_sql();
         loop {
             wait.check()?;
             match self.try_connection() {

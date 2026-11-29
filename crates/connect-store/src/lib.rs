@@ -226,7 +226,12 @@ const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
 mod session_gateways;
 pub use session_gateways::InitialTelephoneGateways;
 
+#[cfg(feature = "test-support")]
+mod packet_policy_probe;
+
 pub struct Store {
+    #[cfg(feature = "test-support")]
+    packet_probe: std::sync::Arc<packet_policy_probe::Probe>,
     #[cfg(feature = "test-support")]
     peer_read_waits: std::sync::Arc<peer_authority::read_wait::Registry>,
     initial_telephone_gateways: Mutex<std::sync::Weak<InitialTelephoneGateways>>,
@@ -706,6 +711,8 @@ impl Store {
         let store = Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
+            #[cfg(feature = "test-support")]
+            packet_probe: Default::default(),
             authority,
             media_authorization,
             runtime_ownership,
@@ -807,6 +814,8 @@ impl Store {
         let store = Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
+            #[cfg(feature = "test-support")]
+            packet_probe: Default::default(),
             authority,
             media_authorization,
             runtime_ownership,
@@ -1090,6 +1099,11 @@ pub use initial_telephone_snapshot::{
     InitialTelephoneMediaSnapshot, InitialTelephoneMediaSnapshotEpoch,
     InitialTelephoneMediaSnapshotLease, InitialTelephoneMediaSnapshotStamp,
     InitialTelephonePacketPhase,
+};
+
+mod replacement_preparation_snapshot;
+pub use replacement_preparation_snapshot::{
+    ReplacementPreparationEpoch, ReplacementPreparationLease, ReplacementPreparationSnapshot,
 };
 
 mod replacement_scene_snapshot;

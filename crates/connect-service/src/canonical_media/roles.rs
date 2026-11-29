@@ -266,6 +266,7 @@ impl Runtime {
         let Ok(entry) = self.media.entry(id) else {
             return;
         };
+        self.enroll_selected_media_routes(&SessionId::from_string(entry.origin.session_id()), id, &entry.enrollment);
         let Ok(observed) = self
             .media
             .connection_lifetime_generation(&entry.origin, None)

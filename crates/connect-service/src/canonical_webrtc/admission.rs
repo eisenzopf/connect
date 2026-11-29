@@ -391,6 +391,7 @@ impl Runtime {
         }
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
+        self.enroll_selected_media_routes(&sid, id, &entry.enrollment);
         if !handoff_preparation {
             // Original sealed Store completion succeeded; metadata only.
             crate::canonical_media::source_binding_witness::emit(

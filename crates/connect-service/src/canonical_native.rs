@@ -1008,6 +1008,7 @@ impl Runtime {
         drop(invocation);
         drop(current);
         drop(activation_proof);
+        self.enroll_selected_media_routes(&sid, &id, &entry.enrollment);
         if handoff_preparation {
             self.queue_handoff_preparation(entry.clone(), evidence.physical.lifetime.clone());
         }
