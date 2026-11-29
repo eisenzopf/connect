@@ -210,5 +210,27 @@
         "reads": 1
       }
     ]
+  },
+  "seal_future_send": {
+    "cargo_selected_assertion": {
+      "source_lock": "474f33e180548f2bbd31f592d68c4917661f016142861f1cd3ed5dd27c388325",
+      "rvoip_feature_set": [
+        "default",
+        "identity",
+        "media",
+        "opus",
+        "rtp",
+        "sip",
+        "test-support",
+        "uctp",
+        "vcon"
+      ],
+      "cargo_core_rmeta": "/Volumes/LaCie/Connect-G6-058/canonical-current-component-check-target/debug/deps/librvoip_core-d47911338a2d9396.rmeta",
+      "core_metadata_sha256": "e4597ef0220f643d12bc1a868af5494372c85585cba08a2c7051acd17c17e77a",
+      "source": "use rvoip_core::orchestrator::{Orchestrator,participant_control::ManagedAudioDeviceReplacementPlan};\nuse rvoip_core::staged_streams::old_video_freeze::FrozenOldVideoFrontier;\nuse std::{any::Any,sync::Arc};\npub fn check_seal(o:&Arc<Orchestrator>,p:&ManagedAudioDeviceReplacementPlan,\n a:&Arc<FrozenOldVideoFrontier>,h:&(dyn Any+Send+Sync)){\n fn assert_send<F:std::future::Future+Send>(f:F){drop(f)}\n assert_send(o.seal_staged_public_video_after_ready_with_held(p,a,h));\n}\n",
+      "passed": true,
+      "compiled_rmeta": "f8b5700589a2d0d2a72662080dd7f9936b9d82f3cb1d7d98a98eed27a0c2b310"
+    },
+    "focused_runtime_receipt_sha256": "dbe8aaf1e43943359cb689864a6f8ec35566a0e07cf09ca2be7a176b1cff98fb"
   }
 }

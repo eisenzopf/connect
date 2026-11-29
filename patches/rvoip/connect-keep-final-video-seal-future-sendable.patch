@@ -1,0 +1,52 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs
+@@ -407,7 +407,7 @@
+         let media_control = old.policy.current_control(
+             &scope, &MediaControlIntent::DeviceReplacement {plan:plan.audience()}, held_control,
+         )?;
+-        let validate_media_control = || -> ControlResult<()> {
++        let validate_media_control = |media_control: &MediaControl| -> ControlResult<()> {
+             let authority = media_control.authority()?;
+             StreamController::check(&scope, &authority)?;
+             let state = old.state.try_lock().map_err(metadata_lock_error)?;
+@@ -417,7 +417,7 @@
+             state.model.authorize_binding(&authority.current())?;
+             old.check_credential_snapshot(&owner.credential)
+         };
+-        validate_media_control()?;
++        validate_media_control(&media_control)?;
+         if anchor.final_ordinal().is_some() {return Ok(());}
+         let deadline = deadline.min(owner.deadline).min(media_control.deadline);
+         let tickets = {
+@@ -440,7 +440,7 @@
+             });
+         }
+         original_control()?;
+-        validate_media_control()?;
++        validate_media_control(&media_control)?;
+         owner.current(intent)?;
+         let mut held = owner.held.lock().map_err(|_|StreamControlError::Authority)?;
+         let held = held.as_mut().ok_or(StreamControlError::Cancelled)?;
+@@ -464,7 +464,7 @@
+             ceiling = ceiling.max(observed.maximum_potential_ordinal).max(observed.inherited_potential_ordinal);
+         }
+         original_control()?;
+-        validate_media_control()?;
++        validate_media_control(&media_control)?;
+         if let Some(native)=sealed_native { anchor.sealed_native.set(native).map_err(|_|StreamControlError::Authority)?; }
+         held.guards = guards;
+         held.unsealed_anchor = false;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/keyframe_submission_controls.rs
+@@ -126,7 +126,10 @@
+         publish_packet(&room.nodes[&source], packet, Some(last.clone())).await;
+         outgoing(&mut old_output).await.deliver(|_|async {old_family.record_potential(last.frame_realm());Ok(())}).await.unwrap();
+         outgoing(&mut candidate_output).await.deliver(|_|async {new_family.record_potential(last.frame_realm());Ok(())}).await.unwrap();
+-        room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held).await.unwrap();
++        // The production Service dispatches this exact future on its multithreaded executor.
++        fn require_send<F: std::future::Future + Send>(future: F) -> F { future }
++        let sealing = room.orch.seal_staged_public_video_after_ready_with_held(&ready.plan, &anchor, &held);
++        require_send(sealing).await.unwrap();
+         assert_eq!(anchor.final_ordinal(), Some(last.frame_realm().unwrap().ordinal()));
+         assert!(first.matches_scope(scope));
+         assert!(!old_port.0.ticket(TicketSide::Egress).is_active());

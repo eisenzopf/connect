@@ -1,0 +1,78 @@
+{
+  "gate": "G6-058",
+  "scope": "Original committed-attempt Record file custody for established SIP movement, control-plane only. The two normal directions of a media route are verified separately.",
+  "runner": "Local Mac Studio arm64, serial connect-store library tests with test-support. Both builds used the same five test cases and dependency lock.",
+  "source_lock_sha256": "71c8fa005a71c6cd18ed2d4e3be4c81fffd1cdda841c1b41cf8b2538e33e9245",
+  "source_patch_sha256": "2214479c304d746d39191124ed3f241f8f704fa862a48b300d0c9b2093f7559c",
+  "files": {
+    "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/final_admission/record_fence.rs": {
+      "before": null,
+      "after": "2df45fe05c48897699cbb71b0f1f0f6f5654ba7005c9f05d63fefcb6dd1b6e33"
+    },
+    "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/final_admission.rs": {
+      "before": "f59dfea571652cc04c8089341c441df8b970d9aeb6a478483f1fa1188e7fe81c",
+      "after": "8c229d52a7f0a899680b2975c8e054f1e541cf9fd3766ee564e9c20aa22cd06a"
+    },
+    "crates/connect-store/src/transitions/actions.rs": {
+      "before": "1a935e0766ccb7955f65d262a753232365b260ccd418b5fe49d01cc640250453",
+      "after": "ed19b65851977ed377373380831546fe09967a6b95411a0de4b088e3bacb1884"
+    },
+    "crates/connect-store/src/transitions/admission.rs": {
+      "before": "ee4b4f2c9a5c772f5b07c66f80cf94d3743c77d75ba2cf993f36c8b9fc9a9ba3",
+      "after": "2aca1ab0d548c90f16d8ee9853c89855420a718d6ca76ca718516ece3ca4afaf"
+    },
+    "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/commit/prepared.rs": {
+      "before": "6e34eeb70347054e3eb010d3754d09b1cca4cc6677396bc248d44c4e867dac58",
+      "after": "492ef822998e89033db6981763db3956ed87716a9d881c649f83aeea15829010"
+    },
+    "crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/commit.rs": {
+      "before": "d39bbff691c685cd85f8a954dc7548060dc4c2108ade25313c0adbde2e8cd387",
+      "after": "bb4f5bc08138200a1de8d6dd12322393b12053789b33bafc56bb206f655c6a1c"
+    },
+    "crates/connect-store/src/transitions/native_replacements.rs": {
+      "before": "62d057c9b51d16b837a19387ebdc85a1dcfecfaa06633cce0f70c3768bf35011",
+      "after": "0df2c844038666e04d5115d9824e774a3cd97b15f23165a777111ed3ef3c1723"
+    },
+    "crates/connect-store/src/transitions/rows/authority_row/operation_scopes.rs": {
+      "before": "918630833b8be11bf42a238f4added6108e9f9809f56fb9b272b8f827d1db816",
+      "after": "2bfe3344f48d69587a1899430986976f0009245a63b162dae7fabfdc7dc7ea84"
+    },
+    "crates/connect-store/src/transitions/rows.rs": {
+      "before": "fc88a72254465d5f37cb894e3bdaf78c7f17f75ce5af01ca7390db86df53b8e2",
+      "after": "620210114187d3b766f9f10c5976e1e1a156190a5821a5b2a52319467ba4183b"
+    }
+  },
+  "controls": [
+    "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_asserted_get_recovery",
+    "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_due_get_recovery",
+    "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_first_and_readmitted_cut",
+    "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_public_cancel",
+    "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_worker_recovery"
+  ],
+  "before": {
+    "passed": 0,
+    "failed": 5,
+    "filtered_out": 1881,
+    "seconds": 9.12,
+    "binary_sha256": "680e2138c90e527cc74d024a4d98937326cb2d164b7e6d81a91a79e598eb9b07",
+    "log_sha256": "e536adee1d77d0b68e13482fbbe483314718f2e9eabc4aed37486560ccddb093",
+    "observed": [
+      "A Read on the original Record succeeded while the final commit writer lived.",
+      "Four public cancellation and recovery paths reached a result without waiting on the held original Record. The test-only notification fires only on a real would-block file lock."
+    ]
+  },
+  "after": {
+    "passed": 5,
+    "failed": 0,
+    "filtered_out": 1881,
+    "seconds": 37.76,
+    "binary_sha256": "d4b55833562cd525d5f46d18e86fbe5a141b454f201812552f07bc6e42c97983",
+    "log_sha256": "8de4281c3708315197b2c131d8fae19f950419fb678fece1e38dea5771324df8",
+    "observed": [
+      "Original begin and same-attempt readmission exclude a conflicting exact Record reader. Releasing final custody permits that reader.",
+      "Signed cancellation, ordinary due Get, resource-asserted due Get and the recovery worker each waited on the only held original Record file. The database snapshot was unchanged during the wait.",
+      "After release, all four completed the expected original state change. The still-current Get and an unrelated Record remained available."
+    ]
+  },
+  "qualification": "Each control used the actual same-process file-lock path and a real Store-managed SIP attempt. Cross-process publication ordering, physical SIP playout during withheld projection, and active programme revocation across a real cut require separate witnesses."
+}

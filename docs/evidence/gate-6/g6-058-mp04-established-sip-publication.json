@@ -172,7 +172,7 @@
           }
         }
       },
-      "boundary": "Existing child reads still acquire that child\u2019s internal mutex. This change removes per-observation allocation and the parent registration lock. It does not change cancellation protocol."
+      "boundary": "Existing child reads still acquire that child’s internal mutex. This change removes per-observation allocation and the parent registration lock. It does not change cancellation protocol."
     }
   },
   "boxed_movement_local_check": {
@@ -361,8 +361,41 @@
       "On the cold side capture real committed revisions, persist the original route projection and complete the original journal entry idempotently. Preserve immediate revocation via the already-registered epoch, including when the writer is unavailable. The later signed Completed continues to require the actual usable route.",
       "Use tagged audio on the original and target through an isolated 6.5 s private-projection hold. Require measured old-route playback until cut, zero premature candidate programme, target duplex before releasing the writer, bounded handoff gap, one dialog/commit/effect set, and explicit source or target revocation and failed-cut negative controls."
     ],
+    "detailed_scope_and_mutator_audit": "docs/evidence/gate-6/g6-058-mp04-staged-sip-programme-grants.md",
     "authority_lifetime": "The present final Store scene holds Write on caller, conversation and active members. The successor needs overlapping Read on the conversation, selected Native and SIP route owner. Media authorization rejects Write as packet custody, and a failing writer attempt can invalidate overlapping publications. Release the broad reservation after sealing the original; revalidate read-only directional scene facts and candidate/retained incarnations, and use a disjoint original-record writer or equivalent one-shot reservation to serialize cancellation and competing cuts. The incumbent credential and its preparation deadline cannot define successor lifetime.",
     "reuse_limit": "canonical_media/replacement.rs already stages bounded dormant routes. Its activation verifies Core has committed and performs Store work, so directly inserting that existing post-cut call into the SIP path would leave the journaling dependency.",
     "scope": "Requires Connect Store staged-grant registration, service SIP policy/route enrollment, and binding activation to the Core publication. The two current original-recovery selectors prove a separate narrower contract."
+  },
+  "arm667_established_signed_pcmu": {
+    "scope": "Established signed PCMU with final journal acknowledgement and both route-registration writers held; separate from earlier private projection hold.",
+    "selector": "production_telephone_movement_actual_pcmu_commits_once_survives_old_authority_and_retires_on_route_loss",
+    "source_lock_sha256": "2e9a6c78da47f4acef4589791719136d7f19d662c3c5aa9841ad806d2c796afe",
+    "binary_sha256": "1e16c23c3fc7ddfde28e969e1d97a25f3dbda79515f2951e06ff289feffaa2e6",
+    "inputs_manifest_sha256": "22ff228ae8f73945769d34cd5d902debab60d53baa19836b6e75a8607e703883",
+    "result": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "log_sha256": "5ca99722b4650025517c597e6a39e767853f1c48b596a8522d55cf392df9a872",
+      "filtered": 500
+    },
+    "duration_seconds": 19.22,
+    "subsequent_marked_sip_to_native_native_to_sip": {
+      "after_compound_move": [
+        31,
+        101
+      ],
+      "after_old_authority": [
+        30,
+        86
+      ],
+      "after_original_preparation_expiry": [
+        30,
+        99
+      ]
+    },
+    "fixture_sha256": "30b0fa96c64d2231229447169da8b2e487e2671756f4349587337a385f332342",
+    "pinned_files_checked_on_both_hosts": 33,
+    "platform": "local ARM Linux VM, release test executable, single serial selector"
   }
 }
