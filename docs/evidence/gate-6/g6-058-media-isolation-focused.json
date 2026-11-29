@@ -1,0 +1,113 @@
+{
+  "last_full_matrix": {
+    "run": "v223",
+    "passed": 13,
+    "failed": 19,
+    "blocked": 0
+  },
+  "scope": "Local focused isolation checks, independent of the full matrix. Component runs identify the exact binary or log where available.",
+  "core_routing": {
+    "mac_cases": {
+      "established_audio_is_delivered_during_an_unrelated_stream_change_policy_read": true,
+      "unrelated_video_controls_keep_audio_eligible_at_each_policy_read": true,
+      "established_audio_is_delivered_during_final_stream_change_owner_read": true,
+      "scene_subscription_owner_reads_leave_established_audio_running": true,
+      "retained_audio_and_video_continue_while_the_scene_registry_is_held": true,
+      "established_video_delivers_while_the_target_scene_writer_is_held": true,
+      "scene_adopts_a_committed_video_port_while_controller_state_is_held": true,
+      "installed_audio_and_video_pass_with_both_control_models_excluded": true
+    },
+    "arm": {
+      "cases": {
+        "established_audio_is_delivered_during_an_unrelated_stream_change_policy_read": true,
+        "unrelated_video_controls_keep_audio_eligible_at_each_policy_read": true,
+        "established_audio_is_delivered_during_final_stream_change_owner_read": true,
+        "scene_subscription_owner_reads_leave_established_audio_running": true,
+        "retained_audio_and_video_continue_while_the_scene_registry_is_held": true,
+        "established_video_delivers_while_the_target_scene_writer_is_held": true,
+        "scene_adopts_a_committed_video_port_while_controller_state_is_held": true,
+        "installed_audio_and_video_pass_with_both_control_models_excluded": true
+      },
+      "binary": "a7f3f9f321eea3f3da76827730218407f2c6413694c143dc649975b43acd3f53",
+      "source": "61d9ea9cfbb682341738327edfa0d935c75ee16aacb3904f9d623ec6c79e36ba"
+    }
+  },
+  "sip_outbound": {
+    "cases": {
+      "retained_audio_route_ignores_held_registry_and_fences_remap_and_quiesce": true,
+      "bound_writer_delivers_pcmu_rtp_while_sip_registry_is_held": true,
+      "stale_session_handle_and_captured_builder_cannot_cross_call_id_reuse": true,
+      "retained_dialog_lookup_survives_quiesce_and_rejects_removed_slot": true,
+      "no_arg_pending_wrappers_fail_closed_once_authority_quiesces": true
+    },
+    "lock": "5dfb64a44d7ec808360a095683a8c7e2385bcc1921d418ee7b044ef0496e04f7",
+    "binary": "cc57cfeda2540a5ef26d7765ca9a42fec13732806011ac2a2124a9d815cab1f3"
+  },
+  "native_matrix_peer": {
+    "runs": 3,
+    "signaling_hold_ms": 400,
+    "physical_audio_packets_per_run": 20,
+    "tagged_video_packets_per_run": 10,
+    "physical_keyframe_feedback": true,
+    "retired_connection_refused_while_held": true,
+    "red_log_sha256": "705e976414bf636ab291980b96679b93ed0ee8f73ee295476fa0f9b47a25b59e",
+    "red_binary_sha256": "f3988a9e5e5f0c952d6f9dd9a0865f01471722eaf8f5573f168ee7eb445f6f0c",
+    "tested_binary_sha256": "aa84ac287ac787ebb8c0df4361e0c68f41ffd9e4d9c1ca62d35b3e50b1c7b63c",
+    "focused_sdk_passed": 137,
+    "receipt_sha256": "e2a4c6e84c82e83a07676e9961f4147cee9734108f9fbdc2ffd773e05e7a0b63"
+  },
+  "browser_signed_status_deadline": {
+    "server_build": "retained server with current browser SDK",
+    "cases": {
+      "canonical_firefox_signed_av_normal_trust_clean_eddsa": {
+        "passed": true,
+        "physical": "791a3ad7de0b5175631454607bd6af46df50135b31ffb64601c0074ee91178fc",
+        "peers": [
+          {
+            "rendered_video_frames": 29,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          },
+          {
+            "rendered_video_frames": 28,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          }
+        ]
+      },
+      "canonical_chrome_signed_av_normal_trust_clean_eddsa": {
+        "passed": true,
+        "physical": "791a3ad7de0b5175631454607bd6af46df50135b31ffb64601c0074ee91178fc",
+        "peers": [
+          {
+            "rendered_video_frames": 29,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          },
+          {
+            "rendered_video_frames": 27,
+            "identified_audio_samples": 10,
+            "original_status": "completed"
+          }
+        ]
+      }
+    },
+    "additional_browser_boundary_checks": {
+      "passed": 85,
+      "failed": 0,
+      "log_sha256": "97393af193226ef67b41f0d7d4f2e5120e61fa35d770651d38654f5d17f3f7ec"
+    }
+  },
+  "side_consumers": {
+    "graph": {
+      "passed": 68,
+      "failed": 0,
+      "log_sha256": "aa2dfefe5501c3cba29d1d4d9c22f357e47e73c71ec1213fb0d4a552d57b77dc"
+    },
+    "evidence_writer_and_console": {
+      "passed": 7,
+      "failed": 0,
+      "log_sha256": "14f7fb86b8fe9925bcec801edb1c8938a72bfbdbb9e8936f3b9b168cd82f7b3a"
+    }
+  }
+}
