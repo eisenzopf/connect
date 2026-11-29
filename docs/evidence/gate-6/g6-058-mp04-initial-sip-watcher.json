@@ -61,11 +61,46 @@
         "log_sha256": "b1530fc1684b4a3aee18dfb906d38d823fb2664a170c44cac4402518f0bcdb33"
       }
     ],
-    "duplex": {
-      "status": "Pending local focused runtime"
-    },
-    "signal": {
-      "status": "Pending local focused runtime"
-    }
+    "duplex": [
+      {
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::production_initial_sip_and_native_duplex_while_route_registration_is_held",
+        "returncode": 0,
+        "passed": true,
+        "binary_sha256": "30d730ce322a987706485aee9564a34ff370232c7bd8c87472c2d0e9be9445c4",
+        "source_lock": "8943c3720777a95d853eb7fe0d5619c51a328b3b93a945d2d41c28b4bbdf2a1f",
+        "receipt_sha256": "481a545ca18af42a50089db11a10e96921d73bbf6c34b31106cb7a5f5053badb",
+        "seconds": 5.36,
+        "markers": [
+          "SIP/native audio initial-public-native-duplex: direction=sip-to-native marked=30",
+          "SIP/native audio initial-public-native-duplex: direction=native-to-sip marked=100",
+          "Initial SIP original watcher and duplex under registration and mapping writers: elapsed_ms=3502 watcher_turns=133"
+        ],
+        "assertions": [],
+        "log_sha256": "b9658958e51b7796c70ec4ae0a52a4da8842d0e93e483e09bc7dd19292ab9905"
+      }
+    ],
+    "signal": [
+      {
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::initial::dtmf::stops::production_native_to_initial_sip_signal_only_authority_keeps_call_and_dtmf_without_rtp",
+        "returncode": 0,
+        "passed": true,
+        "binary_sha256": "30d730ce322a987706485aee9564a34ff370232c7bd8c87472c2d0e9be9445c4",
+        "source_lock": "8943c3720777a95d853eb7fe0d5619c51a328b3b93a945d2d41c28b4bbdf2a1f",
+        "receipt_sha256": "481a545ca18af42a50089db11a10e96921d73bbf6c34b31106cb7a5f5053badb",
+        "seconds": 37.47,
+        "markers": [
+          "SIP/native audio initial-public-native-duplex: direction=sip-to-native marked=30",
+          "SIP/native audio initial-public-native-duplex: direction=native-to-sip marked=100",
+          "SIP/native audio initial-public-native-duplex: direction=sip-to-native marked=30",
+          "SIP/native audio initial-public-native-duplex: direction=native-to-sip marked=100",
+          "SIP/native audio initial-public-native-duplex: direction=sip-to-native marked=30",
+          "SIP/native audio initial-public-native-duplex: direction=native-to-sip marked=100",
+          "SIP/native audio initial-public-native-duplex: direction=sip-to-native marked=30",
+          "SIP/native audio initial-public-native-duplex: direction=native-to-sip marked=100"
+        ],
+        "assertions": [],
+        "log_sha256": "6650a3efcd16754f2efcc31e835d06fe694b5959e37fbe696abad708cde8b743"
+      }
+    ]
   }
 }
