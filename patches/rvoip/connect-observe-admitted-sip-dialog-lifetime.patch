@@ -1,0 +1,81 @@
+--- a/crates/sip/rvoip-sip/src/adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapter.rs
+@@ -404,9 +404,13 @@
+         self.lifecycle_handle.set(handle).is_ok()
+     }
+ 
++    fn admitted_route_is_live(&self) -> bool {
++        self.media_mapping_admitted.load(Ordering::Acquire)
++            && !self.final_cancelled.load(Ordering::Acquire)
++    }
++
+     fn admitted_media_current(&self) -> bool {
+-        !self.final_cancelled.load(Ordering::Acquire)
+-            && self.media_mapping_admitted.load(Ordering::Acquire)
++        self.admitted_route_is_live()
+             && self.lifecycle_handle.get().is_some_and(|handle| self.stream.bound_writer_current(handle))
+     }
+ 
+--- a/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
++++ b/crates/sip/rvoip-sip/src/adapter/initial_participant.rs
+@@ -372,6 +372,17 @@
+     }
+ }
+ impl SipInitialParticipantContext {
++    /// Lifetime of this exact admitted SIP dialog, independent of audio readiness.
++    /// Removal publishes terminal state before deleting the original route indexes.
++    /// This observation grants no authority to signal or send media.
++    pub fn admitted_route_is_live(&self) -> bool {
++        self.inner.adapter.upgrade().is_some()
++            && self.inner.route.upgrade().is_some_and(|route| {
++                route.admitted_route_is_live()
++                    && route.initial_participant.get().is_some_and(|c| Arc::ptr_eq(c, &self.inner))
++            })
++    }
++
+     /// Hold the real signaling mapping writer for this physical context.
+     #[cfg(feature = "test-hooks")]
+     #[doc(hidden)]
+--- a/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
++++ b/crates/sip/rvoip-sip/src/adapter/device_replacement/final_route/tests.rs
+@@ -145,3 +145,40 @@
+     assert_eq!(result.unwrap(), false);
+     f.close().await;
+ }
++
++#[tokio::test]
++async fn admitted_sip_dialog_survives_no_audio_and_fences_exact_epoch_removal() {
++    let f = Fixture::new("signal-only-route-lifetime").await;
++    let epoch = f.adapter.existing_mapped_epoch(&f.route.session_id).unwrap();
++    let (sent, received) = std::sync::mpsc::channel();
++    let observed = std::thread::scope(|tasks| {
++        let mapping_writer = f.adapter.mapping_lock.lock().unwrap();
++        let route_state_writer = f.route.state.lock().unwrap();
++        let route = &f.route;
++        tasks.spawn(move || {
++            sent.send((route.admitted_route_is_live(), route.admitted_media_current())).unwrap();
++        });
++        let observed = received.recv_timeout(Duration::from_secs(2));
++        drop(route_state_writer);
++        drop(mapping_writer);
++        observed
++    });
++    assert_eq!(observed.unwrap(), (true, false));
++    assert!(f.adapter.forget_epoch(&epoch));
++    assert!(!f.route.admitted_route_is_live());
++    let session = SessionId::from("sip-signaling-remap");
++    let replacement = SipOutboundRoute::new(
++        f.route.connection_id.clone(), session.clone(), "sip:unit@example.test".into(),
++        Arc::new(SipOriginateContext::default()), crate::media_stream::SipMediaStream::managed_final_bound_metadata_fixture(),
++    );
++    f.adapter.reserve_outbound_route(replacement.clone()).unwrap();
++    assert!(!replacement.admitted_route_is_live());
++    let next = f.coordinator.helpers.state_machine.store.create_session(session.clone(), crate::state_table::Role::UAC, false).await.unwrap().lifecycle_handle.unwrap();
++    assert_eq!(f.adapter.promote_outbound_route_if_admitted(&replacement), Some(next));
++    assert!(replacement.admitted_route_is_live());
++    assert!(!f.route.admitted_route_is_live());
++    let next_epoch = f.adapter.existing_mapped_epoch(&session).unwrap();
++    assert!(f.adapter.forget_epoch(&next_epoch));
++    assert!(!replacement.admitted_route_is_live());
++    f.close().await;
++}

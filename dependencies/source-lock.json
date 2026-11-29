@@ -3551,6 +3551,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-defer-only-restored-unpublished-incumbent-seals.patch",
       "sha256": "1cfc68a88b325f29eccd47ed16191c7358764931b248391395325cdd8bda64ac"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-observe-admitted-sip-dialog-lifetime.patch",
+      "sha256": "8ff272e11993497f3c79db31afe858e46601592177cedf31060df7fe7b4e2809"
     }
   ]
 }
