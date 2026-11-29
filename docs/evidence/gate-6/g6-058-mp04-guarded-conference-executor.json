@@ -1,0 +1,149 @@
+{
+  "scope": "Guarded conference scheduling and original-worker teardown in local Mac arm64 software tests",
+  "matrix_cells_run": 0,
+  "dependencies": {
+    "source_lock_sha256": "7764e99aaca0558ad72242d6e9aba37f72801a92801a924b28189252436d2442",
+    "parent_lock_sha256": "48b8a4e62734e6d8a0ba2ad8832b1ff8d566708230abb64fcd126fa72316caec",
+    "registered_upstream_patch": "patches/rvoip/connect-isolate-guarded-conference-media-worker.patch",
+    "patch_sha256": "c7b1cdbdf3e4a4a5b0fe6bf6624dea538c5577f1d71034d62c92ee0ea14a01f3",
+    "upstream_commit": "e55bce4b",
+    "host_commit": "e5ec6b1a"
+  },
+  "production_change": {
+    "scheduler": "One host-owned Tokio runtime with one or two named workers and the timer driver. Each guarded conference retains its own original 20 ms interval and task handle.",
+    "lifetime": "The existing session-admission registry fences shutdown. Each original ConferenceTask aborts and joins outside the registry before the host joins its scheduler. A cancelled join can resume against the same owner.",
+    "transport": "Native transport egress, reliable Data and signaling continue on their respective executors."
+  },
+  "historical_timing": {
+    "scope": "Same-scene terminal summaries in the prior local SIP readmission pair, before the scheduler change",
+    "pcma": {
+      "guarded_ticks": 666,
+      "max_wake_lateness_us": 232124,
+      "max_work_us": 969,
+      "max_scene_wake_gap_us": 250979
+    },
+    "pcmu": {
+      "guarded_ticks": 1322,
+      "max_wake_lateness_us": 24416,
+      "max_work_us": 1175
+    },
+    "attribution": "Long wake delay was measured. Terminal maxima alone cannot assign a specific output gap to a particular control task."
+  },
+  "experimental_comparison": {
+    "controls": "A real guarded conference first delivered one tagged packet. A distinct receiver then published fresh media while the only control worker was synchronously occupied for 260 ms. Every video timestamp had to be delivered before publication of its successor. The receiver counted only decoded non-silent G.711 mu-law programme.",
+    "original_control_executor": {
+      "runs": 3,
+      "received_speech_quanta_per_run": [
+        0,
+        0,
+        0
+      ],
+      "received_video_frames_per_run": [
+        0,
+        0,
+        0
+      ]
+    },
+    "separate_guarded_executor": {
+      "runs": 3,
+      "received_speech_quanta_per_run": [
+        8,
+        8,
+        8
+      ],
+      "received_video_frames_per_run": [
+        8,
+        8,
+        8
+      ],
+      "rtp_timestamps": [
+        93000,
+        96000,
+        99000,
+        102000,
+        105000,
+        108000,
+        111000,
+        114000
+      ]
+    },
+    "per_run_log_hashes": [
+      {
+        "case": "red",
+        "run": 1,
+        "sha256": "3d442c875d58a5173b0ada70c2bae8b7026598a226bcdc3181290879d8644da1"
+      },
+      {
+        "case": "red",
+        "run": 2,
+        "sha256": "790dd92f8c6f946482448dc6d3aaa60efe48fb44ec40e90576c93fef2f6348a5"
+      },
+      {
+        "case": "red",
+        "run": 3,
+        "sha256": "d1a3049c1377c2414bc61cf889b8bcb3d7cf32b4a2ed108a210f4cd2fb70a80b"
+      },
+      {
+        "case": "green",
+        "run": 1,
+        "sha256": "d03236d5367e6f4fb02894d0367e714b2379440279b6aee91b4f44a3a97c1740"
+      },
+      {
+        "case": "green",
+        "run": 2,
+        "sha256": "c56774ec5b55d7936e9a208fa4af6962c13547fba74cecebe6cab0afac4612c0"
+      },
+      {
+        "case": "green",
+        "run": 3,
+        "sha256": "c56774ec5b55d7936e9a208fa4af6962c13547fba74cecebe6cab0afac4612c0"
+      }
+    ],
+    "receipt_sha256": "9e27d4cf67f7f1f1f135efeb7e65ace7b2a98f88fb0a2be9f42eb2feee8d4ae6"
+  },
+  "production_core": {
+    "binary_sha256": "4b3f4b17a61c6c80dd1ef14c03f70cf57253929edf326ac642a6cea48a1f1926",
+    "selectors": [
+      {
+        "selector": "staged_streams::tests::media_scene::guarded_executor::programme_continues_when_all_four_control_workers_are_occupied",
+        "passed": 3,
+        "executed": 3
+      },
+      {
+        "selector": "staged_streams::tests::media_scene::guarded_executor::ambient_control_with_one_of_four_workers_occupied_still_delivers",
+        "passed": 3,
+        "executed": 3
+      },
+      {
+        "selector": "staged_streams::tests::media_scene::guarded_executor::programme_continues_during_single_control_worker_hold",
+        "passed": 3,
+        "executed": 3
+      },
+      {
+        "selector": "orchestrator::participant_control::terminal_release_tests::guarded_executor_drain_fences_restarts_and_joins_original_workers_outside_registry",
+        "passed": 3,
+        "executed": 3
+      },
+      {
+        "selector": "staged_streams::tests::media_scene::original_guarded_worker_delivers_video_while_unguarded_registry_is_locked",
+        "passed": 3,
+        "executed": 3
+      }
+    ],
+    "checks": "All four control workers occupied, one busy control worker with other ambient capacity, a single occupied control worker, tagged audio/video progression, ordered Data after release, fresh post-hold marker, original two-session abort/join/cancel/retry, registry exclusion and refusal of new guarded admissions after shutdown.",
+    "result": "15/15",
+    "receipt_sha256": "124caaf974a7934e80795d10d9e54906a743698c5141a90f8e4deea1b28d3f81"
+  },
+  "service_owner": {
+    "source_sha256": "6b8ce1be0903f51ea917a33d705b48732c46335f62809535a897bc2f376020e3",
+    "focused_fast_build": "Original host module compiled directly with the Cargo-selected Tokio and Connect Protocol dependencies",
+    "result": "2/2",
+    "checks": [
+      "Timer wake during a non-yielding control hold, clean repeated join and refusal of work after closure.",
+      "Caller cancellation during the first owners\u2019 join, retained exact join, resumed shutdown and final task cancellation."
+    ],
+    "log_sha256": "c400c1f5e7544439671ed9c14d1dc3d0e926fb85bdc4115993f756d0bcb4d698"
+  },
+  "official_service_build": "running from prepared candidate sources",
+  "live_sip_verification": "pending separately coordinated hosted proof"
+}
