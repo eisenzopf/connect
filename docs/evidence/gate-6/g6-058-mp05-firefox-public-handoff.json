@@ -53,6 +53,20 @@
       "passed": 35,
       "failed": 0,
       "log_sha256": "eb910c52952febba80f1802590db014613f40826793fd7eb6977fc904b2473bc"
+    },
+    "managed_public_video": {
+      "passed": 56,
+      "failed": 0,
+      "log_sha256": "6841e77e1f4db166fc8c4f7d1a868d7b27ca82de695b249e1783cb002d8f67b5"
+    },
+    "final_incumbent_fence": {
+      "passed": 1,
+      "failed": 0,
+      "log_sha256": "380dda27147afd5969a29b2d14e39ce3efbfc4007f584203113e6e13c545bc49"
+    },
+    "firefox_frame_callback": {
+      "observed_displayed_rtp_timestamps": 5,
+      "log_sha256": "19eda0299b696f6b366d9868d5b34e366397ba2bbc3618b34e7fbe482710ba0c"
     }
   }
 }
