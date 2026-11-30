@@ -1,4 +1,5 @@
 //! Protected recovery uses the saved intent and never repeats provider creation.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/vapi_bootstrap.rs"]
 mod bootstrap;
