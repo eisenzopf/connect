@@ -1,4 +1,5 @@
 //! Actual loopback provider I/O and current authority, no provider accounts.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 use connect_client::ClientConfig;
 use connect_connectors::Vapi;
