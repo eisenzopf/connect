@@ -1,4 +1,5 @@
 //! A verified callback or recovered receipt still needs current task authority.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/vapi_bootstrap.rs"]
 mod bootstrap;
