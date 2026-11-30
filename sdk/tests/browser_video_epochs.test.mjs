@@ -63,7 +63,10 @@ test('browser feedback expires from physical arrival, consumes once, and cannot 
  owner.feedback({...hint,datagramSequence:1},401);owner.invalidateRequests();assert.equal(owner.takeFeedback(402,83),false);
  const write=owner.request(500);assert.ok(write);assert.equal(decodeNativeVideoFeedback(write.bytes).epoch,epoch(1));assert.ok(owner.current(write,501));
  assert.equal(owner.request(599),undefined);owner.observe(videoNotice(notice(2,'receiver',11)));assert.equal(owner.current(write,501),false);
- const next=owner.request(600);assert.equal(decodeNativeVideoFeedback(next.bytes).datagramSequence,1,'capture consumes serial even if never written');
+ const next=owner.request(501);assert.ok(next,'a new authenticated history can request its first keyframe immediately');
+ assert.equal(decodeNativeVideoFeedback(next.bytes).datagramSequence,1,'capture consumes serial even if never written');
+ assert.equal(decodeNativeVideoFeedback(next.bytes).epoch,epoch(2));
+ assert.equal(owner.request(599),undefined,'the new history retains its own pacing limit');
  owner.feedback({...hint,datagramSequence:2},601);owner.gates(false,false);assert.equal(owner.takeFeedback(602,83),false,'held hint refused before expiry');
  assert.equal(owner.current(next,602),false);owner.gates(true,true);assert.equal(owner.request(800),undefined,'resume cannot replay old notice');
  owner.observe(videoNotice(notice(3,'receiver',12)));owner.observe(videoNotice(notice(3,'publisher',12)));

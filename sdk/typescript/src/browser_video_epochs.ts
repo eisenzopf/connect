@@ -196,6 +196,7 @@ export class BrowserVideoEpochs {
         const old = n.role === "receiver" ? this.receiver : this.publisher;
         if (old && n.revision <= old.revision) return false;
         if (n.role === "receiver") {
+            if (old?.epoch !== n.epoch) this.lastRequest = -Infinity;
             this.receiver = n;
             this.receiveActive = true;
         } else {

@@ -371,6 +371,7 @@ export class BrowserMediaPeer {
     private installVideoNotice(route: Route, notice: VideoNotice): void {
         if (!route.video?.observe(notice)) return;
         if (notice.role === "receiver") {
+            this.feedbackWrites.delete(route);
             route.receiveEpoch = notice;
             route.assembler?.clear();
             route.order?.clear();
