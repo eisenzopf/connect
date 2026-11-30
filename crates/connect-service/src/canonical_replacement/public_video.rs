@@ -4,6 +4,7 @@ use connect_store::NativeReplacementPublicVideoReservation;
 use std::sync::OnceLock;
 mod bridge;
 mod bridge_activation;
+mod final_seal;
 pub(super) mod bridge_journal;
 pub(super) mod installation;
 mod negotiation;
@@ -14,6 +15,8 @@ mod ready;
 mod reservation;
 #[cfg(feature = "test-support")]
 mod test_support;
+#[cfg(feature = "test-support")]
+mod seal_writer_probe;
 use bridge::Bridge;
 use connect_protocol::webrtc_public_video_phase as wire;
 use pipeline::Cut;
@@ -23,6 +26,8 @@ use pipeline::Cut;
 pub(super) struct Preparation {
     #[cfg(feature = "test-support")]
     decoded_metadata_probe: std::sync::Mutex<Option<std::sync::Weak<test_support::Probe>>>,
+    #[cfg(feature = "test-support")]
+    seal_writer_probe: OnceLock<std::sync::Weak<seal_writer_probe::State>>,
     required: bool,
     bridge_journal: bridge_journal::Journal,
     private_nonce: OnceLock<String>,
@@ -67,6 +72,8 @@ impl Preparation {
         Self {
             #[cfg(feature = "test-support")]
             decoded_metadata_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            seal_writer_probe: OnceLock::new(),
             required,
             bridge_journal: bridge_journal::Journal::new(),
             private_nonce: OnceLock::new(),
@@ -465,6 +472,41 @@ impl Preparation {
         }
         Ok(())
     }
+    pub(super) fn require_final_keyframe_submission(&self) -> Result<()> {
+        if self.bridge_scope.get().is_some() {
+            return Ok(());
+        }
+        let cut = self.cut.get().ok_or_else(Error::forbidden)?;
+        let warm = self.warm.get().ok_or_else(Error::forbidden)?;
+        let scopes = warm.scopes();
+        let [scope] = scopes.as_slice() else {
+            return Err(Error::forbidden());
+        };
+        if !warm.matches_original_plan(&cut.plan)
+            || !Arc::ptr_eq(scope.frontier_owner(), &cut.frontier)
+        {
+            return Err(Error::forbidden());
+        }
+        let ceiling = cut.frontier.final_ordinal().ok_or_else(Error::forbidden)?;
+        let final_submission = scope
+            .successful_final_keyframe_submission()
+            .ok_or_else(Error::forbidden)?;
+        let native = self.negotiated.get().ok_or_else(Error::forbidden)?;
+        let original = final_submission
+            .original_frame()
+            .frame_realm()
+            .ok_or_else(Error::forbidden)?;
+        if !final_submission.matches_scope(scope)
+            || original.incarnation() != cut.frontier.realm_incarnation()
+            || original.ordinal() <= ceiling
+            || final_submission.native_ssrc() != native.native.primary_ssrc
+            || final_submission.payload_type() != native.native.payload_type
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
     pub(super) fn require_commit_ready(
         &self,
         root: &PreparedReplacement,
@@ -482,6 +524,7 @@ impl Preparation {
             return Err(Error::forbidden());
         }
         self.require_native_keyframe_submission()?;
+        self.require_final_keyframe_submission()?;
         let marker = self.ready.get().ok_or_else(Error::forbidden)?;
         let private_nonce = self.private_nonce.get().ok_or_else(Error::forbidden)?;
         marker.validate(

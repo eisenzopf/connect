@@ -77,6 +77,7 @@ impl Runtime {
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
         let mut attempt: Option<Arc<connect_store::TelephoneReplacementCommitAttempt>> = None;
+        let mut staged_programme = None;
         loop {
             let mut deferred = None;
             let step: Result<Turn> = async {
@@ -101,10 +102,10 @@ impl Runtime {
                     }
                     observed?;
                 }
-                let requirements = prepared
+                let mut requirements = prepared
                     .as_ref()
                     .expect("same linear cut")
-                    .try_final_resource_requirements()
+                    .try_final_replacement_audio_requirements()
                     .map_err(|e| {
                         if matches!(
                             e,
@@ -126,6 +127,13 @@ impl Runtime {
                             .as_str(),
                     )
                     .map_err(|_| Error::forbidden())?;
+                let edges = std::mem::take(&mut requirements.replacement_audio_edges);
+                let selected = super::super::programme::selected_peers(
+                    &started.policy.pending.intent().replacement,
+                    &started.policy.pending.intent().source,
+                    &edges,
+                    &entries,
+                )?;
                 let bank = FinalResourceBank::capture(requirements, |id| {
                     if id == &started.policy.pending.intent().replacement {
                         return Ok(FinalResourceOwner::Sip {
@@ -158,12 +166,6 @@ impl Runtime {
                 resources.observe_for_test(&control_probe);
                 let bank = &resources.bank;
                 let entries = &resources.entries;
-                let roles = tokio::select! {biased;
-                    _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                    _=cancel.cancelled()=>return Err(Error::forbidden()),
-                    _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                    roles=self.role_projection.lock()=>roles,
-                };
                 let wait = connect_store::AuthorityWait::new(
                     until.saturating_duration_since(tokio::time::Instant::now()),
                 );
@@ -172,42 +174,85 @@ impl Runtime {
                 if let Some(probe) = &control_probe {
                     probe.note_final_writer_call();
                 }
-                let read = if let Some(original) = attempt.as_ref() {
-                    let original = original.clone();
-                    let store = self.media.store.clone();
-                    store_call(move || {
-                        store.try_telephone_replacement_commit_attempt_scene_write(&original, &wait)
-                    })
-                    .await?
-                } else {
+                if attempt.is_none() {
                     let store = self.media.store.clone();
                     let capture = started.capture.clone();
                     let facts = metadata.clone();
                     let read_wait = wait.clone();
                     let cutoff = facts.expires_at();
+                    let participants = sources.clone();
                     let read = store_call(move || {
                         let mut bound = cutoff;
                         store.telephone_replacement_scene_read_with_wait(
-                            capture, &sources, &mut bound, &read_wait,
+                            capture,
+                            &participants,
+                            &mut bound,
+                            &read_wait,
                         )
                     })
                     .await?;
                     let store = self.media.store.clone();
                     post.begin_issued();
+                    let begin_wait = wait.clone();
                     let result = store_call(move || {
                         store.try_begin_prepared_telephone_replacement_commit_with_wait(
-                            &facts, read, &wait,
+                            &facts,
+                            read,
+                            &begin_wait,
                         )
                     })
                     .await?;
                     post.begin_returned_definite();
-                    let Some((original, read)) = result else {
-                        drop(roles);
+                    let Some((original, initial_writer)) = result else {
                         return Ok(Turn::BeforeEntryBusy);
                     };
+                    // Begin seals this original in the journal. Its broad
+                    // writer must be released before acquiring independently
+                    // revocable successor packet permissions.
+                    drop(initial_writer);
                     attempt = Some(original);
-                    read
+                }
+                let original = attempt
+                    .as_ref()
+                    .expect("sealed original telephone attempt")
+                    .clone();
+                if staged_programme.is_none() {
+                    let store = self.media.store.clone();
+                    let original = original.clone();
+                    let stage_wait = wait.clone();
+                    let cut = Arc::new(super::super::programme::OriginalCut(Arc::downgrade(
+                        &root.handle,
+                    )));
+                    let programme = store_call(move || {
+                        let peers = selected
+                            .iter()
+                            .map(|peer| peer.request())
+                            .collect::<Vec<_>>();
+                        store
+                            .stage_telephone_programme(&original, &peers, &stage_wait, cut)
+                    })
+                    .await?;
+                    staged_programme = Some((edges.clone(), programme));
+                }
+                let (original_edges, programme) = staged_programme
+                    .as_ref()
+                    .expect("sealed original programme");
+                if original_edges != &edges {
+                    return Err(Error::forbidden());
+                }
+                let programme = programme.clone();
+                let roles = tokio::select! {biased;
+                    _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                    _=cancel.cancelled()=>return Err(Error::forbidden()),
+                    _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+                    roles=self.role_projection.lock()=>roles,
                 };
+                let store = self.media.store.clone();
+                let prepared_routes = programme.clone();
+                let read = store_call(move || {
+                    store.telephone_programme_final_scene(&original, &prepared_routes, &wait)
+                })
+                .await?;
                 #[cfg(feature = "test-support")]
                 if let Some(probe) = &control_probe {
                     probe.note_final_writer_returned();
@@ -279,6 +324,13 @@ impl Runtime {
                         let owner = i
                             .owner(&started.policy.pending.intent().replacement)
                             .map_err(|_| Error::forbidden())?;
+                        // Preinstall the original-scoped packet view before Core
+                        // publishes. Its sealed admission still rejects every
+                        // packet until the exact handle reaches COMMITTED.
+                        let routes = super::super::programme::Programme::bind(
+                            &started.policy, programme.clone(), owner.clone(), binding,
+                        ).map_err(|_| Error::forbidden())?;
+                        started.policy.programme.store(Some(routes));
                         match self.core.try_commit_prepared_managed_cut(
                             prepared.take().expect("one linear cut"),
                             FinalControlGrant::Replacement {

@@ -20,7 +20,7 @@ use rvoip_core::{
 use rvoip_uctp::v2::{
     auth_dispatch::AuthorizedEnvelope,
     native::{CanonicalNativeAdapter, NativePhysicalBinding},
-    server::NativeTransportContext,
+    server::{NativeMediaExecutor, NativeTransportContext},
 };
 use std::sync::{Arc, Mutex, Weak};
 
@@ -63,6 +63,7 @@ pub struct CanonicalRuntimeSnapshot {
 pub(crate) struct Runtime {
     // Lifecycle custody only; media readers never take this mutex.
     pub(crate) media_authorization_watcher: Mutex<Option<connect_store::MediaAuthorizationWatcher>>,
+    pub(crate) native_egress: Mutex<Option<NativeMediaExecutor>>,
     pub(crate) guarded_media: guarded_media::GuardedMediaExecutor,
     pub(crate) webrtc: std::sync::OnceLock<Arc<dyn crate::canonical_webrtc::Host>>,
     pub(crate) routes: std::sync::OnceLock<Arc<rvoip_uctp::v2::reachability::ReachabilityRegistry>>,
@@ -270,16 +271,19 @@ impl Runtime {
             },
             guarded_media.handle(),
         );
-        let native = CanonicalNativeAdapter::new_with_media_diagnostics(
+        let native_egress = NativeMediaExecutor::start().map_err(|_| Error::storage())?;
+        let native = CanonicalNativeAdapter::new_with_owned_egress(
             Transport::Quic,
             core.media_diagnostics(),
+            native_egress.handle(),
         )
         .map_err(|_| Error::storage())?;
         core.register(native.clone())
             .map_err(|_| Error::storage())?;
-        let webtransport_native = CanonicalNativeAdapter::new_with_media_diagnostics(
+        let webtransport_native = CanonicalNativeAdapter::new_with_owned_egress(
             Transport::WebTransport,
             core.media_diagnostics(),
+            native_egress.handle(),
         )
         .map_err(|_| Error::storage())?;
         core.register(webtransport_native.clone())
@@ -327,6 +331,7 @@ impl Runtime {
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
+            native_egress: Mutex::new(Some(native_egress)),
             guarded_media,
             webrtc: Default::default(),
             routes: Default::default(),

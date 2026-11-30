@@ -1,13 +1,22 @@
-//! Four reusable committed SQL readers for public snapshots. No cached rows,
+//! Bounded, reusable committed SQL readers for control metadata. No cached rows,
 //! permission, transaction or source proof survives a completed call.
 use crate::*;
 use std::sync::{MutexGuard, TryLockError};
-const READERS: usize = 4;
 pub(crate) struct SnapshotReader(Vec<Mutex<Connection>>);
 impl SnapshotReader {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let mut readers = Vec::with_capacity(READERS);
-        for _ in 0..READERS {
+        Self::open_readers(path, 4)
+    }
+
+    /// Short signed native Data preflight and replay reads have separate
+    /// capacity from public Conversation snapshots and pagination.
+    pub(crate) fn open_native_data(path: &Path) -> Result<Self> {
+        Self::open_readers(path, 2)
+    }
+
+    fn open_readers(path: &Path, count: usize) -> Result<Self> {
+        let mut readers = Vec::with_capacity(count);
+        for _ in 0..count {
             let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| Error::storage())?;
             c.busy_timeout(crate::authority_fences::DEFAULT_WAIT)
@@ -43,5 +52,13 @@ impl SnapshotReader {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn with_all_held_for_test<T>(&self, test: impl FnOnce() -> T) -> Result<T> {
+        let _readers = (0..self.0.len())
+            .map(|_| self.take(None))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(test())
     }
 }

@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { link, mkdir, open, readFile, realpath, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { liveVideoProgram } from "./transport_live_video_program.mjs";
 import { operationFailure } from "./transport_failure.mjs";
 import { inspectReplacementCapture, verifyInspectedDataReceipt } from "./transport_capture_inspection.mjs";
@@ -154,6 +155,51 @@ export function verifyPhysicalOwnerEndReceipt(receipt, intent, admittedConnectio
         payload: { reason_code: 200, reason: "Synthetic workload complete" },
         programme_end_monotonic_ms: 62000, original_cutoff_monotonic_ms: 67000,
     });
+    return {
+        operation_id: intent.source.terminalEndOperationId, connection_id: admittedConnectionId,
+        elapsed_since_programme_end_ms: receipt.elapsed_since_programme_end_ms,
+        original_cutoff_ms: 67000, mutation_submissions: 1,
+    };
+}
+
+async function readOwnerEndMarker(path, intent, connectionId) {
+    const file = await open(path, "r");
+    try {
+        const info = await file.stat();
+        assert.ok(info.isFile() && info.size > 0 && info.size <= 65536);
+        assert.equal(info.mode & 0o077, 0);
+        const bytes = await file.readFile();
+        assert.equal(bytes.length, info.size);
+        const original = JSON.parse(bytes);
+        return { original, end: verifyPhysicalOwnerEndReceipt(original, intent, connectionId), sha256: hash(bytes) };
+    } finally { await file.close(); }
+}
+
+export async function waitForPhysicalOwnerEndMarker(path, intent, connectionId, { startedAt, now, signal, hasExited }) {
+    const programmeEnd = startedAt + 62000;
+    while (now() < programmeEnd)
+        await sleep(Math.ceil(programmeEnd - now()), undefined, { signal });
+    const remaining = () => {
+        signal.throwIfAborted();
+        const duration = Math.floor(startedAt + 67000 - now());
+        assert.ok(duration > 0 && duration <= 5000, "original-physical-owner-end-receipt-cutoff");
+        return duration;
+    };
+    for (;;) {
+        remaining();
+        // Once the child has exited, there can be no new publication. Look
+        // for its immutable marker once before attributing a missing receipt.
+        const exited = hasExited();
+        try {
+            const { end, sha256 } = await readOwnerEndMarker(path, intent, connectionId);
+            remaining();
+            return { end, sha256 };
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            assert.equal(exited, false, "original physical owner exited without its End receipt");
+        }
+        await sleep(Math.min(50, remaining()), undefined, { signal });
+    }
 }
 
 // The first joined inspector already removed payload bytes from these rows.
@@ -210,9 +256,10 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         source_input_sha256: hash(Buffer.from(JSON.stringify(input.media))), video_enabled: Boolean(intent.source.video),
         decoded_media_verified: false, cell_qualified: false, task_complete: false, whole_gate_qualified: false };
     let phase = "original-submission", worker, completed, log, exited, admittedConnectionId;
-    let transferred = false, finishPromise, stopPromise, originalFailure;
+    let transferred = false, finishPromise, stopPromise, originalFailure, expectedRetirement;
     const stopPath = output.replace(/\.json$/, ".owner-stop.json");
     const readyPath = output.replace(/\.json$/, ".owner-ready.json");
+    const endPath = output.replace(/\.json$/, ".owner-end-receipt.json");
     const recordFailure = error => {
         report.passed = false;
         report.failure ??= { phase, name: error.name, kind: error.kind ?? null,
@@ -298,19 +345,14 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
             }
             if (intent.source.terminalEndOperationId !== undefined) {
                 assert.equal(observed.terminal_end_requested, true);
-                verifyPhysicalOwnerEndReceipt(observed.terminal_end_receipt, intent, admittedConnectionId);
-                report.final_current_owner_end = {
-                    operation_id: intent.source.terminalEndOperationId, connection_id: admittedConnectionId,
-                    elapsed_since_programme_end_ms: observed.terminal_end_receipt.elapsed_since_programme_end_ms,
-                    original_cutoff_ms: 67000, mutation_submissions: 1,
-                };
-                report.final_owner_end_files = {};
-                for (const suffix of ["owner-end-intent", "owner-end-receipt"]) {
-                    const path = output.replace(/\.json$/, "." + suffix + ".json");
-                    const info = await stat(path); assert.equal(info.mode & 0o077, 0);
-                    assert.ok(info.size > 0 && info.size <= 65536);
-                    report.final_owner_end_files[suffix] = hash(await readFile(path));
-                }
+                const marker = await readOwnerEndMarker(endPath, intent, admittedConnectionId);
+                assert.deepEqual(marker.original, observed.terminal_end_receipt);
+                report.final_current_owner_end = marker.end;
+                const endIntent = output.replace(/\.json$/, ".owner-end-intent.json");
+                const info = await stat(endIntent); assert.equal(info.mode & 0o077, 0);
+                assert.ok(info.size > 0 && info.size <= 65536);
+                report.final_owner_end_files = { "owner-end-intent": hash(await readFile(endIntent)),
+                    "owner-end-receipt": marker.sha256 };
             }
             if (intent.source.data !== undefined) {
                 const receipt = await readPhysicalDataReceipt(output.replace(/\.json$/, ".data-receipt.json"));
@@ -336,6 +378,11 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
                 assert.equal(observed.owner_control, true);
                 assert.equal(observed.owner_ready, true);
                 if (report.target_stop_requested) assert.equal(observed.stop_requested, true);
+                if (expectedRetirement) {
+                    assert.deepEqual(observed.verified_retirement, expectedRetirement);
+                    assert.equal(observed.stop_requested, false);
+                    report.target_signed_retirement = observed.verified_retirement;
+                }
             }
             report.passed = !report.failure;
         } catch (error) { recordFailure(error); throw error; }
@@ -447,7 +494,7 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         assert.deepEqual(movementFacts(recovered.value), movementFacts(moved));
         report.original_reference_preserved = true;
         phase = "original-source-owner-join";
-        await retireOriginal({ reference: structuredClone(reference), original: retiredOriginal,
+        await retireOriginal({ reference: structuredClone(reference), recordId, original: retiredOriginal,
             movement: structuredClone(movementFacts(moved)) });
         report.original_source_owner_joined = true;
         if (live) {
@@ -481,7 +528,25 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
                 // These methods never submit a service mutation. A subsequent
                 // move owns the original operation and this owner's retirement.
                 join: finish,
+                retireAndJoin: async proof => {
+                    assert.equal(proof.reference.command, "connection.replace");
+                    assert.equal(proof.reference.scope.conversation_id, intent.conversationId);
+                    assert.equal(proof.reference.scope.session_id, intent.sessionId);
+                    assert.equal(proof.reference.scope.connection_id, moved.connection.id);
+                    assert.deepEqual(proof.movement.retired, [moved.connection.id]);
+                    assert.ok(id(proof.reference.operation_id) && id(proof.recordId));
+                    assert.notEqual(proof.reference.operation_id, intent.operationId);
+                    expectedRetirement = { original_operation_id: intent.operationId,
+                        operation_id: proof.reference.operation_id, record_id: proof.recordId,
+                        connection_id: moved.connection.id };
+                    await saveAtomic(output.replace(/\.json$/, ".owner-retirement-hint.json"), expectedRetirement);
+                    return finish();
+                },
                 stopAndJoin: async () => { await requestStop(); return finish(); },
+                ...(intent.source.terminalEndOperationId === undefined ? {} : {
+                    waitForFinalEnd: ({ startedAt, now, signal }) => waitForPhysicalOwnerEndMarker(
+                        endPath, intent, moved.connection.id, { startedAt, now, signal, hasExited: () => exited !== undefined }),
+                }),
             });
         }
         return await finish();
@@ -490,13 +555,18 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         let cleanupError;
         try { if (!transferred && !finishPromise) await cleanup(); }
         catch (error) { cleanupError = error; }
+        const beforePhysicalTarget = phase === "original-submission" &&
+            !worker && !report.original_root_completed;
+        const submissionRefused = beforePhysicalTarget && originalFailure?.certainty === "refused";
+        const submissionCancelled = beforePhysicalTarget && originalFailure?.kind === "cancelled" &&
+            originalFailure.certainty === "not-submitted";
         if (originalFailure) recordPrivateTargetCleanup(originalFailure, {
             format: "connect/original-private-target-cleanup/1", transferred,
             completion_observed: report.original_root_completed,
-            submission_definitively_refused: originalFailure.certainty === "refused" &&
-                phase === "original-submission" && !worker && !report.original_root_completed,
+            submission_definitively_refused: submissionRefused,
+            submission_cancelled_before_send: submissionCancelled,
             logical_outcome: report.original_root_completed ? "completed-observed" :
-                originalFailure.certainty === "refused" && phase === "original-submission" && !worker ? "not-submitted" : "unknown",
+                submissionRefused || submissionCancelled ? "not-submitted" : "unknown",
             worker_started: Boolean(worker), target_worker_joined: report.target_worker_joined,
             target_worker_forced: report.target_worker_forced,
             original_root_completed: report.original_root_completed,

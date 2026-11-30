@@ -317,6 +317,9 @@ fn telephone_resource_reservation_drains_original_read_then_keeps_one_attempt_ac
         .unwrap();
     let until = read.expires_at();
     let alias = f.store.try_native_media_read(&sources[1], None).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let original_record = f.store.try_acquire_authority(&[record]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store
@@ -327,12 +330,14 @@ fn telephone_resource_reservation_drains_original_read_then_keeps_one_attempt_ac
     );
     assert!(alias.current());
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    drop(alias);
+    drop(original_record);
     let read = f.store.try_telephone_replacement_media_read(media).unwrap();
     let attempt = f
         .store
         .begin_telephone_replacement_resources_before(read, until)
         .unwrap();
+    assert!(alias.current());
+    drop(alias);
     let reserved = Store::inspect_snapshot(f.store.path()).unwrap();
     let writer = f
         .store

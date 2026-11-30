@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {browserMatrixProgramme} from '../lib/browser_matrix_programme.mjs';
+import {browserMatrixProgramme,firefoxProgrammeCadence} from '../lib/browser_matrix_programme.mjs';
 import {browserMatrixObservation} from '../lib/browser_matrix_observation.mjs';
 import {nativeIdentity,bindNativeStreams,nativeBoundary} from '../../sdk/tests/native_activation_fixture.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>resolve=value);return {promise,resolve};};
 const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
-async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,activationRefusal=false,statisticsAtTerminal=false}={}){
+async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=false,snapshotRefusal=false,earlyTerminalWake=false,cleanupTracking=false,delayedActivation=false,receiptRefusal=null,precutOwnerFailure=null,activationRefusal=false,statisticsAtTerminal=false}={}){
  const originalClock=globalThis.performance,originalTimer=globalThis.setTimeout,originalDocument=globalThis.document;
  let now=0;const timers=[],timeOrigin=1_800_000_000_000;globalThis.performance={now:()=>now,timeOrigin};globalThis.setTimeout=(resolve,ms)=>{timers.push({at:now+ms,resolve});};
  globalThis.document={createElement:()=>({getContext:()=>({})})};
@@ -14,6 +14,11 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
  const snapshotError=Object.assign(Error('Original snapshot refusal'),{kind:'authentication',certainty:'read-only'});
  const recordedRefusal = Object.assign(Error('Original current owner refused'), {
   kind:'authentication', certainty:'refused', problem:{code:403,reason:'forbidden'}
+ });
+ const rejectOriginalOwner = (owner) => new Promise((_, reject) => {
+  const kind=precutOwnerFailure;
+  const certainty=owner==='target'?'uncertain':kind==='application'?'recorded':'read-only';
+  setTimeout(() => reject(Object.assign(Error('Original owner failure'), {name:'BrowserSdkError',kind,certainty})),8000);
  });
  const plan={programmeMs:62000,sessions:[{id:'session-a'},{id:'session-b'}],routes:Array.from({length:6},(_,index)=>({index,session:index<4?0:1,
   role:`member-${index%4+1}`,audio:`audio-${index}`,video:`video-${index}`,connection:`initial-${index}`})),moves:[]};
@@ -43,9 +48,19 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   async replaceDevice(command,options){const intent=plan.moves.find(value=>value.operation===options.operationId),target=actors[intent.targetRole],replacement=makeConnection('target-'+intent.operation,index);
    const receipt={connection:{id:replacement.id},activationState:'ready',binding:{deviceId:target.deviceId,endpointId:invalidReceipt&&index===0?'wrong':target.endpointId},retired:[id],retained:[{id:command.retain}]};
    const entry={connection:replacement,source:id,index,intent,completed:false,preparedIO:deferred()};
-   const completion=(async()=>{await entry.preparedIO.promise;if(intent.ordinal===0)await commit.promise;const binding=sources.sources[index].attachments.find(value=>value.connectionId===id);binding.capture.closed=true;entry.completed=true;return {value:receipt};})();
+   const failsBeforeCut=precutOwnerFailure&&intent.operation==='move-0-0';
+   const completion=(async()=>{
+    await entry.preparedIO.promise;
+    if(failsBeforeCut)return rejectOriginalOwner('target');
+    if(intent.ordinal===0)await commit.promise;
+    const binding=sources.sources[index].attachments.find(value=>value.connectionId===id);
+    binding.capture.closed=true;
+    entry.completed=true;
+    return {value:receipt};
+   })();
    entry.completion=completion;byOperation.set(intent.operation,entry);
    return {reference:{operation:intent.operation},referenceJson:()=>({operation:intent.operation}),wait:async()=>{
+    if(failsBeforeCut)return rejectOriginalOwner('source');
     const value = await completion;
     if (receiptRefusal === 'source' && intent.operation === 'move-0-0') throw recordedRefusal;
     return value;
@@ -119,11 +134,18 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
   if(!snapshotRefusal){
    audio('target-move-0-0',20000);
    const observed=observer.report().routes[0];
-   assert.equal(observed.audio.decoded_seconds,invalidReceipt || receiptRefusal || activationRefusal ? 0 : .02,'Only a validated postcommit target is observed while old refresh is blocked');
-   if(!invalidReceipt && !receiptRefusal && !activationRefusal){assert.equal(observed.sync.audio_envelope.raw_threshold_transitions[0].at,15.02,'Keep actual receive callback time');
+   const targetActivationRefused=invalidReceipt||receiptRefusal||precutOwnerFailure||activationRefusal;
+   assert.equal(observed.audio.decoded_seconds,targetActivationRefused ? 0 : .02,'Only a validated postcommit target is observed while old refresh is blocked');
+   if(!targetActivationRefused){assert.equal(observed.sync.audio_envelope.raw_threshold_transitions[0].at,15.02,'Keep actual receive callback time');
     audio('target-move-0-0',20000);assert.equal(observer.report().routes[0].audio.duplicate_frames,1,'Original duplicate detection remains strict');}
   }else assert.equal(byOperation.has('move-0-0'),false,'A refused fresh snapshot must not submit a replacement');
-  oldRead.resolve();await flush();await advance(40000);
+  oldRead.resolve();await flush();
+  if(precutOwnerFailure){
+   assert.equal(report.failures.length,0,'The original owners are still pending before their deadline');
+   await advance(23000);
+   assert.equal(sources.sources[0].attachments[0].capture.closed,false,'A pre-cut failure leaves the original capture open');
+  }
+  await advance(40000);
   if(earlyTerminalWake){
    for(const at of [61999,61999.5]){
     const index=timers.findIndex(timer=>timer.at===62000);assert.notEqual(index,-1,'The same original terminal deadline remains armed');
@@ -139,7 +161,7 @@ async function fixture({invalidReceipt=false,oldRefusal=false,keepaliveFailure=f
    terminalStatistics.resolve({joined:true});await flush();
   }
   await work;
-  if(invalidReceipt||oldRefusal||snapshotRefusal||receiptRefusal||activationRefusal)assert.ok(report.failures.some(value=>value.operation_id==='move-0-0'),'Verification failure remains a failed original move');
+  if(invalidReceipt||oldRefusal||snapshotRefusal||receiptRefusal||precutOwnerFailure||activationRefusal)assert.ok(report.failures.some(value=>value.operation_id==='move-0-0'),'Verification failure remains a failed original move');
   else assert.equal(report.moves.length,4);
   if(cleanupTracking){
    assert.equal(cleanupCalls.length,12);
@@ -190,6 +212,22 @@ test('both original receipt outcomes survive a definitive403 without reclassifyi
  }
 });
 
+for(const [kind,sourceCertainty] of [['deadline','read-only'],['application','recorded']]){
+ test(`pre-cut ${kind} failures on both owners block only the failed route return`,async()=>{
+  const {report,journals}=await fixture({precutOwnerFailure:kind});
+  assert.equal(report.failures.length,1);
+  const [failure]=report.failures;
+  assert.equal(failure.phase,'original-owner-receipts');
+  assert.deepEqual(failure.owner_receipts.map(({owner,status,failure})=>[owner,status,failure.kind,failure.certainty]),[
+   ['source-operation','rejected',kind,sourceCertainty],
+   ['target-preparation','rejected',kind,'uncertain'],
+  ]);
+  assert.deepEqual(report.blocked_moves.map(row=>row.operation_id),['move-0-1']);
+  assert.deepEqual(report.moves.map(row=>row.operation_id),['move-4-0','move-4-1']);
+  assert.deepEqual(journals.find(row=>row.kind==='move-failure').owner_receipts,failure.owner_receipts);
+ });
+}
+
 test('post-receipt observer403 retains both fulfilled owners and the exact failing phase', async () => {
  const {report} = await fixture({activationRefusal:true});
  const failure = report.failures.find(row => row.operation_id === 'move-0-0');
@@ -200,3 +238,32 @@ test('post-receipt observer403 retains both fulfilled owners and the exact faili
 });
 
 test('fixed programme joins the original diagnostic snapshot before handing ownership to retirement',()=>fixture({statisticsAtTerminal:true,keepaliveFailure:true}));
+
+function cadenceFixture(frames) {
+ let at=0, index=0;
+ return {
+  sources:{startupCadence:()=>({audioMs:frames[index].clock??at,draws:Array(6).fill(frames[index].draws??index*15)})},
+  observer:{startupCadence:()=>Array.from({length:6},(_,route)=>({
+   audio:route===5&&frames[index].lastAudio!==undefined?frames[index].lastAudio:index*25,
+   video:route===5&&frames[index].lastVideo!==undefined?frames[index].lastVideo:index*15}))},
+  timing:{now:()=>at,pause:async ms=>{index++;at+=frames[index].wait??ms;}},
+ };
+}
+test('Firefox cadence requires two consecutive source and six-receiver windows before origin',async()=>{
+ const {sources,observer,timing}=cadenceFixture([{}, {clock:300,lastAudio:12}, {}, {}, {lastVideo:38}, {}, {}, {}]);
+ const report=await firefoxProgrammeCadence(sources,observer,8000,timing);
+ assert.deepEqual(report,{passed:true,elapsed_ms:3000,windows:6,consecutive_stable_windows:2});
+});
+test('Firefox cadence refuses shared clock slowdown and delayed samples within the original startup budget',async()=>{
+ const {sources,observer,timing}=cadenceFixture([{}, {wait:720}, {clock:1000}, {clock:1400}, {clock:1800}]);
+ const report=await firefoxProgrammeCadence(sources,observer,2500,timing);
+ assert.deepEqual(report,{passed:false,elapsed_ms:2220,windows:4,consecutive_stable_windows:0});
+});
+test('Firefox render startup refusal cannot start the original programme or journal a move',async()=>{
+ const report={};
+ await assert.rejects(browserMatrixProgramme({plan:{programmeMs:62000,moves:Array(4)},
+  observer:{async initial(){throw Object.assign(Error('fixture'),{kind:'original-render'});}},
+  sources:{beginProgramme(){assert.fail('source programme started');}},
+  journal(){assert.fail('journal written');},report,requireFirefoxCadence:true}),{name:'FirefoxCadenceStartupError'});
+ assert.deepEqual(report,{decoder_startup_failure:{name:'Error',kind:'original-render'}});
+});

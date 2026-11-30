@@ -4,7 +4,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import { deviceMovementWorkload } from "../lib/transport_movement_workload.mjs";
+import { deviceMovementWorkload, persistMovementSummary } from "../lib/transport_movement_workload.mjs";
 import { observeMovementSessions } from "../lib/transport_movement_sessions.mjs";
 import { MOVE_START_OFFSETS_MS, MOVEMENT_PROFILE, MOVEMENT_PROFILE_SHA256 } from "../lib/transport_movement_profile.mjs";
 
@@ -19,6 +19,7 @@ async function scenario(mode) {
     const physicalRetired = new Set();
     const controllers = [{ owner: "existing-original-helper" }, { owner: "existing-controller-helper" }];
     const handles = new Map(), finalReads = [];
+    const pendingCaptures = new Map();
     const connection = (id, generation) => { const handle = ({ id, async refresh() {
         if (mode === "retirement-refusal" && physicalRetired.has(id)) throw Object.assign(Error("current metadata refused"), { kind: "authorization", certainty: "read-only" });
         return { id, generation: generation + Number(physicalRetired.has(id)), state: physicalRetired.has(id) ? "retired" : "active", streamRevision: 2 }; },
@@ -29,12 +30,24 @@ async function scenario(mode) {
     for (const [sid, client] of controllers.entries()) client.raw = { read: async (request, options) => {
         assert.equal(request.cid, "original-room"); assert.equal(request.type, "conversation.get");
         assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 5000);
+        const first = !finalReads.some(read => read.sid === sid);
         finalReads.push({ sid, client, request, options });
+        if (mode === "retirement-during-capture" && first) {
+            throw Object.assign(Error("original retirement storage unavailable"), {
+                problem: { code: 503, reason: "storage-unavailable" },
+            });
+        }
         const items = [];
         for (const [id, handle] of handles) if (id.startsWith("candidate-" + sid + "-")) {
             const current = await handle.refresh();
             items.push({ kind: "connection", data: { connection_id: current.id, session_id: "session-" + sid,
                 state: current.state, generation: current.generation } });
+        }
+        if (mode === "retirement-during-capture") {
+            const capture = pendingCaptures.get(sid);
+            assert.ok(capture, "the retirement read must run while original capture collection is held");
+            assert.ok(items.some(item => item.data.state === "retired" && item.data.connection_id.endsWith("-1")));
+            capture();
         }
         return [{ value: { type: "ack", payload: {} } }, { value: { type: "conversation.snapshot",
             payload: { revision: 9, cursor: "controller-watermark", has_more: false, items } } }];
@@ -113,8 +126,8 @@ async function scenario(mode) {
         revisions[sid]++;
         const moved = { retired: [options.connectionId], binding: { generation: options.originalGeneration + 1 } };
         const reference = { command: "connection.replace", operation_id: options.operationId,
-            scope: { connection_id: options.connectionId } };
-        await options.retireOriginal({ reference, original: { id: options.connectionId,
+            scope: { conversation_id: options.conversationId, session_id: options.sessionId, connection_id: options.connectionId } };
+        await options.retireOriginal({ reference, recordId: "record-" + options.operationId, original: { id: options.connectionId,
             state: "retired", generation: options.originalGeneration + 1 }, movement: moved });
         await mkdir(options.directory);
         await writeFile(join(options.directory, "target-observation.json"), JSON.stringify({
@@ -140,10 +153,37 @@ async function scenario(mode) {
                 connection_id: "candidate-" + sid + "-" + ordinal, mutation_submissions: 1,
                 original_cutoff_ms: 67000, elapsed_since_programme_end_ms: 200 };
             if (mode === "foreign-final-end" && sid === 0) stage.final_current_owner_end.connection_id = "foreign";
+            stage.final_owner_end_files = { "owner-end-receipt": "e".repeat(64) };
+            if (mode === "changed-final-end" && sid === 0) stage.final_owner_end_files["owner-end-receipt"] = "f".repeat(64);
         } else assert.equal(options.source.terminalEndOperationId, undefined);
         let result;
+        let resolveEnd;
+        const originalEnd = new Promise(resolve => { resolveEnd = resolve; });
+        const candidateId = "candidate-" + sid + "-" + ordinal;
         admitted.push(options.operationId);
-        return { reference, movement: moved, connection: connection("candidate-" + sid + "-" + ordinal, options.originalGeneration + 1),
+        return { reference, movement: moved, connection: connection(candidateId, options.originalGeneration + 1),
+            async waitForFinalEnd({ signal }) {
+                const cancelled = () => Object.assign(Error("original movement cancelled"), { kind: "cancelled" });
+                if (signal.aborted) throw cancelled();
+                let onAbort;
+                try {
+                    return await Promise.race([originalEnd, new Promise((_, reject) => {
+                        onAbort = () => reject(cancelled());
+                        signal.addEventListener("abort", onAbort, { once: true });
+                    })]);
+                } finally { signal.removeEventListener("abort", onAbort); }
+            },
+            async retireAndJoin(proof) {
+                assert.equal(proof.reference.command, "connection.replace");
+                assert.equal(proof.reference.scope.conversation_id, options.conversationId);
+                assert.equal(proof.reference.scope.session_id, options.sessionId);
+                assert.equal(proof.reference.scope.connection_id, candidateId);
+                assert.deepEqual(proof.movement.retired, [candidateId]);
+                assert.equal(proof.recordId, "record-" + proof.reference.operation_id);
+                assert.notEqual(proof.reference.operation_id, options.operationId);
+                if (!result) { stopped.push(options.operationId); result = stage; }
+                return result;
+            },
             async stopAndJoin() {
                 if (!result) { stopped.push(options.operationId); result = stage; }
                 finalWaits.get(options.operationId)?.(result);
@@ -155,8 +195,21 @@ async function scenario(mode) {
                     if (finalWaits.size === 2) setImmediate(() => signal.abort());
                 });
                 if (!result) { joined.push(options.operationId); result = stage; }
-                return new Promise(done => {
-                    finalWaits.set(options.operationId, () => { physicalRetired.add("candidate-" + sid + "-" + ordinal); done(result); });
+                return new Promise((done, reject) => {
+                    finalWaits.set(options.operationId, () => {
+                        physicalRetired.add(candidateId);
+                        resolveEnd({ end: stage.final_current_owner_end, sha256: "e".repeat(64) });
+                        if (mode !== "retirement-during-capture") { done(result); return; }
+                        const watchdog = setTimeout(() => {
+                            pendingCaptures.delete(sid);
+                            reject(Error("retirement read waited behind held capture collection"));
+                        }, 200);
+                        pendingCaptures.set(sid, () => {
+                            clearTimeout(watchdog);
+                            pendingCaptures.delete(sid);
+                            done(result);
+                        });
+                    });
                     if (finalWaits.size === (mode === "isolated-outbound" ? 1 : 2)) {
                         clock = 62500; for (const finish of finalWaits.values()) finish();
                     }
@@ -248,9 +301,10 @@ async function scenario(mode) {
             assert.equal(new Set([...stopped, ...joined]).size, admitted.length);
             return;
         }
-        if (!["normal", "data", "early-wake", "prepared-video", "prepared-video-data", "reuse-inspection", "observer-deadline-after-movement"].includes(mode)) {
+        if (!["normal", "data", "early-wake", "prepared-video", "prepared-video-data", "reuse-inspection", "observer-deadline-after-movement",
+            "retirement-during-capture"].includes(mode)) {
             await assert.rejects(run, error => ["unknown", "retained-failure", "data-failure", "external-failure"].includes(mode) ? error === original :
-                ["foreign-final-end", "no-progress-wait"].includes(mode) ? error.code === "ERR_ASSERTION" : mode === "retirement-refusal" ? error.certainty === "read-only" : error.kind === "cancelled");
+                ["foreign-final-end", "changed-final-end", "no-progress-wait"].includes(mode) ? error.code === "ERR_ASSERTION" : mode === "retirement-refusal" ? error.certainty === "read-only" : error.kind === "cancelled");
             assert.equal(retainedJoined, true);
             if (["unknown", "data-failure", "retained-failure"].includes(mode)) {
                 assert.equal(reported.length, 1);
@@ -260,7 +314,7 @@ async function scenario(mode) {
             }
             assert.equal(new Set(starts.map(v => v.operationId)).size, starts.length);
             if (mode === "retirement-refusal") assert.ok(joined.length >= 1 && joined.length <= 2);
-            else assert.equal(joined.length, ["cancel-after4", "foreign-final-end"].includes(mode) ? 2 : 0);
+            else assert.equal(joined.length, ["cancel-after4", "foreign-final-end", "changed-final-end"].includes(mode) ? 2 : 0);
             assert.equal(new Set([...stopped, ...joined]).size, admitted.length);
             assert.ok(subscriptions.length <= admitted.length);
             const failure = JSON.parse(await readFile(join(directory, "run/movement-failure.json"), "utf8"));
@@ -292,7 +346,10 @@ async function scenario(mode) {
         const { observation, currentConnections } = await run;
         assert.equal(originalObservations.length, 1);
         assert.equal(originalObservations[0], observation);
-        assert.deepEqual(originalObservations[0], JSON.parse(await readFile(join(directory, "run/movement.json"), "utf8")));
+        const reportFile = join(directory, "run/movement.json");
+        await assert.rejects(readFile(reportFile), { code: "ENOENT" });
+        await persistMovementSummary(join(directory, "run"), observation);
+        assert.deepEqual(observation, JSON.parse(await readFile(reportFile, "utf8")));
         assert.equal(starts.length, 4); assert.equal(subscriptions.length, dataProfile ? 4 : 0);
         assert.equal(new Set(starts.map(v => v.operationId)).size, 4);
         assert.equal(new Set(subscriptions.map(v => v.options.operationId)).size, dataProfile ? 4 : 0);
@@ -330,8 +387,8 @@ async function scenario(mode) {
         assert.equal(observation.full_timeline_decoded, false);
         assert.equal(observation.task_complete, false);
         assert.equal(retainedJoined, true);
-        assert.equal(finalReads.length, 2);
-        assert.deepEqual(finalReads.map(read => read.sid).sort(), [0, 1]);
+        const expectedReads = mode === "retirement-during-capture" ? [0, 0, 1, 1] : [0, 1];
+        assert.deepEqual(finalReads.map(read => read.sid).sort(), expectedReads);
         assert.equal(new Set(finalReads.map(read => read.client)).size, 2);
         assert.equal(observation.current_owner_end.current_connections_ended, 6);
         assert.deepEqual(observation.current_owner_end.physical.map(end => end.index).sort(), [0, 4]);
@@ -352,6 +409,7 @@ test("parent cancellation stops both final natural source waits and cannot promo
 test("a failed retained end cancels movement and joins every already admitted physical owner", () => scenario("retained-failure"));
 test("an original external media error survives an earlier settling retained-end cancellation", () => scenario("external-failure"));
 test("a final end receipt for a foreign Connection cannot pass four successful roots", () => scenario("foreign-final-end"));
+test("a final end marker must match the bytes bound to the joined capture", () => scenario("changed-final-end"));
 test("a completed final end cannot replace current-authorized retirement metadata for that same owner", () => scenario("retirement-refusal"));
 test("two Session chains cannot silently share one serialized ordinary control helper", async () => {
     const shared = {};
@@ -366,6 +424,7 @@ test("two Session chains cannot silently share one serialized ordinary control h
 
 
 test("movement reuses the joined stage inspection without rereading its large capture before original retirement", () => scenario("reuse-inspection"));
+test("the current-authorized retirement reads complete while both original captures are held", () => scenario("retirement-during-capture"));
 test("movement refuses missing root-boundary proof, unjoined inspection and foreign clock or capture hash", async () => {
     for (const mode of ["missing-root-verification", "unjoined-inspector", "foreign-inspected-clock", "invalid-inspected-hash"])
         await scenario(mode);

@@ -255,28 +255,54 @@ impl Runtime {
             // Retention is metadata only: public Cut success is still below.
             p.own_original_freeze_plan(root, &plan)?;
             let (frontier, withdrawal) = if let Some(scope) = bridge_scope {
-                let (roles, i) = super::super::projection::read(
-                    &self.role_projection,
-                    &self.stop,
-                    until.min(scope.deadline()),
-                    || async {
-                        self.continuation_read_once(root, started, Phase::FreezeVideo(plan.clone()))
+                let until = until.min(scope.deadline());
+                let withdrawal = loop {
+                    if cancel.is_cancelled() {
+                        terminal(root, "bridge-freeze-root-cancelled", "cancelled");
+                        return Err(Error::forbidden());
+                    }
+                    let (roles, i) = super::super::projection::read(
+                        &self.role_projection,
+                        &self.stop,
+                        until,
+                        || async {
+                            self.continuation_read_once(
+                                root,
+                                started,
+                                Phase::FreezeVideo(plan.clone()),
+                            )
                             .await
-                    },
-                )
-                .await?;
-                drop(roles);
-                // Pre-cut readiness retains media through a fresh authorize
-                // step. Only this exact original withdrawal can establish F.
-                let withdrawal = self
-                    .core
-                    .withdraw_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                        },
+                    )
                     .await
                     .map_err(|error| {
-                        terminal(root, "bridge-withdrawal", participant_kind(&error));
-                        Error::forbidden()
+                        terminal(root, "bridge-freeze-projection", &error.code);
+                        error
                     })?;
-                drop(i);
+                    drop(roles);
+                    let attempt = self
+                        .core
+                        .try_withdraw_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                        .await;
+                    drop(i);
+                    match attempt {
+                        Ok(Some(withdrawal)) => break withdrawal,
+                        Ok(None) => {} // Same live bridge and exact Unstarted freeze slot.
+                        Err(error) => {
+                            terminal(root, "bridge-withdrawal", participant_kind(&error));
+                            return Err(Error::forbidden());
+                        }
+                    }
+                    tokio::select! {biased;
+                        _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                        _=cancel.cancelled()=>return Err(Error::forbidden()),
+                        _=tokio::time::sleep_until(until)=>{
+                            terminal(root, "bridge-freeze-cutoff", "authority-busy");
+                            return Err(Error::new("authority-busy", "Original bridge withdrawal admission cutoff elapsed"));
+                        },
+                        _=tokio::time::sleep(Duration::from_millis(20))=>{},
+                    }
+                };
                 (withdrawal.frontier_owner().clone(), Some(withdrawal))
             } else {
                 let frontier = loop {
@@ -315,7 +341,7 @@ impl Runtime {
                     };
                     let attempt = self
                         .core
-                        .try_freeze_staged_public_video_with_reservation(&plan, reserved, &i)
+                        .try_anchor_staged_public_video_with_reservation(&plan, reserved, &i)
                         .await;
                     drop(i);
                     match attempt {
@@ -381,10 +407,9 @@ impl Runtime {
                     let warm = match &withdrawal {
                         Some(original) => self
                             .core
-                            .prepare_staged_withdrawn_public_video_bridge_warm_with_held(
+                            .try_prepare_staged_withdrawn_public_video_bridge_warm_with_held(
                                 &plan, original, &i,
-                            )
-                            .map(Some),
+                            ),
                         None => self
                             .core
                             .try_prepare_staged_public_video_warm_with_held(&plan, &i),
@@ -502,6 +527,75 @@ impl Runtime {
                     terminal(root, "decoded-ready-phase-publication", &error.code);
                     error
                 })?;
+            if withdrawal.is_none() {
+                // Readiness is durable and the original handler has released its
+                // readers. Take fresh drain-compatible authority for the exact
+                // old egress, then release it before waiting for the new picture.
+                #[cfg(feature = "test-support")]
+                let seal_probe = self.start_incumbent_writer_probe(root).await?;
+                let mut first_deferral = true;
+                super::final_seal::finish(&self.stop, &cancel, root.deadline, || {
+                    let note_first = std::mem::take(&mut first_deferral);
+                    #[cfg(feature = "test-support")]
+                    let seal_probe = seal_probe.as_ref();
+                    let plan = &plan;
+                    let cancel = &cancel;
+                    async move {
+                        let (roles, authority) = tokio::select! { biased;
+                            _ = cancel.cancelled() => return Err(Error::forbidden()),
+                            read = super::super::projection::read(
+                                &self.role_projection, &self.stop, root.deadline,
+                                || self.continuation_read_once(root, started, Phase::FreezeVideo(plan.clone())),
+                            ) => read?,
+                        };
+                        drop(roles);
+                        let sealed = self.core.try_seal_staged_public_video_after_ready_with_held(plan, frontier, &authority).await;
+                        drop(authority);
+                        match sealed {
+                            Ok(None) if note_first => {
+                                #[cfg(feature = "test-support")]
+                                if let Some(probe) = seal_probe {
+                                    probe.observe_restored_deferral();
+                                }
+                                tracing::debug!(target:"connect_service::original_replacement_terminal",
+                                    boundary="public-video-seal-deferred",operation=%root.origin.request().operation_id,
+                                    "Original incumbent still active after metadata exclusion");
+                                Ok(None)
+                            }
+                            Ok(value) => Ok(value),
+                            Err(error) => {
+                                terminal(root, "seal-old-video-after-ready", participant_kind(&error));
+                                Err(super::super::projection::core_plan_error(error))
+                            }
+                        }
+                    }
+                }).await?;
+                finish_warm_invocation(
+                    self,
+                    root,
+                    root.deadline,
+                    warm.request_final_picture().await,
+                )
+                .await
+                .map_err(|error| {
+                    terminal(root, "final-picture-request", stream_kind(&error));
+                    stream_error(error)
+                })?;
+                let scopes = warm.scopes();
+                let [target] = scopes.as_slice() else {
+                    return Err(Error::forbidden());
+                };
+                target
+                    .wait_final_keyframe_submission()
+                    .await
+                    .map_err(|error| {
+                        terminal(root, "final-keyframe-submission", stream_kind(&error));
+                        stream_error(error)
+                    })?;
+                p.require_final_keyframe_submission().inspect_err(|error| {
+                    terminal(root, "final-keyframe-proof", &error.code);
+                })?;
+            }
             p.ready_recorded.store(true, Ordering::Release);
             Ok(())
         })

@@ -71,16 +71,17 @@ fn begin_fixture_phase(
             Err(error) => return Err(error),
         };
         original_until = original_until.min(read.expires_at());
-        match f
-            .store
-            .begin_telephone_replacement_phase_before(read, phase.clone(), original_until)
-        {
-            Ok(attempt) => return Ok(attempt),
-            Err(error)
-                if error.code == "authority-busy"
-                    && error.message
-                        == "Current authority is busy; retry the same logical operation" =>
-            {
+        let wait = crate::AuthorityWait::new(
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        );
+        match f.store.try_begin_telephone_replacement_phase_with_wait(
+            read,
+            phase,
+            original_until,
+            &wait,
+        ) {
+            Ok(Some(attempt)) => return Ok(attempt),
+            Ok(None) => {
                 admission_missed(original_until);
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -112,11 +113,31 @@ fn prepared(
             let mut revisions = std::collections::BTreeMap::new();
             for source in sources {
                 let before:u64=f.store.connection().unwrap().query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[source.connection_id()],|r|r.get(0)).unwrap();
-                revisions.insert(source.runtime_connection_id().into(), before + 1);
+                revisions.insert(source.runtime_connection_id().into(), (before, before));
             }
-            revisions.insert(read.audio().candidate.clone(), 3);
+            revisions.insert(
+                read.audio().candidate.clone(),
+                (
+                    read.audio().stream_revision,
+                    read.audio().stream_revision + 1,
+                ),
+            );
+            let mut changed_peer = revisions.clone();
+            changed_peer
+                .get_mut(sources[0].runtime_connection_id())
+                .unwrap()
+                .1 += 1;
+            assert_eq!(
+                read.capture_candidate_only_activation_revisions(changed_peer)
+                    .unwrap_err()
+                    .code,
+                "conflict"
+            );
             capture = capture
-                .with_audience(read.capture_activation_revisions(revisions).unwrap())
+                .with_audience(
+                    read.capture_candidate_only_activation_revisions(revisions)
+                        .unwrap(),
+                )
                 .unwrap();
         }
         drop(read);
@@ -126,6 +147,52 @@ fn prepared(
     }
     resources
 }
+
+#[test]
+fn telephone_muted_activation_keeps_existing_route_revisions() {
+    let (f, origin, sources, _, key) = setup_runtime(true);
+    let durable_revision = |source: &crate::NativeMediaOrigin| {
+        f.store.connection().unwrap().query_row(
+            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
+            [source.connection_id()],
+            |row| row.get::<_, u64>(0),
+        ).unwrap()
+    };
+    let before: Vec<_> = sources
+        .iter()
+        .map(|source| durable_revision(source))
+        .collect();
+    let resources = prepared(&f, &origin, &sources, &key);
+    let read = f
+        .store
+        .try_telephone_replacement_scene_read(resources, &sources)
+        .unwrap();
+    for (source, expected) in sources.iter().zip(before) {
+        assert_eq!(durable_revision(source), expected);
+    }
+    let json: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT audience_json FROM telephone_replacement_phases WHERE phase='activate'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let candidate = &recorded[read.audio().candidate.as_str()];
+    assert_eq!(
+        candidate[3].as_u64(),
+        candidate[2].as_u64().and_then(|v| v.checked_add(1))
+    );
+    for source in &sources {
+        let row = &recorded[source.runtime_connection_id()];
+        assert_eq!(row[2].as_u64(), Some(durable_revision(source)));
+        assert_eq!(row[2], row[3]);
+    }
+}
+
 fn attempt(
     f: &Fixture,
     origin: &NativeReplacementOrigin,
@@ -181,6 +248,43 @@ fn telephone_commit_requires_confirmed_private_readiness_and_never_begins_twice(
     );
     assert_eq!(f.count("telephone_replacement_commits"), 0);
 }
+#[test]
+fn pending_telephone_cut_outlives_only_the_preparation_expiry_and_only_after_exact_confirmation() {
+    let (f, origin, sources, _, key) = setup_runtime(true);
+    let (_, captured) = attempt(&f, &origin, &sources, &key);
+    let expiry: i64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
+            [origin.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        f.store
+            .native_replacement_due_at_for_test(&origin, expiry)
+            .unwrap(),
+        Some(true)
+    );
+    f.store
+        .record_telephone_replacement_committed(&captured)
+        .unwrap();
+    assert_eq!(
+        f.store
+            .native_replacement_due_at_for_test(&origin, expiry)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        f.store
+            .native_replacement_due_at_for_test(&origin, i64::MAX)
+            .unwrap(),
+        Some(true)
+    );
+}
+
 #[test]
 fn telephone_commit_records_actual_capture_before_projection_and_established_read_ignores_old_credentials(
 ) {
@@ -299,6 +403,124 @@ fn telephone_commit_uncertainty_late_known_result_and_projection_rollback_never_
         .record_telephone_replacement_commit_uncertain(&a.uncertain())
         .is_err());
 }
+#[test]
+fn telephone_route_publication_retries_original_projection_after_final_acknowledgment_fails() {
+    let (f, origin, sources, _, key) = setup_runtime(true);
+    let (_, capture) = attempt(&f, &origin, &sources, &key);
+    f.store
+        .record_telephone_replacement_committed(&capture)
+        .unwrap();
+    let target = f
+        .store
+        .prepare_telephone_route_publication(&capture)
+        .unwrap();
+    let state = || {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state,result_json,revision FROM operations WHERE record_id=?1",
+                [target.record_id()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, u64>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let pending = state();
+    assert_eq!((&*pending.0, &pending.1), ("committing", &None));
+    {
+        let scope =
+            crate::AuthorityScope::record(target.record_id(), crate::AuthorityMode::Write).unwrap();
+        let held = f.store.try_acquire_authority(&[scope]).unwrap();
+        let c = f.store.connection_with_authority(&held).unwrap();
+        // A write fence for this record is not the engine's installed-route receipt.
+        assert!(c.execute("UPDATE operations SET state='completed',result_json=(SELECT result_json FROM telephone_route_publications WHERE operation_record_id=?1),revision=revision+1 WHERE record_id=?1", [target.record_id()]).is_err());
+    }
+    assert_eq!(state(), pending);
+    f.store.connection().unwrap().execute_batch(
+        "CREATE TRIGGER deny_public_ack BEFORE UPDATE OF state ON operations WHEN NEW.state='completed' BEGIN SELECT RAISE(ABORT,'fixture'); END;"
+    ).unwrap();
+    assert_eq!(
+        f.store
+            .complete_telephone_route_publication(&target)
+            .unwrap_err()
+            .code,
+        "storage-unavailable"
+    );
+    let replay = f
+        .store
+        .prepare_telephone_route_publication(&capture)
+        .unwrap();
+    assert_eq!(target.record_id(), replay.record_id());
+    assert_eq!(target.snapshot().generation, replay.snapshot().generation);
+    assert_eq!(state(), pending);
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_public_ack")
+        .unwrap();
+    // Final publication is metadata. An admitted original route read can span it.
+    let granted = f.store.try_telephone_media_read(target.clone()).unwrap();
+    f.store
+        .complete_telephone_route_publication(&replay)
+        .unwrap();
+    assert!(granted.current());
+    drop(granted);
+    let done = state();
+    assert_eq!(&*done.0, "completed");
+    assert!(done.1.is_some());
+    assert_eq!(done.2, pending.2 + 1);
+    f.store
+        .complete_telephone_route_publication(&target)
+        .unwrap();
+    assert_eq!(state(), done);
+    assert_eq!(f.count("telephone_route_publications"), 1);
+    assert_eq!(f.count("telephone_replacement_commits"), 1);
+    assert_eq!(f.count("telephone_connection_lifetimes"), 1);
+}
+
+#[test]
+fn telephone_route_publication_refuses_revoked_authority_and_retires_only_the_pending_original() {
+    let (f, origin, sources, _, key) = setup_runtime(true);
+    let (_, capture) = attempt(&f, &origin, &sources, &key);
+    f.store
+        .record_telephone_replacement_committed(&capture)
+        .unwrap();
+    let target = f
+        .store
+        .prepare_telephone_route_publication(&capture)
+        .unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &key).unwrap();
+    assert!(f
+        .store
+        .complete_telephone_route_publication(&target)
+        .is_err());
+    let absent = Absent {
+        id: target.snapshot().runtime_connection_id.clone(),
+        generation: target.snapshot().generation,
+    };
+    f.store
+        .settle_telephone_connection_cleanup(&target, &absent)
+        .unwrap();
+    assert!(f
+        .store
+        .complete_telephone_route_publication(&target)
+        .is_err());
+    let row = f
+        .store
+        .record_telephone_replacement_committed(&capture)
+        .unwrap();
+    assert_eq!(row.state, OperationState::Unknown);
+    assert!(row.result.is_none());
+    assert_eq!(f.count("telephone_replacement_commits"), 1);
+}
+
 struct Absent {
     id: String,
     generation: u64,
@@ -987,6 +1209,9 @@ fn telephone_commit_consumes_planning_read_and_keeps_only_original_short_cut_wri
         .store
         .try_telephone_replacement_scene_read(resources.clone(), &sources)
         .unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let blocker = f.store.try_acquire_authority(&[record.clone()]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store
@@ -997,7 +1222,7 @@ fn telephone_commit_consumes_planning_read_and_keeps_only_original_short_cut_wri
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     assert!(alias.current());
-    drop(alias);
+    drop(blocker);
     let planning = f
         .store
         .try_telephone_replacement_scene_read(resources, &sources)
@@ -1011,16 +1236,19 @@ fn telephone_commit_consumes_planning_read_and_keeps_only_original_short_cut_wri
     let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
     assert_eq!(
         f.store
-            .try_acquire_authority(&[scope.clone()])
+            .try_acquire_authority(&[record.clone()])
             .unwrap_err()
             .code,
         "authority-busy"
     );
+    assert!(alias.current());
+    assert!(f.store.try_acquire_authority(&[scope.clone()]).is_ok());
     let row: (u64, String) = f.store.connection().unwrap().query_row("SELECT COUNT(*),e.state FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'", [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
     assert_eq!(row, (1, "submitting".into()));
     drop(cut);
+    drop(alias);
     assert!(
-        f.store.try_acquire_authority(&[scope]).is_ok(),
+        f.store.try_acquire_authority(&[record]).is_ok(),
         "no Writer hidden in immutable attempt"
     );
     let uncertain = attempt.uncertain();
@@ -1054,6 +1282,9 @@ fn fixture_phase_retry_preserves_original_cutoff_and_reserves_once_after_actual_
         .store
         .try_telephone_replacement_scene_read(resources.clone(), &sources)
         .unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let competing_original_record = f.store.try_acquire_authority(&[record]).unwrap();
     let before = f.count("telephone_replacement_phases");
     let (miss_tx, miss_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
@@ -1079,13 +1310,14 @@ fn fixture_phase_retry_preserves_original_cutoff_and_reserves_once_after_actual_
         });
         let missed = miss_rx.recv_timeout(std::time::Duration::from_secs(1));
         let untouched = f.count("telephone_replacement_phases") == before;
-        drop(original_reader);
+        drop(competing_original_record);
         let _ = resume_tx.send(());
         let joined = worker.join();
         (missed, untouched, joined)
     });
     let attempt = joined.unwrap().unwrap();
-    let first_cutoff = missed.expect("real original Read must force a pre-DML deadline refusal");
+    let first_cutoff =
+        missed.expect("the original Record reader must force a pre-DML deadline refusal");
     assert!(untouched);
     assert_eq!(f.count("telephone_replacement_phases"), before + 1);
     let current = f
@@ -1094,6 +1326,8 @@ fn fixture_phase_retry_preserves_original_cutoff_and_reserves_once_after_actual_
         .unwrap();
     assert!(current.current() && current.expires_at() <= first_cutoff);
     drop(current);
+    assert!(original_reader.current());
+    drop(original_reader);
     f.store
         .record_telephone_replacement_phase(&attempt.uncertain())
         .unwrap();

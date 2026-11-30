@@ -35,8 +35,10 @@ async function environment(run){
   constructor(fn){this.fn=fn;watchers.push(this);}observe(canvas,options){this.canvas=canvas;this.options=options;}
   disconnect(){this.disconnected=true;}
  }
- class Video{
-  constructor(){videos.push(this);}async play(){}pause(){this.paused=true;}
+ class Video extends EventTarget{
+  videoWidth=640;videoHeight=360;
+  constructor(){super();videos.push(this);}async play(){}pause(){this.paused=true;}
+  mozCaptureStream(){return new Stream([new Track('video',{width:this.videoWidth,height:this.videoHeight})]);}
   requestVideoFrameCallback(fn){this.callback=fn;return 1;}cancelVideoFrameCallback(){this.callback=undefined;}
  }
  class Node{
@@ -100,6 +102,29 @@ test('RTC arbitrary supplied canvas-like tracks still fail their actual constrai
  await assert.rejects(()=>owner.capture({video:'camera',stream:new e.Stream([track])},{timeoutMs:100}),{code:'media'});
  assert.equal(track.constraints,1);assert.equal(track.readyState,'ended');assert.equal(e.peers[0].getSenders()[1].track,null);assert.equal(e.watchers.length,0);
 }));
+test('RTC borrowed presentation keeps its native frames and bounds the sender while retiring individual owners',()=>environment(async e=>{
+ const element=new HTMLVideoElement(),context=new e.Context(),input=new e.Node(context);
+ const old=await e.open('old-element'),next=await e.open('next-element');
+ const oldCapture=await old.capture({audio:true,audioNode:input,video:'camera',videoElement:element},{timeoutMs:100});
+ const replacement=await next.capture({audio:true,audioNode:input,video:'camera',videoElement:element},{timeoutMs:100});
+ const prior=e.peers[0].getSenders()[1],successor=e.peers[1].getSenders()[1];
+ assert.notEqual(prior.track,successor.track);
+ assert.equal(prior.track.constraints,0);
+ assert.equal(successor.track.constraints,0);
+ assert.equal(successor.getParameters().encodings[0].maxFramerate,30);
+ assert.equal(input.edges.size,2);
+ const oldTrack=prior.track,newTrack=successor.track;
+ oldCapture.close();
+ assert.equal(oldTrack.stops,1);
+ assert.equal(newTrack.readyState,'live');
+ assert.equal(input.edges.size,1);
+ element.videoWidth=800;
+ element.dispatchEvent(new Event('resize'));
+ assert.equal(replacement.closed,true);
+ assert.equal(newTrack.stops,1);
+ assert.equal(element.paused,undefined);
+ assert.equal(context.closes,0);
+}));
 test('two RTC canvas captures retain distinct tracks and retiring the old owner leaves the original source and replacement live',()=>environment(async e=>{
  const canvas=new e.Canvas(),context=new e.Context(),node=new e.Node(context),old=await e.open('old'),next=await e.open('next');
  const first=await old.capture({audio:true,audioNode:node,video:'camera',videoCanvas:canvas},{timeoutMs:100});
@@ -139,6 +164,20 @@ test('WT explicit canvas retains original decoded frame timing and normal captur
  assert.equal(c.listeners.size,0);assert.ok(e.watchers.every(w=>w.disconnected));assert.deepEqual(canvas.requests,[undefined]);
  assert.deepEqual([internal[0].width,internal[0].height],[0,0]);assert.deepEqual([canvas.width,canvas.height],[640,360]);
  capture.close();assert.equal(track.stops,1);
+}));
+test('WT borrowed presentation uses its original frame timing and leaves caller playback owned by the caller',()=>environment(async e=>{
+ const c=e.wt(),element=new HTMLVideoElement();
+ const capture=await BrowserMediaCapture.open(c.owner,{videoStreamId:'video',videoElement:element});
+ const reader=e.videos.at(-1),track=reader.srcObject.getVideoTracks()[0];
+ assert.notEqual(reader,element);
+ reader.callback(1000,{captureTime:1.5,mediaTime:9,presentationTime:1000});
+ assert.deepEqual(c.frames,[{id:'video',timestamp:1500}]);
+ element.dispatchEvent(new Event('emptied'));
+ assert.equal(capture.closed,true);
+ assert.equal(track.stops,1);
+ assert.equal(reader.srcObject,null);
+ assert.equal(element.paused,undefined);
+ assert.equal(e.permissions(),0);
 }));
 test('WT failed camera startup releases its drawing surface while preserving borrowed canvas',()=>environment(async e=>{
  const c=e.wt(),canvas=new e.Canvas();HTMLVideoElement.prototype.play=async()=>{throw new Error('original playback refused');};

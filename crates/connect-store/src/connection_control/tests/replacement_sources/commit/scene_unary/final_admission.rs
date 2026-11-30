@@ -48,6 +48,79 @@ fn begin(
     drop(read);
     a
 }
+
+#[test]
+fn ordinary_quic_physical_cut_keeps_original_packet_epoch_and_excludes_external_writers() {
+    let m = scene();
+    let preparation = prepare(&m);
+    let attempt = begin(&m, &preparation);
+    let admission = attempt.admission();
+    let sources = m.sources.clone();
+    let old =
+        crate::AuthorityScope::connection(sources[0].connection_id(), crate::AuthorityMode::Write)
+            .unwrap();
+    let successor = crate::AuthorityScope::connection(
+        attempt
+            .activation()
+            .target()
+            .connection
+            .connection_id
+            .as_str(),
+        crate::AuthorityMode::Write,
+    )
+    .unwrap();
+    let operation =
+        crate::AuthorityScope::record(attempt.attempt_binding().0, crate::AuthorityMode::Write)
+            .unwrap();
+    let store = Arc::new(m.f.store);
+    let peer = Store::open_administration(store.path(), crate::Limits::default()).unwrap();
+    let (snapshot, mut watcher) = super::super::positive_capture::publication(&store, &sources[0]);
+    let io = super::super::positive_capture::admit(&snapshot);
+    let epoch = io.packet_epoch().unwrap();
+    let stamp = io.snapshot_stamp().unwrap();
+    let before = Store::inspect_snapshot(store.path()).unwrap();
+    let denial = peer
+        .try_acquire_authority(std::slice::from_ref(&operation))
+        .unwrap();
+    let refused = store
+        .try_native_replacement_commit_attempt_physical_cut(&admission, &sources, &wait())
+        .err()
+        .expect("competing operation writer must refuse the original physical cut");
+    assert_eq!(refused.code, "authority-busy");
+    assert!(io.current() && epoch.current());
+    drop(denial);
+    let cutoff = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let read = loop {
+        match store
+            .try_native_replacement_commit_attempt_physical_cut(&admission, &sources, &cutoff)
+        {
+            Ok(read) => break read,
+            Err(error) if error.code == "authority-busy" && cutoff.check().is_ok() => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("original physical cut authority refused: {error}"),
+        }
+    };
+    assert!(read.current() && io.current() && epoch.current());
+    assert!(snapshot.admit_original(stamp).unwrap().current());
+    for scope in [&old, &successor, &operation] {
+        let refused = peer
+            .try_acquire_authority(std::slice::from_ref(scope))
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "authority-busy");
+    }
+    drop(read);
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
+    drop(io);
+    // The old connection's actual retirement still takes its own Writer and
+    // invalidates original packet custody. The physical guard cannot do DML.
+    let retired = store.acquire_authority(&[old], &cutoff).unwrap();
+    assert!(!epoch.current());
+    drop(retired);
+    watcher.shutdown().unwrap();
+}
+
 #[test]
 fn native_commit_grantfree_preparation_releases_actual_source_writer_and_preserves_same_attempt() {
     let m = scene();

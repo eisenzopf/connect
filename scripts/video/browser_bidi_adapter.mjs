@@ -28,6 +28,6 @@ export async function connectFirefoxBidi(modulePath, port) {
 }
 
 export function bidiFirefoxPage(page){
-    return {mouse:page.mouse,addInitScript:(fn,...args)=>page.evaluateOnNewDocument(fn,...args),
+    return {mouse:page.mouse,exposeFunction:(name,callback)=>page.exposeFunction(name,callback),addInitScript:(fn,...args)=>page.evaluateOnNewDocument(fn,...args),
         goto:url=>page.goto(url),evaluate:(fn,arg)=>page.evaluate(fn,arg)};
 }

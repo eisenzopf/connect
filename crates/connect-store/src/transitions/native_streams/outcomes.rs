@@ -276,13 +276,20 @@ impl Store {
     fn native_stream_outcome_authority(
         &self,
         lease: &NativeStreamLease,
+        wait: Option<&crate::AuthorityWait>,
     ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
         let scopes = {
-            let c = self.try_connection()?;
+            let c = match wait {
+                Some(wait) => self.try_connection_with_wait(wait),
+                None => self.try_connection(),
+            }?;
             let row = exact(&c, self, lease)?;
             admission::mutation_row_scopes(&row)?
         };
-        self.try_acquire_authority(&scopes)
+        match wait {
+            Some(wait) => self.acquire_authority(&scopes, wait),
+            None => self.try_acquire_authority(&scopes),
+        }
     }
     fn require_native_stream_outcome_authority(
         &self,
@@ -304,7 +311,7 @@ impl Store {
         lease: &NativeStreamLease,
     ) -> Result<OperationRecord> {
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease)?;
+        let authority = self.native_stream_outcome_authority(lease, None)?;
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c
@@ -341,13 +348,56 @@ impl Store {
         if let Some(record) = self.complete_data_control_native_stream(receipt)? {
             return Ok(record);
         }
-        if let Some(record) = self.complete_queued_native_stream(receipt)? {
+        if let Some(record) = self.complete_queued_native_stream(receipt, None)? {
             return Ok(record);
         }
+        self.complete_native_stream_with(receipt, None)
+    }
+
+    /// Settle an observed physical end from its original owned control worker
+    /// after the initiating authority readers leave. The bounded wait admits the
+    /// original metadata writer and never initiates another end or media effect.
+    pub fn complete_native_end_with_wait(
+        &self,
+        receipt: &NativeStreamCommitted,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        if !matches!(&receipt.outcome, CommittedOutcome::Ended) {
+            return Err(conflict());
+        }
+        self.complete_native_stream_with(receipt, Some(wait))
+    }
+
+    /// Settle the original Data queue receipt on its control worker.
+    /// This only records an observed enqueue and never publishes Data.
+    pub fn complete_native_queued_with_wait(
+        &self,
+        receipt: &NativeStreamCommitted,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        if !matches!(&receipt.outcome, CommittedOutcome::Queued { .. }) {
+            return Err(conflict());
+        }
+        if let Some(record) = self.complete_queued_native_stream(receipt, Some(wait))? {
+            return Ok(record);
+        }
+        self.complete_native_stream_with(receipt, Some(wait))
+    }
+
+    fn complete_native_stream_with(
+        &self,
+        receipt: &NativeStreamCommitted,
+        wait: Option<&crate::AuthorityWait>,
+    ) -> Result<OperationRecord> {
         let lease = &receipt.lease;
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease)?;
+        let authority = self.native_stream_outcome_authority(lease, wait)?;
+        // Release an admitted writer immediately if SQL is busy. Holding the
+        // writer while waiting for SQL would also hold up the other receivers.
         let mut c = self.try_connection()?;
+        if let Some(wait) = wait {
+            wait.check()?;
+        }
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -565,7 +615,7 @@ impl Store {
         let lease = &receipt.lease;
         let problem = &receipt.problem;
         let owner = self.require_runtime_owner()?;
-        let authority = self.native_stream_outcome_authority(lease)?;
+        let authority = self.native_stream_outcome_authority(lease, None)?;
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c

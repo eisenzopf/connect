@@ -484,6 +484,37 @@ m.guard()
 
 
 class BoundedArchiveBackpressure(unittest.TestCase):
+    def test_verified_remote_archive_allows_next_cell_without_promoting_first(self):
+        loader = importlib.util.spec_from_file_location('storage_queue_driver', ROOT/'scripts/run-gate6-transport-matrix.py')
+        driver = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(driver)
+        cells = [dict(id=signing, server='macos-arm64', network='remote-profile-fixture',
+                      transport='chrome-webtransport', signing=signing, status='not-run',
+                      required_checks=['media'], execution=dict(runnable=True, attempted=False))
+                 for signing in ('EdDSA', 'ES256')]
+        matrix = dict(source_revision='a'*40, requested_stage='full',
+                      execution_environment=dict(server='macos-arm64'), cells=cells)
+        visits = []
+
+        def execute(cell):
+            visits.append(cell['id'])
+            return {'failure': {'name': 'TimeoutExpired'}}, 'b'*64, 1
+
+        def evaluate(cell, *_args, **_kwargs):
+            cell.update(status='failed', check_results={'media': {'status': 'failed'}})
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            (output/'cells/macos-arm64/remote-profile-fixture/chrome-webtransport/EdDSA').mkdir(parents=True)
+            with patch.object(driver.platform, 'system', return_value='Darwin'), \
+                    patch.object(driver, 'summarize'), patch.object(driver, 'evaluate_cell', side_effect=evaluate), \
+                    patch('lib.matrix_archive.archive_joined', return_value={'verified_before_removal': True}):
+                driver.execute_selected(matrix, ['EdDSA', 'ES256'], output, execute,
+                    drain_guest=lambda *_: {'all_selected_absent': True})
+        self.assertEqual(visits, ['EdDSA', 'ES256'])
+        self.assertEqual(cells[0]['status'], 'failed')
+        self.assertTrue(cells[1]['execution']['attempted'])
+
     def test_failed_closed_archive_stops_next_expansion_without_rewriting_behavior(self):
         loader=importlib.util.spec_from_file_location('storage_queue_driver',ROOT/'scripts/run-gate6-transport-matrix.py')
         driver=importlib.util.module_from_spec(loader);loader.loader.exec_module(driver)

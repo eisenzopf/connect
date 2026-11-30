@@ -180,13 +180,29 @@ test('failed public RTC render activation remains a failure with unconfirmed bor
     assert.equal(result.measurement_working_state.retained.invalid_entries,1);
 }));
 const tone=(hz,amplitude=.05,offset=0)=>Float32Array.from({length:960},(_,i)=>amplitude*Math.sin(2*Math.PI*hz*(i+offset)/48000));
+test('bounded boundary evidence retains a late unidentified block ahead of quiet known audio',()=>{
+    const route=new DecodedRoute(0,1);route.start(0);
+    for(let i=0;i<33;i++)route.audioFrame('original',i*20000,1000+i*20,tone(660,.02));
+    const foreign=tone(440);
+    route.audioFrame('original',660000,1660,foreign);
+    const report=route.report(),diagnostic=report.audio_boundary_diagnostics;
+    assert.equal(diagnostic.events.length,32);
+    assert.equal(diagnostic.omitted,2);
+    assert.equal(diagnostic.events.at(-1).original_timestamp_us,660000);
+    assert.equal(diagnostic.events.at(-1).identity.source_identified,false);
+    assert.equal(report.audio.bad_identity_frames,1);
+});
 test('decoded identity refuses silence and another participant rather than trusting expected frequency',()=>{
     assert.equal(pcmIdentity(tone(660),1).identified,true);
     assert.equal(pcmIdentity(tone(440),1).identified,false);
     assert.equal(pcmIdentity(new Float32Array(960),1).identified,false);
 });
-function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs=0,cutMs=null,videoGap=false,wrongSource=false,rtcPresentation=false,audioArrivalStepMs=0,audioDelayMs=0,quantumAttribution=null,audioSamples=null,omitAudioIndices=[]}={}){
-    const route=new DecodedRoute(0,1);route.start(1000);const pulses=markerFrames().map(frame=>frame/30);
+function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs=0,cutMs=null,videoGap=false,wrongSource=false,rtcPresentation=false,rtcSourceFrameWitness=false,audioArrivalStepMs=0,audioDelayMs=0,quantumAttribution=null,audioSamples=null,omitAudioIndices=[]}={}){
+    const route=new DecodedRoute(0,1,{rtcSourceFrameWitness});route.start(1000);const pulses=markerFrames().map(frame=>frame/30);
+    if(rtcSourceFrameWitness)route.publicOwnerIntervals=[
+        {owner:'original',receive_stream_id:'video',start_ms:0,end_ms:15000},
+        {owner:'target',receive_stream_id:'video',start_ms:15000,end_ms:null},
+    ];
     if(cutMs!==null){const cut={id:'original-validated-target',atMs:cutMs};route.audioCuts.push(cut);route.videoCuts.push(cut);}
     const gapSeconds=(gap?500:interruptionMs)/1000;
     const high=at=>pulses.some(start=>at>=start&&at<start+.1);
@@ -221,13 +237,25 @@ function observed({gap=false,duplicate=false,videoDuplicate=false,interruptionMs
         if(!pulse){gray[0]=200;gray[1]=40;gray[8]=40;gray[9]=200;}
         const presentation = rtcPresentation ? {profile:'connect/rtc-video-presentation/1',
             element_id:i<450?1:2, presentedFrames:i<450?i+1:i-449, mediaTime:0, rtpTimestamp:i*3000} : null;
+        if(rtcSourceFrameWitness)Object.assign(presentation,{connection_id:i<450?'original':'target',stream_id:'video',track_id:'track'});
         route.videoFrame(i<450?'original':'target',rtcPresentation?0:Math.round(at*1e6),
             1000+at*1000+15,gray,new Uint8Array([i%256]),640,360,null,presentation);
+        if(rtcSourceFrameWitness)route.video.at(-1).sourceFrameIdentity={ordinal:i};
         if(videoDuplicate&&i===1000)route.videoFrame('target',Math.round(at*1e6),
             1000+at*1000+15.1,gray,new Uint8Array([i%256]),640,360);
     }
     return route.report();
 }
+test('complete RTC video evidence survives audio and A/V quality failures',()=>{
+    for(const failure of [{wrongSource:true},{audioDelayMs:500}]){
+        const report=observed({rtcPresentation:true,rtcSourceFrameWitness:true,...failure});
+        assert.equal(report.video.original_source_frame_witness.collection_passed,true);
+        if(failure.wrongSource)assert.equal(report.audio.passed,false);
+        else assert.notEqual(report.sync.status,'passed');
+        assert.equal(report.collection_passed,true);
+        assert.equal(report.passed,false);
+    }
+});
 test('independent content timeline uses the fixed 60-second window across original and replacement owners',()=>{
     const report=observed();assert.equal(report.passed,true);assert.equal(report.audio.identified_seconds,60);
     assert.equal(report.video.minimum_fps,30);assert.ok(report.sync.paired>=42);
@@ -315,6 +343,35 @@ test('original public native outputs before completed-root stay observable while
     }finally{await observer.close();globalThis.document=old;}
 });
 
+test('completed WebTransport measurement runs once and retirement still joins original diagnostics',async()=>{
+    const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
+    class Renderer {audio(){}video(){}}
+    const original=DecodedRoute.prototype.report;
+    let evaluations=0,joined=false;
+    DecodedRoute.prototype.report=function(...args){evaluations++;return original.apply(this,args);};
+    const stats={start(){},report:()=>({joined}),async close(){joined=true;return {joined:true};}};
+    const observer=browserMatrixObservation(Renderer,browserMatrixPlan(),undefined,undefined,{webTransportStatistics:stats});
+    let closed;
+    try{
+        assert.throws(()=>observer.finishWebTransportMeasurement(),/Completed original WebTransport/);
+        observer.start({originMs:performance.now()-62000});
+        const terminal=observer.finishWebTransportMeasurement();
+        assert.equal(evaluations,6);
+        assert.equal(terminal.webtransport_statistics.joined,false);
+        assert.equal(observer.report(),terminal);
+        const marks=[];
+        closed=await observer.close(phase=>marks.push(phase));
+        assert.equal(evaluations,6,'retirement must not classify the original decoded window twice');
+        assert.equal(closed.joined,true);
+        assert.ok(Object.values(closed.measurement_working_state.retained).every(value=>value===0));
+        assert.deepEqual(marks,['render-starts-joined','render-retirements-joined','render-diagnostics-joined',
+            'render-surfaces-cleared','render-finished-joined']);
+        assert.deepEqual(observer.report().routes,terminal.routes);
+        assert.equal(observer.report().webtransport_statistics.joined,true);
+        assert.equal(terminal.webtransport_statistics.joined,false);
+    }finally{await observer.close();DecodedRoute.prototype.report=original;}
+});
+
 test('fixture render canvases retain backing stores until their original borrower joins',async()=>{
     const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
     const old=globalThis.document,canvases=[];let finish,closed=0;
@@ -338,6 +395,36 @@ test('fixture render canvases retain backing stores until their original borrowe
     }finally{finish();await observer.close();globalThis.document=old;}
 });
 
+
+test('renderer deadline retains original custody and cannot become a late pass',async()=>{
+    const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
+    const previous=globalThis.document;
+    const canvases=[],phases=[];
+    let finish,closeCalls=0;
+    class Renderer {audio(){}video(){}}
+    globalThis.document={createElement:()=>{
+        const canvas={getContext:()=>({})};canvases.push(canvas);return canvas;
+    }};
+    const finished=new Promise(resolve=>{finish=resolve;});
+    const connection={id:'stuck-graph',streams:{byId:id=>({id})},async render(){
+        return {close(){closeCalls++;},finished,retirement:finished.then(()=>Object.freeze({
+            connectionId:'stuck-graph',scope:'renderer-local',audioGraph:'closed',outputsDetached:true
+        }))};
+    }};
+    const observer=browserMatrixObservation(Renderer,browserMatrixPlan());
+    try{
+        await observer.attach(0,connection,{audio:'audio',video:'video'},{});
+        const closing=observer.close(phase=>phases.push(phase),performance.now()+50);
+        await assert.rejects(closing,{name:'OriginalRendererRetirementDeadline',retirementPhase:'render-retirements'});
+        assert.deepEqual(phases,['render-starts-joined']);
+        assert.equal(closeCalls,1);
+        assert.ok(canvases[0].width>0);
+        finish();
+        assert.equal(observer.close(),closing);
+        await assert.rejects(observer.close(),{name:'OriginalRendererRetirementDeadline'});
+        assert.equal(closeCalls,1);
+    }finally{finish();globalThis.document=previous;}
+});
 
 test('real original graph close refusal retains that borrower while other proven owners release backing',async()=>{
     const {browserMatrixPlan}=await import('../lib/browser_matrix_admission.mjs');
@@ -469,7 +556,7 @@ test('joined observer retirement releases measurement working buffers without ch
         assert.equal(closed.audio_lifetime_observer.state_listeners_unconfirmed,0);
         assert.equal(closed.audio_lifetime_observer.observation_failures,0);
         assert.equal(closed.audio_lifetime_observer.render_finished_promises_joined,false,'Diagnostic does not invent another finished join');
-        assert.deepEqual(closed.audio_lifetime_observer.hook_values_restored,{rtc_render:true,rtc_capture:true,
+        assert.deepEqual(closed.audio_lifetime_observer.hook_values_restored,{rtc_render:true,rtc_render_audio:null,rtc_capture:true,
             source_connect:true,source_disconnect:true,context_close:null,canvas_draw:true,video_frame_callback:true});
         assert.equal(working.retired,true);
         assert.equal(working.before.audio_rows,extraCallbacks?3:2);assert.equal(working.before.video_rows,extraCallbacks?2:1);

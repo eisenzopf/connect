@@ -187,7 +187,7 @@ pub(super) fn validate_completion(
     value: &Value,
     key: &OperationKey,
     context: Option<&Continuation>,
-) -> Result<()> {
+) -> Result<Vec<ConnectionId>> {
     if matches!(
         key.command.as_str(),
         "session.handoff" | "connection.replace"
@@ -218,7 +218,7 @@ pub(super) fn validate_completion(
     {
         return Err(fail(key, true));
     }
-    Ok(())
+    Ok(w.retired_connection_ids)
 }
 fn session(client: &Client, key: &OperationKey) -> Result<Session> {
     Ok(client
@@ -370,11 +370,12 @@ impl Session {
         }
         validate_observation(&frame.original()["payload"], &key, Some(expected.get()))?;
         if serde_json::to_value(update.state).map_err(|_| fail(&key, true))? == json!("completed") {
-            validate_completion(
+            let retired = validate_completion(
                 update.result.as_ref().ok_or_else(|| fail(&key, true))?,
                 &key,
                 Some(&context),
             )?;
+            self.client().shared.retire_transition(&key, &retired)?;
         }
         if let Continuation::Consultation { record_id, .. } = &mut context {
             *record_id = Some(

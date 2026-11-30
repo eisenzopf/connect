@@ -12,12 +12,20 @@ export async function joinMediaProgramme({ startedAt, signal, abort, owners,
     assert.ok(owners.length > 0 && packetTasks.length > 0);
     const readUntil = startedAt + 62200;
     let joinUntil = startedAt + 67000, readTimer, joinTimer, joining, endReads, rejectDeadline;
-    let programmeWindowObserved = false, originalFailure;
+    let programmeWindowObserved = false, originalFailure, joinDeadlineObservation = null;
+    let pendingPackets = packetTasks.length, controlPending = controlTask !== undefined;
+    const pendingOwners = new Set(owners.keys());
     const readEnd = new Promise(done => { endReads = done; });
     const deadline = new Promise((_, reject) => { rejectDeadline = reject; });
     const armDeadline = () => {
         if (joinTimer !== undefined) clearTimer(joinTimer);
         joinTimer = setTimer(() => {
+            joinDeadlineObservation = Object.freeze({
+                elapsed_ms: now() - startedAt, cutoff_ms: joinUntil - startedAt,
+                packet_tasks_pending: pendingPackets, control_task_pending: controlPending,
+                owner_stop_started: joining !== undefined,
+                owner_indexes_pending: Object.freeze([...pendingOwners]),
+            });
             const error = Object.assign(Error("Original media programme owners did not join within five seconds"),
                 { code: "media-programme-join-deadline" });
             abort(error);
@@ -42,15 +50,25 @@ export async function joinMediaProgramme({ startedAt, signal, abort, owners,
             // Capture at the actual original stop boundary, before any late
             // join. Elapsed cleanup time cannot invent a completed programme.
             programmeWindowObserved = !signal.aborted && now() >= startedAt + 62000;
-            joining = Promise.all(owners.map(owner => settled(
-                Promise.resolve().then(() => owner.stopAndJoin()))));
+            joining = Promise.all(owners.map(async (owner, index) => {
+                const result = await settled(Promise.resolve().then(() => owner.stopAndJoin()));
+                pendingOwners.delete(index);
+                return result;
+            }));
         }
         return joining;
     };
     // Attach rejection handlers immediately. A failed child still owns its
     // siblings until cancellation and joining have completed.
-    const packets = Promise.all(packetTasks.map(promise => settled(promise)));
-    const control = controlTask === undefined ? Promise.resolve({ status: "fulfilled" }) : settled(controlTask, true);
+    const packets = Promise.all(packetTasks.map(async promise => {
+        const result = await settled(promise);
+        pendingPackets--;
+        return result;
+    }));
+    const control = controlTask === undefined ? Promise.resolve({ status: "fulfilled" }) : settled(controlTask, true).then(result => {
+        controlPending = false;
+        return result;
+    });
     const work = (async () => {
         await Promise.race([packets, readEnd]);
         // Normal read completion preserves the control owner while it seals
@@ -74,8 +92,9 @@ export async function joinMediaProgramme({ startedAt, signal, abort, owners,
         if (readTimer !== undefined) clearTimer(readTimer);
         if (joinTimer !== undefined) clearTimer(joinTimer);
         signal.removeEventListener("abort", onAbort);
-        const emitted = emitOriginalObservation(observe,
-            [Object.freeze({ programme_window_observed: programmeWindowObserved })], originalFailure);
+        const emitted = emitOriginalObservation(observe, [Object.freeze({
+            programme_window_observed: programmeWindowObserved, join_deadline: joinDeadlineObservation,
+        })], originalFailure);
         if (!emitted.emitted) { abort(emitted.error); throw emitted.error; }
     }
 }

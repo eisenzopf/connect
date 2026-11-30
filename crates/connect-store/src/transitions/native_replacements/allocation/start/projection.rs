@@ -201,15 +201,12 @@ impl Store {
             refusal: 0,
             admitted: false,
         };
-        // Use the same five-millisecond admission deadline for initial SQL
-        // exclusion and authority acquisition. No authority is held during this
-        // short SQL wait. An immediate miss here otherwise forces the owner
-        // through its twenty-millisecond retry cadence, even for a tiny clash.
-        let wait = replacement_capture_wait();
-        let scopes = timing.step(0, || {
-            let c = self.try_connection_with_wait(&wait)?;
-            derive(&c)
-        })?;
+        // Spend one five-millisecond budget across the two admission waits.
+        // Preserve the remainder at SQL acquisition, before deriving scopes.
+        // The derivation owns no authority and is revalidated after acquisition.
+        let (scopes, remaining) =
+            timing.step(0, || self.try_replacement_metadata_preview(None, &derive))?;
+        let wait = replacement_capture_wait().bounded(remaining);
         let held = timing.step(1, || self.acquire_authority(&scopes, &wait))?;
         #[cfg(test)]
         crate::authority_admission::observe_passive_admission(true);
@@ -306,5 +303,69 @@ impl Store {
         c.bind_available_mutation_authority(self, &held)?;
         timing.admitted = true;
         Ok((held, c))
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use crate::AuthorityMode;
+    use connect_protocol::Limits;
+    use std::{cell::Cell, time::Duration};
+
+    #[test]
+    fn passive_projection_keeps_unused_wait_after_slow_scope_derivation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let scope =
+            AuthorityScope::identity("original-projection-owner", AuthorityMode::Read).unwrap();
+        let existing = store.try_acquire_authority(&[scope.clone()]).unwrap();
+        let derivations = Cell::new(0);
+
+        let result = store.try_replacement_metadata_projection(|_| {
+            let previous = derivations.replace(derivations.get() + 1);
+            if previous == 0 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(vec![scope.clone()])
+        });
+        assert!(
+            result.is_ok(),
+            "pure derivation consumed the file-admission budget: {:?}",
+            result.err()
+        );
+        assert_eq!(derivations.get(), 2, "revalidated under current scope");
+        assert!(existing.covers(&[scope]));
+    }
+
+    #[test]
+    fn passive_projection_still_rejects_scope_growth_after_acquisition() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let original =
+            AuthorityScope::identity("scope-growth-original", AuthorityMode::Read).unwrap();
+        let added = AuthorityScope::identity("scope-growth-added", AuthorityMode::Read).unwrap();
+        let original_reader = store.try_acquire_authority(&[original.clone()]).unwrap();
+        let calls = Cell::new(0);
+        let result = store.try_replacement_metadata_projection(|_| {
+            let previous = calls.replace(calls.get() + 1);
+            let mut scopes = vec![original.clone()];
+            if previous > 0 {
+                scopes.push(added.clone());
+            }
+            Ok(scopes)
+        });
+        let error = result
+            .err()
+            .expect("scope growth must refuse current projection");
+        assert_eq!(error.code, "authority-busy");
+        assert_eq!(
+            error.message,
+            "Replacement capture projection scope changed"
+        );
+        assert_eq!(calls.get(), 2);
+        assert!(original_reader.covers(&[original]));
     }
 }

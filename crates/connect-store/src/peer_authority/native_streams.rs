@@ -22,6 +22,17 @@ pub(super) fn projection(
     intent: &Intent,
 ) -> Result<(NativeStreamProjection, Vec<String>)> {
     intent.validate()?;
+    project_validated(store, c, actor, device, key, intent)
+}
+
+pub(super) fn project_validated(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    device: &str,
+    key: &str,
+    intent: &Intent,
+) -> Result<(NativeStreamProjection, Vec<String>)> {
     actor.require(intent.command.required_scope())?;
     let signal = intent.command == connect_protocol::native_streams::Command::Dtmf;
     if !signal {
@@ -99,11 +110,56 @@ pub(super) fn scopes(
     key: &str,
     intent: &Intent,
 ) -> Result<Vec<AuthorityScope>> {
+    scopes_for_admission(store, c, actor, device, key, intent, false)
+}
+pub(super) fn scopes_for_admission(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    device: &str,
+    key: &str,
+    intent: &Intent,
+    recover_due: bool,
+) -> Result<Vec<AuthorityScope>> {
     if intent.command == connect_protocol::native_streams::Command::Reconcile {
         return Err(Error::forbidden());
     }
-    if let Some(mut retained) = crate::transitions::retained_native_stream_scopes(c, actor, intent)?
-    {
+    if let Some(retained) = retained_scopes_for_admission(store, c, actor, intent, recover_due)? {
+        return Ok(retained);
+    }
+    let (source, resources) = projection(store, c, actor, device, key, intent)?;
+    let data_recipients = if intent.command == connect_protocol::native_streams::Command::Data {
+        super::native_data::recipients(c, actor, intent, &source)?
+            .into_iter()
+            .map(|p| p.identity_id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    projected_scopes(store, c, actor, intent, resources, data_recipients)
+}
+
+pub(super) fn retained_scopes(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    intent: &Intent,
+) -> Result<Option<Vec<AuthorityScope>>> {
+    retained_scopes_for_admission(store, c, actor, intent, false)
+}
+fn retained_scopes_for_admission(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    intent: &Intent,
+    recover_due: bool,
+) -> Result<Option<Vec<AuthorityScope>>> {
+    if let Some(mut retained) = crate::transitions::retained_native_stream_scopes(
+        recover_due.then_some(store),
+        c,
+        actor,
+        intent,
+    )? {
         retained.extend(connection_dependencies(
             c,
             intent,
@@ -126,17 +182,19 @@ pub(super) fn scopes(
                 &intent.session_id,
             )?);
         }
-        return AuthorityScope::merged(&retained);
+        return AuthorityScope::merged(&retained).map(Some);
     }
-    let (source, resources) = projection(store, c, actor, device, key, intent)?;
-    let data_recipients = if intent.command == connect_protocol::native_streams::Command::Data {
-        super::native_data::recipients(c, actor, intent, &source)?
-            .into_iter()
-            .map(|p| p.identity_id)
-            .collect()
-    } else {
-        Vec::new()
-    };
+    Ok(None)
+}
+
+pub(super) fn projected_scopes(
+    store: &Store,
+    c: &Connection,
+    actor: &crate::Actor,
+    intent: &Intent,
+    resources: Vec<String>,
+    data_recipients: Vec<String>,
+) -> Result<Vec<AuthorityScope>> {
     let mut scopes = crate::authority_admission::conversation_scopes(
         c,
         &intent.conversation_id,

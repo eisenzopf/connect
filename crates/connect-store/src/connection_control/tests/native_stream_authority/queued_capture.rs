@@ -41,6 +41,41 @@ fn prepared_with_request() -> (
     (f, origin, lease, request)
 }
 
+#[test]
+fn original_data_queue_receipt_waits_for_authority_and_records_once() {
+    let (f, _, lease) = prepared();
+    let receipt = lease.queued().unwrap();
+    let scope = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+    let held = f.store.try_acquire_authority(&[scope]).unwrap();
+    assert_eq!(
+        f.store.complete_native_stream(&receipt).unwrap_err().code,
+        "authority-busy"
+    );
+    let wait = crate::AuthorityWait::new(Duration::from_secs(2));
+    let completed = std::thread::scope(|thread| {
+        let (queued, observed) = std::sync::mpsc::channel();
+        let store = &f.store;
+        let receipt = &receipt;
+        let worker = thread.spawn(move || {
+            crate::authority_fences::with_waited_lock_probe(
+                move || queued.send(()).unwrap(),
+                || store.complete_native_queued_with_wait(receipt, &wait),
+            )
+        });
+        let did_wait = observed.recv_timeout(Duration::from_secs(1));
+        drop(held);
+        did_wait.expect("original Data receipt did not wait on held authority");
+        worker.join().unwrap().unwrap()
+    });
+    assert_eq!(
+        completed.state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    assert_eq!(completed.result.as_ref().unwrap()["core_queue_admission"], true);
+    assert_eq!(completed.effects.len(), 1);
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+}
+
 fn publication(
     store: &Arc<Store>,
     origin: &Arc<crate::NativeMediaOrigin>,

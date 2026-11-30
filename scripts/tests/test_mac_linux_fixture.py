@@ -22,6 +22,58 @@ class MacLinuxPlumbing(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_remote_native_observers_share_the_alignment_clock(self):
+        fixture = object.__new__(MacLinuxFixture)
+        fixture.alignments = [dict(host_before=100.0, host_after=100.2, guest_monotonic_seconds=50.0)]
+        fixture.launch = Mock(return_value=Mock(poll=Mock(return_value=0), returncode=0))
+        fixture.close = Mock(return_value=dict(original_joined=True, forced=False))
+        for cycles in (1, 3):
+            with self.subTest(cycles=cycles):
+                with patch("lib.mac_linux_fixture.time.monotonic", return_value=100.1) as clock, \
+                        patch("lib.mac_linux_fixture.MacLinuxSampler") as sampler:
+                    sampler.return_value.samples = []
+                    sampler.return_value.summary.return_value = {}
+                    with patch("lib.native_matrix_idle.NativeMatrixIdle.finish", autospec=True, return_value={}) as single, \
+                            patch("lib.native_matrix_idle.NativeMatrixPlateau") as plateau:
+                        plateau.return_value.finish.return_value = {}
+                        fixture.run_native_programme([], self.root / "log", directory=self.root,
+                            server_pid=1, endpoint="unused", credential="unused", resource_cycles=cycles)
+                        if cycles == 3:
+                            self.assertIs(plateau.call_args.kwargs["clock"], clock)
+                        else:
+                            self.assertIs(single.call_args.args[0].clock, clock)
+                        self.assertEqual(fixture.host_time(50.0), clock())
+                        with self.assertRaisesRegex(ValueError, "Current original guest"):
+                            fixture.host_time(20.0)
+
+    def test_remote_sampler_keeps_the_original_mac_group_inventory(self):
+        from lib.mac_linux_fixture import MacLinuxSampler
+        from lib.matrix_macos_resources import MacProcessResources
+
+        server_sample = dict(elapsed_seconds=1.0, groups={"server": dict(
+            live_processes=1, sampled_rss_bytes=4096, observed_cpu_seconds=.1,
+            unavailable_processes=0, open_resource_unavailable_processes=0,
+            unavailable_observations=[], sampled_open_descriptors=3, sampled_threads=2)})
+        browser = dict(live_processes=1)
+        remote = SimpleNamespace(revision="original", run_id="original-guest",
+            alignments=[dict(host_before=100, host_after=100.2, guest_monotonic_seconds=50)],
+            latest=dict(monotonic_seconds=50.2, state=dict(
+                run_id="original-guest", source_revision="original", sampled_root=202,
+                sampled_root_start_ticks=3000, sampled_at_monotonic_seconds=50,
+                resources=dict(groups={"browser": browser}))))
+        server = object.__new__(MacProcessResources)
+        server.roles = ("server",)
+        server.samples = [server_sample]
+        server.sample = Mock(return_value=server_sample)
+        with patch("lib.mac_linux_fixture.MacProcessResources", return_value=server):
+            sampler = MacLinuxSampler(remote, 101)
+            observed = sampler.sample()
+            summary = sampler.summary()
+        self.assertEqual(observed["groups"]["browser"], browser)
+        self.assertEqual(set(observed["groups"]), {"browser", "server"})
+        self.assertEqual(set(server_sample["groups"]), {"server"})
+        self.assertEqual(summary["server"]["fd_observation_diagnostics"]["unavailable"], [])
+
     def test_projection_preserves_original_ids_credentials_urls_and_input(self):
         source = {"operation_id":"original-move", "credential":"synthetic", "endpoint":"https://192.168.1.2:443", "config":"/host/root/.local/actor.toml", "other":"/host/rooted/value", "list":["/host/root/.local/seed"]}
         value = rewrite_paths(source,Path("/host/root"),Path("/guest/root"))

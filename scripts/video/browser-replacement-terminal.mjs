@@ -34,6 +34,7 @@ const assets=http.createServer(async(request,response)=>{
   let file;
   if(url.pathname==='/rtc-observer.mjs')file=tapFile;
   else if(url.pathname==='/browser_matrix_rtc_audio_diagnostics.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_audio_diagnostics.mjs');
+  else if(url.pathname==='/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
   else if(url.pathname==='/pcm-identity.mjs')file=pcmFile;
   else {assert.ok(url.pathname.startsWith('/sdk/'));file=await fs.realpath(path.resolve(sdkRoot,'.'+url.pathname.slice(4)));assert.ok(file.startsWith(sdkRoot+path.sep)&&file.endsWith('.js'));}
   response.writeHead(200,{'Content-Type':'text/javascript'});response.end(await fs.readFile(file));
@@ -113,12 +114,14 @@ try{
   for(const [name,original] of [['begin',originalBegin],['beginReplacement',originalReplacement]]){
    BrowserRtcConnection[name]=function(...args){
     check(arming===null,'original synchronous peer construction');
-    arming={id:args[1].connectionId,replacement:name==='beginReplacement',cutoff:performance.now()+args.at(-1).timeoutMs};
+    const replacement=name==='beginReplacement';
+    const options=replacement?args[5]:args[4];
+    arming={id:args[1].connectionId,replacement,cutoff:performance.now()+options.timeoutMs};
     try{return original.apply(this,args);}finally{arming=null;}
    };
   }
   let functionalFailure,cleanupFailures=[];
-  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-terminal',operation_id:spec.operationId,at,render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:observationFailures,receivers:progress.map((p,i)=>({i,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo})),audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-terminal',operation_id:spec.operationId,at,original_candidate_close:closeProof,render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:observationFailures,receivers:progress.map((p,i)=>({i,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo})),audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    for(const actor of spec.actors){
     const algorithm=actor.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};

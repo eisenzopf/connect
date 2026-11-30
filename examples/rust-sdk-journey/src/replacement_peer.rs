@@ -18,6 +18,13 @@ mod terminal;
 mod timeline;
 mod video;
 
+#[derive(serde::Serialize)]
+struct ObservationReport<'a> {
+    #[serde(flatten)]
+    metadata: &'a Value,
+    received: &'a [media::PacketObservation],
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Source {
@@ -367,7 +374,7 @@ pub(super) async fn run(
         use std::os::unix::fs::OpenOptionsExt;
         file.mode(0o600);
     }
-    let mut file = tokio::fs::File::from_std(file.open(&output)?);
+    let file = tokio::fs::File::from_std(file.open(&output)?);
     let config = CanonicalClientConfig::load(&path)?;
     let device = config.device_id.clone();
     let mut client = CanonicalClient::open(config).await?;
@@ -376,6 +383,7 @@ pub(super) async fn run(
     let mut negotiated = Vec::<Value>::new();
     let mut owner_ready = false;
     let mut stop_requested = false;
+    let mut verified_retirement = None;
     let mut terminal_end_receipt = None;
     let mut data_exchange = None;
     let mut encoder = None;
@@ -433,15 +441,36 @@ pub(super) async fn run(
         while tokio::time::Instant::now() < until {
             if source.owner_control && tokio::time::Instant::now() >= next_owner {
                 phase = "physical-owner-control";
-                if pump.joining_stop_read(owner::stop(&output, &command.operation_id)).await?? {
+                if pump.joining_local_read(owner::stop(&output, &command.operation_id)).await?? {
                     stop_requested = true;
                     break;
                 }
                 if tokio::time::Instant::now() >= until { break; }
+                if owner_ready {
+                    let connection = scope.connection_id.as_deref().ok_or("physical owner binding is missing")?;
+                    let hint = pump.joining_local_read(owner::retirement_hint(&output, &command.operation_id, connection)).await??;
+                    if let Some(hint) = hint {
+                        phase = "signed-physical-owner-retirement";
+                        pump.during(hint.verify(&mut client, &command.conversation_id, &command.session_id)).await??;
+                        verified_retirement = Some(hint);
+                        break;
+                    }
+                }
+                if tokio::time::Instant::now() >= until {
+                    break;
+                }
                 if let Some(data) = &mut data_exchange {
                     phase = "physical-data-exchange";
                     let root_observed = pump.observation.root_observed;
-                    pump.during(data.tick(&mut client, root_observed, start, &output)).await??;
+                    let completed = data.completed();
+                    let tick = data.tick(&mut client, root_observed, start, &output);
+                    if completed {
+                        // Continue inspecting received frames without starting a
+                        // new Data operation at the end of the media programme.
+                        pump.joining_local_read(tick).await??;
+                    } else {
+                        pump.during(tick).await??;
+                    }
                     phase = "physical-owner-control";
                 }
                 if !owner_ready && pump.observation.root_observed && pump.observation.sent > 0
@@ -522,8 +551,8 @@ pub(super) async fn run(
         }
         if let Some(operation) = &source.terminal_end_operation {
             phase = "original-final-owner-end";
-            if stop_requested {
-                return Err("final physical owner stopped before its original end; no teardown pass".into());
+            if stop_requested || verified_retirement.is_some() {
+                return Err("final physical owner retired or stopped before its own end".into());
             }
             // No media send/receive occurs after the loop's original boundary.
             // Keep only control ownership under that same programme's5s cutoff.
@@ -570,11 +599,11 @@ pub(super) async fn run(
     } = media;
     // Epoch notices can arrive after datagrams. Preserve physical read order
     // in the evidence without renewing an arrival or RTP timestamp.
-    rows.sort_by_key(|row| row["elapsed_us"].as_u64().unwrap_or(u64::MAX));
+    rows.sort_by_key(|row| row.elapsed_us);
     let shutdown = client.shutdown().await;
     let result = json!({"format":"connect/native-replacement-peer-observation/1",
         "passed":work.is_ok() && shutdown.is_ok() && decoder_join.is_ok() && encoder_join.as_ref().is_ok_and(|joined| joined.as_ref().is_none_or(|joined| joined.joined && (joined.clean || joined.cancelled))),"encoder_process":encoder_join.as_ref().ok().and_then(|joined| joined.as_ref()),"sent_audio_packets":sent,"skipped_original_frames":skipped,
-        "captured_bytes":captured_bytes,"received":rows,"packet_events_during_control":control_packet_events,"video_feedback_requests":video_feedback_requests,"fresh_public_video_key":fresh_public_video_key,"original_client_joined":shutdown.is_ok(),
+        "captured_bytes":captured_bytes,"packet_events_during_control":control_packet_events,"video_feedback_requests":video_feedback_requests,"fresh_public_video_key":fresh_public_video_key,"original_client_joined":shutdown.is_ok(),
         "failure_stage":if work.is_err(){Some(phase)}else{None},
         "operation_completed_inferred":false,"decoded_media_verified":false,
         "video_enabled":source.video.is_some(),"original_root_completed_observed":root_observed,
@@ -582,14 +611,31 @@ pub(super) async fn run(
         "readiness_attempts":readiness_attempts,"readiness_acknowledged":readiness_acknowledged,"readiness_ack_recovered_from_completed_root":readiness_ack_recovered,"decoder_joined":decoder_join.is_ok(),
         "root_completed_observed_programme_us":root_observed_programme_us,
         "video_transfer_admitted":video_open,"sent_video_packets":sent_video,"skipped_original_video_frames":skipped_video,
-        "owner_control":source.owner_control,"owner_ready":owner_ready,"stop_requested":stop_requested,
+        "owner_control":source.owner_control,"owner_ready":owner_ready,"stop_requested":stop_requested,"verified_retirement":verified_retirement,
         "program_clock":source.program_clock,"program_start_unix_us":program_origin,"source_start_audio_index":source_start_audio_index,"source_start_video_index":source_start_video_index,
         "terminal_end_requested":source.terminal_end_operation.is_some(),
         "terminal_end_receipt":terminal_end_receipt,
         "data_exchange_receipt":data_exchange.as_ref().and_then(|data| data.receipt()),
         "negotiated_streams":negotiated});
-    file.write_all(&serde_json::to_vec(&result)?).await?;
-    file.sync_all().await?;
+    // Stream into the exact output file after the physical work has joined.
+    // The retiring peer no longer needs a second copy of the capture in memory.
+    let file = file.into_std().await;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::{BufWriter, Write};
+
+        let mut output = BufWriter::with_capacity(32 * 1024, file);
+        serde_json::to_writer(
+            &mut output,
+            &ObservationReport {
+                metadata: &result,
+                received: &rows,
+            },
+        )?;
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        Ok(())
+    })
+    .await??;
     shutdown?;
     diagnostic?;
     work?;
@@ -604,6 +650,34 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_peer_observation_preserves_original_wire_fields() {
+        let metadata =
+            json!({"format":"connect/native-replacement-peer-observation/1","passed":false});
+        let rows = [media::PacketObservation {
+            elapsed_us: 146,
+            datagram: vec![0, 1, 255],
+            video_epoch: None,
+            original_root_completed_observed: true,
+            decoder_audio_samples: None,
+        }];
+        let mut encoded = Vec::new();
+        serde_json::to_writer(
+            &mut encoded,
+            &ObservationReport {
+                metadata: &metadata,
+                received: &rows,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&encoded).unwrap(),
+            json!({"format":"connect/native-replacement-peer-observation/1","passed":false,
+                "received":[{"elapsed_us":146,"datagram":[0,1,255],"video_epoch":null,
+                    "original_root_completed_observed":true,"decoder_audio_samples":null}]}),
+        );
+    }
     #[test]
     fn final_end_is_only_for_the_full_original_live_av_owner() {
         let make = || Source {

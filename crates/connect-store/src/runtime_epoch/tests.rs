@@ -2,7 +2,7 @@
 use crate::{AuthorityMode, AuthorityScope, AuthorityWait, Scope, Store};
 use connect_protocol::{Limits, Result};
 use rusqlite::params;
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 struct Fixture {
     dir: tempfile::TempDir,
     store: Store,
@@ -20,11 +20,19 @@ impl Fixture {
             .unwrap()
             .id;
         {
-            let mut c = store.connection().unwrap();
+            let scope = AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap();
+            let mut c = Self::writer(&store, &[scope]);
             let tx = c.transaction().unwrap();
             tx.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('epoch-device',?1,'tnt_default','fixture','fixture')", [&identity]).unwrap();
             tx.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('epoch-endpoint',?1,'tnt_default','epoch-device','webrtc','fixture-address','[\"audio\",\"video\"]','verified','fixture-proof',?2)", params![identity,crate::now()]).unwrap();
-            for n in 0..count {
+            tx.commit().unwrap();
+        }
+        for index in (0..count).step_by(60) {
+            let rows = index..(index + 60).min(count);
+            let scopes = Self::conversations(rows.clone());
+            let mut c = Self::writer(&store, &scopes);
+            let tx = c.transaction().unwrap();
+            for n in rows {
                 let cid = format!("epoch-conversation-{n:04}");
                 let sid = format!("epoch-session-{n:04}");
                 let conn = format!("epoch-connection-{n:04}");
@@ -44,6 +52,28 @@ impl Fixture {
             store,
             identity,
         }
+    }
+    fn conversations(rows: Range<usize>) -> Vec<AuthorityScope> {
+        rows.map(|n| {
+            AuthorityScope::conversation(
+                &format!("epoch-conversation-{n:04}"),
+                AuthorityMode::Write,
+            )
+            .unwrap()
+        })
+        .collect()
+    }
+    fn writer<'a>(
+        store: &'a Store,
+        scopes: &[AuthorityScope],
+    ) -> crate::installation_ownership::ConnectionGuard<'a> {
+        let guard = store
+            .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(1)))
+            .unwrap();
+        store.connection_with_authority(&guard).unwrap()
+    }
+    fn change(&self, rows: Range<usize>) -> crate::installation_ownership::ConnectionGuard<'_> {
+        Self::writer(&self.store, &Self::conversations(rows))
     }
 }
 fn blocked<T: Send>(
@@ -69,7 +99,7 @@ fn blocked<T: Send>(
 fn owned_connection_epoch_waits_for_delivery_and_never_revives_unknown_or_terminal_state() {
     let f = Fixture::new(4);
     {
-        let c = f.store.connection().unwrap();
+        let c = f.change(1..4);
         c.execute(
             "UPDATE connections SET observed_runtime_id=?1 WHERE id='epoch-connection-0001'",
             [f.store.runtime_epoch()],
@@ -215,9 +245,7 @@ fn bounded_startup_drains_1030_connection_and_video_scopes_under_owned_runtime()
 fn startup_batch_never_substitutes_newly_eligible_ids_after_admission() {
     let f = Fixture::new(2);
     let kind = crate::startup_authority::Kind::ConnectionEpoch;
-    f.store
-        .connection()
-        .unwrap()
+    f.change(0..1)
         .execute(
             "UPDATE connections SET observed_runtime_id=?1 WHERE id='epoch-connection-0000'",
             [f.store.runtime_epoch()],
@@ -225,12 +253,12 @@ fn startup_batch_never_substitutes_newly_eligible_ids_after_admission() {
         .unwrap();
     let (ids, guard) = f.store.startup_batch(kind, 1000).unwrap();
     assert_eq!(ids, vec!["epoch-connection-0001"]);
-    let mut c = f.store.connection().unwrap();
-    c.execute(
+    f.change(0..1).execute(
         "UPDATE connections SET observed_runtime_id='old-runtime' WHERE id='epoch-connection-0000'",
         [],
     )
     .unwrap();
+    let mut c = f.store.connection_with_authority(&guard).unwrap();
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();

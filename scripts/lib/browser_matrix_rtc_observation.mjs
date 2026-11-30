@@ -1,3 +1,4 @@
+import {rtcTrackBoundary} from './browser_matrix_rtc_track_boundary.mjs';
 const RTC_DECODED_VIDEO_PROFILE='native-decoded-frames/1';
 import {rtcAudioBoundaryDiagnostics} from './browser_matrix_rtc_audio_diagnostics.mjs';
 // A passive tap on the real RTC render graph. The processor only copies input
@@ -47,6 +48,9 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
     const audioBoundaries=rtcAudioBoundaryDiagnostics({retainSuspectPcm:globalThis.connectRtcAudioFacts===true,
         contextCloseProbeAvailable:typeof AudioContext==='function'&&typeof AudioContext.prototype?.close==='function'});
     const render=Rtc.prototype.render,capture=Rtc.prototype.capture;
+    const connectRenderAudio=Rtc.prototype.connectRenderAudio;
+    const pendingAudio=new WeakMap();
+    const trackBoundary=globalThis.connectRtcTrackBoundary===true?rtcTrackBoundary(measurementOrigin):null;
     const sourcePrototype=MediaStreamAudioSourceNode.prototype;
     const sourceConnect=sourcePrototype.connect;
     const sourceConnectDescriptor=Object.getOwnPropertyDescriptor(sourcePrototype,'connect');
@@ -113,6 +117,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
         const clock = Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
             owner:connectionId, epoch_id:++nextAudioClock});
         const owned={context,source,node:null,gain:null,clock,onState:null};taps.add(owned);
+        trackBoundary?.attach(connectionId,source);
         if(typeof context.addEventListener==='function'&&typeof context.removeEventListener==='function'){
             const onState=()=>lifetime(owned,'context-statechange');
             try{context.addEventListener('statechange',onState);owned.onState=onState;}catch{lifetimeFailures++;}
@@ -135,6 +140,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     }
                     const at=performance.now();
                     const sourceIdentified=audio(connectionId,value.timestamp,at,value.samples,owned.clock);
+                    if(typeof sourceIdentified==='boolean') trackBoundary?.graph(connectionId,at,value.samples);
                     // The original parent measurement and public-owner selection
                     // decide whether diagnostics may inspect this existing frame.
                     let origin=null;try{origin=measurementOrigin(connectionId);}catch{}
@@ -146,13 +152,27 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
             source.connect(node);node.connect(gain);gain.connect(context.destination);
         }).catch(error=>{if(!closed&&context.state!=='closed')invalid(connectionId,String(error.message));});
         pending.add(ready);void ready.finally(()=>pending.delete(ready));
+        return clock.epoch_id;
     }
+    const observeAudioOwner=(source,connectionId)=>{
+        if(closed||observed.has(source))return;
+        observed.add(source);
+        return tap(source.context,source,connectionId);
+    };
+    // Early replacement waits for its exact decoder before graph attachment.
+    // Follow this renderer invocation rather than a global async render scope.
+    const observedRenderAudio=function(source,...output){
+        const result=connectRenderAudio.call(this,source,...output);
+        const invocation=pendingAudio.get(this);
+        if(invocation){
+            const epoch=observeAudioOwner(source,invocation.connectionId);
+            if(epoch!==undefined)invocation.epochs.push(epoch);
+        }
+        return result;
+    };
     const observedConnect=function(...args){
         const result=sourceConnect.apply(this,args);
-        if(rendering&&!closed&&!observed.has(this)){
-            observed.add(this);
-            tap(this.context,this,rendering);
-        }
+        if(rendering)observeAudioOwner(this,rendering);
         return result;
     };
     const observedDisconnect=function(...args){
@@ -174,15 +194,24 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
         }
         return original;
     };
-    sourcePrototype.connect=observedConnect;
+    const tracksRenderAudio=typeof connectRenderAudio==='function';
+    if(tracksRenderAudio)Rtc.prototype.connectRenderAudio=observedRenderAudio;
+    else sourcePrototype.connect=observedConnect;
     if(typeof sourceDisconnect==='function')sourcePrototype.disconnect=observedDisconnect;
     if(contextPrototype&&typeof contextClose==='function')contextPrototype.close=observedContextClose;
     const observedRender=function(input,...args){
-        const previous=rendering;rendering=this.input.connectionId;
-        // Label the exact existing native peer; never infer owners from creation order.
-        globalThis.connectPeerTag?.(this.peer,this.input.connectionId);
+        const previous=rendering;
+        const connectionId=this.input.connectionId;
+        const invocation=tracksRenderAudio&&!pendingAudio.has(this)?{connectionId,epochs:[]}:null;
+        if(invocation)pendingAudio.set(this,invocation);
+        if(!tracksRenderAudio)rendering=connectionId;
+        const releaseAudio=()=>{
+            if(invocation&&pendingAudio.get(this)===invocation)pendingAudio.delete(this);
+        };
         let entry;
         try{
+            // Label the exact existing native peer; never infer owners from creation order.
+            globalThis.connectPeerTag?.(this.peer,connectionId);
             const streams=Object.keys(input?.video??{});
             if(streams.length===1)globalThis.connectPeerStreamTag?.(this.peer,this.input.connectionId,streams[0],'receive',this.remote?.get(streams[0]));
             if(decoded&&[...canvases.values()].includes(this.input.connectionId)){
@@ -191,12 +220,22 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                     throw Error('Exact original matrix RTC render surface required');
                 entry=decoded.begin(this,input);
             }
+            if(trackBoundary&&input.audioOutput==='element'){
+                const track=this.remote?.get(this.input.audio);
+                if(track?.kind!=='audio'||nextAudioClock>=10)throw Error('Original native playback audio track required');
+                const clock=Object.freeze({profile:'connect/rtc-decoded-pcm-clock/1',
+                    owner:connectionId,epoch_id:++nextAudioClock});
+                trackBoundary.attach(connectionId,{mediaStream:new MediaStream([track])},
+                    (timestamp,at,samples)=>audio(connectionId,timestamp,at,samples,clock));
+            }
             const firstEpoch=nextAudioClock;
             const result=render.call(this,input,...args);
-            observeRender(result,[...taps].filter(tap=>tap.clock.epoch_id>firstEpoch).map(tap=>tap.clock.epoch_id));
+            const epochs=invocation?.epochs??[...taps].filter(tap=>tap.clock.epoch_id>firstEpoch).map(tap=>tap.clock.epoch_id);
+            observeRender(result,epochs);
+            if(invocation)void Promise.resolve(result).then(releaseAudio,releaseAudio);
             if(entry)decoded.bind(entry,result);
             return result;
-        }catch(error){if(entry)void decoded.abandon(entry);throw error;}
+        }catch(error){releaseAudio();if(entry)void decoded.abandon(entry);throw error;}
         finally{rendering=previous;}
     };
     Rtc.prototype.render=observedRender;
@@ -309,7 +348,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 return globalThis.connectPeerStreamTag(owner.peer,connectionId,stream,'receive',track)===true;
             }catch{return false;}
         },
-        report(){return audioBoundaries.report();},
+        report(){return {...audioBoundaries.report(),...(trackBoundary?{direct_track_boundary:structuredClone(trackBoundary.report())}:{})};},
         videoTimingReport(){return {profile:'connect/rtc-video-callback-timing/1',limit_per_element:timingLimit,
             owners:[...videoTiming.values()].map(({last,...entry})=>entry)};},
         decodedVideoReport(){return decoded?.report()??null;},
@@ -321,6 +360,7 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
         async close(){
             if(closed)return;closed=true;capturePeers.clear();captureConflicts.clear();audioBoundaries.close();
             if(Rtc.prototype.render===observedRender)Rtc.prototype.render=render;
+            if(Rtc.prototype.connectRenderAudio===observedRenderAudio)Rtc.prototype.connectRenderAudio=connectRenderAudio;
             if(sourcePrototype.connect===observedConnect){
                 if(sourceConnectDescriptor)Object.defineProperty(sourcePrototype,'connect',sourceConnectDescriptor);
                 else delete sourcePrototype.connect;
@@ -352,11 +392,13 @@ export function browserMatrixRtcObservation(Rtc, {audio, video, invalid, measure
                 tap.gain?.disconnect();
             }
             const decodedVideo=await decoded?.close();
+            await trackBoundary?.close();
             URL.revokeObjectURL(worklet);canvases.clear();taps.clear();videoTiming.clear();
-            return {decoded_video:decodedVideo??null,audio_lifetime:{retained_taps:taps.size,
+            return {decoded_video:decodedVideo??null,...(trackBoundary?{direct_track_boundary:structuredClone(trackBoundary.report())}:{}),audio_lifetime:{retained_taps:taps.size,
                 state_listeners_unconfirmed:stateListenersUnconfirmed,observation_failures:lifetimeFailures,
                 render_finished_promises_joined:false,
                 hook_values_restored:Object.freeze({rtc_render:Rtc.prototype.render===render,
+                    rtc_render_audio:tracksRenderAudio?Rtc.prototype.connectRenderAudio===connectRenderAudio:null,
                     rtc_capture:capture?Rtc.prototype.capture===capture:null,
                     source_connect:sourcePrototype.connect===sourceConnect,
                     source_disconnect:typeof sourceDisconnect==='function'?sourcePrototype.disconnect===sourceDisconnect:null,

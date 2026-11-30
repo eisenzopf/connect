@@ -469,6 +469,112 @@ fn started() -> Started {
         sources,
     }
 }
+#[test]
+fn decoded_webrtc_video_physical_cut_preserves_incumbent_packet_snapshot() {
+    let s = started();
+    decoded(&s.f, &s.reservation, &s.command);
+    assert_eq!(
+        snapshot(&s.f, &s.key, &s.command)["phase"]["phase"],
+        "decoded-ready"
+    );
+    let store = Arc::new(s.f.store);
+    let source = s.sources[0].clone();
+    let planning = store
+        .try_native_replacement_scene_read(&s.origin, &s.sources)
+        .unwrap();
+    assert_eq!(
+        planning.media().target().offer["substrate"],
+        "websocket+webrtc"
+    );
+    let prepared = store
+        .prepare_native_replacement_commit(s.origin.clone(), &planning)
+        .unwrap();
+    drop(planning);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let (journal, attempt) = store
+        .try_admit_and_begin_prepared_native_replacement_commit(
+            &prepared,
+            &s.sources,
+            &wait,
+            || Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(journal.is_none());
+    assert_eq!(prepared.attempt_binding(), attempt.attempt_binding());
+
+    let weak = Arc::downgrade(&store);
+    let snapshot_source = source.clone();
+    let publication = store
+        .register_native_media_snapshot_for(&source, None, move || {
+            weak.upgrade()
+                .ok_or_else(crate::Error::forbidden)?
+                .try_native_media_read(&snapshot_source, None)
+        })
+        .unwrap();
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let packet = loop {
+        match publication.admit() {
+            Ok(current) => break current,
+            Err(error) if error.code == "authority-busy" && wait.check().is_ok() => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("failed to admit incumbent snapshot: {error:?}"),
+        }
+    };
+    let epoch = packet.packet_epoch().unwrap();
+    let stamp = packet.snapshot_stamp().unwrap();
+    let before = Store::inspect_snapshot(store.path()).unwrap();
+    let admission = attempt.admission();
+    let result = loop {
+        let result =
+            store.try_native_replacement_commit_attempt_physical_cut(&admission, &s.sources, &wait);
+        match &result {
+            Err(error)
+                if error.code == "authority-busy" && epoch.current() && wait.check().is_ok() =>
+            {
+                std::thread::yield_now();
+            }
+            _ => break result,
+        }
+    };
+    assert!(
+        packet.current() && epoch.current(),
+        "the exact incumbent packet epoch was withdrawn at the decoded WebRTC cut before publication: {:?}",
+        result.as_ref().err().map(|e| (&e.code, &e.message)),
+    );
+    let cut = result.unwrap();
+    assert!(cut.current());
+    assert!(publication.admit_original(stamp).unwrap().current());
+    let external = Store::open_administration(store.path(), crate::Limits::default()).unwrap();
+    let operation =
+        crate::AuthorityScope::record(attempt.attempt_binding().0, crate::AuthorityMode::Write)
+            .unwrap();
+    let retire =
+        crate::AuthorityScope::connection(source.connection_id(), crate::AuthorityMode::Write)
+            .unwrap();
+    let successor = crate::AuthorityScope::connection(
+        &cut.media().target().connection.connection_id,
+        crate::AuthorityMode::Write,
+    )
+    .unwrap();
+    for scope in [&operation, &retire, &successor] {
+        let refused = external
+            .try_acquire_authority(std::slice::from_ref(scope))
+            .err()
+            .expect("competing durable mutation must be fenced through the Core cut");
+        assert_eq!(refused.code, "authority-busy");
+    }
+    drop(cut);
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
+    drop(packet);
+    let retired = store.acquire_authority(&[retire], &wait).unwrap();
+    assert!(!epoch.current());
+    drop(retired);
+    watcher.shutdown().unwrap();
+}
+
 fn capture(s: &Started) -> crate::NativeReplacementCommitted {
     let read =
         s.f.store
@@ -511,6 +617,7 @@ struct Installation<'a> {
     original: &'a NativeReplacementPublicVideoReservation,
     operation: &'a str,
     available: bool,
+    release: Option<ReceiverVideoRelease>,
     public_ready: bool,
     publish: Publish,
     checks: AtomicUsize,
@@ -524,6 +631,7 @@ impl<'a> Installation<'a> {
             original: &s.reservation,
             operation: &s.command.operation_id,
             available: true,
+            release: None,
             public_ready: true,
             publish: Publish::Commit,
             checks: AtomicUsize::new(0),
@@ -579,6 +687,9 @@ impl crate::NativeReplacementInstallationGuard for Installed<'_, '_> {
             Err(crate::Error::forbidden())
         }
     }
+    fn released_receiver_video(&self) -> crate::Result<Option<ReceiverVideoRelease>> {
+        Ok(self.0.release.clone())
+    }
     fn publish(&self, commit: Box<dyn FnOnce() -> crate::Result<()> + '_>) -> crate::Result<()> {
         self.0.publishes.fetch_add(1, Ordering::SeqCst);
         match self.0.publish {
@@ -617,7 +728,6 @@ impl crate::NativeReplacementInstallationObservation for DefaultInstallation {
     }
 }
 impl crate::NativeReplacementInstallationGuard for DefaultGuard {
-    release: Option<ReceiverVideoRelease>,
     fn publish(&self, commit: Box<dyn FnOnce() -> crate::Result<()> + '_>) -> crate::Result<()> {
         commit()
     }
@@ -631,7 +741,6 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
         let s = started();
         for stage in [Stage::NegotiatedNeverFed, Stage::CutBoundPostF]
             .into_iter()
-            release: None,
             .take(count)
         {
             issue(&s.f, &s.reservation, &s.command, stage);
@@ -687,9 +796,6 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
         );
         assert!(s
             .f
-    fn released_receiver_video(&self) -> crate::Result<Option<ReceiverVideoRelease>> {
-        Ok(self.0.release.clone())
-    }
             .store
             .try_native_media_read(captured.activation().origin(), None)
             .is_err());
@@ -755,6 +861,10 @@ fn runtime_issuer_final_publication_requires_same_ready_guard_and_commits_activa
     let completed = snapshot(&s.f, &s.key, &s.command);
     assert_eq!(completed["operation"]["state"], "completed");
     assert_eq!(completed["phase"]["phase"], "activated");
+    assert_eq!(
+        completed["phase"]["receiver_video_release"],
+        serde_json::to_value(&release).unwrap()
+    );
     assert_eq!(
         completed["phase"]["source_cut_id"],
         "controlled-original-cut"
@@ -861,10 +971,6 @@ fn runtime_issuer_actual_commit_unknown_and_cancelled_terminal_refuse_new_observ
     assert_eq!(Store::inspect_snapshot(s.f.store.path()).unwrap(), before);
 
     // The internal unbound terminal kernel intentionally refuses ANY prior
-    assert_eq!(
-        completed["phase"]["receiver_video_release"],
-        serde_json::to_value(&release).unwrap()
-    );
     // public binding phase. Keep this separate original before allocation and
     // all phase issuance; never fabricate physical Discarded from a bare enum.
     let (f, key, c, prepared, _, _) = setup(1, None);

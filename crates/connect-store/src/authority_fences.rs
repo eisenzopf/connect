@@ -4,6 +4,7 @@
 mod diagnostics;
 #[cfg(any(test, feature = "test-support"))]
 mod raw_probe;
+use arc_swap::ArcSwap;
 use connect_protocol::{Error, Result};
 use diagnostics::{Admission, ImmediateBusy};
 use fs2::FileExt;
@@ -22,6 +23,8 @@ use std::{
 
 const MAX_SCOPES: usize = 1024;
 const MAX_FILE_IDENTITIES: usize = 128;
+const READER_SHARDS: usize = 16;
+const IMMEDIATE_READER_PUBLICATION_ATTEMPTS: usize = 8;
 const MAX_WAIT: Duration = Duration::from_secs(30);
 pub(crate) const DEFAULT_WAIT: Duration = Duration::from_secs(2);
 pub(crate) fn validate_path(path: &Path) -> Result<PathBuf> {
@@ -382,6 +385,8 @@ impl std::fmt::Debug for AuthorityGuardSet {
     }
 }
 
+type Readers = ArcSwap<BTreeMap<String, Weak<LockFile>>>;
+
 pub(crate) struct Manager {
     database: PathBuf,
     directory: PathBuf,
@@ -391,7 +396,9 @@ pub(crate) struct Manager {
     media_snapshots: Mutex<Weak<crate::media_authorization::Registry>>,
     // Bounded namespace metadata only: never a file, lock, reader or grant.
     names: Mutex<BTreeMap<(Kind, String), String>>,
-    readers: RwLock<BTreeMap<String, Weak<LockFile>>>,
+    // Warm admission loads only its own weak metadata snapshot. Cold readers
+    // publish a new shard without excluding any existing reader or writer.
+    readers: [Readers; READER_SHARDS],
     // Bounded inode knowledge preserves path-replacement refusal without FDs.
     file_identities: RwLock<BTreeMap<String, RememberedLockFile>>,
     file_identity_epoch: Instant,
@@ -465,7 +472,7 @@ impl Manager {
             secret: secret.as_bytes().to_vec(),
             fingerprint,
             names: Mutex::new(BTreeMap::new()),
-            readers: RwLock::new(BTreeMap::new()),
+            readers: std::array::from_fn(|_| ArcSwap::from_pointee(BTreeMap::new())),
             file_identities: RwLock::new(BTreeMap::new()),
             file_identity_epoch: Instant::now(),
             #[cfg(test)]
@@ -487,14 +494,10 @@ impl Manager {
     ) -> T {
         match kind {
             0 => {
-                let _held = self.readers.write().unwrap();
-                observe()
-            }
-            1 => {
                 let _held = self.file_identities.write().unwrap();
                 observe()
             }
-            2 => {
+            1 => {
                 // Model an ordinarily evicted metadata entry, retaining all
                 // original file descriptions and pathname identity unchanged.
                 let name = format!(
@@ -549,8 +552,8 @@ impl Manager {
     #[cfg(test)]
     pub(crate) fn poison_probe_metadata_for_test(&self) -> bool {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _held = self.readers.write().unwrap();
-            panic!("controlled reader-registry poison");
+            let _held = self.file_identities.write().unwrap();
+            panic!("controlled file-identity metadata poison");
         }))
         .is_err()
     }
@@ -740,18 +743,15 @@ impl Manager {
         wait: Option<&AuthorityWait>,
         prepare: impl FnOnce() -> Result<LockFile>,
     ) -> Result<Arc<LockFile>> {
-        let existing = {
-            // Warm readers only inspect weak metadata; they may share this
-            // interval without serializing unrelated current packet reads.
-            let readers = self.reader_registry(wait, || self.readers.try_read())?;
-            readers.get(name).and_then(Weak::upgrade)
-        };
-        if let Some(resource) = existing {
+        if let Some(wait) = wait {
+            wait.check()?;
+        }
+        let shard = self.readers_for(name);
+        if let Some(resource) = shard.load().get(name).and_then(Weak::upgrade) {
             return Ok(resource);
         }
         // This scope's admission remains reserved while file/ACL validation
-        // and resource locking run. Unrelated scopes need only the short map
-        // intervals above and below, never this potentially slow filesystem IO.
+        // and resource locking run. No shard is locked during filesystem IO.
         let file = prepare()?;
         FileExt::try_lock_shared(file.file()).map_err(|_| {
             Error::new(
@@ -762,29 +762,57 @@ impl Manager {
         let resource = Arc::new(file);
         // Another reader can prepare the same name under shared admission.
         // Prefer its still-active resource if it published first; release our
-        // redundant shared file outside the registry. This retains one owned
-        // resource per live name without retaining idle authority. A busy
-        // immediate registry still drops this original file before returning.
-        let mut readers = self.reader_registry(wait, || self.readers.try_write())?;
-        // Prune weak metadata only at cold publication, never on warm reads.
-        readers.retain(|_, file| file.strong_count() > 0);
-        if let Some(existing) = readers.get(name).and_then(Weak::upgrade) {
-            drop(readers);
-            return Ok(existing);
+        // redundant shared file. Only this shard is copied and expired
+        // weak entries are removed as part of cold publication.
+        let mut collisions = 0;
+        loop {
+            if let Some(wait) = wait {
+                wait.check()?;
+            }
+            let previous = shard.load();
+            if let Some(existing) = previous.get(name).and_then(Weak::upgrade) {
+                return Ok(existing);
+            }
+            let mut readers = (**previous).clone();
+            readers.retain(|_, file| file.strong_count() > 0);
+            readers.insert(name.into(), Arc::downgrade(&resource));
+            let actual = shard.compare_and_swap(&previous, Arc::new(readers));
+            if Arc::ptr_eq(&previous, &actual) {
+                return Ok(resource);
+            }
+            if let Some(wait) = wait {
+                wait.pause()?;
+            } else {
+                collisions += 1;
+                if collisions == IMMEDIATE_READER_PUBLICATION_ATTEMPTS {
+                    return Err(Error::new(
+                        "authority-busy",
+                        "Current authority reader registry is busy",
+                    ));
+                }
+            }
         }
-        readers.insert(name.into(), Arc::downgrade(&resource));
-        drop(readers);
-        Ok(resource)
     }
+    fn readers_for(&self, name: &str) -> &Readers {
+        let shard = (name.as_bytes()[0] as char)
+            .to_digit(16)
+            .expect("authority scope names are hexadecimal") as usize;
+        &self.readers[shard]
+    }
+
     fn live_reader_identity(
         &self,
         name: &str,
         wait: Option<&AuthorityWait>,
     ) -> Result<Option<LockFileIdentity>> {
-        let resource = {
-            let readers = self.reader_registry(wait, || self.readers.try_read())?;
-            readers.get(name).and_then(Weak::upgrade)
-        };
+        if let Some(wait) = wait {
+            wait.check()?;
+        }
+        let resource = self
+            .readers_for(name)
+            .load()
+            .get(name)
+            .and_then(Weak::upgrade);
         let identity = resource
             .as_ref()
             .map(|resource| {
@@ -794,30 +822,6 @@ impl Manager {
             .transpose();
         drop(resource);
         identity
-    }
-    fn reader_registry<T>(
-        &self,
-        wait: Option<&AuthorityWait>,
-        try_access: impl Fn() -> std::sync::TryLockResult<T>,
-    ) -> Result<T> {
-        loop {
-            if let Some(wait) = wait {
-                wait.check()?;
-            }
-            match try_access() {
-                Ok(readers) => return Ok(readers),
-                Err(std::sync::TryLockError::WouldBlock) => match wait {
-                    Some(wait) => wait.pause()?,
-                    None => {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "Current authority reader registry is busy",
-                        ));
-                    }
-                },
-                Err(std::sync::TryLockError::Poisoned(_)) => return Err(Error::storage()),
-            }
-        }
     }
     fn name(&self, key: &(Kind, String)) -> Result<String> {
         if let Ok(names) = self.names.try_lock() {

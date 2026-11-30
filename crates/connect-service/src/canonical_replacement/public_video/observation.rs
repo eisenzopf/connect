@@ -231,12 +231,15 @@ impl Runtime {
         } else {
             None
         };
-        loop {
+        let began = tokio::time::Instant::now();
+        let mut attempts = 0_u64;
+        let mut last_busy = None;
+        let (result, exit) = loop {
             if self.stop.is_cancelled()
                 || cancel.is_cancelled()
                 || tokio::time::Instant::now() >= until
             {
-                return Err(Error::forbidden());
+                break (Err(Error::forbidden()), "phase-cutoff");
             }
             let store = self.media.store.clone();
             let owned = original.clone();
@@ -245,6 +248,7 @@ impl Runtime {
             if let Some(probe) = &decoded_metadata_probe {
                 probe.record_attempt();
             }
+            attempts += 1;
             let result = store_call(move || {
                 store.record_native_replacement_public_video_phase(&r, stage, owned.as_ref())
             })
@@ -254,16 +258,31 @@ impl Runtime {
                 probe.record_result(&result);
             }
             match result {
-                Ok(_) => return Ok(()),
-                Err(error) if error.code == "authority-busy" => {}
-                Err(error) => return Err(error),
+                Ok(_) => break (Ok(()), "recorded"),
+                Err(error) if error.code == "authority-busy" => last_busy = Some(error),
+                Err(error) => break (Err(error), "store-refused"),
             }
             tokio::select! {biased;
-                _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                _=cancel.cancelled()=>return Err(Error::forbidden()),
-                _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+                _=self.stop.cancelled()=>break (Err(Error::forbidden()), "runtime-stopped"),
+                _=cancel.cancelled()=>break (Err(Error::forbidden()), "operation-cancelled"),
+                _=tokio::time::sleep_until(until)=>break (Err(Error::forbidden()), "phase-cutoff"),
                 _=tokio::time::sleep(Duration::from_millis(20))=>{},
             }
+        };
+        if stage == Stage::DecodedReady {
+            if let Some(error) = &last_busy {
+                crate::peer_authority::observe_unavailable(
+                    "public-video-phase", "connection.offer", "decoded-ready-journal", error,
+                );
+            }
+            tracing::debug!(target:"connect_service::canonical_replacement",
+                stage="decoded-ready-journal", operation_record=root.origin.record_id(),
+                attempts, exit, elapsed_ms=began.elapsed().as_millis() as u64,
+                code=result.as_ref().err().map(|error| error.code.as_str()),
+                runtime_stopped=self.stop.is_cancelled(), root_cancelled=cancel.is_cancelled(),
+                cutoff_elapsed=tokio::time::Instant::now() >= until,
+                "Original decoded readiness journal finished");
         }
+        result
     }
 }

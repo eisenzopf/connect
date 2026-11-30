@@ -15,7 +15,9 @@ import {
 import { ConnectError } from "./errors.js";
 import {
     boundedCanvasVideoCapture,
+    boundedElementVideoCapture,
     captureVideoCanvas,
+    captureVideoElement,
     type CanvasVideoCapture,
 } from "./browser_video_capture.js";
 
@@ -29,6 +31,8 @@ export interface BrowserMediaCaptureOptions extends BrowserCaptureDevices {
     audioNode?: AudioNode;
     /** Borrows fixed-size canvas changes; selects camera video without a device or supplied video track. */
     videoCanvas?: HTMLCanvasElement;
+    /** Borrows a native video element without taking ownership of playback. */
+    videoElement?: HTMLVideoElement;
     timeoutMs?: number;
     signal?: AbortSignal;
     state?: (state: "active" | "paused" | "closed", error?: Error) => void;
@@ -155,6 +159,10 @@ export class BrowserMediaCapture {
                 );
         }
         const sourceNode = captureAudioNode(options, !!audio),
+            sourceElement = captureVideoElement(
+                options,
+                video ? (options.videoSource ?? "camera") : undefined,
+            ),
             sourceCanvas = captureVideoCanvas(
                 options,
                 video ? (options.videoSource ?? "camera") : undefined,
@@ -176,6 +184,7 @@ export class BrowserMediaCapture {
                 ((audio && !sourceNode && !support.microphone) ||
                     (video &&
                         !sourceCanvas &&
+                        !sourceElement &&
                         !(options.videoSource === "screen"
                             ? support.screen
                             : support.camera))))
@@ -186,7 +195,7 @@ export class BrowserMediaCapture {
             );
         const capture = new BrowserMediaCapture(
             connection,
-            { ...options, audioNode: undefined, videoCanvas: undefined },
+            { ...options, audioNode: undefined, videoCanvas: undefined, videoElement: undefined },
             timeout,
         );
         try {
@@ -209,7 +218,7 @@ export class BrowserMediaCapture {
                         }),
                     );
                 const camera =
-                    video && options.videoSource !== "screen" && !sourceCanvas;
+                    video && options.videoSource !== "screen" && !sourceCanvas && !sourceElement;
                 if ((audio && !sourceNode) || camera)
                     await capture.permission(
                         navigator.mediaDevices.getUserMedia({
@@ -250,6 +259,10 @@ export class BrowserMediaCapture {
                     sourceCanvas,
                     (error) => capture.close(error),
                 );
+                capture.own(capture.canvasCapture.stream);
+            }
+            if (sourceElement) {
+                capture.canvasCapture = boundedElementVideoCapture(sourceElement, (error) => capture.close(error));
                 capture.own(capture.canvasCapture.stream);
             }
             const tracks = [...capture.streams].flatMap((s) => s.getTracks());

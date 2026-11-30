@@ -80,6 +80,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
     prearmed;
     provisional;
     completed;
+    audioHandoff;
+    audioHandoffClosed = false;
     stopped = false;
     constructor(original, peer, roles, scope, budget, signal, trackTask) {
         this.original = original;
@@ -116,6 +118,26 @@ export class BrowserWebRtcPublicVideoLifecycle {
         if (!["accepted", "preparing", "ready", "committing", "unknown", "interrupted", "completed"].includes(String(value.state)))
             throw invalid();
         return value;
+    }
+    reserveAudioHandoff() {
+        this.check();
+        if (!this.phaseOwner.bridgeEnabled() || this.audioHandoffClosed || this.audioHandoff)
+            throw invalid();
+        let authorize, acknowledge;
+        let refuse, stop;
+        const ready = new Promise((yes, no) => {
+            authorize = yes;
+            refuse = no;
+        });
+        const selected = new Promise((yes, no) => {
+            acknowledge = yes;
+            stop = no;
+        });
+        void ready.catch(() => { });
+        void selected.catch(() => { });
+        const fail = (error) => { refuse(error); stop(error); };
+        this.audioHandoff = { ready, selected, authorize, acknowledge, fail };
+        return Object.freeze({ ready, acknowledge, fail });
     }
     phase(value, required) {
         const raw = value.webrtc_public_video_phase;
@@ -274,6 +296,28 @@ export class BrowserWebRtcPublicVideoLifecycle {
             this.prearmed = undefined;
             this.check();
             const marker = this.observation.readiness;
+            this.audioHandoffClosed = true;
+            if (this.audioHandoff) {
+                // The verified status binds the exact receiving peer to the
+                // post-withdrawal B writer. Both peers still receive audio.
+                // Wait for the successor's actual audio selection before Ready
+                // permits the service to replace the original audio owner.
+                if (!this.provisional || !privateCurrent())
+                    throw invalid();
+                this.observation.assertCurrent();
+                const { root, challenge } = this.original.reservedContext();
+                const handoff = this.audioHandoff;
+                handoff.authorize(Object.freeze({
+                    operationId: root.operationId,
+                    sourceConnectionId: root.sourceConnectionId,
+                    targetConnectionId: root.targetConnectionId,
+                    targetGeneration: challenge.target_generation,
+                }));
+                await this.run(() => handoff.selected);
+                this.check();
+                this.observation.assertCurrent();
+                this.audioHandoff = undefined;
+            }
             attempts = 0;
             replay = false;
             next = 0;
@@ -316,30 +360,26 @@ export class BrowserWebRtcPublicVideoLifecycle {
                     if (current.state !== "completed")
                         throw invalid();
                     const receipt = this.original.reservedCompleted(current);
-                    let releaseOwner;
+                    const raw = this.original.reservedReceiverWitness(current, true);
+                    if (raw === undefined)
+                        throw invalid();
                     if (this.provisional) {
-                        const raw = this.original.reservedReceiverWitness(current, true);
-                        if (raw === undefined) {
-                            await this.delay();
-                            continue;
-                        }
                         const expected = { ...this.provisional, profile: "connect-receiver-video-release-v1" };
                         if (bridgeCanonical(raw) !== bridgeCanonical(expected))
                             throw invalid();
-                        const peer = new WeakRef(this.peer), roles = new WeakRef(this.roles), binding = this.roles.binding("public");
-                        if (!binding)
-                            throw invalid();
-                        const track = new WeakRef(binding.track), receiver = new WeakRef(binding.receiver), owner = this.phaseOwner, mid = phase.binding.mid;
-                        releaseOwner = new ReceiverVideoReleaseOwner(receiverScope(this.original.reservedContext().root, phase), { carrier: "webrtc-rtp", physical_writer_incarnation: phase.binding.physical_writer_incarnation, primary_ssrc: phase.binding.primary_ssrc }, () => {
-                            const p = peer.deref(), r = roles.deref()?.binding("public");
-                            return !!p && owner.exactLocalPeer(p) && !!r && r.track === track.deref() && r.receiver === receiver.deref() && r.mid === mid && r.track.readyState === "live" && !['closed', 'failed'].includes(p.connectionState);
-                        });
-                        releaseOwner.observe(raw, { operationRecordId: phase.operation_record_id, operationId: phase.operation_id, targetConnectionId: phase.target_connection_id, releaseAuthorized: true });
                     }
-                    this.check();
-                    const binding = this.roles.binding("public");
+                    // Both paths release only the original decoder. An overlapping
+                    // incumbent can advance its final floor after private readiness.
+                    const peer = new WeakRef(this.peer), roles = new WeakRef(this.roles), binding = this.roles.binding("public");
                     if (!binding)
                         throw invalid();
+                    const track = new WeakRef(binding.track), receiver = new WeakRef(binding.receiver), owner = this.phaseOwner, mid = phase.binding.mid;
+                    const releaseOwner = new ReceiverVideoReleaseOwner(receiverScope(this.original.reservedContext().root, phase), { carrier: "webrtc-rtp", physical_writer_incarnation: phase.binding.physical_writer_incarnation, primary_ssrc: phase.binding.primary_ssrc }, () => {
+                        const p = peer.deref(), r = roles.deref()?.binding("public");
+                        return !!p && owner.exactLocalPeer(p) && !!r && r.track === track.deref() && r.receiver === receiver.deref() && r.mid === mid && r.track.readyState === "live" && !['closed', 'failed'].includes(p.connectionState);
+                    });
+                    releaseOwner.observe(raw, { operationRecordId: phase.operation_record_id, operationId: phase.operation_id, targetConnectionId: phase.target_connection_id, releaseAuthorized: true });
+                    this.check();
                     const picture = this.observation.take(phase, binding.track);
                     if (!picture)
                         throw invalid();
@@ -366,6 +406,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
         }
         catch (error) {
             terminal = error;
+            this.audioHandoff?.fail(error);
+            this.audioHandoff = undefined;
             throw error;
         }
         finally {
@@ -404,6 +446,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
         this.stopped = true;
         this.cancel.abort();
         this.phaseOwner.close();
+        this.audioHandoff?.fail(cancelled());
+        this.audioHandoff = undefined;
         const pending = this.observation ?? this.prearmed, completed = this.completed;
         this.observation = undefined;
         this.prearmed = undefined;

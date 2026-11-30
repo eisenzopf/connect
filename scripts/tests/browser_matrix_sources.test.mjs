@@ -5,10 +5,10 @@ import {browserMatrixSources,matrixSourceFrame} from '../lib/browser_matrix_sour
 import {classifySourceFrame} from '../video/source_identity.mjs';
 
 // Ownership/clock boundary fixtures only, not browser decoding or media proof.
-async function fixture(run) {
+async function fixture(run, nativeFirefoxVideo=false) {
     const keys=['AudioContext','MediaStream','document','performance','setInterval','clearInterval','setTimeout','clearTimeout'];
     const originals=keys.map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
-    const intervals=new Set(),timeouts=new Set(),tracks=[],gains=[],canvasCaptures=[];let audio,clock=0;
+    const intervals=new Set(),timeouts=new Set(),tracks=[],gains=[],canvasCaptures=[],videos=[];let audio,clock=0;
     class Track {
         readyState='live';requests=0;
         constructor(kind){
@@ -32,6 +32,22 @@ async function fixture(run) {
         createOscillator(){return {frequency:{},connect(){},start(){},stop(){this.onended?.();},disconnect(){}};}
         createGain(){const events=[];gains.push(events);return {gain:{setValueAtTime:(value,time)=>events.push({value,time})},connect(){},disconnect(){}};}
         createMediaStreamDestination(){throw Error('No unused source destination or master tracks');}
+    }
+    class NativeVideo extends EventTarget {
+        time=0; readyState=2; paused=true; removed=false;
+        async play(){this.paused=false;}
+        pause(){this.paused=true;}
+        get currentTime(){return this.time;}
+        set currentTime(value){this.time=value;queueMicrotask(()=>this.dispatchEvent(new Event('seeked')));}
+        getVideoPlaybackQuality(){return {totalVideoFrames:60};}
+        mozCaptureStream(){return new Stream([new Track('video')]);}
+        requestVideoFrameCallback(callback){
+            queueMicrotask(()=>callback(clock,{mediaTime:this.currentTime,presentationTime:clock+12}));
+            return 1;
+        }
+        removeAttribute(name){delete this[name];}
+        load(){}
+        remove(){this.removed=true;}
     }
     const rectangles = new WeakMap();
     const createCanvas = () => {
@@ -60,22 +76,29 @@ async function fixture(run) {
         return rectangles.get(canvas).findLast(row=>x>=row.x&&x<row.x+row.width&&y>=row.y&&y<row.y+row.height).value;
     });
     const values={AudioContext:Audio,MediaStream:Stream,performance:{now:()=>clock},
-        document:{createElement:createCanvas},
+        document:{createElement:kind=>kind==='video' ? new NativeVideo() : createCanvas(),
+            body:{append:video=>videos.push(video)}},
         setInterval:fn=>{intervals.add(fn);return fn;},clearInterval:fn=>intervals.delete(fn),
         setTimeout:fn=>{timeouts.add(fn);return fn;},clearTimeout:fn=>timeouts.delete(fn)};
     for(const [key,value] of Object.entries(values))Object.defineProperty(globalThis,key,{configurable:true,value});
     let owner;
     const route=index=>({index,role:'participant-'+([0,1,2,3,0,1][index]+1)});
     const captures=[];
-    const connection=id=>({id,capture:async({stream,audioNode,videoCanvas})=>{
-        assert.equal(stream,undefined);assert.ok(videoCanvas);
-        const derived=new Track('video');
+    const connection=id=>({id,capture:async({stream,audioNode,videoCanvas,videoElement})=>{
+        assert.equal(stream,undefined);
+        if (nativeFirefoxVideo) {
+            assert.equal(videoCanvas,undefined);
+            assert.ok(videoElement instanceof NativeVideo);
+        } else {
+            assert.ok(videoCanvas);
+        }
+        const derived=nativeFirefoxVideo ? videoElement.mozCaptureStream().getVideoTracks()[0] : new Track('video');
         const handle={closed:false,audioNode,videoCanvas,derived,close(){this.closed=true;derived.stop();}};
         captures.push(handle);return handle;
     }});
     try{
-        owner=await browserMatrixSources();
-        await run({owner,route,connection,captures,tracks,gains,audio,canvasCaptures,sample,sampleFooter,
+        owner=await browserMatrixSources({nativeFirefoxVideo});
+        await run({owner,route,connection,captures,tracks,gains,audio,canvasCaptures,sample,sampleFooter,videos,
             tick:(time,sourceTime)=>{clock=time;audio.currentTime=sourceTime;for(const fn of [...intervals])fn();},
             setClock:time=>{clock=time;},
             takeTimeout:()=>{const callback=[...timeouts][0];assert.ok(callback,'Original terminal timer required');timeouts.delete(callback);return callback;},
@@ -92,6 +115,56 @@ test('matrix source pulses retain fixed 100ms duration and a fixed 62s endpoint'
     assert.equal(matrixSourceFrame(15000).frame,450);assert.equal(matrixSourceFrame(40000).frame,1200);
     assert.equal(matrixSourceFrame(61999).frame,1859);assert.throws(()=>matrixSourceFrame(NaN));
 });
+test('native Firefox video keeps original owners across replacement and aligns audio from presentation',()=>fixture(async f=>{
+    for(let index=0;index<6;index++) {
+        await f.owner.start({route:f.route(index),connection:f.connection('original-'+index),options:{}});
+    }
+    assert.equal(f.videos.length,6);
+    assert.ok(f.videos.every(video=>!video.paused&&video.readyState>=2));
+    f.setClock(150);
+    const starting=f.owner.beginProgramme();
+    assert.throws(()=>f.owner.beginProgramme(),/One running original programme/);
+    const programme=await starting;
+    assert.equal(programme.originMs,2162);
+    assert.deepEqual(programme.nativeVideoOriginMs,Array(6).fill(2162));
+    assert.ok(Math.abs(programme.audioOriginSeconds-12.012)<1e-8);
+    assert.equal(programme.deadlineMs-programme.originMs,62000);
+    assert.equal(f.timers().intervals,0,'Native playback uses no main-thread frame timer');
+    const old=f.captures[0].derived;
+    await f.owner.start({route:f.route(0),connection:f.connection('successor'),options:{}});
+    assert.equal(old.readyState,'live');
+    assert.equal(f.captures.at(-1).derived.readyState,'live');
+    f.owner.retireConnection('original-0');
+    assert.equal(old.readyState,'ended');
+    assert.equal(f.videos[0].paused,false);
+    const retired=await f.owner.retireReferences();
+    assert.ok(retired.released);
+    assert.ok(f.videos.every(video=>video.removed&&video.paused));
+    assert.ok(f.captures.every(capture=>capture.derived.readyState==='ended'));
+},true));
+test('a held programme callback records one bounded shared source gap and emits no catch-up frames',()=>fixture(async f=>{
+    for(let index=0;index<6;index++) {
+        await f.owner.start({route:f.route(index),connection:f.connection('original-'+index),options:{}});
+    }
+    const programme=f.owner.beginProgramme();
+    const tick=ms=>f.tick(programme.originMs+ms,programme.audioOriginSeconds+ms/1000);
+    tick(0);
+    tick(34);
+    tick(176);
+    tick(177);
+    let observed=f.owner.observation();
+    assert.deepEqual(observed.video_source_timing.gaps,[{
+        previous_frame:1,current_frame:5,previous_draw_ms:34,current_draw_ms:176,skipped_frames:3,
+    }]);
+    assert.ok(observed.sources.every(source=>source.programme_draws===3 && source.skipped_programme_frames===3));
+    for(let n=1;n<=17;n++)tick(176+140*n);
+    observed=f.owner.observation();
+    assert.equal(observed.video_source_timing.gaps.length,16);
+    assert.equal(observed.video_source_timing.omitted,2);
+    assert.equal(observed.programme.deadlineMs-programme.originMs,62000);
+    const retired=await f.owner.retireReferences();
+    assert.deepEqual(retired.source_snapshot.video_source_timing,observed.video_source_timing);
+}));
 test('two device moves retain source masters, identity and the original programme clock',()=>fixture(async f=>{
     for(let index=0;index<6;index++)await f.owner.start({route:f.route(index),connection:f.connection('original-'+index),options:{}});
     const masters=f.owner.sources.map(source=>({canvas:source.canvas,gain:source.gain})),programme=f.owner.beginProgramme();

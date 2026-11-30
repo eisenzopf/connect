@@ -51,9 +51,16 @@ export function installOriginalCompletionGate({holdMs,source=0,ordinal=0}) {
             connid:f.connid??null,record_id:p.record_id??null,target:r.connection_id??null});
         if(!holding){
             holding=true;
-            const remaining=armed.until-now();
-            if(remaining<=0){expired=true;release('original-cutoff');return false;}
-            timer=setTimeout(()=>{if(now()>=armed.until)expired=true;release(expired?'original-cutoff':'configured-hold');},Math.min(holdMs,remaining));
+            const began=now();
+            if(began>=armed.until){expired=true;release('original-cutoff');return false;}
+            const releaseAt=Math.min(armed.until,began+holdMs);
+            function wake(){
+                const current=now();
+                if(current<releaseAt){timer=setTimeout(wake,Math.ceil(releaseAt-current));return;}
+                if(current>=armed.until)expired=true;
+                release(expired?'original-cutoff':'configured-hold');
+            }
+            timer=setTimeout(wake,Math.ceil(releaseAt-began));
         }
         return true;
     }

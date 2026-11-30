@@ -37,36 +37,6 @@ fn without(operations: &[String], denied: &str) -> Vec<String> {
     };
     operations.into_iter().filter(|p| p != denied).collect()
 }
-async fn permissions(f: &Fixture, identity: &str, key: &str, operations: Vec<String>) {
-    let store = f.server.store.clone();
-    let path = f.config.database.clone();
-    let identity = identity.to_owned();
-    let key = key.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let _writer = store
-            .acquire_authority(
-                &[connect_store::AuthorityScope::identity(
-                    &identity,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-            .unwrap();
-        assert_eq!(
-            rusqlite::Connection::open(path)
-                .unwrap()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    rusqlite::params![key, serde_json::to_string(&operations).unwrap()]
-                )
-                .unwrap(),
-            1
-        );
-    })
-    .await
-    .unwrap();
-}
 async fn response(peer: &PeerSip, packet: &str) -> String {
     let sequence = packet
         .lines()
@@ -158,7 +128,7 @@ pub(in super::super) async fn exercise(
             && !native_operations.iter().any(|p| p == "*")
     );
     let before = count(&db);
-    permissions(
+    set_credential_operations(
         f,
         &native_identity,
         &key,
@@ -199,7 +169,7 @@ pub(in super::super) async fn exercise(
         sip_audio(peer, 0, Duration::from_millis(2600))
     );
     assert!(media_marked > 10);
-    permissions(f, &native_identity, &key, native_operations.clone()).await;
+    set_credential_operations(f, &native_identity, &key, native_operations.clone()).await;
     peer.socket
         .send_to(blocked.as_bytes(), address)
         .await
@@ -219,7 +189,7 @@ pub(in super::super) async fn exercise(
         .unwrap();
     let (source_identity, source_operations) = credential(&db, source_key);
     let narrowed = without(&source_operations, "dtmf.send");
-    permissions(f, &source_identity, source_key, narrowed).await;
+    set_credential_operations(f, &source_identity, source_key, narrowed).await;
     let (refused, refused_address) = send_info(peer).await;
     let source_denied_ack = response(peer, &refused).await;
     quiet(peers).await;
@@ -228,7 +198,7 @@ pub(in super::super) async fn exercise(
         before + 2,
         "withdrawn SIP source send right still admitted an input"
     );
-    permissions(f, &source_identity, source_key, source_operations.clone()).await;
+    set_credential_operations(f, &source_identity, source_key, source_operations.clone()).await;
     peer.socket
         .send_to(refused.as_bytes(), refused_address)
         .await
@@ -248,7 +218,7 @@ pub(in super::super) async fn exercise(
     assert_eq!(count(&db), before + 3);
 
     let info_before = peer.info.lock().unwrap().len();
-    permissions(
+    set_credential_operations(
         f,
         &source_identity,
         source_key,
@@ -279,7 +249,7 @@ pub(in super::super) async fn exercise(
     let receive_denied_info = peer.info.lock().unwrap().len() - info_before;
     assert_eq!(receive_denied_info, 0);
     assert_eq!(db.query_row("SELECT count(*) FROM native_dtmf_deliveries d JOIN operations o ON o.record_id=d.operation_record_id WHERE o.operation_id='private-phone-receive-denied'",[],|r|r.get::<_,u64>(0)).unwrap(),0);
-    permissions(f, &source_identity, source_key, source_operations).await;
+    set_credential_operations(f, &source_identity, source_key, source_operations).await;
     let phone_receive_replay = peers[1]
         .client
         .send_native_dtmf(receive_scope, "9", 100, "info")
@@ -297,7 +267,7 @@ pub(in super::super) async fn exercise(
         "failed private phone-receive operation was resubmitted after permission restore"
     );
 
-    permissions(
+    set_credential_operations(
         f,
         &native_identity,
         &key,
@@ -334,6 +304,6 @@ pub(in super::super) async fn exercise(
         info_before,
         "withdrawn native send right still sent INFO"
     );
-    permissions(f, &native_identity, &key, native_operations).await;
+    set_credential_operations(f, &native_identity, &key, native_operations).await;
     json!({"receive_denied":denied,"receive_denied_ack":receive_denied_ack,"receive_recovered_frame":receive_recovered_frame,"receive_recovered":receive_recovered,"source_denied_ack":source_denied_ack,"source_recovered_frame":source_recovered_frame,"source_recovered":source_recovered,"source_rows_before":before,"source_rows_after":count(&db),"refused_source_rows_added":0,"refused_native_info_added":0,"native_send_refusal":"forbidden","phone_receive_denied":phone_receive_denied,"phone_receive_replay":phone_receive_replay,"phone_receive_denied_info_added":receive_denied_info,"media_counts_with_receive_denied":media_counts,"media_marked_with_receive_denied":media_marked})
 }

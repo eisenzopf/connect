@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { link, mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { inspectReplacementCapture } from "../lib/transport_capture_inspection.mjs";
-import { replacementInput, physicalReplacementTarget, verifyReplacementStreamIdentities, verifyPhysicalOwnerEndReceipt, verifyProgrammeCaptureBoundaries } from "../lib/transport_replacement_target.mjs";
+import { replacementInput, physicalReplacementTarget, verifyReplacementStreamIdentities, verifyPhysicalOwnerEndReceipt, verifyProgrammeCaptureBoundaries, waitForPhysicalOwnerEndMarker } from "../lib/transport_replacement_target.mjs";
 
 const intent = () => ({ operationId: "original-operation", conversationId: "original-conversation",
     sessionId: "original-session", connectionId: "original-source", retainedConnectionId: "original-retained",
@@ -211,9 +211,8 @@ test("terminal owner input preserves its original62second programme and separate
     }
 });
 
-test("final end receipt belongs to the current physical owner, one original mutation and original cutoff", () => {
-    const value = avIntent(); value.source.terminalEndOperationId = "original-final-end";
-    const receipt = { format: "connect/physical-owner-end-receipt/1", completed: true,
+function originalEndReceipt(value) {
+    return { format: "connect/physical-owner-end-receipt/1", completed: true,
         original_operation_id_preserved: true, mutation_submissions: 1,
         control_only_after_programme: true, media_programme_extended: false,
         elapsed_since_programme_end_ms: 400,
@@ -222,6 +221,11 @@ test("final end receipt belongs to the current physical owner, one original muta
                 connection_id: "actual-current-owner", operation_id: "original-final-end" },
             payload: { reason_code: 200, reason: "Synthetic workload complete" },
             programme_end_monotonic_ms: 62000, original_cutoff_monotonic_ms: 67000 } };
+}
+
+test("final end receipt belongs to the current physical owner, one original mutation and original cutoff", () => {
+    const value = avIntent(); value.source.terminalEndOperationId = "original-final-end";
+    const receipt = originalEndReceipt(value);
     verifyPhysicalOwnerEndReceipt(receipt, value, "actual-current-owner");
     for (const change of [v => { v.completed = false; }, v => { v.mutation_submissions = 2; },
         v => { v.original_operation_id_preserved = false; }, v => { v.control_only_after_programme = false; },
@@ -232,6 +236,33 @@ test("final end receipt belongs to the current physical owner, one original muta
         const wrong = structuredClone(receipt); change(wrong);
         assert.throws(() => verifyPhysicalOwnerEndReceipt(wrong, value, "actual-current-owner"));
     }
+});
+
+test("the live retirement observer accepts only the verified, atomically published private End marker", async () => {
+    const root = await mkdtemp(resolve(".local", "physical-owner-end-"));
+    const path = join(root, "owner-end-receipt.json"), temporary = join(root, "owner-end.tmp");
+    const value = avIntent(); value.source.terminalEndOperationId = "original-final-end";
+    const receipt = originalEndReceipt(value);
+    const abort = new AbortController();
+    const options = { startedAt: 0, now: () => 62400, signal: abort.signal, hasExited: () => false };
+    const read = (changed = {}) => waitForPhysicalOwnerEndMarker(path, value, "actual-current-owner", { ...options, ...changed });
+    try {
+        await assert.rejects(read({ hasExited: () => true }), /exited without its End receipt/);
+        await assert.rejects(read({ now: () => 67000 }), /original-physical-owner-end-receipt-cutoff/);
+        await writeFile(temporary, JSON.stringify(receipt), { mode: 0o600, flag: "wx" });
+        const cancelled = read();
+        abort.abort();
+        await assert.rejects(cancelled, { name: "AbortError" });
+        const live = read({ signal: new AbortController().signal });
+        await link(temporary, path);
+        const observed = await live;
+        assert.deepEqual(observed.end, verifyPhysicalOwnerEndReceipt(receipt, value, "actual-current-owner"));
+        assert.equal(observed.sha256, createHash("sha256").update(JSON.stringify(receipt)).digest("hex"));
+        await rm(path);
+        receipt.original.scope.connection_id = "foreign";
+        await writeFile(path, JSON.stringify(receipt), { mode: 0o600, flag: "wx" });
+        await assert.rejects(read({ signal: new AbortController().signal }), { code: "ERR_ASSERTION" });
+    } finally { await rm(root, { recursive: true, force: true }); }
 });
 
  test("prepared video intent and both directional resources precede original replacement submission", () => {

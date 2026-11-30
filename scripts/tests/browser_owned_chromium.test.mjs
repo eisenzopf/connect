@@ -38,3 +38,17 @@ test('owned Chromium stalled shutdown uses one bounded cutoff and still attempts
     assert.deepEqual(f.calls,['session','Browser.close','context','disconnect','assets']);
     assert.equal(f.calls.filter(c=>c==='Browser.close').length,1);
 });
+
+test('BiDi closes the original isolated context, browser process and asset server', async()=>{
+    const {closeOwnedBrowser}=await import('../lib/browser_owned_chromium.mjs');
+    const calls=[];
+    const result=await closeOwnedBrowser({
+        protocol:'bidi',
+        context:{async close(){calls.push('context');}},
+        browser:{async close(){calls.push('browser');}},
+        assets:{close(done){calls.push('assets');done();}},
+    });
+    assert.deepEqual(calls,['context','browser','assets']);
+    assert.deepEqual(result.browserClose,{requested:true,acknowledged:true,error:null});
+    assert.deepEqual(result.failures,[]);
+});

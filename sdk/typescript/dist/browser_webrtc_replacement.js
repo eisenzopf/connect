@@ -266,7 +266,7 @@ export class BrowserWebRtcReplacement {
     }
     reservedReceiverWitness(value, final) {
         this.reservedContext();
-        if (!this.bridgeOptIn || !this.originalObservations.has(value))
+        if ((!final && !this.bridgeOptIn) || !this.originalObservations.has(value))
             throw protocol("Receiver witness is not an original signed observation");
         const phase = value.webrtc_public_video_phase;
         if (!jsonObject(phase) || (final ? (value.state !== "completed" || phase.phase !== "activated") : (!["preparing", "ready", "committing", "unknown", "interrupted"].includes(String(value.state)) || !["cut-bound-post-f", "decoded-ready"].includes(String(phase.phase)))))

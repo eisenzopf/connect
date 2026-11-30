@@ -279,6 +279,39 @@ def timeline(directory, metadata):
     return bundle, result
 
 
+def identity_powers(values):
+    powers = []
+    for hz in FREQUENCIES:
+        coefficient = 2 * math.cos(2 * math.pi * hz / 6000)
+        a = b = 0
+        for sample in values:
+            a, b = sample + coefficient * a - b, a
+        powers.append((a*a + b*b - coefficient*a*b) / len(values)**2)
+    return powers
+
+
+def audio_identity_block(quantum_samples, desired):
+    """Check one original block without allowing a mismatched original quantum."""
+    energies = [sum(sample*sample for sample in quantum) for quantum in quantum_samples]
+    if sum(energies) / sum(map(len, quantum_samples)) <= 1e-6:
+        return False
+    normalized = []
+    for quantum, squares in zip(quantum_samples, energies):
+        powers = identity_powers(quantum)
+        alternate = max(power for index, power in enumerate(powers) if index != desired)
+        # A complete strong alternate tone in one actual packet must fail even
+        # if four former/next packets have the expected source. A codec tail
+        # where the expected tone still dominates is assessed by the block.
+        if alternate > 8 * max(1e-12, powers[desired]):
+            return False
+        energy = squares / len(quantum)
+        scale = math.sqrt(energy) if energy > 1e-6 else 1
+        normalized.extend(sample / scale for sample in quantum)
+    powers = identity_powers(normalized)
+    return powers[desired] > 8 * max(1e-12, max(
+        power for index, power in enumerate(powers) if index != desired))
+
+
 def audio_decode(directory, name, history, expected_hz):
     path = directory / (name + '.ogg'); group = history['rows']
     with path.open('xb') as stream:
@@ -297,17 +330,12 @@ def audio_decode(directory, name, history, expected_hz):
         measured.append(dict(row=group[index],level=math.sqrt(sum(v*v for v in samples)/960)))
     # The same identity thresholds cover every100ms block plus each actual
     # short boundary remainder; no boundary PCM is silently dropped or filled.
-    for offset in range(0,len(selected),5):
-        block=array.array('f')
-        for index in selected[offset:offset+5]: block.extend(values[index*960:(index+1)*960])
-        block=block[::8]; energy=sum(v*v for v in block)/len(block); powers=[]
-        for hz in FREQUENCIES:
-            coefficient=2*math.cos(2*math.pi*hz/6000);a=b=0
-            for sample in block: value=sample+coefficient*a-b;b,a=a,value
-            powers.append((a*a+b*b-coefficient*a*b)/len(block)**2)
-        desired=FREQUENCIES.index(expected_hz)
-        bad+=int(energy<=1e-6 or powers[desired]<=8*max(1e-12,max(p for i,p in enumerate(powers) if i!=desired)))
-        blocks.append(len(block)*8)
+    desired = FREQUENCIES.index(expected_hz)
+    for offset in range(0, len(selected), 5):
+        indices = selected[offset:offset+5]
+        quantum_samples = [values[index*960:(index+1)*960:8] for index in indices]
+        bad += not audio_identity_block(quantum_samples, desired)
+        blocks.append(len(indices)*960)
     return dict(measurements=measured,bad_identity_blocks=bad,identity_blocks=len(blocks),
         measured_samples=len(selected)*960,pcm_sha256=checksum(pcm),ogg_sha256=checksum(path))
 
@@ -389,14 +417,73 @@ def arrival_marker_edges(levels, times, *, low, high, max_gap):
     return result
 
 
+def audio_marker_edges(measurements):
+    """Prove pulse shape from contiguous decoded RTP and date it at arrival."""
+    if len(measurements) > 3200:
+        raise ValueError('Decoded native audio marker observation bound')
+    low, high = .045, .055
+    result = dict(edges_seconds=[], missing_intervals=0, unproven_onsets=0,
+        tied_arrival_groups=0, ambiguous_arrival_groups=0)
+    run = []
+
+    def flush():
+        if not run:
+            return
+        first = run[0]['row']['timestamp']
+        ticks = [(m['row']['timestamp'] - first) % 2**32 / 48000 for m in run]
+        levels = [m['level'] for m in run]
+        observed = marker_edges(levels, ticks, low=low, high=high, max_gap=.05)
+        # The authored pulse lasts 100 ms. A single high 20 ms packet cannot
+        # distinguish that pulse from a transient in an otherwise quiet tone.
+        confirmed = {
+            ticks[i]: run[i]['row']['elapsed_ms'] / 1000
+            for i in range(len(run) - 1) if levels[i] > high and levels[i + 1] > high
+        }
+        for edge in observed['edges_seconds']:
+            if edge in confirmed:
+                result['edges_seconds'].append(confirmed[edge])
+            else:
+                result['unproven_onsets'] += 1
+        result['unproven_onsets'] += observed['unproven_onsets']
+        run.clear()
+
+    previous_arrival = None
+    for arrival, grouped in itertools.groupby(measurements, key=lambda m: m['row']['elapsed_ms']):
+        group = list(grouped)
+        if (not math.isfinite(arrival) or previous_arrival is not None and arrival < previous_arrival
+                or any(not math.isfinite(m['level']) or m['level'] < 0 for m in group)):
+            raise ValueError('Decoded native audio marker value/order')
+        previous_arrival = arrival
+        regions = {'low' if m['level'] <= low else 'high' if m['level'] > high else 'band' for m in group}
+        result['tied_arrival_groups'] += int(len(group) > 1)
+        if len(regions) > 1:
+            flush()
+            result['ambiguous_arrival_groups'] += 1
+            result['missing_intervals'] += 1
+            result['unproven_onsets'] += int('high' in regions)
+            continue
+        for measurement in group:
+            row = measurement['row']
+            if run:
+                prior = run[-1]['row']
+                if (row['ssrc'] != prior['ssrc'] or (row['sequence'] - prior['sequence']) % 2**16 != 1
+                        or (row['timestamp'] - prior['timestamp']) % 2**32 != 960):
+                    flush()
+                    result['missing_intervals'] += 1
+            run.append(measurement)
+    flush()
+    return result
+
+
 def marker_alignment(audio,video):
     observed={}
     for medium,histories in [('audio',audio),('video',video)]:
         edges=[];missing=unproven=tied=ambiguous=0
         for history in histories:
             measurements=history['measurements']
-            signal=arrival_marker_edges([m['level'] for m in measurements],[m['row']['elapsed_ms']/1000 for m in measurements],
-                low=.045 if medium=='audio' else 16,high=.055 if medium=='audio' else 240,max_gap=.05 if medium=='audio' else .1)
+            signal = (audio_marker_edges(measurements) if medium == 'audio' else
+                arrival_marker_edges([m['level'] for m in measurements],
+                    [m['row']['elapsed_ms'] / 1000 for m in measurements], low=16, high=240, max_gap=.1))
             edges.extend(signal['edges_seconds']);missing+=signal['missing_intervals'];unproven+=signal['unproven_onsets']
             tied+=signal['tied_arrival_groups'];ambiguous+=signal['ambiguous_arrival_groups']
         observed[medium]=dict(edges_seconds=sorted(edges),missing_intervals=missing,unproven_onsets=unproven,

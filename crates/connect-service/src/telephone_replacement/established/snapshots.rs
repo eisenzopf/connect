@@ -61,6 +61,21 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl media::Policy {
+    /// Control-only liveness and role observation. Reuse the already enrolled
+    /// original unary epoch while valid. A miss cannot prove revocation; the
+    /// durable fallback distinguishes real loss from refreshed or busy metadata.
+    pub(in crate::telephone_replacement) fn control_role_or(
+        &self,
+        fallback: impl FnOnce() -> connect_protocol::Result<Option<String>>,
+    ) -> connect_protocol::Result<Option<String>> {
+        if let Ok((_, read)) = self.snapshot_read(None) {
+            if read.current() {
+                return Ok(Some(read.telephone().role().to_owned()));
+            }
+        }
+        fallback()
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn with_registration_writer_for_test(
         &self,
@@ -75,7 +90,14 @@ impl media::Policy {
             .registration
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?;
-        hold();
+        // The production lifetime observer must resolve the same established
+        // owner even when cold registration is held and no SQL fallback is available.
+        self.control_role_or(|| Err(connect_protocol::Error::storage()))?
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        let leg = self.leg.upgrade().ok_or_else(connect_protocol::Error::forbidden)?;
+        if !leg.context.with_mapping_writer_for_test(hold) {
+            return Err(connect_protocol::Error::forbidden());
+        }
         Ok(())
     }
 
@@ -93,7 +115,7 @@ impl media::Policy {
             .get(&key)
             .is_some_and(|route| route.matches(native))
         {
-            return Ok(());
+            return self.require_published_route(native);
         }
         let _registration = routes.registration.try_lock().map_err(|e| match e {
             std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
@@ -101,7 +123,7 @@ impl media::Policy {
         })?;
         let current = routes.published.load_full();
         if current.get(&key).is_some_and(|route| route.matches(native)) {
-            return Ok(());
+            return self.require_published_route(native);
         }
         if current.values().filter(|route| route.live()).count() >= 1024 {
             return Err(StreamControlError::NotReady);
@@ -123,6 +145,15 @@ impl media::Policy {
             }),
         );
         routes.published.store(Arc::new(next));
+        drop(_registration);
+        self.require_published_route(native)
+    }
+
+    /// A registration schedules the Store worker. Completion also needs an
+    /// actual current epoch and the exact active physical owner.
+    fn require_published_route(&self, native: Option<&Arc<Native>>) -> ControlResult<()> {
+        let (route, read) = self.snapshot_read(native)?;
+        self.snapshot_owner(&route, &read)?;
         Ok(())
     }
 

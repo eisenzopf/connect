@@ -769,8 +769,21 @@ impl ReplacementAdoption {
     pub(crate) fn capture_committed_projection(
         &self,
         projection: Arc<connect_store::NativeCommittedSuccessorProjection>,
+        prefer_pending_unary: bool,
     ) -> ControlResult<()> {
-        self.continuation.capture_committed_projection(projection)
+        self.continuation.capture_committed_projection(projection)?;
+        if prefer_pending_unary {
+            // This exact candidate is still inactive to ordinary media. Clear its
+            // eager ordinary slot before installation so registration after SQL
+            // publication can adopt the original live pending unary handle.
+            self.entry
+                .withdraw_inactive_ordinary_unary_route()
+                .map_err(|error| match error.code.as_str() {
+                    "authority-busy" => StreamControlError::MetadataBusy,
+                    _ => StreamControlError::Authority,
+                })?;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "test-support")]

@@ -25,6 +25,10 @@ pub(super) enum Outcome {
         attempt: connect_store::NativeReplacementCommitAttempt,
         error: Error,
     },
+    Refused {
+        attempt: connect_store::NativeReplacementCommitAttempt,
+        error: Error,
+    },
     Published {
         attempt: connect_store::NativeReplacementCommitAttempt,
         outcome: AudioDeviceReplacementOutcome,
@@ -45,7 +49,16 @@ enum Turn {
         revisions: Result<connect_store::NativeReplacementAudienceCapture>,
         observed: ObservationCustody,
     },
+    Refused(Error),
     Terminal(Error),
+}
+impl Turn {
+    fn is_refused(result: &Result<Self>) -> bool {
+        matches!(result, Ok(Self::Refused(_)))
+    }
+}
+fn may_retire_refused_original(refused: bool, begin_unknown: bool, cleanup: &Result<()>) -> bool {
+    refused && !begin_unknown && cleanup.is_ok()
 }
 fn temporary(error: &Error) -> bool {
     matches!(
@@ -95,6 +108,18 @@ impl Runtime {
                     || tokio::time::Instant::now() >= until
                 {
                     return Err(Error::forbidden());
+                }
+                // An earlier WebRTC input can expire during Store admission or
+                // a retry. Renew the input on the same prepared cut before taking
+                // the role or Store guard. The incumbent stays live meanwhile.
+                let cut = prepared.as_mut().expect("same linear cut");
+                tokio::select! { biased;
+                    _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                    _ = cancel.cancelled() => return Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
+                    result = cut.wait_for_current_warm_claim() => {
+                        result.map_err(|error| super::super::projection::core_plan_error(error.into()))?;
+                    }
                 }
                 if after_unpublished {
                     // Availability only, AFTER a genuine same-token Still return.
@@ -193,8 +218,10 @@ impl Runtime {
                 let read = if let Some(original) = attempt.as_ref() {
                     let admission = original.admission();
                     let read = store_call(move || {
-                        store.try_native_replacement_commit_attempt_scene_write(
-                            &admission, &sources, &wait,
+                        store.try_native_replacement_commit_attempt_physical_cut(
+                            &admission,
+                            &sources,
+                            &wait,
                         )
                     })
                     .await?;
@@ -393,16 +420,18 @@ impl Runtime {
                             error,
                             post: obligation,
                         } => {
+                            let boundary = obligation.failure_boundary();
                             post.install(obligation);
-                            cut_failure = Some(("core-cut-refused", error));
-                            Ok(Turn::Terminal(Error::forbidden()))
+                            cut_failure = Some(("core-cut-refused", boundary, error));
+                            Ok(Turn::Refused(Error::forbidden()))
                         }
                         ManagedCutAttempt::EffectPossible {
                             error,
                             post: obligation,
                         } => {
+                            let boundary = obligation.failure_boundary();
                             post.install(obligation);
-                            cut_failure = Some(("core-cut-effect-possible", error));
+                            cut_failure = Some(("core-cut-effect-possible", boundary, error));
                             Ok(Turn::Terminal(Error::forbidden()))
                         }
                     }
@@ -441,7 +470,7 @@ impl Runtime {
                     enter(&i, None)
                 };
                 // Drops ALL returned callback leases through sync Core return,
-                // then actual Invocation/Writer/role before bank/controller Arcs.
+                // then actual Invocation/authority/role before bank/controller Arcs.
                 drop(i);
                 drop(roles);
                 result
@@ -450,14 +479,17 @@ impl Runtime {
             if let Some(failure) = deferred.take() {
                 failure.finish();
             }
-            if let Some((stage, error)) = cut_failure {
+            if let Some((stage, boundary, error)) = cut_failure {
                 tracing::debug!(target: "connect_service::canonical_replacement",
-                    operation_record = root.origin.record_id(), stage, ?error,
+                    operation_record = root.origin.record_id(), stage, boundary = boundary.unwrap_or("unrecorded"), ?error,
                     "Original managed replacement cut failed");
             }
             let begin_unknown = post.begin_is_unconfirmed();
             let terminal = begin_unknown
-                || matches!(&step, Ok(Turn::Published { .. }) | Ok(Turn::Terminal(_)))
+                || matches!(
+                    &step,
+                    Ok(Turn::Published { .. }) | Ok(Turn::Refused(_) | Turn::Terminal(_))
+                )
                 || step.as_ref().is_err_and(|error| !temporary(error));
             if !terminal {
                 drop(turn_resources.take());
@@ -498,8 +530,9 @@ impl Runtime {
                     });
                 }
                 result => {
+                    let refused = Turn::is_refused(&result);
                     let error = match result {
-                        Ok(Turn::Terminal(error)) | Err(error) => error,
+                        Ok(Turn::Refused(error) | Turn::Terminal(error)) | Err(error) => error,
                         _ => unreachable!(),
                     };
                     let error = if begin_unknown {
@@ -520,15 +553,19 @@ impl Runtime {
                     drop(turn_resources.take());
                     drop(route_resource);
                     drop(source_phone);
-                    let _cleanup = observer.wait().await;
+                    let cleanup = observer.wait().await;
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
-                    return Ok(if invoked {
-                        Outcome::Uncertain { attempt, error }
-                    } else {
-                        Outcome::NeverInvoked { attempt, error }
-                    });
+                    return Ok(
+                        if may_retire_refused_original(refused, begin_unknown, &cleanup) {
+                            Outcome::Refused { attempt, error }
+                        } else if invoked {
+                            Outcome::Uncertain { attempt, error }
+                        } else {
+                            Outcome::NeverInvoked { attempt, error }
+                        },
+                    );
                 }
             }
             if let Err(error) = self.managed_cut_metadata_pause(until, &cancel).await {
@@ -547,5 +584,43 @@ impl Runtime {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_typed_refusal_with_confirmed_post_cut_cleanup_can_retire_original() {
+        let refused = Ok(Turn::Refused(Error::forbidden()));
+        let effect_possible = Ok(Turn::Terminal(Error::forbidden()));
+        let outer_error = Err(Error::forbidden());
+
+        assert!(may_retire_refused_original(
+            Turn::is_refused(&refused),
+            false,
+            &Ok(())
+        ));
+        assert!(!may_retire_refused_original(
+            Turn::is_refused(&effect_possible),
+            false,
+            &Ok(())
+        ));
+        assert!(!may_retire_refused_original(
+            Turn::is_refused(&outer_error),
+            false,
+            &Ok(())
+        ));
+        assert!(!may_retire_refused_original(
+            Turn::is_refused(&refused),
+            true,
+            &Ok(())
+        ));
+        assert!(!may_retire_refused_original(
+            Turn::is_refused(&refused),
+            false,
+            &Err(Error::storage()),
+        ));
     }
 }

@@ -78,6 +78,56 @@ impl Shared {
         self.publish(guard.as_ref().expect("new physical owner"));
         Ok(())
     }
+    pub(super) fn movement_observation(
+        &self,
+        kind: &str,
+        payload: &Value,
+        scope: &CommandScope,
+    ) -> Option<(String, CommandScope)> {
+        let owner = self.root.get()?;
+        if self.is_retired()
+            || owner.conversation_id != scope.conversation_id
+            || owner.session_id != scope.session_id
+            || scope.connection_id.is_none()
+        {
+            return None;
+        }
+        let operation = match kind {
+            "operation.get" => payload["operation_id"].as_str()?,
+            "connection.replace" | "session.handoff" => scope.operation_id.as_deref()?,
+            _ => return None,
+        };
+        Some((operation.to_owned(), scope.clone()))
+    }
+    pub(super) fn observe_movement(
+        &self,
+        batch: &ReplyBatch,
+        operation: &str,
+        scope: &CommandScope,
+    ) -> Result<()> {
+        let Some(owner) = self.root.get() else {
+            return Ok(());
+        };
+        if !matches!(
+            batch.frames.last().map(Envelope::payload),
+            Some(Payload::Ack(_))
+        ) || !batch.frames.iter().any(|frame| {
+            matches!(frame.payload(),Payload::OperationUpdated(u)
+                if matches!(u.state,rvoip_uctp::v2::OperationState::Completed)
+                && matches!(u.command_type.as_deref(),Some("connection.replace"|"session.handoff")))
+        }) {
+            return Ok(());
+        }
+        let status = super::calls::operation_reply(batch, operation)?;
+        let retired = protocol(crate::sdk::movements::confirmed_retirements(&status, scope))?;
+        if retired
+            .iter()
+            .any(|id| Some(id.as_str()) == owner.connection_id.as_deref())
+        {
+            self.retire();
+        }
+        Ok(())
+    }
     /// Invoked immediately after signature verification, before generic inbox
     /// delivery. Consumed epoch notices never crowd out command replies/Data.
     pub fn verified(&self, frame: &Envelope) -> Result<bool> {

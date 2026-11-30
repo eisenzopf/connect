@@ -214,7 +214,7 @@ async fn wait_native_owners(f: &Fixture, expected: usize) {
 }
 
 #[path = "../canonical_pcmu_marker.rs"]
-mod pcmu_marker;
+pub(super) mod pcmu_marker;
 
 async fn decoded_retirement_marker(
     source: &CanonicalClient,

@@ -180,6 +180,20 @@ async fn canonical_chromium_connected_candidate_close_notifies_exact_pending_roo
         .join("../..")
         .canonicalize()
         .unwrap();
+    // The dedicated browser test process retains only the original terminal
+    // control transitions. A failed wire-close assertion still leaves a trace.
+    let terminal_trace_installed = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            "off,connect_service::original_replacement_terminal=debug,connect_service::canonical_replacement::old_video_restore=debug,connect_service::rtc_replacement_cleanup=debug,rvoip_webrtc::canonical::cleanup=debug",
+        ))
+        .with_ansi(false)
+        .with_timer(tracing_subscriber::fmt::time::uptime())
+        .with_writer(std::io::stderr)
+        .try_init()
+        .is_ok();
+    eprintln!(
+        "original-replacement-terminal-diagnostic subscriber_installed={terminal_trace_installed}"
+    );
     let mut f =
         Fixture::with_extra_scopes("EdDSA", 12, true, true, true, &["connection.replace"]).await;
     let ca = certificate(&mut f);

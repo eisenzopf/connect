@@ -56,7 +56,58 @@ pub(super) fn row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
 // Cancellation/reconciliation changes current delivery eligibility even when
 // ordinary row reservation and historical observation use only Read scopes.
 pub(super) fn mutation_row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
-    scopes(&row.owner, row.record.conversation_id.as_deref())
+    row_mutation_scopes(&row.owner, row.record.conversation_id.as_deref(), &row.record.record_id, row.telephone_commit_attempt)
+}
+fn row_mutation_scopes(owner: &str, conversation: Option<&str>, record: &str, telephone_commit_attempt: bool) -> Result<Vec<AuthorityScope>> {
+    let mut required = scopes(owner, conversation)?;
+    if telephone_commit_attempt {
+        required.push(AuthorityScope::record(record, AuthorityMode::Write)?);
+    }
+    Ok(required)
+}
+pub(super) fn native_recovery_scope(row: &rows::Saved) -> Result<AuthorityScope> {
+    AuthorityScope::conversation(
+        row.record
+            .conversation_id
+            .as_deref()
+            .ok_or_else(Error::storage)?,
+        AuthorityMode::Write,
+    )
+}
+pub(super) fn native_recovery_scopes(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+) -> Result<Option<Vec<AuthorityScope>>> {
+    let due = if row.native {
+        super::native_offers::recovery_disposition(c, row, store)?.is_some()
+    } else if row.native_stream {
+        super::native_streams::recovery_disposition(c, row, store)?.is_some()
+    } else {
+        false
+    };
+    if !due {
+        return Ok(None);
+    }
+    let mut scopes = row_scopes(row)?;
+    scopes.push(native_recovery_scope(row)?);
+    Ok(Some(scopes))
+}
+pub(super) fn require_native_recovery(
+    store: &Store,
+    held: &AuthorityGuardSet,
+    row: &rows::Saved,
+) -> Result<()> {
+    if !store.authority_covers(held, &[native_recovery_scope(row)?]) {
+        return Err(native_recovery_busy());
+    }
+    Ok(())
+}
+fn native_recovery_busy() -> Error {
+    Error::new(
+        "authority-busy",
+        "Current authority is busy; retry the same logical operation",
+    )
 }
 pub(super) fn require_row(
     store: &Store,
@@ -182,6 +233,14 @@ impl Store {
                 let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
                     .ok_or_else(Error::forbidden)?;
                 authority::read(&c, &actor, &row)?;
+                if !mutation && required == ["operation.get"] {
+                    if let Some(scopes) = native_recovery_scopes(&c, &row, self)? {
+                        if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
+                            return Err(native_recovery_busy());
+                        }
+                        return Ok(scopes);
+                    }
+                }
                 if row.native_replacement
                     && super::native_replacements::recovery_disposition(&c, &row, self)?.is_some()
                     && !mutation
@@ -350,10 +409,11 @@ pub(super) struct ScopeRow {
     owner: String,
     cid: Option<String>,
     pub generation: u64,
+    telephone_commit_attempt: bool,
 }
 impl ScopeRow {
     fn scopes(&self) -> Result<Vec<AuthorityScope>> {
-        scopes(&self.owner, self.cid.as_deref())
+        row_mutation_scopes(&self.owner, self.cid.as_deref(), &self.id, self.telephone_commit_attempt)
     }
 }
 fn select(
@@ -371,7 +431,7 @@ fn select(
             _ => " ORDER BY o.created_at,o.record_id LIMIT ?4",
         }
     };
-    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation FROM operations o WHERE {}{}", kind.predicate(), suffix);
+    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM operations o WHERE {}{}", kind.predicate(), suffix);
     let fourth = record
         .map(|value| rusqlite::types::Value::Text(value.to_owned()))
         .unwrap_or_else(|| i64::from(limit).into());
@@ -390,6 +450,7 @@ fn select(
                     owner: r.get(1)?,
                     cid: r.get(2)?,
                     generation: r.get(3)?,
+                    telephone_commit_attempt: r.get(4)?,
                 })
             },
         )

@@ -349,21 +349,43 @@ impl Store {
         Ok(())
     }
 
-    /// Re-admit ONLY this owned started/submitting attempt; never reserve an
-    /// attempt, renew a lease, record an outcome or infer permission to retry Core.
-    /// Service must separately own the SAME linear Core StillUnpublished token.
+    #[cfg(test)]
     pub fn try_native_replacement_commit_attempt_scene_write(
         &self,
         attempt: &NativeReplacementCommitAdmission,
         sources: &[Arc<crate::NativeMediaOrigin>],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeReplacementSceneRead> {
+        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, false)
+    }
+
+    /// Re-admit only the exact started attempt for its physical Core cut.
+    /// An ordinary public move keeps shared endpoint authority through this
+    /// synchronous, SQL read-only turn. The operation Writer fences the journal.
+    /// Durable connection mutations take their own endpoint Writers separately.
+    pub fn try_native_replacement_commit_attempt_physical_cut(
+        &self,
+        attempt: &NativeReplacementCommitAdmission,
+        sources: &[Arc<crate::NativeMediaOrigin>],
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeReplacementSceneRead> {
+        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true)
+    }
+
+    fn try_native_replacement_commit_attempt_cut_with_scope(
+        &self,
+        attempt: &NativeReplacementCommitAdmission,
+        sources: &[Arc<crate::NativeMediaOrigin>],
+        wait: &crate::AuthorityWait,
+        allow_shared_endpoints: bool,
+    ) -> Result<NativeReplacementSceneRead> {
         wait.check()?;
         let provisional = self.try_native_replacement_scene_read(&attempt.origin, sources)?;
         if scene_stamp(&provisional)? != attempt.original_scene {
             return Err(Error::forbidden());
         }
-        let scopes = provisional.scoped_commit_scopes()?;
+        let read_fenced = allow_shared_endpoints && provisional.supports_scoped_commit();
+        let scopes = provisional.physical_cut_scopes(read_fenced)?;
         let until = provisional.expires_at().min(attempt.original_until);
         drop(provisional);
         let wait = wait.bounded(std::time::Duration::from_secs(
@@ -374,20 +396,23 @@ impl Store {
         let connection = self.try_connection()?;
         wait.check()?;
         self.require_unpublished_native_commit_attempt(&connection, attempt)?;
-        let writer = self.try_acquire_authority(&scopes)?;
+        let held = self.try_acquire_authority(&scopes)?;
         let read = self.native_replacement_scene_with_interval(
             &attempt.origin,
             sources,
             None,
-            Some((&writer, until)),
+            Some((&held, until)),
         )?;
         if !read.current()
-            || !self.authority_covers(&writer, &read.scoped_commit_scopes()?)
+            || (read_fenced && !read.supports_scoped_commit())
+            || !self.authority_covers(&held, &read.physical_cut_scopes(read_fenced)?)
             || scene_stamp(&read)? != attempt.original_scene
             || target_stamp(&read.media.target) != target_stamp(&attempt.target)
         {
             return Err(Error::forbidden());
         }
+        // Revalidate the exact ledger inside the operation Record Writer, so
+        // a cross-process cancellation or phase change cannot slip into Core.
         let facts = self.native_commit_preparation_facts(
             &connection,
             &attempt.origin,

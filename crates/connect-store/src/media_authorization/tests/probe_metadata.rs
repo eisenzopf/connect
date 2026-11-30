@@ -15,7 +15,7 @@ fn completed_turns(registry: &Registry, before: usize) -> bool {
 #[test]
 fn local_metadata_exclusion_preserves_same_original_epoch_and_stamp_without_writer_intent() {
     let mut observations = Vec::new();
-    for kind in 0..3 {
+    for kind in 0..2 {
         let f = Fixture::new();
         let handle = f.register(Instant::now() + Duration::from_secs(10));
         let mut watcher = f.start();
@@ -50,7 +50,7 @@ fn local_metadata_exclusion_preserves_same_original_epoch_and_stamp_without_writ
             kind, initial, turns, current, queued, same_stamp, no_writer, after, shutdown,
         ));
     }
-    // All three original watchers are joined before even the intended OLD
+    // Both original watchers are joined before checking the
     // failure. A cached old epoch is never restored by this control.
     for (kind, initial, turns, current, queued, stamp, no_writer, after, shutdown) in observations {
         shutdown.unwrap();

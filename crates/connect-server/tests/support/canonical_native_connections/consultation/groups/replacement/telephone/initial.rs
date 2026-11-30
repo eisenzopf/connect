@@ -573,15 +573,42 @@ async fn initial_selected_signal_case(
                 |r| r.get(0),
             )
             .unwrap();
-        Some(hold_sip_registration(&f, runtime_id).await)
+        let held = hold_sip_registration(&f, runtime_id.clone()).await;
+        let before = f
+            .server
+            .service
+            .initial_sip_watcher_turns_for_test(&runtime_id)
+            .unwrap();
+        Some((held, runtime_id, before, std::time::Instant::now()))
     } else {
         None
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
-    if let Some((release, holder)) = registration {
+    if let Some(((release, holder), runtime_id, before, started)) = registration {
+        let after = f
+            .server
+            .service
+            .initial_sip_watcher_turns_for_test(&runtime_id)
+            .unwrap();
+        eprintln!(
+            "Initial SIP original watcher and duplex under registration and mapping writers: elapsed_ms={} watcher_turns={}",
+            started.elapsed().as_millis(),
+            after.saturating_sub(before),
+        );
+        assert!(
+            after.saturating_sub(before) >= 2,
+            "initial SIP watcher did not advance twice while both writers were held"
+        );
         release.send(()).unwrap();
         holder.await.unwrap();
+        subscriptions::assert_receive_projection_settled(
+            &db,
+            &request.operation_id,
+            &native[0].participant,
+        )
+        .await;
+        assert_eq!(peer.unique(), 1);
     }
     if signal == Some("received-primary") {
         received::private_primary::exercise(f, peer, native, &room.id, algorithm).await;

@@ -7,6 +7,8 @@ use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
 use futures_util::FutureExt;
 const MIXED: &str = "native-rtc-public-b-original";
+#[path = "native_rtc_public_b/return_to_native.rs"]
+mod return_to_native;
 mod browser_fixture {
     //! Pinned private copy of existing cold normal-CA/browser fixture helpers.
     //! No public helper API or native/Core proof constructor is introduced.
@@ -144,14 +146,17 @@ mod browser_fixture {
         }
     }
 
-    pub(super) async fn browser(root: &Path, directory: &Path, ca: &Path) -> (OwnedBrowser, u16) {
-        let binary = PathBuf::from(
-            std::env::var_os("CONNECT_GATE6_CHROME").expect("designated installed Chromium"),
-        );
+    pub(super) async fn browser(root: &Path, directory: &Path, ca: &Path, engine: &str) -> (OwnedBrowser, u16) {
+        let (variable, log_name) = match engine {
+            "chrome" => ("CONNECT_GATE6_CHROME", "chrome.log"),
+            "firefox" => ("CONNECT_GATE6_FIREFOX", "firefox.log"),
+            _ => panic!("unrecognized owned browser"),
+        };
+        let binary = PathBuf::from(std::env::var_os(variable).expect("designated installed browser"));
         let profile = directory.join("normal-trust-profile");
         let imported = Command::new("python3")
             .arg(root.join("scripts/video/browser_profile.py"))
-            .arg("chrome")
+            .arg(engine)
             .arg(&binary)
             .arg(&profile)
             .arg(ca)
@@ -159,32 +164,33 @@ mod browser_fixture {
             .unwrap();
         assert!(imported.status.success(), "normal private CA import failed");
         init::private_write(&directory.join("trust-import.json"), &imported.stdout).unwrap();
-        let log = directory.join("chrome.log");
+        let log = directory.join(log_name);
         let mut command = Command::new(binary);
-        command.args([
-            "--headless=new",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-breakpad",
-            "--disable-crash-reporter",
-            "--autoplay-policy=no-user-gesture-required",
-            "--disable-background-timer-throttling",
-            "--disable-renderer-backgrounding",
-        ]);
-        if cfg!(target_os = "linux")
-            && std::env::var("CONNECT_GATE6_OWNED_BROWSER_CONTAINER").as_deref() == Ok("1")
-        {
-            command.args(["--no-sandbox", "--allow-loopback-in-peer-connection"]);
+        if engine == "firefox" {
+            // This disposable profile supplies only local synthetic media.
+            // Normal CA verification remains enabled by the BiDi connection.
+            std::fs::write(profile.join("user.js"),
+                "user_pref(\"media.peerconnection.ice.loopback\", true);\nuser_pref(\"media.autoplay.default\", 0);\nuser_pref(\"media.autoplay.blocking_policy\", 0);\n"
+            ).unwrap();
+            command.args(["--headless", "--no-remote", "--remote-debugging-port", "0", "--profile"]).arg(&profile);
+        } else {
+            command.args([
+                "--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
+                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
+                "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+            ]);
+            if cfg!(target_os = "linux")
+                && std::env::var("CONNECT_GATE6_OWNED_BROWSER_CONTAINER").as_deref() == Ok("1")
+            {
+                command.args(["--no-sandbox", "--allow-loopback-in-peer-connection"]);
+            }
+            command.arg(format!("--user-data-dir={}", profile.display()));
         }
         command
-            .arg(format!("--user-data-dir={}", profile.display()))
             .arg("about:blank")
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(log).unwrap());
+            .stderr(std::fs::File::create(&log).unwrap());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -193,20 +199,29 @@ mod browser_fixture {
         let mut owner = OwnedBrowser(command.spawn().unwrap(), false);
         let port = tokio::time::timeout(Duration::from_secs(12), async {
             loop {
-                if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+                if engine == "firefox" {
+                    if let Ok(text) = std::fs::read_to_string(&log) {
+                        if let Some(port) = text.lines()
+                            .filter_map(|line| line.split_once("WebDriver BiDi listening on ").map(|(_, url)| url))
+                            .filter_map(|url| url::Url::parse(url).ok())
+                            .filter(|url| url.scheme() == "ws" && url.host_str() == Some("127.0.0.1"))
+                            .find_map(|url| url.port().filter(|port| *port > 0))
+                        { return port; }
+                    }
+                } else if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
                     if let Some(port) = text.lines().next().and_then(|s| s.parse::<u16>().ok()) {
                         return port;
                     }
                 }
                 assert!(
                     owner.0.try_wait().unwrap().is_none(),
-                    "original Chromium startup owner exited"
+                    "original {engine} startup owner exited"
                 );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("original installed Chromium startup cutoff");
+        .expect("installed browser startup cutoff");
         (owner, port)
     }
 
@@ -371,6 +386,92 @@ fn monitor_pooled_originals(
         }).catch_unwind().await.map_err(panic_text)
     })
 }
+fn progress_deltas(before: &[Progress], after: &[Progress]) -> Vec<Value> {
+    before.iter().zip(after).map(|(a,b)|json!({
+        "decoded_frames":b.frames-a.frames,"decoded_audio_samples":b.audio_samples.saturating_sub(a.audio_samples),
+        "decoded_audio_packets":b.audio_continuity.last.map(|o|o.decode_serial).unwrap_or(0)-a.audio_continuity.last.map(|o|o.decode_serial).unwrap_or(0),
+        "audio_run_resets":b.audio_run_nonincreases-a.audio_run_nonincreases,
+        "audio_ssrc_changes":b.audio_continuity.ssrc_changes-a.audio_continuity.ssrc_changes,
+        "audio_sequence_discontinuities":b.audio_continuity.sequence_discontinuities-a.audio_continuity.sequence_discontinuities,
+        "audio_timestamp_discontinuities":b.audio_continuity.timestamp_discontinuities-a.audio_continuity.timestamp_discontinuities,
+        "published_frames":b.published_frames-a.published_frames,"published_audio_packets":b.published_audio_packets-a.published_audio_packets
+    })).collect()
+}
+// During a mixed move the retained publisher feeds both the original receiver
+// and the Firefox candidate. Both native peers still publish and receive during
+// the pre-cut holds. The public incumbent must keep the exact source epoch;
+// the retained receiver must also render fresh original video and real PCM.
+// Decoder.samples is a consecutive-run length which restarts on an RTP gap.
+// Accepted PCM decode serials and SSRC identify actual progress across a gap;
+// the cutoff, current run floor and elapsed playout limits still apply.
+async fn await_incumbent_playout(progress: &[SharedProgress], until: Instant, directory: &Path, phase: &str) -> Vec<Value> {
+    let before = clone_progress(progress);
+    assert_eq!(before.len(), 2);
+    let previous = &before[0];
+    let first_new_timestamp = u32::try_from(before[1].encoded_frames * 3000).unwrap();
+    let first_new_reverse_timestamp = u32::try_from(before[0].encoded_frames * 3000).unwrap();
+    let reverse_audio = before[1].audio_continuity.last.expect("original retained PCM");
+    timeout_at(until, async {
+        loop {
+            let advanced = {
+                let old_guard = progress[0].lock().unwrap();
+                let sender_guard = progress[1].lock().unwrap();
+                let old = &*old_guard;
+                let sender = &*sender_guard;
+                assert_eq!(old.epoch, previous.epoch, "incumbent decoded a different source");
+                assert_eq!(
+                    old.audio_run_nonincreases, previous.audio_run_nonincreases,
+                    "incumbent original audio discontinuity: previous={:?} current={:?}",
+                    previous.audio_continuity, old.audio_continuity
+                );
+                assert_eq!(sender.epoch, before[1].epoch, "retained peer lost original video");
+                let reverse_now = sender.audio_continuity.last.expect("retained PCM remains current");
+                assert_eq!(reverse_now.current.ssrc, reverse_audio.current.ssrc,
+                    "retained public audio switched source during private preparation: {:?}", sender.audio_continuity);
+                for (slot, receiver) in [old, sender].into_iter().enumerate() {
+                    for (medium, last) in [("opus", receiver.last_audio), ("vp8", receiver.last_video)] {
+                        if last.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+                            let roles = ["incumbent-native-0", "retained-native-3"];
+                            let rows = [old, sender].into_iter().enumerate().map(|(i, value)| {
+                                let audio = value.audio_continuity.last.unwrap();
+                                json!({"role":roles[i],"last_audio_ms":value.last_audio.map(|t|t.elapsed().as_millis()),
+                                "last_video_ms":value.last_video.map(|t|t.elapsed().as_millis()),"video_frames":value.frames,
+                                "post_checkpoint_video_frames":value.frames-before[i].frames,
+                                "encoded_frames":value.encoded_frames,"published_frames":value.published_frames,
+                                "published_audio":value.published_audio_packets,"source_video_ssrc":value.epoch.as_ref().map(|e|e.ssrc),
+                                "video_rtp_timestamp":value.timestamp,"audio_source_ssrc":audio.current.ssrc,
+                                "audio_sequence":audio.current.sequence,"audio_rtp_timestamp":audio.current.timestamp,
+                                "audio_decode_serial":audio.decode_serial,"consecutive_pcm":value.audio_samples,
+                                "audio_resets":value.audio_continuity.resets,"audio_sequence_gaps":value.audio_continuity.sequence_discontinuities,
+                                "video_losses":value.video_losses,"waiting_for_key":value.video_waiting_key})
+                            }).collect::<Vec<_>>();
+                            let proof = json!({"phase":phase,"role":roles[slot],"medium":medium,"routes":rows});
+                            publish_file(directory,"incumbent-stall",&proof);
+                            panic!("admitted {medium} on {} exceeded the original one-second playout limit during {phase}: {proof}",roles[slot]);
+                        }
+                    }
+                }
+                old.frames >= previous.frames + 3
+                    && old.audio_samples >= previous.audio_samples + 2880
+                    && old.timestamp.is_some_and(|v| v >= first_new_timestamp)
+                    && sender.frames >= before[1].frames + 3
+                    && sender.timestamp.is_some_and(|v| v >= first_new_reverse_timestamp)
+                    && reverse_now.decode_serial >= reverse_audio.decode_serial + 3
+                    && sender.audio_samples >= 2880
+                    && sender.published_frames > before[1].published_frames
+                    && sender.published_audio_packets > before[1].published_audio_packets
+                    && old.published_frames > previous.published_frames
+                    && old.published_audio_packets > previous.published_audio_packets
+            };
+            if advanced {
+                return progress_deltas(&before, &clone_progress(progress));
+            }
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .expect("old native receiver failed to decode fresh original PCM and video during the control hold")
+}
 async fn await_pooled_advancement(progress: &[SharedProgress], until: Instant) {
     assert_eq!(progress.len(), 2);
     let before = progress
@@ -410,6 +511,24 @@ async fn await_pooled_advancement(progress: &[SharedProgress], until: Instant) {
 #[ignore = "explicit installed Chromium/Node/live codecs; pooled two-Session Native QUIC OLD and announced publisher to signed public WebRTC B"]
 async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_root_and_same_warmed_decoder(
 ) {
+    mixed_public_target("chrome", false, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "installed Firefox with normal trust, Native QUIC publisher and OLD, signed WebRTC handoff and real warmed decoder"]
+async fn actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder() {
+    mixed_public_target("firefox", false, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "installed Firefox, original Rust device and live VP8/Opus, verifies a signed reverse mixed handoff"]
+async fn actual_firefox_webrtc_returns_to_original_native_device_with_overlapping_decoders() {
+    mixed_public_target("firefox", true, false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "live signed Firefox handoff while the original post-Ready controller writer is held"]
+async fn actual_native_old_to_firefox_defers_unpublished_seal_until_original_writer_releases() {
+    mixed_public_target("firefox", false, true).await;
+}
+async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writer: bool) {
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -430,10 +549,14 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
                         meta.module_path(),
                         Some("connect_service::canonical_replacement::preparation")
                             | Some("connect_service::canonical_replacement::public_video::pipeline")
+                            | Some("rvoip_core::staged_streams::direct_subscriptions::post_cut_public::initial_picture")
+                            | Some("connect_service::canonical_replacement::allocation")
                     ) && matches!(
                             meta.target(),
                             "connect_service::canonical_replacement"
                                 | "connect_service::replacement_phase_trace"
+                                | "connect_service::original_replacement_terminal"
+                                | "connect_service::canonical_replacement::allocation"
                         ) && meta.level() == &tracing::Level::DEBUG
                     })),
             )
@@ -515,6 +638,7 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
     let mut sessions = Vec::new();
     let mut encoders = Vec::new();
     let mut works = Vec::<Work>::new();
+    let mut return_owner = None;
     let mut browser = None;
     let mut runner = None;
     let stop = CancellationToken::new();
@@ -553,9 +677,14 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
         // four selected originals move immediately to registered source owners;
         // the two unused original encoders are joined as one owned group.
         encoder_ready::prepare(&binary,&raw,&mut encoders,Instant::now()+Duration::from_secs(8)).await.unwrap();
-        let(chromium,debug_port)=browser_fixture::browser(&root,&directory,&ca).await;browser=Some(chromium);
-        retained_artifacts.browser_started(&mut browser.as_mut().unwrap().0).await.expect("actual original Chromium PID/PGID captured while live");
-        let spec=json!({"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let(owned,debug_port)=browser_fixture::browser(&root,&directory,&ca,engine).await;browser=Some(owned);
+        retained_artifacts.browser_started_for(&mut browser.as_mut().unwrap().0,engine).await.expect("actual original browser PID/PGID captured while live");
+        let return_endpoint: Option<String> = roundtrip.then(|| {
+            rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row(
+                "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
+        });
+        let held_boundaries = engine == "firefox" && !roundtrip;
+        let spec=json!({"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -566,9 +695,11 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
         // Remove in descending original-index order, only immediately before
         // registering its original source/codec owner. Every unused encoder
         // stays in the outer cleanup Vec if a later decoder/setup fails.
+        let mut original_master = None;
         for index in (0..raw.len()).rev() {if let Some(slot)=sources.iter().position(|(source,_)|*source==index){
             let encoder=encoders.remove(index);let observed=progress[slot].clone();
             let(master,owners)=programme::source(index,encoder,observed.clone(),stop.clone(),began,until);works.extend(owners);
+            if roundtrip && index == 0 { original_master = Some(master.clone()); }
             works.extend(spawn_publisher(&connections[slot],index,&master,observed.clone(),stop.clone(),retirements[slot].clone(),began,until));
             works.push(spawn_original_receiver(&connections[slot],index,sources[slot].1,&binary,observed,stop.clone(),retirements[slot].clone(),began,until));
         }}
@@ -618,7 +749,16 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
         assert_eq!(generation,2);
         *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false))});
         let remaining=cutoff.checked_duration_since(Instant::now()).unwrap();let expires_at_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+remaining.as_millis();
-        publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
+        publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"retained":connections[1].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
+        if held_boundaries {
+            let pending=read_browser_file(&directory,"sdp-held",runner.as_mut().unwrap(),cutoff).await;
+            assert_eq!(pending["target"],candidate);
+            // Actual old and retained publishers/renderers must advance before
+            // the candidate's original setRemoteDescription even starts.
+            let observed=await_incumbent_playout(&progress[..2],cutoff,&directory,"sdp").await;
+            assert!(!retirements[0].committed());
+            publish_file(&directory,"sdp-held.ack",&json!({"operation_id":MIXED,"incumbent":observed[0],"retained_peer":observed[1],"commit_observed":false}));
+        }
         let before_ready=read_browser_file(&directory,"before-public-ready",runner.as_mut().unwrap(),cutoff).await;
         assert_eq!(before_ready["target"],candidate);assert_eq!(before_ready["record_id"],record.as_str());
         let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -633,11 +773,70 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
             await_pooled_advancement(&progress[2..],cutoff).await;
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
         }
-        publish_file(&directory,"before-public-ready.ack",&json!({"operation_id":MIXED}));
+        let seal_probe = hold_final_seal_writer.then(|| {
+            f.server.service.arm_original_video_seal_writer_for_test(MIXED).unwrap()
+        });
+        if held_boundaries {
+            // This is the final pre-commit boundary. The original signed Ready
+            // has not left the browser, although the private B already decoded.
+            let advanced=await_incumbent_playout(&progress[..2],cutoff,&directory,"before-public-ready").await;
+            assert!(!retirements[0].committed());
+            publish_file(&directory,"before-public-ready.ack",&json!({"operation_id":MIXED,
+                "incumbent":advanced[0],"retained_peer":advanced[1],"commit_observed":false}));
+        } else {
+            publish_file(&directory,"before-public-ready.ack",&json!({"operation_id":MIXED}));
+        }
+        if let Some(probe) = seal_probe {
+            timeout_at(cutoff, probe.deferred()).await.expect("actual original seal must return a restored unpublished deferral");
+            assert!(!retirements[0].committed());
+            let advanced = await_incumbent_playout(&progress[..2], cutoff, &directory, "unpublished-seal-writer").await;
+            assert!(!retirements[0].committed());
+            timeout_at(cutoff, probe.release_and_verify()).await.expect("same original writer release").unwrap();
+            publish_file(&directory, "restored-seal-writer", &json!({"operation_id": MIXED,
+                "record_id": record.as_str(), "incumbent": advanced[0], "retained_peer": advanced[1],
+                "restored_original_deferral": true, "commit_during_hold": false}));
+        }
+        if held_boundaries {
+            let pending=read_browser_file(&directory,"ready-reply-held",runner.as_mut().unwrap(),cutoff).await;
+            assert_eq!(pending["target"],candidate);
+            assert_eq!(pending["record_id"],record.as_str());
+            let status=operation.status(fresh_until(cutoff)).await.unwrap();
+            assert_eq!(status.record_id.as_ref().unwrap(),&record);
+            let (frames,samples)={let p=progress[0].lock().unwrap();(p.frames,p.audio_samples)};
+            let old_advanced=if status.state==OperationState::Completed {false} else {
+                timeout_at(cutoff,async{loop {
+                    {let p=progress[0].lock().unwrap();if p.frames>=frames+2 && p.audio_samples>=samples+960{break true;}}
+                    if retirements[0].committed(){break false;}
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }}).await.expect("incumbent A/V stalled before the signed cut")
+            };
+            assert!(old_advanced || retirements[0].committed(),"old output only retires at the same committed root");
+            let after={let p=progress[0].lock().unwrap();(p.frames,p.audio_samples)};
+            publish_file(&directory,"ready-reply-held.ack",&json!({"operation_id":MIXED,
+                "current_state":status.state.as_str(),"old_advanced_before_commit":old_advanced,"commit_observed":retirements[0].committed(),
+                "decoded_incumbent_frames":after.0-frames,"decoded_incumbent_audio_samples":after.1-samples}));
+        }
         let completed=operation.wait(fresh_until(cutoff)).await.unwrap();assert_eq!(completed.value.connection.id().as_str(),candidate);assert!(retirements[0].committed());
+        if engine == "firefox" {
+            assert_eq!(connections[0].refresh(fresh_until(cutoff)).await.unwrap().state,"retired");
+            let stale = connections[0].stream_by_id("representative-video-3".parse().unwrap()).request_keyframe(fresh_until(cutoff)).await;
+            assert!(matches!(stale, Err(ref e) if matches!(e.kind,sdk::ErrorKind::Unsupported|sdk::ErrorKind::Cancelled)),
+                "retired native decoder must never submit feedback against the replacement lease: {stale:?}");
+            publish_file(&directory,"retired-native-fence",&json!({"operation_id":MIXED,"old":connections[0].id(),
+                "candidate":candidate,"current":connections[1].id(),"old_feedback_refused":true}));
+        }
         let retained_at_commit={let p=progress[1].lock().unwrap();(p.frames,p.audio_samples)};
         let rendered=read_browser_file(&directory,"public-rendered",runner.as_mut().unwrap(),cutoff).await;
         assert_eq!(rendered["target"],candidate);assert_eq!(rendered["same_warmed_element"],true);assert!(rendered["public_draws"].as_u64().unwrap()>=5&&rendered["video_frames"].as_u64().unwrap()>=5&&rendered["audio_samples"].as_u64().unwrap()>=4800);
+        if held_boundaries {
+            assert_eq!(rendered["isolation"]["sdp"]["target"],candidate);
+            assert!(rendered["isolation"]["ready"]["received_audio_packets"].as_u64().unwrap()>0);
+            assert!(rendered["isolation"]["ready"]["audio_energy"].as_f64().unwrap()>0.0);
+            for stage in ["ready","renderer"] {
+                assert!(rendered["isolation"][stage]["decoded_frames"].as_u64().unwrap()>=2);
+                assert!(rendered["isolation"][stage]["audio_samples"].as_u64().unwrap()>=960);
+            }
+        }
         assert!(rendered["changing_video_frames"].as_u64().unwrap()>=3,"actual original Native source texture must change on adopted B");
         assert_eq!(rendered["audio_identity_hz"],330+3*110);
         assert_eq!(rendered["video_identity_luma"],marker(3));
@@ -646,13 +845,29 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
         let auth=f.server.store.authenticate(&configs[0].credential).unwrap().credential_id;
         let actual=f.server.store.execute_operation_action(&auth,OperationAction::Get{operation_id:MIXED.into()}).unwrap();assert_eq!(actual.state,OperationState::Completed);
         assert_eq!(actual.record_id,record.as_str());let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();assert_eq!(serde_json::from_str::<Value>(&activated).unwrap(),rendered["activated"]);drop(db);
+        let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();
+        drop(db);
+        let mut stored_phase:Value=serde_json::from_str(&activated).unwrap();
+        // The transaction stores the release under the phase. OperationUpdated
+        // exposes those same complete objects as adjacent signed properties.
+        let stored_release=stored_phase.as_object_mut().unwrap().remove("receiver_video_release")
+            .expect("Activated durable phase contains the exact public receiver release");
+        assert_eq!(rendered["activated"],stored_phase,"every signed Activated field matches its persisted original");
+        assert_eq!(rendered["signed_receiver_video_release"],stored_release,"every signed receiver release field matches its persisted original");
         {
             await_pooled_advancement(&progress[2..],cutoff).await;
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
             assert_eq!(clients[0].conversation_by_id(conversation.id().clone()).session_by_id(sessions[1].id().clone()).refresh(fresh_until(cutoff)).await.unwrap().id,sessions[1].id().clone());
         }
         publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED}));
+        if let Some(endpoint) = return_endpoint {
+            return_to_native::run(
+                &f, &directory, runner.as_mut().unwrap(), &configs[0], &endpoint,
+                conversation.id().as_str(), session.id().as_str(), &candidate, connections[1].id().as_str(),
+                &binary, original_master.as_ref().unwrap(), &mut return_owner, &mut works, &progress,
+                stop.clone(), began, until,
+            ).await;
+        }
     }).catch_unwind().await;
     // Every original owner is attempted/joined before any final oracle escapes.
     stop.cancel();
@@ -672,6 +887,11 @@ async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_
     for result in encoder_ready::close_all(encoders).await {
         if !matches!(result, Ok(true)) {
             cleanup.push(format!("original encoder: {result:?}"));
+        }
+    }
+    if let Some(owner) = return_owner.take() {
+        if let Err(error) = owner.client.shutdown().await {
+            cleanup.push(format!("returned original native device: {error:?}"));
         }
     }
     for (index, session) in sessions.iter().enumerate() {

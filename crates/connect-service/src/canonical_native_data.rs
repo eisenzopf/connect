@@ -9,7 +9,8 @@ use rvoip_core::{
     ids::ConnectionId,
     stream_lifecycle::{MediaFormat, Medium},
 };
-use rvoip_uctp::v2::auth_dispatch::AuthorizedEnvelope;
+use rvoip_uctp::v2::{auth_dispatch::AuthorizedEnvelope, Scope};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -21,13 +22,24 @@ async fn data_metadata<T: Send>(
     stop: &CancellationToken,
     invocation: &CancellationToken,
     physical: &CancellationToken,
+    context: (&'static str, Option<&str>),
     mut read: impl FnMut() -> Result<T> + Send,
 ) -> Result<T> {
+    let mut last_busy = None;
+    let mut busy_reads = 0;
     loop {
         if stop.is_cancelled() || invocation.is_cancelled() || physical.is_cancelled() {
             return Err(Error::forbidden());
         }
         if tokio::time::Instant::now() >= until {
+            if tracing::enabled!(target: "connect_service::canonical_native_data", tracing::Level::DEBUG)
+            {
+                let original = context.1.map(|id| format!("{:x}", Sha256::digest(id)));
+                tracing::debug!(target: "connect_service::canonical_native_data",
+                    metadata_phase = context.0, operation_sha256 = ?original, busy_reads,
+                    last_busy = last_busy.as_deref(),
+                    "Original native Data metadata cutoff elapsed");
+            }
             return Err(Error::new(
                 "authority-busy",
                 "Native data metadata deadline elapsed",
@@ -35,6 +47,8 @@ async fn data_metadata<T: Send>(
         }
         match read() {
             Err(error) if error.code == "authority-busy" => {
+                last_busy = Some(error.message);
+                busy_reads += 1;
                 tokio::select! { biased;
                     _=stop.cancelled()=>return Err(Error::forbidden()),
                     _=invocation.cancelled()=>return Err(Error::forbidden()),
@@ -115,7 +129,7 @@ impl Runtime {
         let data = self
             .media
             .store
-            .project_native_data_with_peer(credential, proof(a)?)?;
+            .try_project_native_data_with_peer(credential, proof(a)?)?;
         let id = ConnectionId::from_string(data.source.connection.runtime_connection_id);
         let bound = native
             .physical_source(&id)
@@ -179,12 +193,14 @@ impl Runtime {
         let store = &self.media.store;
         let metadata_deadline = tokio::time::Instant::now() + Duration::from_millis(200);
         let invocation_cancelled = a.invocation_cancellation();
+        let operation = a.envelope().scope(Scope::Operation);
         match data_metadata(
             metadata_deadline,
             &self.stop,
             &invocation_cancelled,
             &physical.lifetime,
-            || proof(&a).and_then(|p| store.native_stream_record_with_peer(&credential, p)),
+            ("original-record-read", operation),
+            || proof(&a).and_then(|p| store.try_native_stream_record_with_peer(&credential, p)),
         )
         .await
         {
@@ -206,6 +222,7 @@ impl Runtime {
             &self.stop,
             &invocation_cancelled,
             &physical.lifetime,
+            ("source-format-preflight", operation),
             || self.data_preflight(&a, &physical, &credential),
         )
         .await
@@ -255,6 +272,7 @@ impl Runtime {
                 &self.stop,
                 &invocation_cancelled,
                 &physical.lifetime,
+                ("data-invocation-store", operation),
                 // This performs the complete exact attempt/source/message capture
                 // under the original signed command's current interval. Initial
                 // physical/format preflight preceded acceptance; the single actual
@@ -304,7 +322,60 @@ impl Runtime {
         drop(a);
         drop(physical);
         drop(credential);
-        captured.settle(store, &self.stop).await;
+        match captured {
+            CapturedStreamOutcome::Committed(receipt) => {
+                settle_original_data_receipt(receipt, store, &self.stop).await;
+            }
+            other => {
+                other.settle(store, &self.stop).await;
+            }
+        }
+    }
+}
+
+async fn settle_original_data_receipt(
+    mut receipt: connect_store::NativeStreamCommitted,
+    store: &Arc<connect_store::Store>,
+    stop: &tokio_util::sync::CancellationToken,
+) {
+    while !stop.is_cancelled() {
+        let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
+        let blocking_wait = wait.clone();
+        let store = store.clone();
+        let mut original = crate::runtime_retention::spawn_blocking(
+            crate::runtime_retention::Kind::ControlStore,
+            move || {
+                let outcome = store.complete_native_queued_with_wait(&receipt, &blocking_wait);
+                (receipt, outcome)
+            },
+        );
+        let joined = tokio::select! {
+            result = &mut original => result,
+            _ = stop.cancelled() => {
+                wait.cancel();
+                let _ = original.await;
+                return;
+            }
+        };
+        let Ok((original_receipt, outcome)) = joined else {
+            return;
+        };
+        receipt = original_receipt;
+        match outcome {
+            Ok(_) => {
+                checkpoint("receipt-settled");
+                return;
+            }
+            Err(error) if crate::canonical_native_streams::stream_recording_retryable(&error) => {}
+            Err(error) => {
+                failure("receipt-settlement", &error);
+                return;
+            }
+        }
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_millis(15)) => {},
+        }
     }
 }
 
@@ -320,6 +391,7 @@ mod tests {
             &stop,
             &stop,
             &stop,
+            ("fixture", None),
             || {
                 calls += 1;
                 if calls == 1 {
@@ -339,6 +411,7 @@ mod tests {
             &stop,
             &stop,
             &stop,
+            ("fixture", None),
             || {
                 calls += 1;
                 Err::<(), _>(Error::forbidden())
@@ -359,6 +432,7 @@ mod tests {
             &stop,
             &invocation,
             &stop,
+            ("fixture", None),
             || {
                 calls += 1;
                 invocation.cancel();
@@ -370,10 +444,17 @@ mod tests {
         assert_eq!(error.code, "forbidden");
         assert_eq!(calls, 1);
         let mut calls = 0;
-        let error = data_metadata(tokio::time::Instant::now(), &stop, &stop, &stop, || {
-            calls += 1;
-            Ok(())
-        })
+        let error = data_metadata(
+            tokio::time::Instant::now(),
+            &stop,
+            &stop,
+            &stop,
+            ("fixture", None),
+            || {
+                calls += 1;
+                Ok(())
+            },
+        )
         .await
         .unwrap_err();
         assert_eq!(error.code, "authority-busy");

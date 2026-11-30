@@ -65,34 +65,9 @@ fn observe(value: serde_json::Value) {
     }
 }
 pub(super) async fn route_permissions(f: &Fixture, route: &str, operations: serde_json::Value) {
-    let store = f.server.store.clone();
-    let route = route.to_owned();
-    let path = f.config.database.clone();
-    tokio::task::spawn_blocking(move || {
-        let identity = store.revalidate(&route).unwrap().identity_id;
-        let _writer = store
-            .acquire_authority(
-                &[connect_store::AuthorityScope::identity(
-                    &identity,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-            .unwrap();
-        assert_eq!(
-            rusqlite::Connection::open(path)
-                .unwrap()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    rusqlite::params![route, operations.to_string()]
-                )
-                .unwrap(),
-            1
-        );
-    })
-    .await
-    .unwrap();
+    let identity = f.server.store.revalidate(route).unwrap().identity_id;
+    set_credential_operations(f, &identity, route, serde_json::from_value(operations).unwrap())
+        .await;
 }
 pub(super) async fn exercise(
     f: &Fixture,

@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn packet_metadata_hint_peek_owns_no_reader_and_invalidates_sql_source_and_connection_changes() {
-    let f = Fixture::new();
+    let (f, other) = Fixture::with_second_connection();
     let memo = Memo::default();
     assert_eq!(peek_map(&f.store, &memo, None, |v: &i64| *v).unwrap(), None);
     drop(cached(&f.store, &memo, None, |c| f.derive(c)).unwrap());
@@ -19,8 +19,6 @@ fn packet_metadata_hint_peek_owns_no_reader_and_invalidates_sql_source_and_conne
         peek_map(&f.store, &memo, Some(&new_metadata()), |v| *v).unwrap(),
         None
     );
-    let other =
-        Store::open_administration(f.store.path(), connect_protocol::Limits::default()).unwrap();
     let _other_packet_scope = other.retain_packet_observers().unwrap();
     assert_eq!(peek_map(&other, &memo, None, |v| *v).unwrap(), None);
     f.store

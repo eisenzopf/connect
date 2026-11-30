@@ -14,6 +14,17 @@ struct Received {
     epoch: Option<connect_client::sdk::VideoReceiveEpoch>,
     arrived: tokio::time::Instant,
 }
+impl Received {
+    fn programme_arrival(
+        &self,
+        start: tokio::time::Instant,
+        until: tokio::time::Instant,
+    ) -> Option<u128> {
+        // A ready IO poll can beat the timer wake by part of a millisecond.
+        // Keep the original packet arrival clock and the half-open programme.
+        (self.arrived < until).then(|| self.arrived.saturating_duration_since(start).as_micros())
+    }
+}
 impl Io {
     fn send(&self, bytes: &[u8]) -> Result<()> {
         match self {
@@ -50,9 +61,18 @@ impl Io {
     }
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct PacketObservation {
+    pub elapsed_us: u128,
+    pub datagram: Vec<u8>,
+    pub video_epoch: Option<connect_client::sdk::VideoReceiveEpoch>,
+    pub original_root_completed_observed: bool,
+    pub decoder_audio_samples: Option<u16>,
+}
+
 #[derive(Default)]
 pub(super) struct Observation {
-    pub rows: Vec<Value>,
+    pub rows: Vec<PacketObservation>,
     pub sent: u32,
     pub skipped: u32,
     pub captured_bytes: usize,
@@ -234,9 +254,9 @@ impl<'a> Pump<'a> {
         self.during_until(control, self.until).await
     }
 
-    /// An already-started local stop-marker read may join after packet time
-    /// ends. It cannot extend media or start another control operation.
-    pub async fn joining_stop_read<F: Future>(&mut self, read: F) -> Result<F::Output> {
+    /// A stop-marker read or completed Data observer may join in the original
+    /// owner cleanup window. It cannot extend media or start another operation.
+    pub async fn joining_local_read<F: Future>(&mut self, read: F) -> Result<F::Output> {
         self.during_until(read, self.until + Duration::from_secs(5))
             .await
     }
@@ -314,6 +334,9 @@ impl<'a> Pump<'a> {
         };
         if let Some(packet) = packet {
             let packet = packet?;
+            let Some(elapsed) = packet.programme_arrival(self.start, self.until) else {
+                return Ok(());
+            };
             self.observation.captured_bytes += packet.bytes.len();
             let maximum_rows = if self.source.video.is_some() {
                 16000
@@ -325,31 +348,30 @@ impl<'a> Pump<'a> {
             {
                 return Err("replacement receive observation bound exceeded".into());
             }
-            let elapsed = packet
-                .arrived
-                .saturating_duration_since(self.start)
-                .as_micros();
             let completed = self
                 .observation
                 .root_observed_programme_us
                 .is_some_and(|at| elapsed >= at);
-            self.observation.rows.push(
-                json!({"elapsed_us":elapsed,"datagram":packet.bytes,"video_epoch":packet.epoch,
-                "original_root_completed_observed":completed,"decoder_audio_samples":null}),
-            );
-            // Preserve the offending original bytes even when actual decode
-            // refuses; readiness evidence is added only after successful output.
-            let decoded = self.readiness.packet(
-                &packet.bytes,
-                packet.epoch.as_ref(),
+            // Preserve the original bytes before decode, including a refusal.
+            // Keep them in their compact wire representation until serialization.
+            self.observation.rows.push(PacketObservation {
+                elapsed_us: elapsed,
+                datagram: packet.bytes,
+                video_epoch: packet.epoch,
+                original_root_completed_observed: completed,
+                decoder_audio_samples: None,
+            });
+            let row = self
+                .observation
+                .rows
+                .last_mut()
+                .ok_or("original packet observation missing")?;
+            row.decoder_audio_samples = self.readiness.packet(
+                &row.datagram,
+                row.video_epoch.as_ref(),
                 packet.arrived,
                 self.until,
             )?;
-            self.observation
-                .rows
-                .last_mut()
-                .ok_or("original packet observation missing")?["decoder_audio_samples"] =
-                json!(decoded);
             return Ok(());
         }
         if tokio::time::Instant::now() >= self.until {
@@ -497,8 +519,24 @@ impl<'a> Pump<'a> {
 }
 
 #[cfg(test)]
-mod fresh_public_key_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn packet_poll_cannot_extend_original_programme() {
+        let start = tokio::time::Instant::now();
+        let until = start + Duration::from_secs(62);
+        let mut packet = Received {
+            bytes: Vec::new(),
+            epoch: None,
+            arrived: until - Duration::from_micros(1),
+        };
+        assert_eq!(packet.programme_arrival(start, until), Some(61_999_999));
+        packet.arrived = until;
+        assert_eq!(packet.programme_arrival(start, until), None);
+        packet.arrived = until + Duration::from_micros(13);
+        assert_eq!(packet.programme_arrival(start, until), None);
+    }
 
     #[test]
     fn fresh_public_key_floor_preserves_every_original_due_coordinate_and_submicro_boundary() {

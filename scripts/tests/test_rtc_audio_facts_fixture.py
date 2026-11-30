@@ -3,8 +3,10 @@ import argparse
 import ast
 import copy
 import io
+import mmap
 from contextlib import redirect_stderr
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -26,6 +28,35 @@ def flag_test(node):
 
 
 class RtcAudioFactsFixture(unittest.TestCase):
+    def test_managed_audio_cut_diagnostic_requires_both_events_in_the_release(self):
+        module = tree('scripts/rehearse-gate6-browser-matrix.py')
+        probe = next(n for n in module.body if isinstance(n, ast.FunctionDef)
+                     and n.name == 'verify_managed_audio_cut_trace')
+        check = execute([probe], dict(mmap=mmap, Path=Path))[probe.name]
+        reservation = b"Managed WebRTC audio original cut timing"
+        selected = b"Managed WebRTC audio selected a current successor original"
+        with TemporaryDirectory() as tmp:
+            release = Path(tmp) / 'connect'
+            for partial in (b'no managed trace', reservation, selected):
+                release.write_bytes(partial)
+                with self.assertRaisesRegex(RuntimeError, "lacks managed audio cut tracing"):
+                    check(release)
+            release.write_bytes(reservation + b'\x00' + selected)
+            check(release)
+
+        main = next(n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        body = next(node.body for node in ast.walk(main) if isinstance(node, ast.Try)
+                    and any(ast.unparse(item).startswith('seal_executable(') for item in node.body))
+        position = next(i for i, node in enumerate(body)
+                        if ast.unparse(node).startswith('seal_executable('))
+        guard = body[position + 1]
+        for enabled in (False, True):
+            calls = []
+            execute([guard], dict(args=SimpleNamespace(trace_managed_audio_cut=enabled),
+                                  executable='sealed release',
+                                  verify_managed_audio_cut_trace=calls.append))
+            self.assertEqual(calls, ['sealed release'] if enabled else [])
+
     def test_actual_two_parsers_default_off_and_accept_only_explicit_flag(self):
         for relative, required in [
             ('scripts/run-gate6-transport-matrix.py', ['--phase', 'worker', '--output', '/unused']),
@@ -72,7 +103,7 @@ class RtcAudioFactsFixture(unittest.TestCase):
                            and 'RUST_LOG' in ast.unparse(n))
         keyword = next(n for n in ast.walk(main) if isinstance(n, ast.keyword) and n.arg == 'rtcAudioFacts')
         self.assertIsInstance(keyword.value, ast.Name)
-        self.assertEqual(keyword.value.id, 'rtc_audio_facts')
+        self.assertEqual(keyword.value.id, 'rtc_browser_audio_facts')
         base_log = ('warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,'
                     'rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,'
                     'connect_service::runtime_retention=debug,quinn_proto::datagram_queue=debug')
@@ -81,7 +112,7 @@ class RtcAudioFactsFixture(unittest.TestCase):
         for requested in (False, True):
             for transport in ('chrome-webtransport', 'chrome-wss-webrtc', 'firefox-wss-webrtc'):
                 env = {'PATH': 'unchanged', 'RUST_LOG': 'trace,foreign_target=trace'}
-                values = execute([option, log, enabled], dict(args=SimpleNamespace(rtc_audio_facts=requested, transport=transport), env=env))
+                values = execute([option, log, enabled], dict(args=SimpleNamespace(rtc_audio_facts=requested, transport=transport), env=env, rtc_outbound_audio_facts=False))
                 expected = requested and transport.endswith('wss-webrtc')
                 self.assertEqual(values['rtc_audio_facts'], expected)
                 self.assertEqual(env['RUST_LOG'].count('rvoip_webrtc_stack::audio_facts=debug'), int(expected))
@@ -96,7 +127,7 @@ class RtcAudioFactsFixture(unittest.TestCase):
                         counter_env = {'PATH': 'unchanged', 'RUST_LOG': 'trace,foreign_target=trace'}
                         counter_args = SimpleNamespace(rtc_audio_facts=requested, transport=transport,
                             original_completion_deferral_ms=hold, stage=stage, resource_cycles=cycles, network=network)
-                        execute([option, log, enabled, counter_log], dict(args=counter_args, env=counter_env))
+                        execute([option, log, enabled, counter_log], dict(args=counter_args, env=counter_env, rtc_outbound_audio_facts=False))
                         counter = hold in (0, 250) and stage == 'quality' and cycles == 1 and network == 'local' and transport.endswith('wss-webrtc')
                         wanted = base_log + (',' + ','.join(private_targets) if expected else '')
                         wanted += ',rvoip_webrtc_stack::owned_rtp_refusal=debug' if counter else ''
@@ -107,6 +138,102 @@ class RtcAudioFactsFixture(unittest.TestCase):
         self.assertIn('page.addInitScript(installPeerDiagnostics,{peerBound:16,rtcAudioFacts,rtcSourceFrameWitness})', node)
         self.assertLess(node.index('page.addInitScript(installPeerDiagnostics'), node.index('await page.goto(spec.origin'))
         self.assertIn("assert.equal(typeof rtcAudioFacts,'boolean')", node)
+
+
+    def test_browser_and_terminal_outbound_facts_are_independently_selectable(self):
+        main = next(n for n in tree('scripts/rehearse-gate6-browser-matrix.py').body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        server_assignment = next(n for n in main.body if isinstance(n, ast.Assign)
+                                 and any(isinstance(t, ast.Name) and t.id == 'rtc_audio_facts'
+                                         for t in n.targets))
+        browser_assignment = next(n for n in main.body if isinstance(n, ast.Assign)
+                                  and any(isinstance(t, ast.Name) and t.id == 'rtc_browser_audio_facts'
+                                          for t in n.targets))
+        outbound_assignment = next(n for n in main.body if isinstance(n, ast.Assign)
+                                   and any(isinstance(t, ast.Name) and t.id == 'rtc_outbound_audio_facts'
+                                           for t in n.targets))
+        browser_check = next(n for n in main.body if isinstance(n, ast.If)
+                             and 'args.rtc_browser_audio_facts' in ast.unparse(n.test))
+        server_logging = next(n for n in main.body if isinstance(n, ast.If)
+                              and isinstance(n.test, ast.Name) and n.test.id == 'rtc_audio_facts')
+        parser = argparse.ArgumentParser()
+        for n in main.body:
+            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+                    and any(isinstance(arg, ast.Constant)
+                            and arg.value in ('--rtc-browser-audio-facts', '--rtc-outbound-audio-facts')
+                            for arg in n.value.args)):
+                execute([n], dict(parser=parser))
+        self.assertFalse(parser.parse_args([]).rtc_browser_audio_facts)
+        self.assertFalse(parser.parse_args([]).rtc_outbound_audio_facts)
+        self.assertTrue(parser.parse_args(['--rtc-browser-audio-facts']).rtc_browser_audio_facts)
+        self.assertTrue(parser.parse_args(['--rtc-outbound-audio-facts']).rtc_outbound_audio_facts)
+        for browser_requested, outbound_requested, server_requested in [
+            (False, False, False), (True, False, False), (False, True, False),
+            (True, True, False), (False, False, True), (True, True, True),
+        ]:
+            args = SimpleNamespace(rtc_browser_audio_facts=browser_requested,
+                                   rtc_outbound_audio_facts=outbound_requested,
+                                   rtc_audio_facts=server_requested, stage='quality',
+                                   network='local', transport='firefox-wss-webrtc')
+            env = dict(RUST_LOG='standard')
+            state = execute([server_assignment, browser_check, browser_assignment,
+                             outbound_assignment, server_logging], dict(args=args, env=env, parser=parser))
+            self.assertEqual(state['rtc_browser_audio_facts'], browser_requested or server_requested)
+            self.assertEqual(state['rtc_outbound_audio_facts'], outbound_requested or server_requested)
+            if not server_requested:
+                suffix = ',rvoip_webrtc_stack::audio_facts=debug' if outbound_requested else ''
+                self.assertEqual(env['RUST_LOG'], 'standard' + suffix)
+            else:
+                self.assertEqual(env['RUST_LOG'].count('rvoip_webrtc_stack::audio_facts=debug'), 1)
+        for stage, network, transport in [('admission', 'local', 'firefox-wss-webrtc'),
+                                          ('quality', 'remote-profile-fixture', 'firefox-wss-webrtc'),
+                                          ('quality', 'local', 'chrome-webtransport')]:
+            for browser_requested, outbound_requested in [(True, False), (False, True)]:
+                args = SimpleNamespace(rtc_browser_audio_facts=browser_requested,
+                                       rtc_outbound_audio_facts=outbound_requested,
+                                       stage=stage, network=network, transport=transport)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    execute([browser_check], dict(args=args, parser=parser))
+
+
+    def test_managed_cut_trace_stays_in_explicit_local_wss_audio_workload(self):
+        main = next(n for n in tree('scripts/rehearse-gate6-browser-matrix.py').body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        parser = argparse.ArgumentParser()
+        declaration = next(n for n in main.body if isinstance(n, ast.Expr)
+                           and isinstance(n.value, ast.Call) and n.value.args
+                           and isinstance(n.value.args[0], ast.Constant)
+                           and n.value.args[0].value == '--trace-managed-audio-cut')
+        execute([declaration], dict(parser=parser))
+        self.assertFalse(parser.parse_args([]).trace_managed_audio_cut)
+        self.assertTrue(parser.parse_args(['--trace-managed-audio-cut']).trace_managed_audio_cut)
+        allowed = next(n for n in main.body if isinstance(n, ast.If)
+                       and isinstance(n.test, ast.BoolOp)
+                       and ast.unparse(n.test.values[0]) == 'args.trace_managed_audio_cut')
+        logging = next(n for n in main.body if isinstance(n, ast.If)
+                       and ast.unparse(n.test) == 'args.trace_managed_audio_cut')
+        source = next(n for n in ast.walk(main) if isinstance(n, ast.keyword)
+                      and n.arg == 'managed_audio_cut_trace')
+        self.assertEqual(ast.unparse(source.value), 'args.trace_managed_audio_cut')
+        directive = ',rvoip_core::managed_audio_cut_timing=trace'
+        for stage, network, facts in [
+            ('quality', 'local', True),
+            ('quality', 'local', False),
+            ('quality', 'remote-profile-fixture', True),
+            ('programme', 'local', True),
+        ]:
+            for trace in (False, True):
+                env = {'RUST_LOG': 'standard'}
+                values = dict(args=SimpleNamespace(stage=stage, network=network,
+                              trace_managed_audio_cut=trace), rtc_audio_facts=facts,
+                              parser=parser, env=env)
+                if trace and not (stage == 'quality' and network == 'local' and facts):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        execute([allowed, logging], values)
+                    self.assertEqual(env['RUST_LOG'], 'standard')
+                else:
+                    execute([allowed, logging], values)
+                    self.assertEqual(env['RUST_LOG'], 'standard' + (directive if trace else ''))
 
 
 if __name__ == '__main__':

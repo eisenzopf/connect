@@ -338,7 +338,7 @@ export class BrowserWebRtcReplacement {
         const frames=await this.client.requestReplacementContinuation("connection.offer",copy(this.bridgeReadyOffer),{...this.originalScope!},options);this.observe(replacementFrame(this.root,frames,this.root.targetConnectionId));
     }
     reservedReceiverWitness(value:JsonObject,final:boolean):unknown {
-        this.reservedContext();if(!this.bridgeOptIn||!this.originalObservations.has(value))throw protocol("Receiver witness is not an original signed observation");
+        this.reservedContext();if((!final && !this.bridgeOptIn)||!this.originalObservations.has(value))throw protocol("Receiver witness is not an original signed observation");
         const phase=value.webrtc_public_video_phase;
         if(!jsonObject(phase)||(final?(value.state!=="completed"||phase.phase!=="activated"):(!["preparing","ready","committing","unknown","interrupted"].includes(String(value.state))||!["cut-bound-post-f","decoded-ready"].includes(String(phase.phase)))))throw protocol("Receiver witness phase differs");
         const raw=final?value.receiver_video_release:value.receiver_video_post_cut;return raw;

@@ -1,8 +1,10 @@
-/** Close one already-owned private CDP Chromium and its local fixture assets.
+/** Close an owned CDP or BiDi fixture and its local asset server.
  * A rejected Browser.close reply can mean the browser has already exited. The
- * original Rust owner independently proves its PID's natural exit; no reply or
- * exception here substitutes for that proof. No browser is discovered/launched. */
-export async function closeOwnedChromium({browser,context,assets,timeoutMs=3000}) {
+ * original Rust owner independently proves its natural exit. */
+export const closeOwnedChromium = options => closeOwnedBrowser({...options,protocol:'cdp'});
+
+export async function closeOwnedBrowser({browser,context,assets,protocol,timeoutMs=3000}) {
+    if(protocol!=='cdp' && protocol!=='bidi')throw new RangeError('Unknown browser protocol');
     if(!Number.isFinite(timeoutMs)||timeoutMs<=0||timeoutMs>3000)throw new RangeError('Bounded original cleanup');
     const cutoff=performance.now()+timeoutMs,failures=[];
     const browserClose={requested:false,acknowledged:false,error:null};
@@ -29,7 +31,7 @@ export async function closeOwnedChromium({browser,context,assets,timeoutMs=3000}
         } finally {clearTimeout(timer);}
     }
     let session;
-    if(browser) {
+    if(browser && protocol==='cdp') {
         await attempt('browser-close-session',async()=>{session=await browser.newBrowserCDPSession();},{closingBrowser:true});
         if(session) {
             browserClose.requested=true;
@@ -39,7 +41,10 @@ export async function closeOwnedChromium({browser,context,assets,timeoutMs=3000}
     // Every resource is attempted, even when another action rejects or consumes
     // the one shared cutoff. None starts a new timeout budget.
     if(context)await attempt('context-close',()=>context.close());
-    if(browser)await attempt('browser-disconnect',()=>browser.close());
+    if(browser && protocol==='bidi') {
+        browserClose.requested=true;
+        browserClose.acknowledged=await attempt('browser-close',()=>browser.close(),{closingBrowser:true});
+    } else if(browser)await attempt('browser-disconnect',()=>browser.close());
     if(assets)await attempt('asset-server-close',()=>new Promise((resolve,reject)=>assets.close(error=>error?reject(error):resolve())));
     return {browserClose,phases,failures,timeoutMs};
 }

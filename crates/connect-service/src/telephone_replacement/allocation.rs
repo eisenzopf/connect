@@ -37,6 +37,7 @@ fn allocation_stage<T>(stage: &'static str, result: Result<T>) -> Result<T> {
 pub(crate) struct Allocated {
     _packet_observers: connect_store::PacketObserverScope,
     pub context: Arc<SipDeviceReplacementContext>,
+    pub adapter: Arc<SipAdapter>,
     pub receipt: Arc<TelephoneReplacementAllocated>,
     pub route: Arc<TelephoneReplacementRoute>,
     pub target: Arc<authority::Target>,
@@ -300,6 +301,7 @@ impl Runtime {
         };
         let allocated = Arc::new(Allocated {
             _packet_observers: packet_observers,
+            adapter,
             context,
             receipt,
             route,

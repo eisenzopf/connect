@@ -11,6 +11,8 @@ mod reserved_video;
 pub struct SignalingHost {
     config: WebRtcConfig,
     slots: Arc<tokio::sync::Semaphore>,
+    io: std::sync::Mutex<Option<tokio::runtime::Runtime>>,
+    io_handle: tokio::runtime::Handle,
     adapter: Arc<rvoip_webrtc::canonical::CanonicalWebRtcAdapter>,
 }
 impl SignalingHost {
@@ -46,14 +48,42 @@ impl SignalingHost {
                 "Canonical WebRTC requires supported mono audio and an optional explicit VP8 camera or screen profile",
             ));
         }
+        let io = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("connect-webrtc-io")
+            .enable_all()
+            .build()
+            .map_err(|_| Error::storage())?;
+        let io_handle = io.handle().clone();
         Ok(Arc::new(Self {
             config,
             adapter: rvoip_webrtc::canonical::CanonicalWebRtcAdapter::new(),
             slots: Arc::new(tokio::sync::Semaphore::new(capacity)),
+            io: std::sync::Mutex::new(Some(io)),
+            io_handle,
         }))
     }
     pub fn available_slots(&self) -> usize {
         self.slots.available_permits()
+    }
+
+    // Called after the original peers and adapter resources are drained. Only
+    // ownership of the executor is synchronized here, outside media handling.
+    pub(crate) async fn join_io(&self) -> Result<()> {
+        let io = self.io.lock().map_err(|_| Error::storage())?.take();
+        if let Some(io) = io {
+            tokio::task::spawn_blocking(move || drop(io))
+                .await
+                .map_err(|_| Error::storage())?;
+        }
+        Ok(())
+    }
+}
+impl Drop for SignalingHost {
+    fn drop(&mut self) {
+        if let Some(io) = self.io.get_mut().unwrap_or_else(|p| p.into_inner()).take() {
+            io.shutdown_background();
+        }
     }
 }
 struct Owned(Peer, bool);
@@ -71,7 +101,9 @@ impl Host for SignalingHost {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::new("busy", "Canonical WebRTC peers at capacity"))?;
-        Ok(WebRtcPhysicalBinding::with_capacity(peer, physical, permit))
+        WebRtcPhysicalBinding::with_capacity(peer, physical, permit)
+            .with_io_runtime(self.io_handle.clone())
+            .map_err(|_| engine_error())
     }
     fn reserve_replacement_public_video(
         &self,
@@ -87,12 +119,14 @@ impl Host for SignalingHost {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::new("busy", "Canonical WebRTC peers at capacity"))?;
-        Ok(WebRtcPhysicalBinding::with_capacity_and_reserved_video(
+        WebRtcPhysicalBinding::with_capacity_and_reserved_video(
             peer,
             physical,
             permit,
             original.profile().clone(),
-        ))
+        )
+        .with_io_runtime(self.io_handle.clone())
+        .map_err(|_| engine_error())
     }
     fn start_replacement(
         &self,

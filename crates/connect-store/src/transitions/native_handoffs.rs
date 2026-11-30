@@ -555,7 +555,7 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     }
     rows::by_record(c, &origin.record)
 }
-fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
+pub(super) fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     if row.native_replacement
         && (row.record.state != OperationState::Preparing || row.record.cancel_requested)
     {

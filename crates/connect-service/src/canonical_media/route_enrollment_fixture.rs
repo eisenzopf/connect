@@ -540,6 +540,11 @@ impl Policy {
             .map_err(|_| connect_protocol::Error::storage())?;
         Ok(hold())
     }
+    pub(crate) fn initial_sip_watcher_turns_for_test(&self, id: &ConnectionId) -> connect_protocol::Result<u64> {
+        let leg = self.initial_target(id).map_err(|_| connect_protocol::Error::forbidden())?
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        Ok(leg.watcher_turns.load(std::sync::atomic::Ordering::Acquire))
+    }
     pub(crate) fn with_sip_route_registration_for_test(
         &self,
         id: &ConnectionId,

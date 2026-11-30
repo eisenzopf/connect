@@ -1,7 +1,5 @@
 //! Once-only telephone movement custody. Captures grant no future IO.
-use super::continuation::{
-    resources_current, TelephoneReplacementAudienceCapture, TelephoneReplacementSceneRead,
-};
+use super::continuation::{TelephoneReplacementAudienceCapture, TelephoneReplacementSceneRead};
 use super::*;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,8 +34,8 @@ pub struct TelephoneReplacementCommitAttempt {
     pub(super) attempt: String,
     pub(super) effect: String,
     pub(super) descriptor: String,
-    original_until: i64,
-    sources: Vec<Arc<crate::NativeMediaOrigin>>,
+    pub(super) original_until: i64,
+    pub(super) sources: Vec<Arc<crate::NativeMediaOrigin>>,
     original_scene: String,
     pub(super) snapshot: TelephoneConnectionSnapshot,
 }
@@ -151,9 +149,7 @@ impl Store {
         if !read.current() || !self.authority_covers(&read.media.interval, &[]) {
             return Err(Error::forbidden());
         }
-        // Original complete scope IDs route new admission only. Every grant
-        // and source is checked again under the fresh Writer before mutation.
-        let mutation_scopes = read.media.interval.mutation_scopes();
+        let initial_scopes = read.media.interval.read_scopes();
         let resources = read.resources.clone();
         let sources = read.sources.clone();
         let until = read.expires_at();
@@ -170,30 +166,30 @@ impl Store {
                 ));
             }
         }
+        let scopes = |c: &Connection| {
+            let mut scopes =
+                self.telephone_replacement_phase_scopes(c, &resources, &sources, false)?;
+            scopes.push(crate::AuthorityScope::record(
+                &p.record,
+                crate::AuthorityMode::Write,
+            )?);
+            crate::AuthorityScope::merged(&scopes)
+        };
         let Some((held, mut c)) =
-            self.telephone_mutation_admission(control_wait, |_| Ok(mutation_scopes.clone()))?
+            self.telephone_record_admission(&p.record, initial_scopes, control_wait)?
         else {
             return Ok(None);
         };
-        let scopes = self.telephone_replacement_phase_scopes(&c, &resources, &sources, true)?;
-        if !self.authority_covers(&held, &scopes) {
-            return Err(Error::new(
-                "authority-busy",
-                "Telephone movement scope changed",
-            ));
-        }
-        c.bind_available_mutation_authority(self, &held)?;
         let Some(tx) = control_admission::begin_transaction(&mut c, control_wait.is_some())? else {
             return Ok(None);
         };
-        let scopes = self.telephone_replacement_phase_scopes(&tx, &resources, &sources, true)?;
-        if !self.authority_covers(&held, &scopes) {
+        if !self.authority_covers(&held, &scopes(&tx)?) {
             return Err(Error::forbidden());
         }
-        // Build the exact control view before the once-only state change.
-        // It retains this SAME Write through the already-prepared Core cut;
-        // no fresh Read can fail after the durable attempt has been reserved.
-        let read = self.telephone_scene_read_in(&tx, resources.clone(), &sources, held, until)?;
+        // The original Record serializes the once-only effect. Connection and
+        // Conversation permissions stay under shared custody during this write.
+        let read =
+            self.telephone_scene_read_in(&tx, resources.clone(), &sources, held.clone(), until)?;
         let (snapshot, descriptor, expected) =
             self.telephone_commit_preparation_facts(&tx, &read, None)?;
         let prepared = match preparation {
@@ -219,15 +215,38 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
+        use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
+        let recorded_at = crate::now();
+        let ledger = self
+            .authority_writer_boundary
+            .telephone_programme_begin_ledger(
+                self,
+                &tx,
+                &held,
+                Key {
+                    record: p.record.clone(),
+                    runtime: p.runtime.clone(),
+                    phase: "telephone-programme-begin",
+                    stage: Stage::Begin,
+                    attempt: attempt.clone(),
+                    effect: effect.clone(),
+                    expected: expected.clone(),
+                    reservation: p.reservation.clone(),
+                    digest: p.hash.clone(),
+                },
+                &descriptor,
+                recorded_at,
+            )?;
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','prepared',?3)",params![effect,p.record,expected]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'commit',?2,?3)",params![p.record,attempt,effect]).map_err(|_|Error::storage())?;
         tx.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='commit'",[&p.record]).map_err(|_|Error::storage())?;
         tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1",[&effect]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO telephone_replacement_commits(operation_record_id,runtime_epoch,attempt_id,effect_id,descriptor_json) VALUES(?1,?2,?3,?4,?5)",params![p.record,p.runtime,attempt,effect,descriptor]).map_err(|_|Error::storage())?;
-        native_handoffs::touch(&tx, &p.record, self)?;
+        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
+        drop(ledger);
         tx.commit().map_err(|_| Error::storage())?;
         drop(c);
         Ok(Some((
@@ -251,22 +270,30 @@ impl Store {
         self.record_telephone_commit(
             &capture.attempt,
             Some((&capture.observation, &capture.audience)),
+            None,
         )
     }
     pub fn record_telephone_replacement_commit_uncertain(
         &self,
         capture: &TelephoneReplacementCommitUncertain,
     ) -> Result<OperationRecord> {
-        self.record_telephone_commit(&capture.attempt, None)
+        self.record_telephone_commit(&capture.attempt, None, None)
     }
     fn record_telephone_commit(
         &self,
         a: &TelephoneReplacementCommitAttempt,
         observation: Option<(&str, &TelephoneReplacementAudienceCapture)>,
+        programme: Option<(
+            &TelephoneReplacementCommitted,
+            &super::TelephoneProgrammePreparation,
+        )>,
     ) -> Result<OperationRecord> {
         let p = &a.resources.attempt.origin.submitted.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
         let derive = |c: &Connection| -> Result<Vec<crate::AuthorityScope>> {
+            if programme.is_some() {
+                return programme_observation_scopes(c, a);
+            }
             let row = rows::by_record(c, &p.record)?;
             let mut scopes = admission::mutation_row_scopes(&row)?;
             if observation.is_some() {
@@ -278,12 +305,12 @@ impl Store {
             }
             crate::AuthorityScope::merged(&scopes)
         };
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
         let scopes = {
+            let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(5));
             let c = self.try_connection_with_wait(&wait)?;
             derive(&c)?
         };
-        let held = self.acquire_authority(&scopes, &wait)?;
+        let held = self.try_acquire_authority(&scopes)?;
         let mut c = self.try_connection()?;
         if !self.authority_covers(&held, &derive(&c)?) {
             return Err(Error::forbidden());
@@ -293,20 +320,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &p.record)?;
-        let mut required = admission::mutation_row_scopes(&row)?;
-        if observation.is_some() {
-            required.extend(crate::authority_admission::conversation_scopes(
-                &tx,
-                &a.snapshot.conversation_id,
-                crate::AuthorityMode::Write,
-            )?);
-        }
-        if !self.authority_covers(&held, &crate::AuthorityScope::merged(&required)?) {
+        if !self.authority_covers(&held, &derive(&tx)?) {
             return Err(Error::forbidden());
         }
         admission::require_row(self, &held, &row)?;
         let saved:Option<(Option<String>,Option<String>,String)>=tx.query_row("SELECT t.observation_json,t.audience_json,e.state FROM telephone_replacement_commits t JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id AND s.started=1 JOIN operation_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let (old, audience, state) = saved.ok_or_else(Error::forbidden)?;
+        let recorded_at = crate::now();
+        let mut ledger = None;
         if let Some((value, capture)) = observation {
             let raw = crate::provisioning::canonical_json(&serde_json::json!(capture.values))?;
             if let Some(old) = old {
@@ -317,6 +338,19 @@ impl Store {
             }
             if !matches!(state.as_str(), "submitting" | "unknown") {
                 return Err(conflict());
+            }
+            if let Some((original, programme)) = programme {
+                ledger = Some(
+                    self.authority_writer_boundary
+                        .telephone_programme_observation_ledger(
+                            self,
+                            &tx,
+                            &held,
+                            original,
+                            programme,
+                            recorded_at,
+                        )?,
+                );
             }
             tx.execute("UPDATE telephone_replacement_commits SET observation_json=?2,audience_json=?3 WHERE operation_record_id=?1",params![p.record,value,raw]).map_err(|_|Error::storage())?;
             tx.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit'",params![p.record,value]).map_err(|_|Error::storage())?;
@@ -350,9 +384,112 @@ impl Store {
             .map_err(|_| Error::storage())?;
             workers::invalidate(&tx, &p.record)?;
         }
-        native_handoffs::touch(&tx, &p.record, self)?;
+        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
         let record = rows::by_record(&tx, &p.record)?.record;
+        drop(ledger);
         tx.commit().map_err(|_| Error::storage())?;
         Ok(record)
+    }
+}
+
+pub(super) fn programme_observation_scopes(
+    c: &Connection,
+    attempt: &TelephoneReplacementCommitAttempt,
+) -> Result<Vec<crate::AuthorityScope>> {
+    let (record, _, _) = attempt.attempt_binding();
+    let row = rows::by_record(c, record)?;
+    let mut scopes = admission::row_scopes(&row)?;
+    scopes.extend(super::lifetime::scopes(c, attempt.snapshot())?);
+    scopes.push(crate::AuthorityScope::record(
+        record,
+        crate::AuthorityMode::Write,
+    )?);
+    crate::AuthorityScope::merged(&scopes)
+}
+
+impl TelephoneReplacementCommitted {
+    pub(crate) fn programme_observation_facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+        programme: &super::TelephoneProgrammePreparation,
+    ) -> Result<(
+        crate::authority_writer_boundary::phase_ledger::Key,
+        Vec<crate::AuthorityScope>,
+        String,
+        Vec<(String, u64, u64, u64)>,
+    )> {
+        use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
+        if !programme.matches_attempt(&self.attempt) {
+            return Err(Error::forbidden());
+        }
+        let live = programme.observe_committed_route()?;
+        let a = &self.attempt;
+        let p = &a.resources.attempt.origin.submitted.attempt.prepared;
+        local_owner(store, &p.owner, &p.runtime)?;
+        let required = programme_observation_scopes(c, a)?;
+        let exact: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t
+             JOIN native_replacements n ON n.operation_record_id=t.operation_record_id
+             JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id
+             AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id
+             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
+             JOIN operations o ON o.record_id=t.operation_record_id
+             WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND n.runtime_epoch=?2
+             AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5
+             AND t.observation_json IS NULL AND s.started=1 AND s.observation_json IS NULL
+             AND e.state IN ('submitting','unknown') AND e.attempt=1 AND e.submission_generation=1
+             AND o.state IN ('preparing','committing','unknown') AND o.ledger_version=1
+             AND o.tombstoned=0 AND o.cancel_requested=0)",
+            params![p.record, p.runtime, a.attempt, a.effect, a.descriptor],
+            |row| row.get(0),
+        ).map_err(|_| Error::storage())?;
+        if !exact {
+            return Err(Error::forbidden());
+        }
+        live.require_control_current()?;
+        let audience =
+            crate::provisioning::canonical_json(&serde_json::json!(self.audience.values))?;
+        let revisions = self.audience.values.values().cloned().collect();
+        Ok((
+            Key {
+                record: p.record.clone(),
+                runtime: p.runtime.clone(),
+                phase: "telephone-programme-observed",
+                stage: Stage::Confirm,
+                attempt: a.attempt.clone(),
+                effect: a.effect.clone(),
+                expected: self.observation.clone(),
+                reservation: p.reservation.clone(),
+                digest: p.hash.clone(),
+            },
+            required,
+            audience,
+            revisions,
+        ))
+    }
+}
+
+impl Store {
+    /// The former participant has already been replaced by the exact Core
+    /// publication. Settle the stored observation under the original record
+    /// fence without invalidating the admitted successor's packet scopes.
+    pub fn record_telephone_programme_committed(
+        &self,
+        original: &TelephoneReplacementCommitted,
+        programme: &super::TelephoneProgrammePreparation,
+    ) -> Result<OperationRecord> {
+        if !programme.matches_attempt(&original.attempt) {
+            return Err(Error::forbidden());
+        }
+        // Observe a definitive resolver refusal before claiming the original
+        // record. Repeating empty writer intervals can suppress that refusal.
+        // The transaction still checks its own fresh exact cut and route lease.
+        programme.preflight_journal_route(self)?;
+        self.record_telephone_commit(
+            &original.attempt,
+            Some((&original.observation, &original.audience)),
+            Some((original, programme)),
+        )
     }
 }

@@ -19,6 +19,17 @@ loader.loader.exec_module(driver)
 
 
 class MatrixExecution(unittest.TestCase):
+    def test_mac_preflight_rejects_wrong_chrome_product_at_pinned_version(self):
+        expected = driver.load_contract(ROOT)["expected_browsers_by_client_platform"]["macos-arm64"]["chrome"]
+        for product, matches in (("Google Chrome for Testing", False), ("Google Chrome", True)):
+            with self.subTest(product=product), \
+                 patch.object(driver.platform, "system", return_value="Darwin"), \
+                 patch.object(driver.platform, "machine", return_value="arm64"), \
+                 patch.object(driver, "command_version", side_effect=lambda argv:
+                              f"{product} {expected}" if argv[0] == "/pinned/chrome" else None):
+                chrome = driver.probe(chrome="/pinned/chrome")["browsers"]["chrome"]
+                self.assertIs(chrome["matches_frozen_version"], matches)
+
     def matrix(self, host="ubuntu24-arm64"):
         return configure_execution(inventory(ROOT, "a" * 40), dict(server=host,
             browsers={name: dict(matches_frozen_version=True) for name in ("chrome", "firefox")},

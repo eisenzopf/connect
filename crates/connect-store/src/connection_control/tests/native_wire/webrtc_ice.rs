@@ -342,6 +342,7 @@ fn an_uncertain_original_keeps_its_answer_and_cannot_be_begun_again() {
         Some(local(2, "next"))
     );
     assert_eq!(counter(&f, &parent), 0);
+    drop(proof);
     f.store
         .complete_native_stream(&lease.ice_committed(1).unwrap())
         .unwrap();
@@ -390,30 +391,25 @@ fn a_retained_answer_cannot_be_reclassified_as_no_effect() {
 fn backup_digest_covers_private_original_negotiation_bytes() {
     let (f, request, _) = fixture();
     let mut lease = begin(&f, &request);
-    prepare(
-        &f,
-        &mut lease,
-        &local(1, "first"),
-        &offer(1, "old"),
-        &local(2, "next"),
-    );
+    f.store
+        .capture_native_ice_baseline(&mut lease, &local(1, "first"), &offer(1, "old"))
+        .unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let backup = directory.path().join("ice-backup.sqlite3");
+    let backup = directory.path().join("before-ice-answer.sqlite3");
     let saved = f.store.backup(&backup).unwrap();
     assert_eq!(saved.schema, crate::SCHEMA_VERSION);
     assert_eq!(saved, Store::inspect_snapshot(&backup).unwrap());
-    let c = Connection::open(&backup).unwrap();
-    c.execute("DROP TRIGGER native_webrtc_ice_operation_immutable", [])
+    // This supported capture changes only the original ICE answer column.
+    f.store
+        .capture_native_ice_answer(&mut lease, &local(2, "next"))
         .unwrap();
-    c.execute("UPDATE native_webrtc_ice_operations SET answer_sdp=replace(answer_sdp,'nextPRIVATEPASSWORD','changedPRIVATEPASSWORD')",[]).unwrap();
-    drop(c);
-    assert_ne!(
-        saved.digest,
-        Store::inspect_snapshot(&backup).unwrap().digest
-    );
+    let after = directory.path().join("after-ice-answer.sqlite3");
+    let captured = f.store.backup(&after).unwrap();
+    assert_eq!(captured, Store::inspect_snapshot(&after).unwrap());
+    assert_ne!(saved.digest, captured.digest);
 }
 #[test]
-fn current_membership_withdrawal_refuses_a_retained_answer_even_with_the_old_proof() {
+fn current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_answer() {
     let (f, request, _) = fixture();
     let mut lease = begin(&f, &request);
     prepare(
@@ -424,29 +420,41 @@ fn current_membership_withdrawal_refuses_a_retained_answer_even_with_the_old_pro
         &local(2, "next"),
     );
     let proof = f.admit(&request);
-    assert!(f
+    assert!(
+        f.store
+            .native_ice_answer_with_peer(&f.keys[0], &proof)
+            .unwrap()
+            .is_some()
+    );
+    let origin = f
         .store
-        .native_ice_answer_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .is_some());
-    // Controlled current-authority fault, not a claim about the membership API.
-    f.store
-        .connection()
-        .unwrap()
+        .native_ice_origin_with_peer(&f.keys[0], &proof, &lease)
+        .unwrap();
+    let writer = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
+    let attempted = f.store.try_acquire_authority(&[writer]);
+    assert_eq!(attempted.err().unwrap().code, "authority-busy");
+    drop(proof);
+    f.change_fixture()
         .execute(
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&f.pids[0]],
         )
         .unwrap();
-    assert!(f
-        .store
-        .native_ice_answer_with_peer(&f.keys[0], &proof)
-        .is_err());
-    drop(proof);
-    assert!(f
-        .store
-        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
-        .is_err());
+    assert!(
+        f.store
+            .resume_native_ice_authority(
+                &f.keys[0],
+                &origin,
+                &lease,
+                &AuthorityWait::new(Duration::from_secs(1)),
+            )
+            .is_err()
+    );
+    assert!(
+        f.store
+            .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+            .is_err()
+    );
 }
 #[test]
 fn a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt() {
@@ -620,9 +628,7 @@ fn continuation_denies_membership_withdrawal_and_an_unknown_attempt() {
         .native_ice_origin_with_peer(&f.keys[0], &proof, &lease)
         .unwrap();
     drop(proof);
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&f.pids[0]],

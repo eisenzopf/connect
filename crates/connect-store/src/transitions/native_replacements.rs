@@ -87,6 +87,8 @@ pub use telephone::{
     TelephoneReplacementPhase, TelephoneReplacementPhaseAttempt, TelephoneReplacementPhaseCapture,
     TelephoneReplacementPolicy, TelephoneReplacementRead, TelephoneReplacementResourcesAttempt,
     TelephoneReplacementResourcesCapture, TelephoneReplacementSceneRead,
+    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
+    TelephoneProgrammePreparation,
     TelephoneReplacementSubmitted, TelephoneReplacementUncertain, TelephoneReplacementWriteRead,
     TelephoneSignalDirection, TelephoneSignalRead,
 };
@@ -339,6 +341,9 @@ impl Store {
             crate::AuthorityScope::identity(&row.owner, crate::AuthorityMode::Read)?,
             crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write)?,
         ];
+        if row.telephone_commit_attempt {
+            scopes.push(crate::AuthorityScope::record(record, crate::AuthorityMode::Write)?);
+        }
         // Same transitive footprint as the persistent operations trigger. A
         // matching enrollment can depend on this exact operation even though
         // its subject is not a member of this Conversation. Usually empty for
@@ -1014,15 +1019,57 @@ pub(super) fn recovery_disposition(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<bool>> {
+    recovery_disposition_at(c, row, store, crate::now())
+}
+
+fn recovery_disposition_at(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    now: i64,
+) -> Result<Option<bool>> {
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
     let (runtime,expires,started):(String,i64,bool)=c.query_row("SELECT n.runtime_epoch,n.expires_at,EXISTS(SELECT 1 FROM native_replacement_steps s WHERE s.operation_record_id=n.operation_record_id AND s.started=1) FROM native_replacements n WHERE n.operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-    let now = crate::now();
-    Ok((expires <= now
-        || row.record.expires_at.is_none_or(|t| t <= now)
-        || (store.recover_foreign_runtime && runtime != store.runtime_epoch()))
-    .then_some(started))
+    if row.record.expires_at.is_none_or(|t| t <= now)
+        || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
+    {
+        return Ok(Some(started));
+    }
+    if expires > now {
+        return Ok(None);
+    }
+    // The preparation timeout bounds an unknown or unstarted physical effect.
+    // A durable, exact cut in the current runtime has its own settlement owner.
+    // Its original operation expiration and foreign-runtime recovery still apply.
+    if started && runtime == store.runtime_epoch() {
+        let known: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t
+             JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id
+               AND s.phase='commit' AND s.started=1 AND s.attempt_id=t.attempt_id
+               AND s.effect_id=t.effect_id AND s.observation_json=t.observation_json
+             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
+             WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.audience_json IS NOT NULL
+               AND e.state='confirmed')",
+            params![row.record.record_id, runtime], |r| r.get(0),
+        ).map_err(|_| Error::storage())?;
+        if known {
+            return Ok(None);
+        }
+    }
+    Ok(Some(started))
+}
+#[cfg(test)]
+impl Store {
+    pub(crate) fn native_replacement_due_at_for_test(
+        &self,
+        origin: &NativeReplacementOrigin,
+        now: i64,
+    ) -> Result<Option<bool>> {
+        let c = self.connection()?;
+        recovery_disposition_at(&c, &rows::by_record(&c, &origin.record)?, self, now)
+    }
 }
 pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
     if let Some(started) = recovery_disposition(c, row, store)? {

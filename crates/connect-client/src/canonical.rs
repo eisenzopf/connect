@@ -231,7 +231,7 @@ impl CanonicalClient {
                 .client_bind(config.endpoint.is_ipv6()),
         )
         .map_err(|_| ClientError::Transport)?;
-        let transport = native_transport_config()?;
+        let transport = native_transport_config(NATIVE_IDLE_TIMEOUT)?;
         let mut client_config = quinn::ClientConfig::new(Arc::new(
             quinn::crypto::rustls::QuicClientConfig::try_from(tls)
                 .map_err(|_| ClientError::Configuration)?,
@@ -698,6 +698,7 @@ impl CanonicalClient {
         cancellation: tokio_util::sync::CancellationToken,
         invitation_reference: Option<&str>,
     ) -> Result<ReplyBatch> {
+        let movement = self.native_video.movement_observation(kind, &payload, &scope);
         let (value, mut exchange) =
             self.prepare_exchange(kind, payload, scope, invitation_reference)?;
         if cancellation.is_cancelled() {
@@ -736,8 +737,11 @@ impl CanonicalClient {
             }
         };
         let result = tokio::select! {biased;_=cancellation.cancelled()=>Err(ClientError::Cancelled),result=tokio::time::timeout_at(deadline,work)=>result.map_err(|_|ClientError::Timeout)?};
-        if result.is_ok() {
+        if let Ok(batch) = &result {
             pending.complete = true;
+            if let Some((operation, scope)) = movement {
+                self.native_video.observe_movement(batch, &operation, &scope)?;
+            }
         }
         result
     }
@@ -1046,7 +1050,9 @@ pub(crate) mod exchange;
 
 // Shared construction keeps actual default media capacity independently
 // inspectable without opening a peer or changing the controlled counter budget.
-fn native_transport_config() -> Result<quinn::TransportConfig> {
+const NATIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn native_transport_config(idle_timeout: Duration) -> Result<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
     transport.max_concurrent_bidi_streams(0u32.into());
     transport.max_concurrent_uni_streams(0u32.into());
@@ -1055,10 +1061,13 @@ fn native_transport_config() -> Result<quinn::TransportConfig> {
     let media_capacity = rvoip_quic::apply_encoded_video_transport_budget(&mut transport);
     transport.datagram_receive_buffer_size(Some(media_capacity));
     transport.max_idle_timeout(Some(
-        Duration::from_secs(30)
+        idle_timeout
             .try_into()
             .map_err(|_| ClientError::Configuration)?,
     ));
+    // Control-only peers can be silent between authenticated requests.
+    // Keep the transport alive without refreshing application authority.
+    transport.keep_alive_interval(Some(idle_timeout / 3));
     Ok(transport)
 }
 #[cfg(test)]
@@ -1066,7 +1075,7 @@ mod transport_budget_tests {
     use super::*;
     #[test]
     fn canonical_default_transport_reserves_declared_video_send_and_receive_budget() {
-        let config = native_transport_config().unwrap();
+        let config = native_transport_config(NATIVE_IDLE_TIMEOUT).unwrap();
         let declared = 64 * (rvoip_core::video_bridge::MAX_VIDEO_RTP_BYTES + 8);
         // Inspect actual Quinn configuration, not just the helper's return
         // constant. These are locked-version public Debug field names.
@@ -1079,5 +1088,49 @@ mod transport_budget_tests {
             actual.contains(&format!("datagram_receive_buffer_size: Some({declared})")),
             "{actual}"
         );
+    }
+
+    #[tokio::test]
+    async fn native_control_peer_can_exchange_after_its_idle_timeout() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let idle_timeout = Duration::from_millis(600);
+        let (certificate, key) =
+            rvoip_uctp::substrate::self_signed_for_dev(&["localhost".into()]).unwrap();
+        let mut server_config =
+            quinn::ServerConfig::with_single_cert(vec![certificate.clone()], key).unwrap();
+        let mut server_transport = quinn::TransportConfig::default();
+        server_transport.max_idle_timeout(Some(idle_timeout.try_into().unwrap()));
+        server_config.transport_config(Arc::new(server_transport));
+        let server =
+            quinn::Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let mut config = quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap();
+        config.transport_config(Arc::new(native_transport_config(idle_timeout).unwrap()));
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(config);
+        let connect = endpoint
+            .connect(server.local_addr().unwrap(), "localhost")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (client, accepted) =
+                tokio::join!(connect, async { server.accept().await.unwrap().await },);
+            let client = client.unwrap();
+            let accepted = accepted.unwrap();
+            tokio::time::sleep(idle_timeout * 2).await;
+            assert_eq!(
+                client.close_reason(),
+                None,
+                "idle native control peer closed"
+            );
+            assert_eq!(accepted.close_reason(), None);
+            let (mut request, _) = client.open_bi().await.unwrap();
+            request.write_all(b"after-idle").await.unwrap();
+            request.finish().unwrap();
+            let (_, mut received) = accepted.accept_bi().await.unwrap();
+            assert_eq!(received.read_to_end(16).await.unwrap(), b"after-idle");
+        })
+        .await
+        .expect("native control exchange must finish within the original test deadline");
     }
 }

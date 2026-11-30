@@ -9,6 +9,7 @@ mod established;
 pub(crate) mod media;
 pub(crate) mod movement;
 mod preparation;
+mod programme;
 mod write;
 use crate::{canonical_runtime::Runtime, Service};
 use connect_protocol::{Error, Result};

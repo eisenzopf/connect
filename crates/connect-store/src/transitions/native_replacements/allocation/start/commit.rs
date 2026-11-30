@@ -511,6 +511,25 @@ impl NativeReplacementSceneRead {
         ]);
         AuthorityScope::merged(&scopes)
     }
+
+    fn physical_cut_scopes(&self, read_fenced: bool) -> Result<Vec<AuthorityScope>> {
+        if !read_fenced {
+            return self.scoped_commit_scopes();
+        }
+        // This turn consumes a same-attempt Core token, without connection
+        // DML. Keep the operation Writer and fence both connection identities
+        // as Readers until the synchronous physical cut returns.
+        let context = self.media.source.context();
+        let mut scopes = self.journal_begin_scopes()?;
+        scopes.extend([
+            AuthorityScope::connection(&context.source_connection_id, crate::AuthorityMode::Read)?,
+            AuthorityScope::connection(
+                &self.media.target.connection.connection_id,
+                crate::AuthorityMode::Read,
+            )?,
+        ]);
+        AuthorityScope::merged(&scopes)
+    }
 }
 
 impl Store {
@@ -1715,6 +1734,25 @@ impl Store {
 }
 
 impl NativeReplacementCommitted {
+    /// Exact QUIC endpoints and the complete public audience required by the
+    /// existing successor projection. The service separately verifies the
+    /// actual Core public activation boundary before selecting this path.
+    pub fn supports_native_quic_successor_projection(&self) -> bool {
+        self.require_public_successor_capture().is_ok()
+            && self.attempt.target.offer["substrate"] == "quic"
+            && self
+                .attempt
+                .origin
+                .started
+                .attempt
+                .allocated
+                .attempt
+                .prepared
+                .selection
+                .source()
+                .is_quic()
+    }
+
     fn require_public_successor_capture(&self) -> Result<&NativeReplacementAudienceCapture> {
         let a = &self.attempt;
         let audience = self.audience.as_ref().ok_or_else(Error::forbidden)?;

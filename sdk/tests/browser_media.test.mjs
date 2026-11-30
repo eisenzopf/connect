@@ -115,6 +115,49 @@ test('managed server reconciliation preserves selected receiver ports and cannot
     assert.equal(c.closed,true);
   }finally{p.close();}
 });
+test('native audio changes decoder source at a newer outer datagram and keeps queued predecessor output',async()=>{
+  const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk'];
+  const saved=names.map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)]);
+  const decoderCalls=[],heard=[];
+  let decoder;
+  class Encoder {
+    static async isConfigSupported(){return {supported:true};}
+    state='unconfigured';
+    encodeQueueSize=0;
+    configure(){this.state='configured';}
+    close(){this.state='closed';}
+  }
+  class Decoder extends Encoder {
+    decodeQueueSize=0;
+    constructor(callbacks){super();this.callbacks=callbacks;decoder=this;}
+    configure(){super.configure();decoderCalls.push('configure');}
+    decode(chunk){decoderCalls.push(chunk.data[0]);}
+    emit(){this.callbacks.output({timestamp:0,sampleRate:48000,numberOfChannels:1,numberOfFrames:960,
+      copyTo(){},close(){}});}
+  }
+  const values=[Encoder,Decoder,class{constructor(init){Object.assign(this,init);}close(){}},
+    class{constructor(init){Object.assign(this,init);}}];
+  for(let i=0;i<names.length;i++)Object.defineProperty(globalThis,names[i],{configurable:true,value:values[i]});
+  const client=new Control('audio');let ingress;
+  client.datagrams.readable=new ReadableStream({start(controller){ingress=controller;}});
+  const peer=new BrowserMediaPeer(client,{audio:(_binding,_frame,native)=>heard.push(native.ssrc)});
+  try{
+    await peer.offerConnection({...input,data:undefined,audio:'audio'});
+    const sender=new RtpSender({handle:1,streamId:'audio',connectionId:'connection',sessionId:'session',generation:1,
+      kind:'audio',codec:'opus',payloadType:111,direction:'sendrecv'});
+    const send=(octet,ssrc,sequence)=>{
+      const bytes=sender.packetize(new Uint8Array([octet]),octet*960)[0],view=new DataView(bytes.buffer);
+      view.setUint32(4,sequence);view.setUint32(16,ssrc);ingress.enqueue(bytes);
+    };
+    send(1,27,0xfffffffe);send(2,27,0xffffffff);send(3,28,0);send(4,27,0xfffffffd);send(5,28,1);
+    await new Promise(setImmediate);
+    assert.deepEqual(decoderCalls,['configure',1,2,'configure',3,5]);
+    assert.equal(peer.diagnostics.rejected,1);
+    for(let i=0;i<4;i++)decoder.emit();
+    assert.deepEqual(heard,[27,27,28,28]);
+  }finally{peer.close();for(const [name,value]of saved)if(value)Object.defineProperty(globalThis,name,value);else delete globalThis[name];}
+});
+
 test('bounded media read bursts yield to codec output tasks before dropping decoded audio',async()=>{
   const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk'],old=names.map(n=>[n,Object.getOwnPropertyDescriptor(globalThis,n)]);
   let decoded=0,closed=0,resolve;const done=new Promise(r=>{resolve=r;});

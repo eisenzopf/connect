@@ -236,6 +236,58 @@ class MatrixIdleTests(unittest.TestCase):
 
 
 class MatrixCycleIdleTests(unittest.TestCase):
+    def test_remote_browser_baseline_resamples_only_exact_retiring_descendants(self):
+        from lib.mac_linux_fixture import MacLinuxIdle
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+
+        known = dict(pid=303, original_start_ticks=3003, role="browser",
+                     phase="initial-terminal-identity", disposition="unavailable",
+                     before=dict(start_ticks=3003, state="Z", threads=3),
+                     after=dict(start_ticks=3003, state="Z", threads=3),
+                     confirmation=None, error=None, identity_error=None)
+
+        def baseline(at, incident=None):
+            observed = sample(at, "baseline")
+            observed["usage"]["owned_tasks"] = 0
+            if incident is not None:
+                observed["groups"]["browser"].update(unavailable_processes=1,
+                    open_resource_unavailable_processes=1, sampled_threads=None,
+                    sampled_open_descriptors=None, unavailable_identity_observations=[incident])
+            return observed
+
+        def replay(inputs):
+            with tempfile.TemporaryDirectory() as folder:
+                idle = MacLinuxIdle(folder, 101, None, "http://fixture", "fixture",
+                    cycle_mode=True, sampler=SimpleNamespace(root=("original", 202, 2002)))
+                with patch.object(idle, "request", return_value=100), patch.object(
+                    idle, "observation_monotonic", side_effect=range(100, 100 + len(inputs))
+                ), patch.object(idle, "take", side_effect=inputs), patch.object(idle, "respond") as respond:
+                    for _ in inputs:
+                        idle.poll()
+                    response = respond.call_args.args[1] if respond.called else None
+                    return idle, response
+
+        transient = baseline(101, known)
+        idle, verdict = replay([baseline(100), transient, baseline(102), baseline(103)])
+        self.assertTrue(verdict["passed"])
+        self.assertEqual(idle.rejected_baselines, [transient])
+        self.assertEqual([item["monotonic_seconds"] for item in idle.baselines], [102, 103])
+
+        for incident in (dict(known, pid=202), dict(known, original_start_ticks=4000),
+                         dict(known, identity_error={"name": "PermissionError"}),
+                         dict(known, before={"start_ticks": 3003, "state": "S", "threads": 3})):
+            with self.subTest(incident=incident):
+                idle, verdict = replay([baseline(100, incident), baseline(101)])
+                self.assertFalse(verdict["passed"])
+                self.assertEqual(idle.rejected_baselines, [])
+
+        idle, verdict = replay([baseline(100, known), baseline(101, known),
+                                baseline(102, known), baseline(103)])
+        self.assertFalse(verdict["passed"])
+        self.assertEqual(len(idle.rejected_baselines), 2)
+
     def test_cycle_collector_keeps_fresh_baseline_and_original_session_reference(self):
         from lib.matrix_idle import MatrixIdle
         from lib.matrix_plateau import CYCLE_POLICY
@@ -331,3 +383,33 @@ class MatrixCycleIdleTests(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+
+class BrowserRendererDrainTests(unittest.TestCase):
+    def test_aborted_programme_checks_each_actual_renderer(self):
+        from copy import deepcopy
+        from lib.transport_matrix_execution import browser_renderer_drain
+
+        for count in (8, 9, 10):
+            with self.subTest(count=count):
+                owners = [
+                    dict(owner_index=index, route_index=index % 6, connection_id=f"original-{index}",
+                         status="fulfilled")
+                    for index in range(count)
+                ]
+                receipt = dict(owners=count, joined=True, retained_surfaces=0,
+                    owner_outcomes=[dict(row, stage="original-render-finished") for row in owners],
+                    retirement_outcomes=[dict(row, stage="original-render-retirement") for row in owners])
+                self.assertEqual(browser_renderer_drain(receipt), "verified")
+
+                altered = deepcopy(receipt)
+                altered["retirement_outcomes"].pop()
+                self.assertEqual(browser_renderer_drain(altered), "renderer-owner-inventory-differs")
+                altered = deepcopy(receipt)
+                altered["retirement_outcomes"][0]["connection_id"] = "unrelated"
+                self.assertEqual(browser_renderer_drain(altered), "renderer-owner-inventory-differs")
+                altered = deepcopy(receipt)
+                altered["owner_outcomes"][0]["status"] = "rejected"
+                self.assertEqual(browser_renderer_drain(altered), "renderer-finished-rejected")
+                self.assertEqual(browser_renderer_drain(dict(receipt, retained_surfaces=1)),
+                                 "renderer-retirement-incomplete")

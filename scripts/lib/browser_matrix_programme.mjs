@@ -221,15 +221,51 @@ export function browserMatrixRetirementStatistics(Client,drain){
     };
 }
 
+/** Readiness on the actual preprogramme graphs. These callbacks earn no
+ * qualification credit. Delayed sampling cannot manufacture a stable interval. */
+export async function firefoxProgrammeCadence(sources,observer,deadline,{now=()=>performance.now(),pause=sleep}={}) {
+    const windowMs=500;
+    const sample=()=>({source:sources.startupCadence(),receive:observer.startupCadence(),at:now()});
+    const rate=(delta,elapsed)=>delta*1000/elapsed;
+    const started=now();
+    let prior=sample(),stable=0,samples=0;
+    while(prior.at+windowMs<deadline){
+        await pause(windowMs);
+        const current=sample(),elapsed=current.at-prior.at;
+        if(current.at>=deadline)break;
+        samples++;
+        const rateReady=elapsed>=windowMs-25&&elapsed<=windowMs+50&&prior.source&&current.source
+            &&prior.receive&&current.receive
+            &&Math.abs((current.source.audioMs-prior.source.audioMs)/elapsed-1)<=.025
+            &&current.source.draws.every((count,i)=>rate(count-prior.source.draws[i],elapsed)>=24)
+            &&current.receive.every((value,i)=>rate(value.audio-prior.receive[i].audio,elapsed)>=46
+                &&rate(value.video-prior.receive[i].video,elapsed)>=24);
+        stable=rateReady?stable+1:0;
+        if(stable===2)return {passed:true,elapsed_ms:current.at-started,windows:samples,consecutive_stable_windows:stable};
+        prior=current;
+    }
+    return {passed:false,elapsed_ms:now()-started,windows:samples,consecutive_stable_windows:stable};
+}
+
 /** Real six-source, two-Session programme and four original device moves.
  * Independent decoded receive/capture/expiry/idle proof is still required by
  * the full cell verifier; source draws and completed moves cannot stand in. */
-export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics}) {
+export async function browserMatrixProgramme({state,actors,plan,sources,journal,keepalive,report,observer,selectedTransport,cleanupMoves,retirementStatistics,requireFirefoxCadence=false}) {
     check(plan.programmeMs===62000&&plan.moves.length===4,'Approved fixed programme and four moves required');
+    const startupDeadline=performance.now()+8000;
     let decoderStartupFailure;
     if(observer){try{await observer.initial(state,{timeoutMs:8000});}
         catch(error){decoderStartupFailure={name:error.name,kind:error.kind??null};}}
-    const original=sources.beginProgramme();
+    if(requireFirefoxCadence){
+        if(decoderStartupFailure){
+            report.decoder_startup_failure=decoderStartupFailure;
+            throw Object.assign(Error('Original Firefox render startup failed'),{name:'FirefoxCadenceStartupError'});
+        }
+        const cadence=await firefoxProgrammeCadence(sources,observer,startupDeadline);
+        report.firefox_startup_cadence=cadence;
+        if(!cadence.passed)throw Object.assign(Error('Original Firefox source and render cadence did not stabilize'),{name:'FirefoxCadenceStartupError'});
+    }
+    const original=await sources.beginProgramme();
     observer?.start(original);
     Object.assign(report,{format:'connect/browser-matrix-programme/1',passed:false,source_programme:original,
         decoded_media_verified:false,packet_capture_verified:false,moves:[],failures:[],blocked_moves:[],terminal_ms:original.deadlineMs});
@@ -285,10 +321,21 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
             if(cleanupEntry)cleanupMoves.prepared(cleanupEntry,targetOwner.connection);
             if(intent.source===0&&intent.ordinal===0)completionGate?.target(targetOwner.connection.id);
             await journal({kind:'move-target-prepared',operationId:intent.operation,connectionId:targetOwner.connection.id});
+            const rtcReplacement=selectedTransport==='wss-webrtc';
+            const attachObserver=()=>observer?.attach(route.index,targetOwner.connection,
+                {audio:intent.audio,video:intent.receiveVideo,sendVideo:intent.video},options());
+            if(rtcReplacement&&observer){
+                phase = 'prepared-observer-attachment';
+                await attachObserver();
+                observer.prepareHandoff(route.index,targetOwner.connection.id,options(),
+                    {operationId:intent.operation,previous:before.connection.id});
+            }
             phase = 'target-capture';
             await sources.start({route,connection:targetOwner.connection,options:options()});
-            phase = 'prepared-observer-attachment';
-            if(observer)await observer.attach(route.index,targetOwner.connection,{audio:intent.audio,video:intent.receiveVideo,sendVideo:intent.video},options());
+            if(!rtcReplacement&&observer){
+                phase = 'prepared-observer-attachment';
+                await attachObserver();
+            }
             // Both receipts retain their original owners; do not cancel or
             // resubmit a mutation when one response is uncertain.
             phase = 'original-owner-receipts';
@@ -331,7 +378,7 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
             const result={operation_id:intent.operation,source:before.connection.id,target:moved.connection.id,
                 source_index:route.index,ordinal:intent.ordinal,scheduled_start_ms:intent.scheduledStartMs,
                 actual_start_ms:began-original.originMs,completed_ms:performance.now()-original.originMs,
-                original_capture_closed:true,source_master_kind:'caller-owned-audio-node+caller-owned-canvas',
+                original_capture_closed:true,source_master_kind:sources.captureInputMode??'caller-owned-audio-node+caller-owned-canvas',
                 source_master_continues:source.ownerLive()};
             check(result.source_master_continues,'Movement cannot restart or retire the original master');
             report.moves.push(result);await journal({kind:'move-completed',...result});
@@ -362,7 +409,9 @@ export async function browserMatrixProgramme({state,actors,plan,sources,journal,
     // Each actual SDK operation still performs its own current authorization.
     try{keepalive.check();}catch(error){retainKeepaliveFailure(report,error);}
     if(observer){
-        report.decoded_media=observer.report();
+        report.decoded_media=selectedTransport==='webtransport'
+            ?observer.finishWebTransportMeasurement()
+            :observer.report();
         // No diagnostic reads may begin while original SDK peers are retiring.
         // This is the same original 500ms statistics join, within cleanup's
         // unchanged 5s interval measured from original.deadlineMs.

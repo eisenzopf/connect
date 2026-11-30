@@ -95,10 +95,9 @@ fn brief_metadata_wait_bounds_local_registry_and_preserves_original_owner() {
     assert_eq!(narrowed.deadline, wait.deadline);
     assert_eq!(narrowed.poll_interval, wait.poll_interval);
 
-    // The writer acquires its first scope, then encounters a real local
-    // registry exclusion at the record reader. Neither mutex acquisition nor
-    // partial file custody may outlive the original short admission window.
-    let held = f.store.authority.readers.write().unwrap();
+    // File identity metadata still has a bounded acquisition wait. A busy
+    // identity check cannot keep any partial kernel custody.
+    let held = f.store.authority.file_identities.write().unwrap();
     let began = Instant::now();
     assert_eq!(
         f.store
@@ -108,8 +107,11 @@ fn brief_metadata_wait_bounds_local_registry_and_preserves_original_owner() {
         "authority-busy"
     );
     assert!(began.elapsed() < Duration::from_millis(50));
-    drop(f.store.try_acquire_authority(&[write.clone()]).unwrap());
     drop(held);
+    assert!(f
+        .store
+        .try_raw_exclusive_authority_probe_for_test(&write)
+        .unwrap());
 
     let cancelled =
         AuthorityWait::new(Duration::from_millis(5)).poll_every(Duration::from_micros(100));
@@ -810,21 +812,30 @@ fn immediate_admission_refuses_queued_writer_and_releases_partial_scopes() {
 }
 
 #[test]
-fn immediate_admission_refuses_reader_map_contention_without_waiting() {
+fn immediate_admission_publishes_cold_reader_with_an_older_shard_view_pinned() {
     let f = Fixture::new();
-    let scope = f.scope(AuthorityMode::Read);
-    let map = f.store.authority.readers.write().unwrap();
+    let scope = AuthorityScope::identity("cold-published-reader", AuthorityMode::Read).unwrap();
+    let name = f
+        .store
+        .authority
+        .name(&(scope.kind, scope.id.clone()))
+        .unwrap();
+    let shard = f.store.authority.readers_for(&name);
+    let retained = shard.load_full();
+    assert!(!retained.contains_key(&name));
     let store = f.store.clone();
     let target = scope.clone();
     let (sent, received) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let result = store.try_acquire_authority(&[target]);
-        sent.send(result.err().map(|error| error.code)).unwrap();
+        sent.send(result).unwrap();
     });
     let result = received.recv_timeout(Duration::from_millis(500));
-    drop(map);
     worker.join().unwrap();
-    assert_eq!(result.unwrap(), Some("authority-busy".into()));
+    let admitted = result.unwrap().unwrap();
+    assert!(admitted.covers(&[scope.clone()]));
+    assert!(!retained.contains_key(&name));
+    assert!(shard.load().get(&name).and_then(Weak::upgrade).is_some());
     assert!(f.store.try_acquire_authority(&[scope]).is_ok());
 }
 

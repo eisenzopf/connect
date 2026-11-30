@@ -31,6 +31,7 @@ export declare class BrowserClientOpenError extends ConnectError {
     readonly cause: unknown;
     constructor(phase: "transport" | "authentication", cause: unknown);
 }
+export declare function publishBrowserMediaOwner(client: BrowserClient, owner: object, active: boolean): void;
 export declare function browserTransportSupport(): {
     secureContext: boolean;
     webTransport: boolean;
@@ -45,7 +46,7 @@ export declare class BrowserClient {
     private reader?;
     private writer?;
     private readonly pending;
-    private readonly abandonedReplacementReplies;
+    private readonly abandonedReplies;
     private readonly seen;
     private events;
     private eventBytes;
@@ -91,7 +92,7 @@ export declare class BrowserClient {
         terminalType?: "connection.answer";
     }): Promise<Envelope[]>;
     private replacementStatusRead;
-    private expireReplacementReplies;
+    private expireAbandonedReplies;
     /** Fresh request ID binds the server's native media parameter exchange. */
     begin(type: string, payload: JsonObject, scope?: Scope, options?: RequestOptions & {
         terminalType?: string;

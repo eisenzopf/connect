@@ -1111,6 +1111,61 @@ impl crate::NativeOfferRuntimeObservation for EndObservation {
     }
 }
 #[test]
+fn captured_end_writer_gets_an_original_turn_among_overlapping_status_readers() {
+    use connect_protocol::transitions::OperationState;
+    use std::time::Instant;
+
+    let (f, request, _) = end_request(true);
+    let proof = admit(&f, &request).unwrap();
+    f.store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, started) = f
+        .store
+        .begin_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    let observation = EndObservation {
+        id: lease.runtime_connection_id().into(),
+        generation: lease.generation(),
+    };
+    let receipt = lease.ended(&observation).unwrap();
+    drop(proof);
+
+    let read = [crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap()];
+    let earlier = f.store.try_acquire_authority(&read).unwrap();
+    assert_eq!(
+        f.store.complete_native_stream(&receipt).unwrap_err().code,
+        "authority-busy"
+    );
+    assert_eq!(operation(&f).state, OperationState::Preparing);
+
+    let completed = std::thread::scope(|scope| {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let writer = scope.spawn(|| {
+            f.store.complete_native_end_with_wait(
+                &receipt,
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+        });
+        // A status reader arriving after the writer may not keep the old
+        // reader train alive indefinitely.
+        while f.store.try_acquire_authority(&read).is_ok() {
+            assert!(Instant::now() < deadline, "No original end writer queued");
+            std::thread::yield_now();
+        }
+        drop(earlier);
+        writer.join().unwrap().unwrap()
+    });
+    assert_eq!(completed.record_id, started.record_id);
+    assert_eq!(completed.state, OperationState::Completed);
+    assert_eq!(completed.result.as_ref().unwrap()["ended"], true);
+    assert_eq!(f.count("operation_effects"), 2);
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+    assert!(f.store.try_acquire_authority(&read).is_ok());
+}
+
+#[test]
 fn captured_native_connection_end_records_after_storage_failure_and_cancel_without_advancing_stream_revision(
 ) {
     // Controlled host observation tests receipt custody, not real engine IO.
@@ -1270,6 +1325,61 @@ fn native_data_source_projection_owns_current_parent_and_exact_message_without_e
         )
     );
 }
+#[test]
+fn native_data_preflight_keeps_the_exact_64k_intent_available_during_a_sql_write() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (f, mut request, parent) = data_request(true);
+    let PeerCommand::NativeStream(intent) = &mut request.command else {
+        panic!("fixture did not produce a Data intent");
+    };
+    let body = vec![0x6d_u8; 65_536];
+    intent.payload["content_type"] = json!("application/octet-stream");
+    intent.payload["body_encoding"] = json!("base64");
+    intent.payload["body"] = json!(STANDARD.encode(&body));
+    let proof = admit(&f, &request).unwrap();
+    let baseline = (
+        f.count("operations"),
+        f.count("operation_effects"),
+        f.count("journal"),
+    );
+
+    {
+        // Hold the original primary SQL mutex and a real WAL write interval.
+        // The Data reads must use separate committed snapshots without creating
+        // a new operation or giving a foreign peer access to the original.
+        let mut primary = f.store.connection().unwrap();
+        let _write = primary
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(f
+            .store
+            .try_native_stream_record_with_peer(&f.keys[0], &proof)
+            .unwrap()
+            .is_none());
+        let plan = f
+            .store
+            .try_project_native_data_with_peer(&f.keys[0], &proof)
+            .unwrap();
+        assert_eq!(plan.source.parent_record_id, parent);
+        assert_eq!(plan.message.bytes, body);
+        assert_eq!(plan.recipients[0].participant_id, f.pids[1]);
+        let foreign = f
+            .store
+            .try_project_native_data_with_peer(&f.keys[1], &proof)
+            .unwrap_err();
+        assert_eq!(foreign.code, "forbidden");
+    }
+
+    assert_eq!(
+        baseline,
+        (
+            f.count("operations"),
+            f.count("operation_effects"),
+            f.count("journal")
+        )
+    );
+}
+
 #[test]
 fn native_data_source_cannot_borrow_binding_authority_or_an_unready_native_parent() {
     let (f, mut request, _) = data_request(false);

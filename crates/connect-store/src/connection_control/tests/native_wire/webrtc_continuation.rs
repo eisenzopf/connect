@@ -563,3 +563,86 @@ fn original_native_ready_publication_rejects_read_before_observing_a_core_result
     );
     assert_eq!(status(&f).state, OperationState::Preparing);
 }
+
+#[test]
+fn native_offer_activation_preserves_participant_identity_readers_and_commits_once() {
+    use crate::{AuthorityMode, AuthorityScope, NativeOfferObservation, NativeOfferRuntimeObservation, NativeReadyObservation};
+    use connect_protocol::native_streams::CodecBinding;
+
+    struct RuntimeReady(NativeReadyObservation, CodecBinding);
+
+    impl NativeOfferRuntimeObservation for RuntimeReady {
+        fn observe(&self) -> connect_protocol::Result<NativeOfferObservation> {
+            Ok(NativeOfferObservation::Ready(self.0.clone()))
+        }
+
+        fn bindings(&self) -> connect_protocol::Result<Vec<CodecBinding>> {
+            Ok(vec![self.1.clone()])
+        }
+    }
+
+    for transport in [EndpointTransport::Quic, EndpointTransport::Webtransport, EndpointTransport::Webrtc] {
+        let (f, origin, attempt) = original_for_activation(transport);
+        let wait = AuthorityWait::new(Duration::from_secs(1));
+        // Exact identity metadata from separate control readers. Neither reader
+        // owns this Conversation or the Connection being activated.
+        let owner = f.store.read_authority(&f.keys[0], None, &wait).unwrap();
+        let sibling = f.store.read_authority(&f.keys[1], None, &wait).unwrap();
+        let writer = f.store.resume_native_offer_activation_authority(
+            &f.keys[0], &origin, &attempt, &AuthorityWait::new(Duration::from_secs(1)),
+        ).expect("initial offer activation waited behind a participant identity reader");
+        let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+        let connection = AuthorityScope::connection(origin.connection_id(), AuthorityMode::Write).unwrap();
+        let scopes = crate::Store::peer_scopes(&writer);
+        assert!(f.store.authority_covers(scopes, &[conversation.clone(), connection.clone()]));
+        assert!(f.store.try_acquire_authority(&[conversation, connection]).is_err());
+        for credential in &f.keys[..2] {
+            let identity = f.store.revalidate(credential).unwrap().identity_id;
+            let read = AuthorityScope::identity(&identity, AuthorityMode::Read).unwrap();
+            let write = AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap();
+            assert!(f.store.authority_covers(scopes, &[read]));
+            assert!(!f.store.authority_covers(scopes, &[write]));
+        }
+        let read = f.store.native_media_read_with_peer(&origin, None, &writer).unwrap();
+        let target = read.target();
+        let stream = target.offer["streams_offered"][0]["id"].as_str().unwrap().to_owned();
+        let ready = RuntimeReady(
+            NativeReadyObservation {
+                private_consultation: target.private_consultation.clone(),
+                handoff_preparation: target.handoff_preparation,
+                conversation_id: target.connection.conversation_id.clone(),
+                session_id: target.connection.session_id.clone(),
+                runtime_connection_id: target.runtime_connection_id.clone(),
+                participant_id: target.connection.participant_id.clone(),
+                membership_epoch: target.connection.membership_epoch,
+                endpoint_id: target.connection.endpoint_id.clone(),
+                device_id: target.device_id.clone(),
+                generation: attempt.generation(),
+                stream_revision: 1,
+                participant_revision: 1,
+                streams: vec![stream.clone()],
+            },
+            CodecBinding {
+                stream_id: stream,
+                medium: "audio".into(),
+                direction: "sendrecv".into(),
+                codec: json!({"name":"g.711-mu","sample_rate":8000,"channels":1}),
+                stream_local_id: 1,
+                stream_generation: 1,
+                connection_generation: attempt.generation(),
+            },
+        );
+        let completed = f.store.complete_native_offer_with_peer(
+            &f.keys[0], &attempt, &writer, &ready,
+        ).unwrap();
+        assert_eq!(completed.state, OperationState::Completed);
+        assert_eq!(completed.record_id, attempt.record_id());
+        drop(read);
+        drop(writer);
+        drop(owner);
+        drop(sibling);
+        assert_eq!(f.count("native_offer_operations"), 1);
+        assert_eq!(f.count("operation_effects"), 1);
+        assert_eq!(f.count("native_connection_lifetimes"), 1);
+    }
+}

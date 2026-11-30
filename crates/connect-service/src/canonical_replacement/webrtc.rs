@@ -203,11 +203,6 @@ impl Runtime {
             .invocation
             .take()
             .map(super::allocation::retire_replacement_authority);
-        // Initial quarantine is metadata only and owns no current grants. Its
-        // rollback must precede historical Writer admission on every failure.
-        if result.is_err() {
-            drop(owned.quarantined.take());
-        }
         if let Err(error) = &result {
             tracing::debug!(target: "connect_service::canonical_replacement",
                 operation_id = ?owned.root.as_ref().map(|root| &root.handle.intent().operation_id),
@@ -243,6 +238,10 @@ impl Runtime {
         } else {
             false
         };
+        // An SDP answer can succeed while initial media admission fails before
+        // consuming the staged candidate. Release its controller flight before
+        // joining transport and controller cleanup, as for an ordinary offer.
+        drop(owned.quarantined.take());
         if admitted {
             let source = owned.source.as_ref().ok_or_else(Error::forbidden)?;
             let driver = owned.driver.as_ref().ok_or_else(Error::forbidden)?;

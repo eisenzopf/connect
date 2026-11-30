@@ -1,4 +1,5 @@
 //! One owned native exchange, real engine observations and isolated cleanup.
+mod retirement;
 pub(crate) mod workers;
 use crate::{
     canonical_media::Invocation,
@@ -464,6 +465,15 @@ impl Runtime {
                             error = %error, "Native offer cleanup stage");
                         end_refusal_logged = true;
                     }
+                }
+            }
+            // Core and the transport already removed this original route.
+            // When its exact SIP successor is playing, keep its participant's
+            // joined appearance until the known movement projects or terminates.
+            if !self.stop.is_cancelled() && !native.is_connection_live(&id) {
+                if let Some(projection) = self.media.pending_telephone_projection_for(&lease) {
+                    retirement::await_projection_or_stop(&projection, &self.stop).await;
+                    self.check_custodian_stop_deadline(&mut cleanup_cutoff)?;
                 }
             }
             // Cleanup takes current authority fences and may wait behind a live

@@ -3,6 +3,67 @@
 use super::*;
 
 #[test]
+fn scoped_original_retirement_honors_wait_for_affected_reader() {
+    for cancel in [false, true] {
+        let (setup, call, affected) = prepare(Kind::OriginalCleanup);
+        let store = &setup.movement.f.store;
+        let Call::Original(lease) = call else {
+            panic!()
+        };
+        let absence = Absent {
+            origin: &affected,
+            probe: None,
+        };
+        let affected_read = store.try_native_media_read(&affected, None).unwrap();
+        let denied = store.try_settle_native_offer_cleanup(&lease, &absence);
+        assert!(matches!(denied, Err(error) if error.code == "authority-busy"));
+
+        let wait = crate::AuthorityWait::new(Duration::from_secs(3));
+        let (entered, observed) = mpsc::channel();
+        let (reached_wait, result) = std::thread::scope(|workers| {
+            let task = workers.spawn(|| {
+                crate::authority_fences::with_waited_lock_probe(
+                    move || entered.send(()).unwrap(),
+                    || store.settle_native_offer_cleanup_with_wait(&lease, &absence, &wait),
+                )
+            });
+            let reached_wait = observed.recv_timeout(Duration::from_secs(2)).is_ok();
+            if cancel {
+                wait.cancel();
+                let result = task.join().unwrap();
+                drop(affected_read);
+                (reached_wait, result)
+            } else {
+                drop(affected_read);
+                (reached_wait, task.join().unwrap())
+            }
+        });
+        assert!(
+            reached_wait,
+            "scoped retirement skipped its supplied wait: {result:?}"
+        );
+        let (state, generation): (String, u64) = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state,generation FROM connections WHERE id=?1",
+                [affected.connection_id()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        if cancel {
+            assert_eq!(result.unwrap_err().code, "cancelled");
+            assert_ne!(state, "retired");
+            assert_eq!(generation, affected.generation());
+        } else {
+            result.unwrap();
+            assert_eq!(state, "retired");
+            assert_eq!(generation, affected.generation() + 1);
+        }
+    }
+}
+
+#[test]
 fn snapshot_read_transaction_does_not_reserve_cleanup_writer_but_affected_reader_still_fences() {
     let (setup, call, affected) = prepare(Kind::OriginalCleanup);
     let m = &setup.movement;

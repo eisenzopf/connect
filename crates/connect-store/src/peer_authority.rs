@@ -10,6 +10,21 @@ mod connection_media;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
 pub(crate) mod connection_projection;
+
+enum PeerAdmissionMode {
+    Read,
+    Write,
+    NativeOfferActivation,
+}
+
+pub(crate) fn native_offer_activation_scopes(
+    intent: &connect_protocol::connection_control::OfferIntent,
+) -> Result<[AuthorityScope; 2]> {
+    Ok([
+        AuthorityScope::conversation(&intent.conversation_id, AuthorityMode::Write)?,
+        AuthorityScope::connection(&intent.connection_id, AuthorityMode::Write)?,
+    ])
+}
 pub(crate) mod native_data;
 mod native_endpoint;
 mod native_streams;
@@ -256,6 +271,14 @@ pub(crate) fn checked(
     c: &Connection,
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
+    checked_for_admission(store, c, req, false)
+}
+fn checked_for_admission(
+    store: &Store,
+    c: &Connection,
+    req: &PeerAuthorityRequest,
+    recover_due: bool,
+) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
     if req.credentials.is_empty() || req.credentials.len() > 2 {
         return Err(Error::forbidden());
     }
@@ -368,13 +391,14 @@ pub(crate) fn checked(
                 )?);
             }
             PeerCommand::NativeStream(intent) => {
-                scopes.extend(native_streams::scopes(
+                scopes.extend(native_streams::scopes_for_admission(
                     store,
                     c,
                     &meta.actor,
                     &req.device.id,
                     &req.key_id,
                     intent,
+                    recover_due,
                 )?);
             }
             PeerCommand::ReadReceipt(command) => {
@@ -457,6 +481,11 @@ pub(crate) fn checked(
                     &meta.actor.identity_id,
                     AuthorityMode::Read,
                 )?);
+                if recover_due {
+                    scopes.extend(crate::transitions::native_offer_replay_scopes(
+                        store, c, &meta.actor, intent,
+                    )?);
+                }
             }
             PeerCommand::RecordReadyRead(intent) => {
                 scopes.extend(crate::records::readiness::scopes(c, &meta.actor, intent)?);
@@ -506,11 +535,12 @@ pub(crate) fn checked(
                 )?);
             }
             PeerCommand::Operation(claim) => {
-                scopes.extend(crate::transitions::peer_operation_scopes(
-                    c,
-                    &meta.actor,
-                    claim,
-                )?);
+                let source = if recover_due {
+                    crate::transitions::peer_operation_scopes(store, c, &meta.actor, claim)?
+                } else {
+                    crate::transitions::operation_source_scopes(c, &meta.actor, claim, true)?
+                };
+                scopes.extend(source);
             }
             PeerCommand::Transition(command) => {
                 scopes.extend(crate::transitions::transition_admission_scopes(
@@ -606,8 +636,14 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let mut binding = proof.request.clone();
-        binding.command = PeerCommand::Binding;
+        let request = &proof.request;
+        let binding = PeerAuthorityRequest {
+            credentials: request.credentials.clone(),
+            device: request.device.clone(),
+            key_id: request.key_id.clone(),
+            algorithm: request.algorithm.clone(),
+            command: PeerCommand::Binding,
+        };
         let (_, _, scopes, _) = checked(self, c, &binding)?;
         if !self.authority_covers(&proof._scopes, &scopes) {
             return Err(Error::forbidden());
@@ -795,7 +831,11 @@ impl Store {
             if intent.offer["replacement_preparation"]["profile"].as_str()
                 == Some("connect-replacement-media-v1"));
         let observed_wait = replacement_start.then(|| wait.clone().observe_projection());
-        self.admit_peer_authority_scoped(request, observed_wait.as_ref().unwrap_or(wait), false)
+        self.admit_peer_authority_scoped(
+            request,
+            observed_wait.as_ref().unwrap_or(wait),
+            PeerAdmissionMode::Read,
+        )
     }
     pub(crate) fn admit_peer_authority_mode(
         &self,
@@ -803,7 +843,12 @@ impl Store {
         wait: &AuthorityWait,
         mutation: bool,
     ) -> Result<PeerAuthorityGuard> {
-        self.admit_peer_authority_scoped(request, wait, mutation)
+        let mode = if mutation {
+            PeerAdmissionMode::Write
+        } else {
+            PeerAdmissionMode::Read
+        };
+        self.admit_peer_authority_scoped(request, wait, mode)
     }
     // These exact original replacement resource/readiness profiles reuse
     // current source/retained Reads. Ready does not acquire a resource-Begin
@@ -813,7 +858,7 @@ impl Store {
         &self,
         request: &PeerAuthorityRequest,
         wait: &AuthorityWait,
-        mutation: bool,
+        mode: PeerAdmissionMode,
     ) -> Result<PeerAuthorityGuard> {
         let replacement_resource = matches!(&request.command, PeerCommand::NativeConnectionOffer(intent)
             if matches!(intent.offer["replacement_preparation"]["profile"].as_str(),
@@ -823,7 +868,8 @@ impl Store {
         #[cfg(feature = "test-support")]
         let wait = &observed_wait;
         let current = |c: &Connection| -> Result<_> {
-            let (metadata, key, mut scopes, expires_at) = checked(self, c, request)?;
+            let (metadata, key, mut scopes, expires_at) =
+                checked_for_admission(self, c, request, true)?;
             if replacement_resource {
                 let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
                     return Err(Error::forbidden());
@@ -856,10 +902,19 @@ impl Store {
                 }
                 scopes = AuthorityScope::merged(&scopes)?;
             }
-            if mutation {
-                // Explicit mutation callers keep their original broad modes,
-                // including the complete added Connection dependencies.
-                scopes = scopes.iter().map(AuthorityScope::write_scope).collect();
+            match mode {
+                PeerAdmissionMode::Read => {}
+                PeerAdmissionMode::Write => {
+                    scopes = scopes.iter().map(AuthorityScope::write_scope).collect();
+                }
+                PeerAdmissionMode::NativeOfferActivation => {
+                    let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+                        return Err(Error::forbidden());
+                    };
+                    // Only this Conversation and Connection change. Identity
+                    // and other source Reads still pin every checked dependency.
+                    scopes.extend(native_offer_activation_scopes(intent)?);
+                }
             }
             Ok((metadata, key, scopes, expires_at))
         };

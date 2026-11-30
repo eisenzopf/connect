@@ -84,7 +84,7 @@ impl Store {
         self.validate_native_offer_attempt(credential, lease, proof)?;
         if !self.authority_covers(
             Self::peer_scopes(proof),
-            &Self::peer_scopes(proof).mutation_scopes(),
+            &crate::peer_authority::native_offer_activation_scopes(intent(proof)?)?,
         ) {
             return Err(Error::forbidden());
         }
@@ -498,11 +498,15 @@ impl Store {
                 Err(error) => return Err(error),
             }
         };
-        let default_wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        let held = if immediate {
+        let held = if let Some(wait) = wait {
+            self.acquire_authority(&facts.required, wait)?
+        } else if immediate {
             self.try_acquire_authority(&facts.required)?
         } else {
-            self.acquire_authority(&facts.required, wait.unwrap_or(&default_wait))?
+            self.acquire_authority(
+                &facts.required,
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            )?
         };
         // Never park an acquired mutation proof behind primary SQL. A miss is
         // pre-DML Busy and all original guards leave with this invocation.

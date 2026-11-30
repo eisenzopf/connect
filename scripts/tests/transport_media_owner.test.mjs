@@ -52,6 +52,21 @@ test("read-only retirement refusal waits for the same completed original and new
     assert.equal(parent.signal.aborted, false);
 });
 
+test("non-submitted packet resync waits for the exact original retirement", async () => {
+    const parent = new AbortController(), owner = new ConnectionMediaOwner(parent.signal);
+    const confirm = owner.expectRetirement({ operationId: "original-move", connectionId: "old-connection", generation: 1 });
+    const failure = Object.assign(Error("retired local packet route"), { kind: "resync-required", certainty: "not-submitted" });
+    let settled = false;
+    const task = owner.run(async () => { throw failure; }).then(() => { settled = true; });
+    await new Promise(setImmediate);
+    assert.equal(settled, false);
+    const wrong = retirement(); wrong.reference.operation_id = "another-move";
+    assert.throws(() => confirm(wrong));
+    confirm(retirement());
+    await task;
+    assert.equal((await owner.stopAndJoin()).confirmed_retirement_refusals, 1);
+});
+
 test("parent stop or unconfirmed join preserves the original refusal without an abandoned proof wait", async () => {
     for (const parentStop of [false, true]) {
         const parent = new AbortController(), owner = new ConnectionMediaOwner(parent.signal);
@@ -65,7 +80,7 @@ test("parent stop or unconfirmed join preserves the original refusal without an 
 });
 
 test("an expected retirement cannot hide uncertain IO or an unrelated authority failure", async () => {
-    for (const [kind, certainty] of [["resync-required", "uncertain"], ["authority", "read-only"]]) {
+    for (const [kind, certainty] of [["resync-required", "uncertain"], ["authority", "read-only"], ["unsupported", "read-only"], ["unsupported", "not-submitted"]]) {
         const parent = new AbortController(), owner = new ConnectionMediaOwner(parent.signal);
         const confirm = owner.expectRetirement({ operationId: "original-move", connectionId: "old-connection", generation: 1 });
         const failure = Object.assign(Error("original failure"), { kind, certainty });

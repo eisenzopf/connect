@@ -7,6 +7,7 @@ not substitute for the subsequent original media/movement/expiry/idle stages.
 import argparse
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import platform
@@ -28,7 +29,7 @@ from lib.transport_actors import CONTROLLERS, DEVICES, enroll_actors
 from lib.transport_fixture import materialize, publish, toml_bytes
 from lib.transport_matrix import digest
 from lib.transport_matrix_execution import browser_cycle_session_owners_verified
-from lib.matrix_browser_capture import BrowserCapture
+from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
 from lib.rtc_source_frame_witness import PROFILE as RTC_SOURCE_FRAME_PROFILE, finalize as finalize_source_frames
 from lib.matrix_idle import MatrixIdle
 from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, write_component, atomic_json
@@ -37,6 +38,18 @@ from lib.matrix_authority import MatrixAuthority
 from lib.mac_linux_fixture import MacLinuxFixture, MacLinuxIdle, remote_browser_owner_joined
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def verify_managed_audio_cut_trace(executable: Path):
+    """Require both diagnostic events in the exact sealed release executable."""
+    markers = (
+        b"Managed WebRTC audio original cut timing",
+        b"Managed WebRTC audio selected a current successor original",
+    )
+    with executable.open("rb") as binary:
+        with mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as release:
+            if any(release.find(marker) < 0 for marker in markers):
+                raise RuntimeError("The sealed release lacks managed audio cut tracing")
 
 
 def record_server_custody(server, receipt):
@@ -189,6 +202,31 @@ def port(kind):
         return reservation.getsockname()[1]
 
 
+def local_linux_browser_command(root, browser_output, browser_input, cidfile, image,
+                                network_name, client_ip):
+    # Docker cannot create this nested mountpoint beneath the read-only checkout.
+    # The PulseAudio process keeps its socket separately under the container /tmp.
+    audio_mount = root / ".local/matrix-browser"
+    audio_mount.mkdir(mode=0o700, exist_ok=True)
+    assert not audio_mount.is_symlink() and not any(audio_mount.iterdir())
+    command = [
+        "docker", "run", "--rm", "--cidfile", str(cidfile), "--network", network_name or "host",
+        "--read-only", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--shm-size", "512m", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+        "--mount", f"type=bind,source={root},target={root},readonly",
+        "--mount", f"type=bind,source={browser_output},target={browser_output}",
+        "--mount", f"type=bind,source={browser_output},target={audio_mount}",
+        "--workdir", str(root), "--env", "HOME=/tmp", "--env", "CONNECT_GATE6_OWNED_BROWSER_CONTAINER=1",
+    ]
+    if network_name:
+        command.extend(["--ip", client_ip])
+    command.extend([
+        image, "python3", "scripts/video/owned_pulse_audio.py", "--output", str(audio_mount / "audio"),
+        "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input),
+    ])
+    return command
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("admission", "programme", "quality"), required=True)
@@ -202,8 +240,18 @@ def main():
     parser.add_argument("--firefox", type=Path)
     parser.add_argument("--rtc-source-frame-witness", action="store_true",
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
+    parser.add_argument("--firefox-native-source", action="store_true",
+                        help="Use pre-encoded native Firefox video sources for the quality programme")
     parser.add_argument("--rtc-audio-facts", action="store_true",
-                        help="Opt in to bounded private WSS audio diagnostics; default is off")
+                        help="Opt in to bounded private WSS audio diagnostics on the browser and server")
+    parser.add_argument("--rtc-browser-audio-facts", action="store_true",
+                        help="Retain bounded browser audio facts without changing server tracing")
+    parser.add_argument("--rtc-outbound-audio-facts", action="store_true",
+                        help="Retain original outbound RTP payloads with one export per finished writer")
+    parser.add_argument("--trace-replacement-terminal", action="store_true",
+                        help="Quality diagnostic: record original service replacement terminal stages")
+    parser.add_argument("--trace-managed-audio-cut", action="store_true",
+                        help="Record original commit and mixer choice for local WSS audio cuts")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
     args = parser.parse_args()
@@ -213,13 +261,27 @@ def main():
         parser.error("Original completion counter requires one local WSS quality programme")
     if args.rtc_source_frame_witness and not (args.stage == "quality" and args.transport == "firefox-wss-webrtc"):
         parser.error("Original-source-frame witness requires Firefox quality profile")
+    if args.firefox_native_source and not (args.stage == "quality" and args.transport == "firefox-wss-webrtc"):
+        parser.error("Native Firefox video sources require Firefox quality profile")
     rtc_audio_facts = args.rtc_audio_facts and args.transport.endswith("wss-webrtc")
+    if args.trace_managed_audio_cut and not (
+            args.stage == "quality" and args.network == "local" and rtc_audio_facts):
+        parser.error("Managed audio cut trace requires a local WSS quality workload with audio facts")
+    if (args.rtc_browser_audio_facts or args.rtc_outbound_audio_facts) and not (
+            args.stage == "quality" and args.network == "local"
+            and args.transport.endswith("wss-webrtc")):
+        parser.error("Independent audio facts require a local WSS quality programme")
+    rtc_browser_audio_facts = args.rtc_browser_audio_facts or rtc_audio_facts
+    rtc_outbound_audio_facts = args.rtc_outbound_audio_facts or rtc_audio_facts
+    if args.trace_replacement_terminal and args.stage != "quality":
+        parser.error("Replacement terminal trace requires the quality workload")
     if args.resource_cycles == 3 and args.stage != "quality":
         parser.error("Three resource cycles require the full quality workload")
     if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
         parser.error("Use the owner's local ARM resources")
     linux = platform.system() == "Linux"
     assert (platform.system(), platform.machine()) in {("Linux", "aarch64"), ("Darwin", "arm64")}
+    host_source_capture = not linux and args.network == "remote-profile-fixture" and args.rtc_source_frame_witness
     server_platform = "ubuntu24-arm64" if linux else "macos-arm64"
     if linux:
         release = platform.freedesktop_os_release()
@@ -244,12 +306,18 @@ def main():
     # only when each owned audio member retires. Preserve loss attribution
     # without adding per-packet logging to the measured programme.
     env["RUST_LOG"] = "warn,connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_service::packet_refusal=debug,connect_service::runtime_retention=debug" + ",quinn_proto::datagram_queue=debug"
+    if args.trace_replacement_terminal:
+        env["RUST_LOG"] += ",connect_service::original_replacement_terminal=debug"
+    if args.trace_managed_audio_cut:
+        env["RUST_LOG"] += ",rvoip_core::managed_audio_cut_timing=trace"
     if args.rtc_source_frame_witness:
         # Failure-only original packet-path and hard128-row typed driver errors.
         # Independent of PCM/audio facts; no healthy pending-packet trace target.
         env["RUST_LOG"] += ",rvoip_webrtc::video_mapping=debug,connect_service::native_publication_binding=debug,rvoip_webrtc::canonical::media=debug,rvoip_webrtc_stack::owned_rtp_refusal=debug"
     if rtc_audio_facts:
         env["RUST_LOG"] += ",rvoip_webrtc_stack::audio_facts=debug,rvoip_webrtc::audio_facts=debug,rvoip_webrtc::canonical::media=debug"
+    elif rtc_outbound_audio_facts:
+        env["RUST_LOG"] += ",rvoip_webrtc_stack::audio_facts=debug"
     # Bounded failure-only library target, exclusively for this explicit counter.
     # Normal full32/rtc-audio-facts profiles do not enable it.
     if (args.original_completion_deferral_ms in (0, 250) and args.stage == "quality"
@@ -263,7 +331,11 @@ def main():
     report = dict(format="connect/browser-matrix-component/1", stage=args.stage, cell_id=cell_id,
         source_revision=revision, server_platform=server_platform, client_platform="ubuntu24-arm64" if args.network != "local" else server_platform,
         network_profile=args.network, diagnostic_options=dict(rtc_source_frame_witness=args.rtc_source_frame_witness, rtc_audio_facts_enabled=rtc_audio_facts,
-            original_completion_deferral_ms=args.original_completion_deferral_ms),
+            rtc_browser_audio_facts_enabled=rtc_browser_audio_facts,
+            rtc_outbound_audio_facts_enabled=rtc_outbound_audio_facts,
+            original_completion_deferral_ms=args.original_completion_deferral_ms,
+            replacement_terminal_trace=args.trace_replacement_terminal,
+            managed_audio_cut_trace=args.trace_managed_audio_cut),
         diagnostic_counter_only=args.original_completion_deferral_ms is not None,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,
         passed=False, cell_qualified=False, task_complete=False, whole_gate_qualified=False,
@@ -277,6 +349,8 @@ def main():
     before = sdk_before = executable = server = browser_owner = None
     log_handles = []
     capture = None
+    capture_key = "host_packet_capture" if host_source_capture else "packet_capture"
+    host_capture_dir = private / "host-packet-capture"
     idle = None
     idle_observers, idle_results = [], []
     cycle_count = args.resource_cycles
@@ -390,6 +464,9 @@ def main():
         report["binary_sha256"] = digest(artifacts[0])
         executable = private / "connect"
         seal_executable(artifacts[0], executable, report["binary_sha256"], pool=private / "sealed")
+        if args.trace_managed_audio_cut:
+            phase = "managed-audio-cut-diagnostic-binary"
+            verify_managed_audio_cut_trace(executable)
         phase = "fresh-configured-fixture"
         initial, seed, instance = private / "initial", private / "seed", private / "instance"
         native, http, wss, application, asset = (port(kind) for kind in
@@ -472,6 +549,13 @@ def main():
         phase = "actual-browser-" + args.stage
         browser_output = private / "browser"
         browser_output.mkdir()
+        video_sources = browser_output / "source-video"
+        if args.firefox_native_source:
+            command("firefox-native-source-assets",
+                    ["node", "scripts/video/generate-firefox-matrix-sources.mjs", video_sources], timeout=240)
+            manifest = video_sources / "manifest.json"
+            report["firefox_native_source"] = dict(manifest_sha256=digest(manifest),
+                                                   original_assets=json.loads(manifest.read_text()))
         authorities = []
         for cycle in cycle_workloads:
             folder = browser_output if cycle_count == 1 else browser_output / "cycles" / ("cycle-" + str(cycle["index"]))
@@ -480,12 +564,6 @@ def main():
             authority_actors.mkdir(mode=0o700, exist_ok=True)
             authorities.append(MatrixAuthority(folder, authority_actors, records, instance,
                 initial / "operator.application.toml", cli, args.signing))
-        # Docker cannot create a nested destination beneath the read-only
-        # workspace mount. This empty ignored host mountpoint supplies the
-        # short private alias required by the Unix audio socket path limit.
-        audio_mount = ROOT / ".local/matrix-browser"
-        audio_mount.mkdir(mode=0o700, exist_ok=True)
-        assert not audio_mount.is_symlink() and not any(audio_mount.iterdir())
         browser_input = browser_output / "input.json"
         client_runtime = runtime_spec(args, linux or remote is not None)
         if remote is not None:
@@ -495,25 +573,20 @@ def main():
             transport=args.transport, signingAlgorithm=args.signing, origin=origin, stage=args.stage, resourceCycles=cycle_count, cycleWorkloads=cycle_workloads,
             originalCompletionDeferral=(dict(holdMs=args.original_completion_deferral_ms, source=0, ordinal=0)
                 if args.original_completion_deferral_ms is not None else None),
-            rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_audio_facts, fixtureAddresses=sorted({server_ip, client_ip}),
+            rtcSourceFrameWitness=args.rtc_source_frame_witness, rtcAudioFacts=rtc_browser_audio_facts,
+            firefoxNativeSource=args.firefox_native_source, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},
             actors=exported, output=str(browser_output),
             **client_runtime,
             tls=dict(certificatePem=str(tls / "leaf.pem"), privateKeyPem=str(tls / "leaf-key.pem"), rootDer=str(initial / "browser-root.der"),
                      leafSha256=digest(initial / "certificate.der"), webtransportTrust="certificate-sha256"))) + "\n").encode())
-        command_args = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--network", network_name or "host", "--read-only",
-            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--shm-size", "512m", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
-            "--mount", f"type=bind,source={ROOT},target={ROOT},readonly",
-            "--mount", f"type=bind,source={browser_output},target={browser_output}",
-            "--mount", f"type=bind,source={browser_output},target=/workspace/.local/matrix-browser",
-            "--workdir", str(ROOT), "--env", "HOME=/tmp", "--env", "CONNECT_GATE6_OWNED_BROWSER_CONTAINER=1",
-            args.image, "python3", "scripts/video/owned_pulse_audio.py", "--output", "/workspace/.local/matrix-browser/audio",
-            "--", "node", "scripts/video/browser_matrix_admission.mjs", str(browser_input)]
-        if network_name:
-            command_args[command_args.index(args.image):command_args.index(args.image)] = ["--ip", client_ip]
+        if linux:
+            command_args = local_linux_browser_command(ROOT, browser_output, browser_input, cidfile,
+                                                       args.image, network_name, client_ip)
         if remote is not None:
             remote.stage_paths([ROOT / "sdk/typescript/dist", tls / "leaf.pem", tls / "leaf-key.pem", initial / "browser-root.der"])
+            if args.firefox_native_source:
+                remote.stage_paths([video_sources])
             remote.stage_json(browser_input, json.loads(browser_input.read_text()))
             remote.call(["mkdir", "-p", str(remote.remote_root / ".local/matrix-browser")])
             guest_output, guest_input = remote.mapped(browser_output), remote.mapped(browser_input)
@@ -532,13 +605,14 @@ def main():
             command_args = ["node", "scripts/video/browser_matrix_admission.mjs", str(browser_input)]
         handle = (private / "browser.log").open("xb")
         log_handles.append(handle)
-        if args.stage == "quality" and remote is None:
-            capture = BrowserCapture(private / "packet-capture", interface=interface, server_ip=server_ip,
+        if args.stage == "quality" and (remote is None or host_source_capture):
+            directory = host_capture_dir if host_source_capture else private / BROWSER_CAPTURE_PATH.parent
+            capture = BrowserCapture(directory, interface=interface, server_ip=server_ip,
                 native=native, wss=wss, media_start=media_start, transport=args.transport, env=env, resource_cycles=cycle_count)
             try:
                 capture.start()
             except (OSError, RuntimeError):
-                report["packet_capture"] = capture.finish()
+                report[capture_key] = capture.finish()
                 capture = None
         browser_owner = (remote.launch(command_args, browser_output, private / "guest-supervisor.log", timeout=browser_timeout, resource_cycles=cycle_count, container=container,
                             capture=dict(kind="browser", interface=remote.topology["guest"]["route"]["dev"], server_ip=server_ip, client_ip=client_ip,
@@ -678,16 +752,18 @@ def main():
         # tcpdump flushes and joins; removing the bridge first aborts capture.
         if capture is not None:
             try:
-                report["packet_capture"] = capture.finish()
-                report["packet_capture"]["transport"] = args.transport
-                report["passed"] &= (report["packet_capture"]["observed"]
-                    and report["packet_capture"].get("original_joined") is True
-                    and report["packet_capture"].get("forced") is not True)
+                report[capture_key] = capture.finish()
+                report[capture_key]["transport"] = args.transport
+                report["passed"] &= (report[capture_key]["observed"]
+                    and report[capture_key].get("original_joined") is True
+                    and report[capture_key].get("forced") is not True)
+                if host_source_capture:
+                    report[capture_key]["capture_location"] = dict(platform="macos-arm64", interface=interface)
             except BaseException as error:
                 record_cleanup_failure(report, "packet-capture", error)
                 process = getattr(capture, "process", None)
                 custody = close_original_group(process, stop_signal=signal.SIGKILL, timeout=5) if process is not None else None
-                report["packet_capture"] = dict(observed=False, owner_created=process is not None,
+                report[capture_key] = dict(observed=False, owner_created=process is not None,
                     original_joined=custody is not None and custody["original_joined"],
                     failure=type(error).__name__, exceptional_cleanup=custody)
                 try:
@@ -810,8 +886,9 @@ def main():
             # raw browser/cycle files and their hashes remain immutable.
             try:
                 final, final_cycles = finalize_source_frames(report, browser_output,
-                    private / "materialized-server.log", private / "packet-capture/browser.pcap"
-                    if remote is None else browser_output / "browser.pcap")
+                    private / "materialized-server.log",
+                    (host_capture_dir / BROWSER_CAPTURE_PATH.name if host_source_capture else
+                     (private if remote is None else browser_output) / BROWSER_CAPTURE_PATH))
                 raw_sha = report["browser_observation_sha256"]
                 final_path = browser_output / "browser-source-frame-final.json"
                 publish(final_path, (json.dumps(final, separators=(",", ":")) + "\n").encode())

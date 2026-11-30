@@ -142,10 +142,16 @@ fn telephone_private_phases_are_ordered_once_and_actual_audience_revisions_are_r
     assert_eq!(f.count("telephone_replacement_phases"), 2);
     let store = Arc::new(f.store);
     let mut watcher = store.start_media_authorization_watcher().unwrap();
-    let descriptor = store
-        .try_register_telephone_preparation_snapshot(capture.clone())
-        .unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let descriptor = loop {
+        match store.try_register_telephone_preparation_snapshot(capture.clone()) {
+            Ok(descriptor) => break descriptor,
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => panic!("cold preparation enrollment failed: {error:?}"),
+        }
+    };
     loop {
         match store.try_prepare_replacement_preparation(&descriptor) {
             Ok(()) => break,
@@ -315,6 +321,9 @@ fn telephone_private_phase_returns_original_custody_before_fresh_read_and_histor
         .unwrap();
     let until = read.expires_at();
     let alias = f.store.try_native_media_read(&sources[1], None).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let original_record = f.store.try_acquire_authority(&[record.clone()]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store
@@ -325,7 +334,7 @@ fn telephone_private_phase_returns_original_custody_before_fresh_read_and_histor
     );
     assert!(alias.current());
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    drop(alias);
+    drop(original_record);
     let read = f
         .store
         .try_telephone_replacement_scene_read(capture, &sources)
@@ -334,6 +343,8 @@ fn telephone_private_phase_returns_original_custody_before_fresh_read_and_histor
         .store
         .begin_telephone_replacement_phase_before(read, Step::Attach, until)
         .unwrap();
+    assert!(alias.current());
+    drop(alias);
     let reserved = Store::inspect_snapshot(f.store.path()).unwrap();
     let writer = f
         .store
@@ -367,6 +378,7 @@ fn telephone_private_phase_returns_original_custody_before_fresh_read_and_histor
         );
     }
     let attached = attempt.applied(observation(&read, "attach")).unwrap();
+
     assert_eq!(
         f.store
             .record_telephone_replacement_phase(&attached)
@@ -374,10 +386,13 @@ fn telephone_private_phase_returns_original_custody_before_fresh_read_and_histor
             .code,
         "authority-busy"
     );
+    let incumbent = f.store.try_native_media_read(&sources[1], None).unwrap();
     drop(read);
     f.store
         .record_telephone_replacement_phase(&attached)
         .unwrap();
+    assert!(incumbent.current());
+    drop(incumbent);
     let recorded = Store::inspect_snapshot(f.store.path()).unwrap();
     f.store
         .record_telephone_replacement_phase(&attached)

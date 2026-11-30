@@ -41,6 +41,8 @@ export class PublisherVideoFeedback {
     }
 }
 
+const STARTUP_FRAGMENT_LIMIT = 384;
+
 export class VideoReceiveHistory {
     #assembler = new Vp8Assembler();
     #identity;
@@ -51,8 +53,13 @@ export class VideoReceiveHistory {
     #need = false;
     #lastRequest = -Infinity;
     #history = 0;
+    #startupFragments = [];
+    #omittedStartupFragments = 0;
     constructor(requireEpoch) { this.requireEpoch = requireEpoch; }
     get pendingFragments() { return this.#assembler.queuedFragments; }
+    get startupEvidence() {
+        return { fragments: this.#startupFragments.slice(), omitted: this.#omittedStartupFragments };
+    }
 
     #reset() {
         this.#assembler.clear(); this.#lastFrame = undefined;
@@ -81,8 +88,20 @@ export class VideoReceiveHistory {
             if (!distance || distance >= 0x80000000) return undefined;
         }
         this.expire(now);
+        if (!this.#ready && this.requireEpoch) {
+            if (this.#startupFragments.length < STARTUP_FRAGMENT_LIMIT) {
+                this.#startupFragments.push({
+                    decoder_history: this.#history, epoch_revision: epoch.revision,
+                    ssrc: packet.header.ssrc, timestamp: packet.header.timestamp,
+                    rtp_sequence: packet.header.sequenceNumber, datagram_sequence: packet.datagramSequence,
+                    marker: packet.header.marker, observed_ms: now,
+                });
+            } else {
+                this.#omittedStartupFragments++;
+            }
+        }
         const frame = this.#assembler.push({ ...packet.header,
-            sequence: packet.header.sequenceNumber, payload: packet.payload }, now);
+            sequence: packet.header.sequenceNumber, datagramSequence: packet.datagramSequence, payload: packet.payload }, now);
         if (!frame) return undefined;
         this.#timestamp = frame.timestamp;
         if (this.#lastFrame) {
@@ -93,7 +112,11 @@ export class VideoReceiveHistory {
             }
         }
         this.#lastFrame = frame;
-        if (frame.key) { this.#ready = true; this.#need = false; }
+        if (frame.key) {
+            this.#assembler.retireOlderPartialsAfterKeyframe(frame, now);
+            this.#ready = true;
+            this.#need = false;
+        }
         if (!this.#ready) { this.#need = true; return undefined; }
         return { ...frame, decoderHistory: this.#history, videoEpoch: this.#epoch };
     }

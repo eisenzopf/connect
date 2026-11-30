@@ -248,6 +248,20 @@ impl Store {
                 } else {
                     scopes.push(AuthorityScope::identity(&identity, AuthorityMode::Write)?);
                 }
+                if matches!(command, ProvisioningCommand::RevokeIdentity { .. }) {
+                    // Revoking the Identity also removes its active membership
+                    // and retires its Session presence in each affected Conversation.
+                    let mut memberships = c.prepare(
+                        "SELECT DISTINCT conversation_id FROM participants WHERE identity_id=?1 AND active=1 ORDER BY conversation_id LIMIT 1025",
+                    ).map_err(|_| Error::storage())?;
+                    let ids = memberships.query_map([&identity], |r| r.get::<_, String>(0))
+                        .map_err(|_| Error::storage())?;
+                    for id in ids {
+                        scopes.push(AuthorityScope::conversation(
+                            &id.map_err(|_| Error::storage())?, AuthorityMode::Write,
+                        )?);
+                    }
+                }
             }
             Ok(scopes)
         })

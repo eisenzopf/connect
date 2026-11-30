@@ -147,6 +147,7 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
         start = Number(BigInt(programClock.origin_ns)) / 1e6, unixStart = Date.now();
     const end = start + 62000, tasks = [], packetTasks = []; let error, workFailure;
     let controlResult, controlTask, routeResults, programmeWindowObserved = false;
+    let programmeJoinDeadline = null;
     for (const route of routes) {
         route.owner = new ConnectionMediaOwner(controller.signal);
         const peer = connections[route.peerIndex];
@@ -283,6 +284,9 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
                     route.video.push({ elapsed_ms: elapsed, timestamp: frame.timestamp, key: frame.key,
                         stream_id: streamId,
                         decoder_history: frame.decoderHistory,
+                        rtp_first_sequence: frame.firstSequence,
+                        rtp_last_sequence: frame.lastSequence,
+                        native_datagram_sequences: frame.datagramSequences,
                         ...(frame.videoEpoch ? { video_epoch: nativeVideoCaptureEpoch(frame.videoEpoch) } : {}),
                         ssrc: value.header.ssrc,
                         payload: Buffer.from(frame.bytes).toString("base64") });
@@ -295,7 +299,7 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
             if (!error) {
                 if (route.owner.signal.aborted && failure.kind === "cancelled") return;
                 error = failure;
-                workFailure = { route_index: route.index, medium, direction, stage: route.stages[direction][medium] ?? "pending" };
+                workFailure = { route_index: route.index, medium, direction, stage: medium === "video-feedback" ? "feedback" : route.stages[direction][medium] ?? "pending" };
             }
             controller.abort(error);
         });
@@ -316,7 +320,7 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
             launch(route.owner.run(() => sending(route, medium)), route, medium, "send");
         }
         for (const route of routes) if (route.videoFeedback)
-            launch(route.owner.run(() => route.videoFeedback.run(end, monotonicNow)), route, "video", "receive");
+            launch(route.owner.run(() => route.videoFeedback.run(end, monotonicNow)), route, "video-feedback", "receive");
         if (during) {
             controlTask = Promise.resolve().then(() => during(Object.freeze({
                 signal: controller.signal, reportFailure: reportControlFailure,
@@ -359,7 +363,10 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
         await joinMediaProgramme({ now: monotonicNow, startedAt: start, signal: controller.signal,
             abort: failure => controller.abort(failure), owners: routes.map(route => route.owner),
             packetTasks, controlTask, isolateFailure: isolatedProgrammeFailure,
-            observe: result => { programmeWindowObserved = result.programme_window_observed; } });
+            observe: result => {
+                programmeWindowObserved = result.programme_window_observed;
+                programmeJoinDeadline = result.join_deadline;
+            } });
     } catch (failure) {
         if (!error) {
             error = failure;
@@ -386,7 +393,8 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
             initial_video_stream_id: plan[connections[route.peerIndex].prefix + "-video"],
             captured_codec_bytes: route.capturedBytes, received_clocks: route.clocks, gap_packets: route.gaps, late_send_frames: route.lateSendFrames, submitted_packets: route.sent,
             clock_reports: route.clockReports, submitted_audio: route.submittedAudio,
-            video_reader: route.videoReader.observation, encoder_process: route.encoderJoin,
+            video_reader: route.videoReader.observation, video_startup: route.videoHistory.startupEvidence,
+            encoder_process: route.encoderJoin,
             video_feedback: route.videoFeedback ? { received: route.videoFeedback.received,
                 consumed: route.videoFeedback.consumed, expired: route.videoFeedback.expired } : null,
             program_clock: programClock, unix_start_ms: unixStart, observed_seconds: (monotonicNow() - start) / 1000,
@@ -400,6 +408,7 @@ export async function nativeAv(connections, rolesBySession, sourceDirectory, out
             fixture_payload_arrays_released: routes.every(route => payloadArrays(route).every(array => array.length === 0)),
             encoder_processes_joined: routes.filter(route => route.encoderJoin?.joined).length,
             original_tasks_started: routes.reduce((n, r) => n + 4 + Number(Boolean(r.videoFeedback)), 0), control_task_started: Boolean(during), elapsed_ms: monotonicNow() - start, failure: workFailure ?? null,
+            programme_join_deadline: programmeJoinDeadline,
             routes: routeResults.map(({ peer_index, ...counters }) => counters),
             scope: "Bounded original work counters after all original tasks join. No payloads, identities, media clocks, decoded quality or cell qualification." }, Object.freeze({
             passed: !error, original_receive_tasks_joined: true,

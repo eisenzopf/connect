@@ -4,12 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { RtpSender } from '../../sdk/typescript/dist/browser.js';
 import { SdkRtpPacket } from '../../sdk/typescript/dist/index.js';
 import { LiveVp8Encoder } from '../lib/live_vp8_encoder.mjs';
 import { PublisherVideoFeedback, VideoReceiveHistory } from '../lib/transport_video_recovery.mjs';
 import { SwitchingMediaReader } from '../lib/transport_media_reader.mjs';
+const root = fileURLToPath(new URL('../../', import.meta.url));
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C', PYTHONDONTWRITEBYTECODE: '1' };
 const tick = () => new Promise(setImmediate);
 const stopped = () => Object.assign(Error('owned feedback cancelled'), { kind: 'cancelled', certainty: 'read-only' });
@@ -37,7 +39,7 @@ async function decode(directory, name, frames) {
 
 test('current feedback recovers fresh VP8 after same-SSRC epoch change and fragment loss without resetting clocks', { timeout: 30000 }, async () => {
     assert.equal(process.platform, 'linux'); assert.equal(process.arch, 'arm64');
-    const base = resolve('.local/gate-6/live-feedback-recovery'); await mkdir(base, { recursive: true, mode: 0o700 });
+    const base = join(root, '.local/gate-6/live-feedback-recovery'); await mkdir(base, { recursive: true, mode: 0o700 });
     const directory = await mkdtemp(join(base, 'owned-'));
     const controller = new AbortController(); let encoder, worker, joined;
     try {
@@ -45,7 +47,7 @@ test('current feedback recovers fresh VP8 after same-SSRC epoch change and fragm
         const originals = Buffer.alloc(plane * 3 / 2 * 16, 128);
         for (let i = 0; i < 16; i++) originals.fill(60 + 3 * i, i * plane * 3 / 2, i * plane * 3 / 2 + plane);
         await writeFile(raw, originals, { mode: 0o600 });
-        const build = spawnSync('python3', ['scripts/video/build_live_vp8_encoder.py', '--output', binary], { env, timeout: 60000, encoding: 'utf8' });
+        const build = spawnSync('python3', [join(root, 'scripts/video/build_live_vp8_encoder.py'), '--output', binary], { env, timeout: 60000, encoding: 'utf8' });
         assert.equal(build.status, 0, build.stderr);
         encoder = await LiveVp8Encoder.open(binary, raw, 16);
         const sender = new RtpSender({ handle: 7, streamId: 'camera', connectionId: 'connection', sessionId: 'session',
@@ -80,7 +82,7 @@ test('current feedback recovers fresh VP8 after same-SSRC epoch change and fragm
                 ssrc = packet.header.ssrc;
                 if (i === drop) continue;
                 // Synthetic authenticated-history metadata at the SDK boundary.
-                const observed = { header: packet.header, payload: packet.payload,
+                const observed = { header: packet.header, payload: packet.payload, datagramSequence: packet.datagramSequence,
                     videoEpoch: { epoch, incarnation: 'owner', revision: Number(epoch), ssrc } };
                 result = history.push('camera', observed, now) ?? result;
             }
@@ -145,4 +147,45 @@ test('receiver feedback stays with its exact read across same-ID selection and r
     assert.equal(await reader.requestKeyframe(next, { timeoutMs: 100 }), 'submitted');
     parent.abort(); assert.equal(await reader.requestKeyframe(next, { timeoutMs: 100 }), undefined);
     assert.equal(old, 0); assert.equal(current, 1);
+});
+
+test('an accepted successor keyframe supersedes an earlier incomplete frame', () => {
+    const history = new VideoReceiveHistory(true);
+    const push = (sequenceNumber, timestamp, marker, codecByte, now) =>
+        history.push('camera', {
+            header: { sequenceNumber, timestamp, marker, ssrc: 7 },
+            datagramSequence: sequenceNumber + 100,
+            payload: Uint8Array.of(16, codecByte),
+            videoEpoch: { incarnation: 'owner', epoch: 'new', revision: 2 },
+        }, now);
+
+    assert.equal(push(1, 0, false, 0, 0), undefined);
+    const recovery = push(3, 3000, true, 0, 34);
+    assert.equal(recovery?.key, true);
+    assert.deepEqual(recovery.datagramSequences, [103]);
+    const delta = push(4, 6000, true, 1, 201);
+    assert.equal(delta?.key, false);
+    assert.equal(delta?.decoderHistory, recovery.decoderHistory);
+    assert.equal(history.takeRequest(201), false);
+    const evidence = history.startupEvidence;
+    assert.equal(evidence.omitted, 0);
+    assert.deepEqual(evidence.fragments.map(row => [row.datagram_sequence, row.marker]), [[101, false], [103, true]]);
+    assert.ok(evidence.fragments.every(row => row.epoch_revision === 2));
+});
+
+test('startup fragment evidence is bounded and reports omitted observations', () => {
+    const history = new VideoReceiveHistory(true);
+    const epoch = { incarnation: 'owner', epoch: 'new', revision: 2 };
+    for (let index = 0; index < 400; index++) {
+        history.push('camera', {
+            header: { sequenceNumber: index, timestamp: index * 3000, marker: false, ssrc: 7 },
+            datagramSequence: 1000 + index,
+            payload: Uint8Array.of(16, 0),
+            videoEpoch: epoch,
+        }, index);
+    }
+    const { fragments, omitted } = history.startupEvidence;
+    assert.equal(fragments.length, 384);
+    assert.equal(omitted, 16);
+    assert.equal(fragments.at(-1).datagram_sequence, 1383);
 });

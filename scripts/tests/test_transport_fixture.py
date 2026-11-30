@@ -226,6 +226,33 @@ class FixtureBoundary(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
 
+class FixtureExecutableEvidence(unittest.TestCase):
+    def test_missing_sealed_executable_does_not_replace_earlier_failure(self):
+        path = ROOT / "scripts/check-transport-fixtures.py"
+        tree = ast.parse(path.read_text())
+        assignment = next(node for node in ast.walk(tree)
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Subscript)
+            and isinstance(node.targets[0].slice, ast.Constant)
+            and node.targets[0].slice.value == "executables_unchanged")
+        guard = next((node for node in ast.walk(tree) if isinstance(node, ast.Try)
+                      and assignment in node.body), assignment)
+        verify = compile(ast.Module(body=[guard], type_ignores=[]), str(path), "exec")
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / "connect"
+            peer = Path(temporary) / "physical-media-peer"
+            expected = hashlib.sha256(b"sealed").hexdigest()
+            for binary_exists, peer_exists in ((False, False), (True, False), (True, True)):
+                with self.subTest(binary_exists=binary_exists, peer_exists=peer_exists):
+                    for executable, present in ((binary, binary_exists), (peer, peer_exists)):
+                        if present:
+                            executable.write_bytes(b"sealed")
+                    report = dict(failure={"phase": "compile"}, binary_sha256=expected, peer_binary_sha256=expected)
+                    exec(verify, dict(binary=binary, peer=peer, remote=None, media_workload=True,
+                                      digest=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(), report=report))
+                    self.assertEqual(report["executables_unchanged"], binary_exists and peer_exists)
+                    self.assertEqual(report["failure"], {"phase": "compile"})
+
+
 class OriginalServerPhysicalCustody(unittest.TestCase):
     def producer_cleanup(self, process, report):
         # Execute the actual producer finally branch, including its poll/wait

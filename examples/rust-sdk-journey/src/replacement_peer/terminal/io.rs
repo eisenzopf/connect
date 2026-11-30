@@ -135,7 +135,11 @@ pub async fn run(
                     "completed":true,"original_operation_id_preserved":true,"mutation_submissions":1,
                     "elapsed_since_programme_end_ms":now(start)?.saturating_sub(62000),
                     "control_only_after_programme":true,"media_programme_extended":false});
-                save(&output.with_extension("owner-end-receipt.json"), &result).await?;
+                super::super::owner::publish_marker(
+                    &output.with_extension("owner-end-receipt.json"),
+                    &result,
+                )
+                .await?;
                 if now(start)? >= 67000 {
                     return Err("original end durable receipt exceeded teardown cutoff".into());
                 }

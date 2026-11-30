@@ -221,3 +221,21 @@ fn queued_keyframe_request_cannot_retarget_or_retry_an_uncertain_submission() {
         .send_keyframe(&binding, &target, |_| panic!("ended target submitted"))
         .is_err());
 }
+
+#[tokio::test]
+async fn retiring_connection_wakes_its_pending_feedback_reader() {
+    let (inbox, key, _) = inbox(true);
+    let receive = inbox.receive_feedback(&key, options(500));
+    tokio::pin!(receive);
+    assert!(tokio::time::timeout(Duration::from_millis(5), &mut receive)
+        .await
+        .is_err());
+    inbox
+        .retire(&key.conversation_id, &key.session_id, &key.connection_id)
+        .unwrap();
+    let error = tokio::time::timeout(Duration::from_millis(100), receive)
+        .await
+        .expect("retirement wakes pending feedback")
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::ResyncRequired);
+}

@@ -39,7 +39,7 @@ def cleanup_program(*, complete=False):
     # The extracted finally block runs in the same resource-state scope as
     # production main. Reuse its actual pure declarations, rather than inventing
     # cycle defaults or bypassing the three-cycle missing-evidence refusal.
-    required = {"idle_observers", "idle_results", "cycle_count", "cycle_workloads"}
+    required = {"idle_observers", "idle_results", "cycle_count", "cycle_workloads", "capture_key"}
     initializers, found = [], set()
     for node in main.body[:main.body.index(original)]:
         if not isinstance(node, ast.Assign):
@@ -76,6 +76,29 @@ def pcap(transport, *, empty=False, truncated=False, foreign=False):
 
 
 class CaptureCleanup(unittest.TestCase):
+    def test_browser_media_capture_uses_buffered_writes_with_prompt_kernel_delivery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            capture = BrowserCapture(Path(temporary) / "packet-capture",
+                interface="lo0", server_ip="127.0.0.1", native=4433,
+                wss=8443, media_start=40000, transport="chrome-wss-webrtc", env={})
+
+            def start(argv, *, stderr, **kwargs):
+                self.assertEqual(argv[:8], ["/usr/sbin/tcpdump", "-p", "-n", "-i", "lo0",
+                    "-B", "4096", "--immediate-mode"])
+                self.assertNotIn("-U", argv)
+                self.assertIn("tcp port 8443", argv[-1])
+                stderr.write(b"listening on lo0, link-type NULL\n")
+                stderr.flush()
+                return SimpleNamespace()
+
+            with (patch("lib.matrix_browser_capture.platform.system", return_value="Darwin"),
+                  patch("lib.matrix_browser_capture.digest", return_value="a" * 64),
+                  patch("lib.matrix_browser_capture.subprocess.Popen", side_effect=start)):
+                try:
+                    capture.start()
+                finally:
+                    capture.stream.close()
+
     def execute(self, *, transport="chrome-webtransport", empty=False, dropped=0, truncated=False, started=True, resource_cycles=1, captured_pairs=1, foreign=False):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -140,7 +163,7 @@ class CaptureCleanup(unittest.TestCase):
                     return 0
 
             report = dict(passed=True)
-            scope = dict(remote=None, browser_owner=TrafficOwner(), network_name="original-network",
+            scope = dict(remote=None, host_source_capture=False, browser_owner=TrafficOwner(), network_name="original-network",
                 capture=capture, idle=SimpleNamespace(finish=lambda: dict(passed=True)),
                 args=SimpleNamespace(stage="quality", transport=transport, resource_cycles=resource_cycles), report=report,
                 stop_server=lambda: events.append("server-joined"), server=None, log_handles=[],
@@ -283,7 +306,7 @@ class CaptureCleanup(unittest.TestCase):
             executable = directory / "original-connect"
             executable.write_bytes(b"owned fixture executable")
             report["binary_sha256"] = digest(executable)
-            scope = dict(remote=None, browser_owner=browser, linux=False,
+            scope = dict(remote=None, host_source_capture=False, browser_owner=browser, linux=False,
                 cidfile=directory / "absent-container", network_name="original-network",
                 capture=Capture(), idle=Idle(), server=server_owner if "server" in failed_stages else None,
                 args=SimpleNamespace(stage="quality", transport="firefox-wss-webrtc",

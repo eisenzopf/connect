@@ -443,6 +443,32 @@ impl Runtime {
         result?;
         Ok(())
     }
+    async fn muted_activation_read(
+        &self,
+        root: &Arc<PreparedReplacement>,
+        started: &Arc<StartedReplacement>,
+        until: tokio::time::Instant,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Invocation)> {
+        super::projection::read(&self.role_projection, &self.stop, until, || async {
+            let plan = self
+                .core
+                .plan_staged_device_replacement_muted_activation(&root.handle)
+                .map_err(super::projection::core_plan_error)?;
+            self.continuation_read_once(root, started, Phase::Activate(plan))
+                .await
+        })
+        .await
+        .map_err(|error| {
+            muted_refusal(
+                root,
+                "muted-planning-admission",
+                &error.code,
+                "before-core-activate",
+            );
+            error
+        })
+    }
+
     async fn prepare_replacement_media(
         self: &Arc<Self>,
         root: &Arc<PreparedReplacement>,
@@ -451,6 +477,7 @@ impl Runtime {
         diagnostic_stage: &mut &'static str,
     ) -> Result<()> {
         {
+            *diagnostic_stage = "attach-initial-admission";
             tracing::debug!(target:"connect_service::canonical_replacement",operation=%root.origin.request().operation_id,stage="attach-fence","Replacement continuation");
             // One cutoff covers both admissions and the actual Core attach.
             // Neither fresh authority nor a metadata retry renews this phase.
@@ -463,6 +490,7 @@ impl Runtime {
                 })
                 .await?;
             tracing::debug!(target:"connect_service::canonical_replacement",operation=%root.origin.request().operation_id,stage="attach-begin","Replacement continuation");
+            *diagnostic_stage = "attach-effect-reservation";
             let attempt = self.begin_continuation(started, &i, Step::Attach).await?;
             let expected = attempt.expected()?;
             let until = until.min(i.deadline);
@@ -470,6 +498,7 @@ impl Runtime {
             // read alias and the coordinator before fresh current acquisition.
             drop(i);
             drop(roles);
+            *diagnostic_stage = "attach-current-admission";
             let admission =
                 super::projection::read(&self.role_projection, &self.stop, until, || {
                     self.continuation_read_once(root, started, Phase::Attach)
@@ -500,6 +529,7 @@ impl Runtime {
                 probe.pause(&self.stop, &root.handle.cancellation(), root.deadline.min(i.deadline),
                     preparation_custody_observation(&i, crate::canonical_media::preparation_custody_fixture::PreparationCustodyPhase::Attach)).await;
             }
+            *diagnostic_stage = "attach-core";
             let result = self
                 .core
                 .attach_staged_device_replacement_with_held(&root.handle, Some(peer.clone()), &i)
@@ -510,74 +540,30 @@ impl Runtime {
             } else {
                 attempt.uncertain()
             };
+            *diagnostic_stage = "attach-outcome-recording";
             super::projection::record(
                 roles,
                 self.save_continuation(root, started, Step::Attach, capture),
             )
             .await?;
+            *diagnostic_stage = "attach-core-result";
             result.map_err(|e|{tracing::debug!(target:"connect_service::canonical_replacement",?e,"Replacement attach refused");Error::forbidden()})?;
         }
         *diagnostic_stage = "muted-activation";
 
         let (context, source_phone) = {
-            let (roles, i) = super::projection::read(
-                &self.role_projection,
-                &self.stop,
-                root.deadline
-                    .min(tokio::time::Instant::now() + Duration::from_secs(5)),
-                || async {
-                    let plan = self
-                        .core
-                        .plan_staged_device_replacement_muted_activation(&root.handle)
-                        .map_err(|error| {
-                            if !super::projection::is_core_metadata_busy(&error) {
-                                muted_refusal(
-                                    root,
-                                    "muted-plan",
-                                    muted_core_kind(&error),
-                                    "before-activate-begin",
-                                );
-                            }
-                            super::projection::core_plan_error(error)
-                        })?;
-                    self.continuation_read_once(root, started, Phase::Activate(plan))
-                        .await
-                        .map_err(|error| {
-                            if !matches!(
-                                error.code.as_str(),
-                                "authority-busy" | "storage-unavailable"
-                            ) {
-                                muted_refusal(
-                                    root,
-                                    "muted-continuation-read",
-                                    &error.code,
-                                    "before-activate-begin",
-                                );
-                            }
-                            error
-                        })
-                },
-            )
-            .await
-            .map_err(|error| {
-                muted_refusal(
-                    root,
-                    "muted-planning-admission",
-                    &error.code,
-                    "before-activate-begin",
-                );
-                error
-            })?;
-            let Phase::Activate(plan) = i.phase.clone() else {
-                muted_refusal(
-                    root,
-                    "muted-phase-shape",
-                    "forbidden",
-                    "before-activate-begin",
-                );
+            let planning_until = root
+                .deadline
+                .min(tokio::time::Instant::now() + Duration::from_secs(5));
+            let (mut roles, mut i) = self
+                .muted_activation_read(root, started, planning_until)
+                .await?;
+            let Phase::Activate(mut plan) = i.phase.clone() else {
                 return Err(Error::forbidden());
             };
             let candidate_only = plan.is_muted_endpoint_preparation();
+            let until = root.deadline.min(i.deadline);
+            i.deadline = until;
             let attempt = self
                 .begin_continuation(started, &i, Step::Activate)
                 .await
@@ -597,20 +583,59 @@ impl Runtime {
                 probe.pause(&self.stop, &root.handle.cancellation(), root.deadline.min(i.deadline),
                     preparation_custody_observation(&i, crate::canonical_media::preparation_custody_fixture::PreparationCustodyPhase::Activate)).await;
             }
-            let result = self
-                .core
-                .activate_staged_device_replacement_with_held(&root.handle, plan, &i)
-                .await;
-            if let Err(error) = &result {
-                // The call may have entered mutation. Observe the first typed
-                // result before capture/recording; never retry this invocation.
+            let result = loop {
+                let result = self
+                    .core
+                    .activate_staged_device_replacement_with_held(&root.handle, plan, &i)
+                    .await;
+                let Err(error) = &result else { break result };
                 muted_refusal(
                     root,
                     "muted-core-activate",
                     muted_core_kind(error),
                     "activate-called",
                 );
-            }
+                // In the sealed singleton, MetadataBusy can only precede
+                // publication. Keep the original ledger attempt, and release
+                // both readers before waiting for fresh current authority.
+                if !candidate_only || !super::projection::is_core_metadata_busy(error) {
+                    break result;
+                }
+                drop(i);
+                drop(roles);
+                let cancel = root.handle.cancellation();
+                let fresh = tokio::select! { biased;
+                    _ = self.stop.cancelled() => Err(Error::forbidden()),
+                    _ = cancel.cancelled() => Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(until) =>
+                        Err(super::projection::busy()),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) =>
+                        self.muted_activation_read(root, started, until).await,
+                };
+                let (next_roles, mut next) = match fresh {
+                    Ok(current) => current,
+                    Err(error) => {
+                        self.save_continuation(root, started, Step::Activate, attempt.uncertain())
+                            .await?;
+                        return Err(error);
+                    }
+                };
+                next.deadline = next.deadline.min(until);
+                match &next.phase {
+                    Phase::Activate(fresh_plan) if fresh_plan.is_muted_endpoint_preparation() => {
+                        plan = fresh_plan.clone();
+                    }
+                    _ => {
+                        drop(next);
+                        drop(next_roles);
+                        self.save_continuation(root, started, Step::Activate, attempt.uncertain())
+                            .await?;
+                        return Err(Error::forbidden());
+                    }
+                }
+                roles = next_roles;
+                i = next;
+            };
             let revisions = match &result {
                 Ok(context) => (|| -> Result<_> {
                     let mut observed = std::collections::BTreeMap::new();

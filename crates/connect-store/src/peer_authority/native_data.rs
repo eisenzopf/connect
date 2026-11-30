@@ -41,11 +41,15 @@ pub(super) fn data_floor(p: &PeerConnectionProjection) -> bool {
             .as_ref()
             .is_some_and(supports)
 }
-fn source(c: &Connection, intent: &Intent, view: &NativeStreamProjection) -> Result<Vec<String>> {
+fn source(
+    c: &Connection,
+    intent: &Intent,
+    view: &NativeStreamProjection,
+    label: &str,
+) -> Result<Vec<String>> {
     if intent.command != Command::Data {
         return Err(Error::forbidden());
     }
-    let message = connect_protocol::native_data::message(&intent.payload)?;
     let p = &view.connection;
     if !data_floor(p) {
         return Err(denied());
@@ -65,7 +69,7 @@ fn source(c: &Connection, intent: &Intent, view: &NativeStreamProjection) -> Res
     let stream = streams
         .iter()
         .find(|s| {
-            s["id"] == message.label
+            s["id"] == label
                 && s["kind"] == "data"
                 && matches!(s["direction"].as_str(), Some("sendonly" | "sendrecv"))
         })
@@ -89,7 +93,7 @@ fn source(c: &Connection, intent: &Intent, view: &NativeStreamProjection) -> Res
     }
     // An original offer may contain rejected streams. Only a real retained
     // readiness observation of this logical label can be a publication source.
-    let ready:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections c,json_each(c.readiness_json,'$.streams') stream WHERE c.id=?1 AND c.generation=?2 AND stream.value=?3)",params![intent.connection_id,p.connection.generation,message.label],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let ready:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections c,json_each(c.readiness_json,'$.streams') stream WHERE c.id=?1 AND c.generation=?2 AND stream.value=?3)",params![intent.connection_id,p.connection.generation,label],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !ready {
         return Err(denied());
     }
@@ -101,13 +105,22 @@ pub(crate) fn recipients(
     intent: &Intent,
     view: &NativeStreamProjection,
 ) -> Result<Vec<MemberView>> {
-    source(c, intent, view)?;
+    let message = connect_protocol::native_data::message(&intent.payload)?;
+    source(c, intent, view, &message.label)?;
+    data_recipients(c, actor, intent, message.recipients.as_deref())
+}
+
+fn data_recipients(
+    c: &Connection,
+    actor: &crate::Actor,
+    intent: &Intent,
+    requested: Option<&[String]>,
+) -> Result<Vec<MemberView>> {
     if let Some(frozen) = frozen(c, actor, intent)? {
         return Ok(frozen);
     }
-    let message = connect_protocol::native_data::message(&intent.payload)?;
-    let pids = match message.recipients {
-        Some(pids) => pids,
+    let pids = match requested {
+        Some(pids) => pids.to_vec(),
         None => {
             let mut q=c.prepare("SELECT p.participant_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN session_participants sp ON sp.participant_id=p.participant_id AND sp.membership_epoch=p.membership_epoch WHERE p.conversation_id=?1 AND p.active=1 AND sp.session_id=?2 AND sp.state='present' ORDER BY p.participant_id LIMIT 257").map_err(|_|Error::storage())?;
             let values = q
@@ -195,23 +208,95 @@ impl Store {
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<NativeDataProjection> {
+        self.project_native_data(credential, proof, false)
+    }
+
+    /// A control worker can retry the same exact, side-effect-free projection
+    /// when SQL custody is occupied. This never queues on the async worker.
+    pub fn try_project_native_data_with_peer(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<NativeDataProjection> {
+        self.project_native_data(credential, proof, true)
+    }
+
+    fn project_native_data(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        nonblocking: bool,
+    ) -> Result<NativeDataProjection> {
         let PeerCommand::NativeStream(intent) = &proof.request.command else {
             return Err(Error::forbidden());
         };
         if intent.command != Command::Data {
             return Err(Error::forbidden());
         }
-        let mut c = self.connection()?;
+        // Validate and decode the immutable original command outside SQL custody.
+        // All current authority checks still inspect the original signed proof.
+        intent.validate()?;
+        let message = connect_protocol::native_data::message(&intent.payload)?;
+        if nonblocking {
+            // The physical format check makes no effect. Its short committed
+            // read is independent of longer Conversation snapshots, the
+            // primary writer and the real-time packet observers.
+            let owner = self.runtime_ownership.permit(&self.path)?;
+            let mut reader = self.native_data_reader.take(None)?;
+            let projection =
+                self.project_native_data_at(&mut reader, credential, proof, intent, message)?;
+            if let Some(owner) = &owner {
+                owner.check(&self.path)?;
+            }
+            Ok(projection)
+        } else {
+            let mut writer = self.connection()?;
+            self.project_native_data_at(&mut writer, credential, proof, intent, message)
+        }
+    }
+
+    fn project_native_data_at(
+        &self,
+        c: &mut Connection,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        intent: &Intent,
+        message: connect_protocol::native_data::Message,
+    ) -> Result<NativeDataProjection> {
         let tx = c.transaction().map_err(|_| Error::storage())?;
         self.require_peer_source(&tx, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&tx, credential)?;
-        let view = self.native_stream_projection_at(&tx, &actor, proof)?;
-        let source_protocols = source(&tx, intent, &view)?;
-        let recipients = recipients(&tx, &actor, intent, &view)?;
+        let (view, resources) = super::native_streams::project_validated(
+            self,
+            &tx,
+            &actor,
+            &proof.request.device.id,
+            &proof.request.key_id,
+            intent,
+        )?;
+        let source_protocols = source(&tx, intent, &view, &message.label)?;
+        let recipients = data_recipients(&tx, &actor, intent, message.recipients.as_deref())?;
+        let scopes = match super::native_streams::retained_scopes(self, &tx, &actor, intent)? {
+            Some(scopes) => scopes,
+            None => super::native_streams::projected_scopes(
+                self,
+                &tx,
+                &actor,
+                intent,
+                resources,
+                recipients
+                    .iter()
+                    .map(|member| member.identity_id.clone())
+                    .collect(),
+            )?,
+        };
+        if !self.authority_covers(&proof._scopes, &scopes) {
+            return Err(Error::forbidden());
+        }
         self.require_peer_source(&tx, proof, credential)?;
         Ok(NativeDataProjection {
             source: view,
-            message: connect_protocol::native_data::message(&intent.payload)?,
+            message,
             recipients,
             source_protocols,
         })

@@ -503,6 +503,17 @@
       "must_resolve_base_scope": true
     },
     {
+      "table": "telephone_route_publications",
+      "scope_queries_for_each_row": [
+        {
+          "kind": "Conversation",
+          "id_sql": "SELECT conversation_id AS id FROM operations WHERE record_id={row}.operation_record_id AND conversation_id IS NOT NULL",
+          "role": "base"
+        }
+      ],
+      "must_resolve_base_scope": true
+    },
+    {
       "table": "native_media_credential_bindings",
       "scope_queries_for_each_row": [
         {
@@ -2543,6 +2554,12 @@
         "effect_id",
         "descriptor_json",
         "observation_json"
+      ]
+    },
+    "telephone_route_publications": {
+      "columns": [
+        "operation_record_id",
+        "result_json"
       ]
     },
     "tenant_record_readers": {

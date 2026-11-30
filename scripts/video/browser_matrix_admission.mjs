@@ -29,6 +29,9 @@ assert.ok(['EdDSA','ES256'].includes(spec.signingAlgorithm));
 const rtcSourceFrameWitness=spec.rtcSourceFrameWitness??false;
 assert.equal(typeof rtcSourceFrameWitness,'boolean');
 assert.ok(!rtcSourceFrameWitness||(spec.transport==='firefox-wss-webrtc'&&spec.stage==='quality'));
+const firefoxNativeSource=spec.firefoxNativeSource??false;
+assert.equal(typeof firefoxNativeSource,'boolean');
+assert.ok(!firefoxNativeSource||(spec.transport==='firefox-wss-webrtc'&&spec.stage==='quality'));
 const rtcAudioFacts=spec.rtcAudioFacts??false;
 assert.equal(typeof rtcAudioFacts,'boolean');
 const completionDeferral=spec.originalCompletionDeferral??null;
@@ -98,15 +101,56 @@ const diagnostic=text=>{
     if(diagnosticBytes<=1024*1024)diagnostics=diagnostics.then(()=>fs.appendFile(path.join(output,'browser-private.log'),body,{mode:0o600})).catch(()=>{});
 };
 const assets=path.join(root,'sdk/typescript/dist');
+async function loadNativeVideos() {
+    const directory = path.join(output, 'source-video');
+    const manifest = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.profile, 'connect/firefox-matrix-source-video/1');
+    assert.equal(manifest.sources.length, 4);
+    return Promise.all(manifest.sources.map(async(source, role)=>{
+        assert.equal(source.role, role);
+        assert.equal(source.filename, `source-${role}.webm`);
+        assert.ok(source.bytes > 0 && source.bytes <= 16*1024**2);
+        const file = path.join(directory, source.filename);
+        assert.equal((await fs.stat(file)).size, source.bytes);
+        const body = await fs.readFile(file);
+        assert.equal(createHash('sha256').update(body).digest('hex'), source.sha256);
+        return body;
+    }));
+}
+
+function serveNativeVideo(request, response, body) {
+    const headers = {'Content-Type':'video/webm', 'Cache-Control':'no-store', 'Accept-Ranges':'bytes'};
+    if (!request.headers.range) {
+        response.writeHead(200, {...headers, 'Content-Length':body.length});
+        response.end(body);
+        return;
+    }
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range);
+    const start = range ? Number(range[1]) : -1;
+    const end = range?.[2] ? Math.min(Number(range[2]), body.length-1) : body.length-1;
+    if (start < 0 || start > end) {
+        response.writeHead(416, {...headers, 'Content-Range':`bytes */${body.length}`});
+        response.end();
+        return;
+    }
+    response.writeHead(206, {...headers, 'Content-Range':`bytes ${start}-${end}/${body.length}`,
+        'Content-Length':end-start+1});
+    response.end(body.subarray(start, end+1));
+}
+
 try{
+    const nativeVideos = firefoxNativeSource ? await loadNativeVideos() : null;
     server=https.createServer({cert:await fs.readFile(spec.tls.certificatePem),key:await fs.readFile(spec.tls.privateKeyPem)},async(request,response)=>{
         try{
             assert.equal(request.method,'GET');
             const url=new URL(request.url,spec.origin);assert.equal(url.origin,spec.origin);assert.ok(!url.search&&!url.hash);
             let file;
             if(url.pathname==='/'){response.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store'});response.end('<!doctype html><meta charset=utf-8><title>Owned matrix fixture</title>');return;}
+            const video = nativeVideos && /^\/_matrix\/source-video\/([0-3])\.webm$/.exec(url.pathname);
+            if (video) {serveNativeVideo(request, response, nativeVideos[Number(video[1])]);return;}
             if(url.pathname==='/_matrix/admission.mjs')file=path.join(root,'scripts/lib/browser_matrix_admission.mjs');
             else if(url.pathname==='/_matrix/selection.mjs')file=path.join(root,'scripts/lib/browser_matrix_selection.mjs');
+            else if(url.pathname==='/_matrix/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
             else if(url.pathname==='/_matrix/authority.mjs')file=path.join(root,'scripts/lib/browser_matrix_authority.mjs');
             else if(url.pathname==='/_matrix/sources.mjs')file=path.join(root,'scripts/lib/browser_matrix_sources.mjs');
             else if(url.pathname==='/_matrix/browser_matrix_pipeline.mjs')file=path.join(root,'scripts/lib/browser_matrix_pipeline.mjs');
@@ -210,8 +254,30 @@ try{
             if(event.name)report.last_original_stage=event.name;
         });return serial;
     });
+    const retirementStages = new Set(['terminal-acknowledged','connection-ends-joined','session-ends-joined','clients-joined','admission-retired',
+        'render-starts-joined','render-retirements-joined','render-diagnostics-joined','render-surfaces-cleared',
+        'render-finished-joined','renderer-closed',
+        'sources-closed','source-references-retired','diagnostics-retired','references-released','idle-acknowledged']);
+    const retirementMarks = new Set();
+    await page.exposeFunction('matrixRetirementPhase', async (index, phase) => {
+        assert.ok(Number.isInteger(index) && index >= 1 && index <= cycleCount);
+        assert.ok(retirementStages.has(phase));
+        const key = `${index}:${phase}`;
+        assert.ok(!retirementMarks.has(key));
+        retirementMarks.add(key);
+        await fs.appendFile(path.join(output,'retirement-phases.jsonl'),
+            JSON.stringify({cycle_index:index,phase})+'\n',{mode:0o600});
+    });
     const selected=spec.transport==='chrome-webtransport'?'webtransport':'wss-webrtc';
+    // Use the production SDK's native element output for Chrome quality.
+    // The independent retained audio track owns its own measured sample clock.
+    if(spec.transport==='chrome-wss-webrtc'&&(spec.stage==='quality'||spec.rtcAudioFacts===true))
+        await page.evaluate(()=>{
+            Object.defineProperty(globalThis,'connectRtcTrackBoundary',{value:true});
+            Object.defineProperty(globalThis,'connectRtcNativeOutputProof',{value:true});
+        });
     await page.evaluate(({spec,selected,cycleCount})=>{
+        globalThis.connectOriginalWebTransportOpusFacts=spec.retainWebTransportPcm===true;
         if(globalThis.connectMatrixOriginalProgramme)throw Error('Original browser programme already started');
         const original=globalThis.connectMatrixOriginalProgramme={state:'pending'};
         // Start once, return immediately to automation, and retain the exact
@@ -290,7 +356,7 @@ try{
             }
             if(spec.stage!=='admission')keepalive=browserMatrixKeepalive(actors);
             window.matrixPhase='admission';const plan=browserMatrixPlan(undefined,cycle);
-            sources=await browserMatrixSources();
+            sources=await browserMatrixSources({nativeFirefoxVideo:spec.firefoxNativeSource===true});
             if(spec.stage==='quality'){
                 const {browserMatrixObservation}=await import('/_matrix/observation.mjs');
                 const {BrowserMediaRenderer}=await import('/sdk/browser_media_renderer.js');
@@ -324,7 +390,8 @@ try{
                     ?browserMatrixRetirementStatistics(BrowserClient,globalThis.connectPeerDrainPeriodicStatistics):null;
                 try{
                     await browserMatrixProgramme({state,actors,plan,sources,journal:event=>journal(event),
-                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics});
+                        keepalive,report:programmeReport,observer,selectedTransport:selected,cleanupMoves,retirementStatistics,
+                        requireFirefoxCadence:spec.rtcSourceFrameWitness===true});
                 }finally{retirementStatistics?.close();}
             }
             completionGate?.close();
@@ -333,16 +400,25 @@ try{
                 if(spec.stage==='quality'){
                     resourceTerminalRequested=true;
                     await resources('terminal',resourceClock.host+(programmeReport.terminal_ms-resourceClock.browser)/1000);
+                    await window.matrixRetirementPhase(cycle.index,'terminal-acknowledged');
                 }
                 return retireBrowserMatrixAdmission({state,actors,plan,journal:event=>journal(event),cleanupMoves,
                     closeOriginalClients:perform=>retiredReferences.closeClients(perform),
+                    ...(spec.stage==='quality'?{onRetirementPhase:phase=>window.matrixRetirementPhase(cycle.index,phase)}:{}),
                     ...(spec.stage!=='admission'?{terminalMs:programmeReport.terminal_ms,reason:'matrix-programme-complete'}:{})});
             }});
             let idleResources;
             if(spec.stage==='quality'){
-                const renderer=await observer.close();await sources.close();
+                await window.matrixRetirementPhase(cycle.index,'admission-retired');
+                const renderer=await observer.close(phase=>window.matrixRetirementPhase(cycle.index,phase),
+                    Math.min(cycleDeadline,performance.now()+5000));
+                await window.matrixRetirementPhase(cycle.index,'renderer-closed');
+                await sources.close();
+                await window.matrixRetirementPhase(cycle.index,'sources-closed');
                 const sourceReferences=await sources.retireReferences(),source=sources.observation();
+                await window.matrixRetirementPhase(cycle.index,'source-references-retired');
                 const diagnosticHooks=await retirementHooks.finish();diagnosticHooksReported=true;
+                await window.matrixRetirementPhase(cycle.index,'diagnostics-retired');
                 const peers=diagnosticHooks.peers,rtc=diagnosticHooks.rtc;
                 const transportOwnersJoined=diagnosticHooks.joined&&(selected==='webtransport'
                     ?peers.length>=4&&peers.every(p=>p.activeBindings===0&&p.queuedPackets===0&&p.queuedBytes===0)
@@ -357,11 +433,13 @@ try{
                     throw Error('Original movement cleanup references must be released before idle');
                 const fixtureReferences=retiredReferences.release({renderer,source:sourceReferences,transport:diagnosticHooks,keepalive:keepalive?.observation()});
                 const completedMs=performance.now()-programmeReport.terminal_ms;
+                await window.matrixRetirementPhase(cycle.index,'references-released');
                 retirement.passed&&=completedMs<=5000&&localOwnersJoined&&fixtureReferences.released;
                 retirement.allLocalOwnersElapsedMs=completedMs;
                 window.matrixPhase='ten-second-idle-observation';
                 resourceRetiredRequested=true;
                 const measured=await resources('retired');
+                await window.matrixRetirementPhase(cycle.index,'idle-acknowledged');
                 idleResources={passed:measured.passed&&localOwnersJoined&&fixtureReferences.released,localOwnersJoined,renderer,diagnostic_hooks:diagnosticHooks,fixture_reference_retirement:fixtureReferences,
                     ...(selected==='webtransport'?{media_peers:peers.length,active_bindings:peers.reduce((n,p)=>n+p.activeBindings,0),
                         queued_packets:peers.reduce((n,p)=>n+p.queuedPackets,0),queued_bytes:peers.reduce((n,p)=>n+p.queuedBytes,0)}:
@@ -408,7 +486,8 @@ try{
             const fixtureReferences=retiredReferences.release({renderer:local[1].status==='fulfilled'?local[1].value:undefined,
                 source:sourceReferences,transport:diagnosticHooks,keepalive:keepalive?.observation()});
             let failedIdle;
-            if(spec.stage==='quality'&&resourceClock&&resourceTerminalRequested&&!resourceRetiredRequested){
+            if(spec.stage==='quality'&&resourceClock&&resourceTerminalRequested&&!resourceRetiredRequested
+                &&error.name!=='OriginalRendererRetirementDeadline'){
                 resourceRetiredRequested=true;
                 try{
                     const measured=await resources('retired');
@@ -430,6 +509,7 @@ try{
                     &&programmeReport.finished_ms>=62000&&programmeReport.finished_ms<67000,cycle:{...cycle},passed:false,wrong_pin_refusal:pinRefusal,authenticated_owners:retiredReferences.counts().authenticated_owners,
                 admission:state.report,actual_connections:retiredReferences.counts().actual_connections,failure:{stage:window.matrixPhase,
                 name:error.name,kind:error.kind??null,certainty:error.certainty??null,
+                ...(error.retirementPhase?{retirement_phase:error.retirementPhase}:{}),
                 problem:typeof error.problem?.reason==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(error.problem.reason)
                     ?{code:error.problem.code,reason:error.problem.reason}:null},source_startup:sources?.observation(),
                 ...(completionGate?{original_completion_counter:completionGate.report(),counter_only:true}:{}),

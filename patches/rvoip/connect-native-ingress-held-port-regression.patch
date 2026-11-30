@@ -1,0 +1,87 @@
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/port_capture.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests/port_capture.rs
+@@ -56,10 +56,9 @@
+ }
+ 
+ #[tokio::test(flavor = "current_thread")]
+-async fn native_raw_capture_busy_retains_one_original_and_refuses_expiry_or_revocation() {
++async fn native_ingress_ignores_port_state_lock_and_retries_only_real_refusals() {
+     for medium in [Medium::Audio, Medium::Video] {
+-        for action in ["resume", "expire", "revoke"] {
+-          for phase in ["capture", "publish"] {
++        for action in ["held-port", "resume", "expire", "revoke"] {
+             let policy = Arc::new(Policy {
+                 owners: Arc::new(RwLock::new(BTreeMap::from([
+                     ("alice".into(), both_owner("alice")), ("bob".into(), both_owner("bob")),
+@@ -110,21 +109,31 @@
+                     payload_type: Some(if medium == Medium::Audio { 0 } else { 96 }), source_clock: None };
+                 let original_at = std::time::Instant::now();
+                 let captured_at = frame.captured_at;
+-                let mut held = (phase == "capture").then(|| Held::new(ports[0].clone()));
++                let mut held = (action == "held-port").then(|| Held::new(ports[0].clone()));
+                 let before = std::time::Instant::now();
+                 let mut pending = ingress.clone().retain_rtp_observed_original(frame, 777, payload.len(), 10, original_at, None)
+-                    .unwrap().expect("Busy must retain actual native raw custody");
++                    .unwrap().expect("ordinary ingress must retain the original");
+                 assert!(before.elapsed() < Duration::from_millis(80));
+-                if phase == "publish" { held = Some(Held::new(ports[0].clone())); }
+-                assert_eq!(pending.try_publish(), None);
+-                assert!(input.try_recv().is_err());
+-                assert_eq!(counters.accepted.load(Ordering::Acquire), 0);
+-                tokio::time::sleep(Duration::from_millis(if action == "expire" { 215 } else { 5 })).await;
+-                assert!(input.try_recv().is_err());
+-                if action == "revoke" { policy.revoked.store(true, Ordering::Release); }
+-                assert!(held.as_mut().unwrap().release());
+-                let result = pending.try_publish();
+-                if action == "resume" {
++                let result = if let Some(held) = held.as_mut() {
++                    // Publish using the immutable port view before we release
++                    // the actual writer lock. A timeout in the holder fails.
++                    let result = pending.try_publish();
++                    assert!(held.release());
++                    result
++                } else {
++                    policy.busy.store(2, Ordering::Release);
++                    assert_eq!(pending.try_publish(), None);
++                    assert_eq!(policy.refused.load(Ordering::Acquire), 1);
++                    assert!(input.try_recv().is_err());
++                    assert_eq!(counters.accepted.load(Ordering::Acquire), 0);
++                    if action == "expire" {
++                        tokio::time::sleep(Duration::from_millis(215)).await;
++                    }
++                    if action == "revoke" { policy.revoked.store(true, Ordering::Release); }
++                    policy.busy.store(0, Ordering::Release);
++                    pending.try_publish()
++                };
++                if matches!(action, "held-port" | "resume") {
+                     assert_eq!(result, Some(true));
+                     let packet = input.try_recv().unwrap();
+                     packet.try_forward_to(&controllers[1], &wanted(medium).logical_id).unwrap();
+@@ -137,7 +146,7 @@
+                     assert_eq!(delivered.timestamp_rtp, 90000);
+                     assert_eq!(delivered.captured_at, captured_at);
+                     assert_eq!(counters.accepted.load(Ordering::Acquire), 1);
+-                    assert_eq!(counters.original_recovered.load(Ordering::Acquire), 1);
++                    assert_eq!(counters.original_recovered.load(Ordering::Acquire), u64::from(action == "resume"));
+                 } else {
+                     assert_eq!(result, Some(false));
+                     assert_eq!(counters.accepted.load(Ordering::Acquire), 0);
+@@ -145,8 +154,8 @@
+                 drop(pending);
+                 assert!(input.try_recv().is_err() && output.try_recv().is_err());
+                 assert_eq!(counters.original_abandoned.load(Ordering::Acquire), 0);
+-                assert!(counters.original_metadata_deferred.load(Ordering::Acquire)
+-                    >= if phase == "capture" { 2 } else { 1 });
++                assert_eq!(counters.original_metadata_deferred.load(Ordering::Acquire),
++                    u64::from(action != "held-port"));
+             }).catch_unwind().await;
+             // Exact old holders drop/join on unwind before these actual owners.
+             policy.revoked.store(false, Ordering::Release);
+@@ -154,7 +163,6 @@
+                 assert_eq!(controller.shutdown(tokio::time::Instant::now() + Duration::from_secs(1)).await, 0);
+             }
+             if let Err(error) = work { std::panic::resume_unwind(error); }
+-          }
+         }
+     }
+ }

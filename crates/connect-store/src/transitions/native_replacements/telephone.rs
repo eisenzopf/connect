@@ -4,6 +4,8 @@ mod runtime;
 pub use runtime::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
+    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
+    TelephoneProgrammePreparation,
     TelephoneReplacementAllocated, TelephoneReplacementAttempt,
     TelephoneReplacementAudienceCapture, TelephoneReplacementCommitAttempt,
     TelephoneReplacementCommitPreparation, TelephoneReplacementCommitUncertain,

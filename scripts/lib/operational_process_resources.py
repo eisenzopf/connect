@@ -6,6 +6,7 @@ samples can be missed; these are sampled process observations, not an allocation
 trace or a capacity/performance qualification.
 """
 from pathlib import Path
+import errno
 import os
 import time
 
@@ -14,6 +15,7 @@ MAX_PROCESSES = 128
 MAX_TASKS_PER_PROCESS = 4096
 MAX_SAMPLES = 180
 MAX_FD_DIAGNOSTICS_PER_OUTCOME = 16
+FD_ACCESS_RETRY_SECONDS = .005
 
 
 def stat_fields(raw):
@@ -44,8 +46,8 @@ class ProcessResources:
         self.roots = {}
         self.max_cpu = {}
         self.samples = []
-        self.fd_diagnostics = {"retired": [], "unavailable": []}
-        self.fd_diagnostic_overflow = {"retired": 0, "unavailable": 0}
+        self.fd_diagnostics = {outcome: [] for outcome in ("retired", "unavailable", "recovered")}
+        self.fd_diagnostic_overflow = dict.fromkeys(self.fd_diagnostics, 0)
         self.started = time.monotonic()
         for role, pid in roots.items():
             value = self._stat(pid)
@@ -125,6 +127,39 @@ class ProcessResources:
             confirmation=self._identity_metadata(identity.get("confirmation")),
             error=self._error_metadata(error), identity_error=identity.get("identity_error")))
 
+    def _count_descriptors(self, pid):
+        # Count handles without inspecting targets or socket endpoints.
+        count = 0
+        with os.scandir(self.proc / str(pid) / "fd") as entries:
+            for _ in entries:
+                count += 1
+                if count > 4096:
+                    raise ValueError("Process descriptor observation budget exceeded")
+        return count
+
+    def _observe_descriptors(self, key, role, before):
+        pid, _ = key
+        try:
+            count = self._count_descriptors(pid)
+        except PermissionError as denial:
+            if denial.errno != errno.EACCES or self._identity_after(key)["status"] != "current":
+                raise
+            # A live procfs FD table can briefly deny access. Accept a count
+            # only when the retry is bracketed by the original live identity.
+            time.sleep(FD_ACCESS_RETRY_SECONDS)
+            if self._identity_after(key)["status"] != "current":
+                raise
+            try:
+                count = self._count_descriptors(pid)
+            except OSError as retry_error:
+                raise denial from retry_error
+            identity = self._identity_after(key)
+            if identity["status"] != "current":
+                raise
+            self._fd_diagnostic(key, role, before, identity, denial, "fd-access-retry", "recovered")
+            return count, identity
+        return count, self._identity_after(key)
+
     def sample(self):
         if len(self.samples) >= self.max_samples:
             raise ValueError("Process observation sample budget exceeded")
@@ -173,14 +208,7 @@ class ProcessResources:
             self.max_cpu[key] = max(self.max_cpu.get(key, 0), value["cpu_ticks"])
             if self.open_resources:
                 try:
-                    # Count numeric handles only; never inspect targets, paths
-                    # or socket endpoints. Refuse an unbounded enumeration.
-                    with os.scandir(self.proc / str(pid) / "fd") as entries:
-                        count = 0
-                        for _ in entries:
-                            count += 1
-                            if count > 4096:
-                                raise ValueError("Process descriptor observation budget exceeded")
+                    count, identity = self._observe_descriptors(key, role, value)
                 except ValueError as error:
                     self._fd_diagnostic(key, role, value, {}, error,
                         "fd-enumeration", "unavailable")
@@ -188,7 +216,7 @@ class ProcessResources:
                 except OSError as error:
                     identity = self._identity_after(key)
                     # Only an absent FD directory can be explained by proven
-                    # original retirement. Permission/EIO/unknown stays failed.
+                    # original retirement. An unresolved read stays failed.
                     status = ("retired" if isinstance(error, FileNotFoundError)
                               and identity["status"] == "retired" else "unavailable")
                     self._fd_diagnostic(key, role, value, identity, error,
@@ -199,7 +227,6 @@ class ProcessResources:
                         continue
                     resource_unavailable.add(key)
                 else:
-                    identity = self._identity_after(key)
                     if identity["status"] == "current":
                         value["open_descriptors"] = count
                     else:
@@ -269,6 +296,12 @@ class ProcessResources:
                         sum(v["open_descriptors"] for k, v in values.items() if k in keys),
                     sampled_threads=None if keys & unavailable else
                         sum(v["threads"] for k, v in values.items() if k in keys))
+                current_unavailable = [
+                    event for event in self.fd_diagnostics["unavailable"]
+                    if event["sample_index"] == len(self.samples) and event["role"] == role
+                ]
+                if current_unavailable:
+                    groups[role]["unavailable_identity_observations"] = current_unavailable
         sample = dict(elapsed_seconds=round(time.monotonic() - self.started, 6), groups=groups)
         self.samples.append(sample)
         return sample

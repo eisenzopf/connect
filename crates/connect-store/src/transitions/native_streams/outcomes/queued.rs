@@ -31,6 +31,7 @@ impl Store {
     pub(super) fn complete_queued_native_stream(
         &self,
         receipt: &NativeStreamCommitted,
+        wait: Option<&crate::AuthorityWait>,
     ) -> Result<Option<OperationRecord>> {
         let CommittedOutcome::Queued { message_id } = &receipt.outcome else {
             return Ok(None);
@@ -50,8 +51,14 @@ impl Store {
             }
             scopes(&c, &row, completed)?
         };
-        let authority = self.try_acquire_authority(&required)?;
+        let authority = match wait {
+            Some(wait) => self.acquire_authority(&required, wait)?,
+            None => self.try_acquire_authority(&required)?,
+        };
         let mut c = self.try_connection()?;
+        if let Some(wait) = wait {
+            wait.check()?;
+        }
         // Another owner of this SAME immutable receipt may have settled it
         // between the first SQL interval and this one. Pick the read-only
         // transaction from this actual locked connection, never fall through to

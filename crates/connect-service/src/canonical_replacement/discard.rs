@@ -135,6 +135,32 @@ impl ParticipantReplacementLease for Invocation {
 }
 
 impl Runtime {
+    /// The original cut returned a typed pre-effect refusal after its cleanup
+    /// completed. Join only its exact allocation. The durable commit remains
+    /// uncertain and this path can never produce an OLD-restore receipt.
+    pub(super) async fn retire_refused_original_public_video(
+        &self,
+        root: &PreparedReplacement,
+        original: &Arc<WebRtcPhysicalBinding>,
+    ) -> Result<()> {
+        let adapter = self.webrtc.get().ok_or_else(Error::forbidden)?.adapter();
+        if !root.handle.cancel() {
+            return Err(Error::forbidden());
+        }
+        root.public_video.close_bridge();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            adapter.end_original_binding(
+                root.handle.intent().replacement.clone(),
+                original,
+                EndReason::Normal,
+            ),
+        )
+        .await
+        .map_err(|_| Error::new("cleanup-unconfirmed", "Original WebRTC close elapsed"))?
+        .map_err(|_| Error::new("cleanup-unconfirmed", "Original WebRTC close unconfirmed"))
+    }
+
     /// A successful result means this SAME Root retains its typed real close
     /// token. It is neither a published operation nor permission to thaw OLD.
     pub(crate) async fn discard_original_public_video_candidate(

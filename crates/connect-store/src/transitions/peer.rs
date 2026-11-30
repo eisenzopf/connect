@@ -76,11 +76,12 @@ pub(super) fn projection_scopes(
 /// links that the public API refuses. Never admit unbounded recursion or an
 /// unbounded lock set. No copied wire field selects a source.
 pub(crate) fn peer_operation_scopes(
+    store: &Store,
     c: &Connection,
     actor: &Actor,
     claim: &PeerOperationClaim,
 ) -> Result<Vec<AuthorityScope>> {
-    operation_source_scopes(c, actor, claim, true)
+    rows::authority_operation_scopes(c, actor, claim, true, Some(store))
 }
 pub(crate) fn operation_source_scopes(
     c: &Connection,
@@ -88,7 +89,7 @@ pub(crate) fn operation_source_scopes(
     claim: &PeerOperationClaim,
     require_permission: bool,
 ) -> Result<Vec<AuthorityScope>> {
-    rows::authority_operation_scopes(c, actor, claim, require_permission)
+    rows::authority_operation_scopes(c, actor, claim, require_permission, None)
 }
 
 /// Protected reply projection after an exact admitted control mutation. The

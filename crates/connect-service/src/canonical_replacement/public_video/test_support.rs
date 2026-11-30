@@ -273,11 +273,7 @@ impl Preparation {
     }
 }
 impl Runtime {
-    fn arm_public_video_decoded_metadata_probe_for_test(
-        &self,
-        operation_id: &str,
-        pause_capture: bool,
-    ) -> Result<PublicVideoDecodedMetadataProbe> {
+    pub(super) fn public_video_probe_root(&self, operation_id: &str) -> Result<Arc<PreparedReplacement>> {
         if operation_id.is_empty() || operation_id.len() > 256 {
             return Err(Error::forbidden());
         }
@@ -294,6 +290,14 @@ impl Runtime {
             }
             root
         };
+        Ok(root)
+    }
+    fn arm_public_video_decoded_metadata_probe_for_test(
+        &self,
+        operation_id: &str,
+        pause_capture: bool,
+    ) -> Result<PublicVideoDecodedMetadataProbe> {
+        let root = self.public_video_probe_root(operation_id)?;
         let p = &root.public_video;
         let mut slot = p
             .decoded_metadata_probe

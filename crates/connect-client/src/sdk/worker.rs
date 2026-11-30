@@ -7,6 +7,8 @@ mod events;
 mod media_admission;
 pub(super) mod media_routes;
 mod native_io;
+#[cfg(test)]
+mod native_retirement_tests;
 mod reconciliations;
 mod selections;
 mod video_epochs;
@@ -496,7 +498,7 @@ impl Shared {
         let binding = self
             .media
             .routes
-            .get(key)
+            .get_for_receive(key)
             .map_err(|e| Error::request(e.kind, None, false))?;
         if binding.binding.stream.stream_local_id.is_none()
             || !matches!(
@@ -535,7 +537,7 @@ impl Shared {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
         let expires = self.media_deadline(&options);
-        let route = self.media.routes.get(&key)?;
+        let route = self.media.routes.get_for_packet_send(&key)?;
         let target = self.media.keyframe_target(&key)?;
         self.queue_media(MediaSend::Keyframe { route, target }, options, expires)
             .await
@@ -549,7 +551,7 @@ impl Shared {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::media(ErrorKind::Cancelled, false));
         }
-        self.media.routes.get(key)?;
+        self.media.routes.get_for_receive(key)?;
         self.media.receive_feedback(key, options).await
     }
     pub(super) fn video_feedback_is_current(
@@ -627,6 +629,24 @@ impl Shared {
     }
     pub(super) fn retire_connection(&self, key: &OperationKey) -> Result<()> {
         retire_native(&self.native, &self.media, key)
+    }
+    pub(super) fn retire_transition(&self, key: &OperationKey, ids: &[ConnectionId]) -> Result<()> {
+        let fail = || Error::request(ErrorKind::Protocol, Some(key), false);
+        let cid = key.scope.conversation_id.as_ref().ok_or_else(fail)?;
+        let sid = key.scope.session_id.as_ref().ok_or_else(fail)?;
+        retire_scoped(
+            &self.native,
+            &self.media,
+            ids.iter().map(|id| (cid, sid, id)),
+        )
+    }
+    pub(super) fn retire_snapshot(&self, snapshot: &snapshot::Snapshot) -> Result<()> {
+        let retired = snapshot
+            .connections
+            .values()
+            .filter(|c| c.state == "retired")
+            .map(|c| (&c.conversation_id, &c.session_id, &c.id));
+        retire_scoped(&self.native, &self.media, retired)
     }
     pub(super) fn record_selection(
         &self,
@@ -844,15 +864,38 @@ fn retire_native(
     let cid = key.scope.conversation_id.as_ref().ok_or_else(fail)?;
     let sid = key.scope.session_id.as_ref().ok_or_else(fail)?;
     let conn = key.scope.connection_id.as_ref().ok_or_else(fail)?;
-    let mut cache = cache.lock().map_err(|_| fail())?;
-    if let Some(entry) = cache.get_mut(conn) {
-        if &entry.session != sid || &entry.conversation != cid {
-            return Err(fail());
+    retire_scoped(cache, media, std::iter::once((cid, sid, conn)))
+        .map_err(|e| Error::request(e.kind, Some(key), true))
+}
+
+// Publication happens only on a verified terminal control transition. A held
+// packet contains the old route and cannot acquire a replacement's authority.
+fn retire_scoped<'a>(
+    cache: &std::sync::Mutex<NativeCache>,
+    media: &media::Inbox,
+    retired: impl Iterator<Item = (&'a ConversationId, &'a SessionId, &'a ConnectionId)> + Clone,
+) -> Result<()> {
+    if retired.clone().next().is_none() {
+        return Ok(());
+    }
+    let mut cache = cache
+        .lock()
+        .map_err(|_| Error::local(ErrorKind::Protocol))?;
+    // Validate the whole observation before removing any local route.
+    if retired.clone().any(|(cid, sid, id)| {
+        cache
+            .get(id)
+            .is_some_and(|entry| &entry.session != sid || &entry.conversation != cid)
+    }) {
+        return Err(Error::local(ErrorKind::Protocol));
+    }
+    for (cid, sid, id) in retired {
+        if let Some(entry) = cache.get_mut(id).filter(|entry| !entry.ended) {
+            media.retire(cid, sid, id)?;
+            entry.ended = true;
+            entry.prepared = None;
+            media.routes.publish(id, entry);
         }
-        media.retire(cid, sid, conn)?;
-        entry.ended = true;
-        media.routes.publish(conn, entry);
-        entry.prepared = None;
     }
     Ok(())
 }

@@ -31,7 +31,7 @@ pub(super) struct TelephoneProjection {
     pub(super) member: connect_protocol::membership::MemberView,
     session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
-    role: String,
+    pub(super) role: String,
     accepted: serde_json::Value,
     pub(super) expires: i64,
 }
@@ -47,6 +47,44 @@ impl TelephoneMediaOrigin {
         &self.record
     }
 }
+impl TelephoneMediaOrigin {
+    pub(crate) fn publication_ack_facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<(
+        crate::authority_writer_boundary::phase_ledger::Key,
+        Vec<crate::AuthorityScope>,
+        i64,
+    )> {
+        use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
+        let live =
+            store.telephone_projection(c, self, crate::now() + 5, ProjectionPurpose::Media)?;
+        let row = rows::by_record(c, &self.record)?;
+        let mut required = admission::row_scopes(&row)?;
+        required.extend(store.telephone_established_scopes(c, self)?);
+        required.push(crate::AuthorityScope::record(
+            &self.record,
+            crate::AuthorityMode::Write,
+        )?);
+        let key = c.query_row(
+            "SELECT t.attempt_id,t.effect_id,p.result_json,n.reservation_id,n.plan_digest
+             FROM telephone_route_publications p JOIN telephone_replacement_commits t ON t.operation_record_id=p.operation_record_id
+             JOIN native_replacements n ON n.operation_record_id=t.operation_record_id
+             JOIN operations o ON o.record_id=p.operation_record_id
+             JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id
+             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id
+             WHERE o.record_id=?1 AND n.runtime_epoch=?2 AND t.runtime_epoch=?2 AND s.started=1 AND t.observation_json=?3 AND s.observation_json=?3
+             AND e.state='confirmed' AND e.provider='native-replacement-commit' AND e.attempt=1 AND e.submission_generation=1
+             AND o.command_type='connection.replace' AND o.ledger_version=1 AND o.state IN ('committing','unknown') AND o.result_json IS NULL AND o.tombstoned=0",
+            params![self.record, self.runtime, self.observation],
+            |r| Ok(Key {record:self.record.clone(),runtime:self.runtime.clone(),phase:"telephone-route-ack",stage:Stage::Confirm,
+                attempt:r.get(0)?,effect:r.get(1)?,expected:r.get(2)?,reservation:r.get(3)?,digest:r.get(4)?}),
+        ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+        Ok((key, crate::AuthorityScope::merged(&required)?, live.expires))
+    }
+}
+
 impl TelephoneMediaRead {
     pub(crate) fn interval(&self) -> &Arc<crate::AuthorityGuardSet> {
         &self._interval
@@ -82,7 +120,7 @@ impl TelephoneMediaRead {
 }
 fn require_origin(c: &Connection, origin: &TelephoneMediaOrigin, live: bool) -> Result<()> {
     let s = &origin.snapshot;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN operation_effects e ON e.id=t.effect_id JOIN operations o ON o.record_id=t.operation_record_id WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND t.runtime_epoch=?3 AND n.candidate_runtime_id=?5 AND n.candidate_connection_id=?2 AND n.generation=?4 AND t.observation_json=?6 AND e.state='confirmed' AND o.state='completed' AND (?7=0 OR l.retired=0))",params![origin.record,s.connection_id,origin.runtime,s.generation,s.runtime_connection_id,origin.observation,live],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN operation_effects e ON e.id=t.effect_id JOIN operations o ON o.record_id=t.operation_record_id WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND t.runtime_epoch=?3 AND n.candidate_runtime_id=?5 AND n.candidate_connection_id=?2 AND n.generation=?4 AND t.observation_json=?6 AND e.state='confirmed' AND (o.state='completed' OR (o.state IN ('committing','unknown') AND EXISTS(SELECT 1 FROM telephone_route_publications p WHERE p.operation_record_id=t.operation_record_id))) AND (?7=0 OR l.retired=0))",params![origin.record,s.connection_id,origin.runtime,s.generation,s.runtime_connection_id,origin.observation,live],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -200,12 +238,58 @@ impl Store {
         local_owner(self, &origin.owner, &origin.runtime)?;
         require_origin(c, &origin, true)?;
         let s = &origin.snapshot;
+        let installed: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM connections n
+             WHERE n.id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4
+             AND n.identity_id=?5 AND n.endpoint_id=?6 AND n.generation=?7
+             AND n.state IN ('ready','active') AND n.observed_runtime_id=?8
+             AND n.readiness_json IS NOT NULL)",
+                params![
+                    s.connection_id,
+                    s.session_id,
+                    s.participant_id,
+                    s.membership_epoch,
+                    s.identity_id,
+                    s.endpoint_id,
+                    s.generation,
+                    origin.runtime
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|_| Error::storage())?;
+        if !installed {
+            return Err(Error::forbidden());
+        }
+        self.telephone_route_projection(c, s, until, purpose)
+    }
+
+    /// Current route and participation rights independent of the route journal.
+    /// A caller separately proves exact installed or committed runtime custody.
+    pub(super) fn telephone_route_projection(
+        &self,
+        c: &Connection,
+        s: &TelephoneConnectionSnapshot,
+        until: i64,
+        purpose: ProjectionPurpose,
+    ) -> Result<TelephoneProjection> {
         let actor = actor_from_connection(c, &s.route_credential_id)?;
         actor.require("sip_dial")?;
         if actor.identity_id != s.route_owner_id || !actor.permits_recipient(&s.identity_id) {
             return Err(Error::forbidden());
         }
-        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections n JOIN endpoints e ON e.id=n.endpoint_id JOIN identities route ON route.id=e.route_owner_id AND route.tenant_id=e.tenant_id JOIN conversations v ON v.id=?1 AND v.tenant_id=e.tenant_id WHERE n.id=?2 AND n.session_id=?3 AND n.participant_id=?4 AND n.membership_epoch=?5 AND n.identity_id=?6 AND n.endpoint_id=?7 AND n.generation=?8 AND n.state IN ('ready','active') AND n.observed_runtime_id=?9 AND n.readiness_json IS NOT NULL AND e.identity_id=?6 AND e.device_id=?10 AND e.transport='telephone' AND e.address=?11 AND e.secret_ref=?12 AND e.verification_state='verified' AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) capability WHERE capability.value='audio') AND route.id=?13 AND route.revoked=0 AND v.closed=0)",params![s.conversation_id,s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,origin.runtime,s.device_id,s.endpoint_address,s.route_reference,s.route_owner_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let valid: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM endpoints e
+             JOIN identities route ON route.id=e.route_owner_id AND route.tenant_id=e.tenant_id
+             JOIN conversations v ON v.id=?1 AND v.tenant_id=e.tenant_id
+             WHERE e.id=?2 AND e.identity_id=?3 AND e.device_id=?4 AND e.transport='telephone'
+             AND e.address=?5 AND e.secret_ref=?6 AND e.verification_state='verified'
+             AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) capability WHERE capability.value='audio')
+             AND route.id=?7 AND route.revoked=0 AND v.closed=0)",
+            params![s.conversation_id, s.endpoint_id, s.identity_id, s.device_id,
+                    s.endpoint_address, s.route_reference, s.route_owner_id],
+            |r| r.get(0),
+        ).map_err(|_|Error::storage())?;
         if !valid {
             return Err(Error::forbidden());
         }
@@ -286,34 +370,85 @@ impl Store {
             capabilities: serde_json::json!({"audio_codecs":[{"name":match s.media.codec.to_ascii_lowercase().as_str() {"pcmu"=>"g.711-mu","pcma"=>"g.711-a",_=>&s.media.codec},"params":{"sample_rate":s.media.clock_rate_hz,"channels":s.media.channels,"fmtp":s.media.fmtp}}]}),
         })
     }
+    #[cfg(test)]
     pub fn project_telephone_replacement_committed(
         &self,
         capture: &TelephoneReplacementCommitted,
     ) -> Result<Arc<TelephoneMediaOrigin>> {
+        let origin = self.prepare_telephone_route_publication(capture)?;
+        self.complete_telephone_route_publication(&origin)?;
+        Ok(origin)
+    }
+
+    /// Project exactly the committed engine cut. The operation remains pending until
+    /// the runtime installs the established packet grants for the same generation.
+    pub fn prepare_telephone_route_publication(
+        &self,
+        capture: &TelephoneReplacementCommitted,
+    ) -> Result<Arc<TelephoneMediaOrigin>> {
+        self.prepare_telephone_publication(capture, None)
+    }
+
+    /// Project only the exact SIP route already carrying admitted programme.
+    pub fn prepare_telephone_programme_publication(
+        &self,
+        capture: &TelephoneReplacementCommitted,
+        programme: &super::TelephoneProgrammePreparation,
+    ) -> Result<Arc<TelephoneMediaOrigin>> {
+        if !programme.matches_attempt(&capture.attempt) {
+            return Err(Error::forbidden());
+        }
+        // Observe a definitive resolver refusal before claiming the original
+        // record. Repeating empty writer intervals can suppress that refusal.
+        // The transaction still checks its own fresh exact cut and route lease.
+        programme.preflight_journal_route(self)?;
+        self.prepare_telephone_publication(capture, Some(programme))
+    }
+
+    fn prepare_telephone_publication(
+        &self,
+        capture: &TelephoneReplacementCommitted,
+        programme: Option<&super::TelephoneProgrammePreparation>,
+    ) -> Result<Arc<TelephoneMediaOrigin>> {
+        use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
         let a = &capture.attempt;
         let p = &a.resources.attempt.origin.submitted.attempt.prepared;
         let s = &a.snapshot;
         local_owner(self, &p.owner, &p.runtime)?;
-        let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                let row = rows::by_record(&c, &p.record)?;
-                let mut scopes = admission::row_scopes(&row)?;
-                scopes.extend(crate::authority_admission::conversation_scopes(
-                    &c,
-                    &s.conversation_id,
-                    crate::AuthorityMode::Write,
-                )?);
-                crate::AuthorityScope::merged(&scopes)
-            },
-        )?;
-        let mut c = self.connection_with_authority(&held)?;
+        let derive = |c: &Connection| {
+            if programme.is_some() {
+                return super::commit::programme_observation_scopes(c, a);
+            }
+            let row = rows::by_record(c, &p.record)?;
+            let mut scopes = admission::row_scopes(&row)?;
+            scopes.extend(crate::authority_admission::conversation_scopes(
+                c,
+                &s.conversation_id,
+                crate::AuthorityMode::Write,
+            )?);
+            crate::AuthorityScope::merged(&scopes)
+        };
+        let (held, mut c) = if programme.is_some() {
+            self.telephone_state_change_sql(derive)?
+        } else {
+            let held = self.stable_authority(
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                || {
+                    let c = self.connection()?;
+                    derive(&c)
+                },
+            )?;
+            let c = self.connection_with_authority(&held)?;
+            (held, c)
+        };
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
+        if !self.authority_covers(&held, &derive(&tx)?) {
+            return Err(Error::forbidden());
+        }
         let audience =
             crate::provisioning::canonical_json(&serde_json::json!(capture.audience.values))?;
         let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t JOIN native_replacement_steps step ON step.operation_record_id=t.operation_record_id AND step.phase='commit' AND step.attempt_id=t.attempt_id AND step.effect_id=t.effect_id JOIN operation_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5 AND t.observation_json=?6 AND t.audience_json=?7 AND step.observation_json=?6 AND e.state='confirmed')",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor,capture.observation,audience],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -327,7 +462,11 @@ impl Store {
             snapshot: s.clone(),
             observation: capture.observation.clone(),
         });
-        if row.record.state == OperationState::Completed {
+        let projected: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM telephone_route_publications WHERE operation_record_id=?1)",
+            [&p.record], |r| r.get(0),
+        ).map_err(|_| Error::storage())?;
+        if row.record.state == OperationState::Completed || projected {
             require_origin(&tx, &origin, false)?;
             return Ok(origin);
         }
@@ -345,11 +484,47 @@ impl Store {
                 "Telephone lifecycle journal capacity exhausted",
             ));
         }
-        let inserted=tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,'ready',1,?8,?9,?10 FROM connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,p.runtime,crate::now(),observed["readiness"].to_string(),s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
+        let recorded_at = crate::now();
+        let revision: u64 = tx.query_row(
+            "SELECT topology_revision FROM sessions WHERE id=?1 AND topology_revision<9007199254740990",
+            [&s.session_id], |r| r.get::<_, u64>(0),
+        ).optional().map_err(|_| Error::storage())?.ok_or_else(conflict)? + 1;
+        let retained = rows::request(&row)?.intent.retained().to_owned();
+        let result = serde_json::json!({"retained_connection_ids":[retained],"admitted_connection_ids":[s.connection_id],"retired_connection_ids":[s.source_connection_id],"conversation_revision":null,"connection_id":s.connection_id,"replaces":s.source_connection_id,"generation":s.generation,"participant_id":s.participant_id,"membership_epoch":s.membership_epoch,"endpoint_id":s.endpoint_id,"device_id":s.device_id,"readiness":observed["readiness"],"session_revision":revision}).to_string();
+        let ledger = if let Some(programme) = programme {
+            let reader = programme.observe_committed_route()?;
+            reader.require_control_current()?;
+            let key = Key {
+                record: p.record.clone(),
+                runtime: p.runtime.clone(),
+                phase: "telephone-programme-publication",
+                stage: Stage::Confirm,
+                attempt: a.attempt.clone(),
+                effect: a.effect.clone(),
+                expected: capture.observation.clone(),
+                reservation: p.reservation.clone(),
+                digest: p.hash.clone(),
+            };
+            Some(
+                self.authority_writer_boundary
+                    .telephone_programme_publication_ledger(
+                        self,
+                        &tx,
+                        &held,
+                        key,
+                        s,
+                        &result,
+                        recorded_at,
+                    )?,
+            )
+        } else {
+            None
+        };
+        let inserted=tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,'ready',1,?8,?9,?10 FROM connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,p.runtime,recorded_at,observed["readiness"].to_string(),s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
         if inserted != 1 {
             return Err(conflict());
         }
-        tx.execute("INSERT INTO connection_offers(connection_id,runtime_connection_id,operation_id,credential_id,offer_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![s.connection_id,s.runtime_connection_id,row.record.operation_id,s.route_credential_id,serde_json::json!({"transport":"sip","media":s.media}).to_string(),crate::now()]).map_err(|_|Error::storage())?;
+        tx.execute("INSERT INTO connection_offers(connection_id,runtime_connection_id,operation_id,credential_id,offer_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![s.connection_id,s.runtime_connection_id,row.record.operation_id,s.route_credential_id,serde_json::json!({"transport":"sip","media":s.media}).to_string(),recorded_at]).map_err(|_|Error::storage())?;
         let old_retired: bool = tx
             .query_row(
                 "SELECT state='retired' FROM connections WHERE id=?1",
@@ -363,17 +538,10 @@ impl Store {
         )
         .map_err(|_| Error::storage())?;
         tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND state!='retired'",params![s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
-        let changed=tx.execute("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1 AND topology_revision<9007199254740990",params![s.session_id,crate::now()]).map_err(|_|Error::storage())?;
+        let changed=tx.execute("UPDATE sessions SET topology_revision=topology_revision+1,updated_at=?2 WHERE id=?1 AND topology_revision<9007199254740990",params![s.session_id,recorded_at]).map_err(|_|Error::storage())?;
         if changed != 1 {
             return Err(conflict());
         }
-        let revision: u64 = tx
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id=?1",
-                [&s.session_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
         if row.record.state == OperationState::Preparing {
             tx.execute(
                 "UPDATE operations SET state='committing' WHERE record_id=?1",
@@ -381,16 +549,14 @@ impl Store {
             )
             .map_err(|_| Error::storage())?;
         }
-        let retained_connection_id = rows::request(&row)?.intent.retained().to_owned();
-        let result = serde_json::json!({"retained_connection_ids":[retained_connection_id],"admitted_connection_ids":[s.connection_id],"retired_connection_ids":[s.source_connection_id],"conversation_revision":null,"connection_id":s.connection_id,"replaces":s.source_connection_id,"generation":s.generation,"participant_id":s.participant_id,"membership_epoch":s.membership_epoch,"endpoint_id":s.endpoint_id,"device_id":s.device_id,"readiness":observed["readiness"],"session_revision":revision});
         tx.execute(
-            "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
-            params![p.record, result.to_string()],
+            "INSERT INTO telephone_route_publications(operation_record_id,result_json) VALUES(?1,?2)",
+            params![p.record, result],
         )
         .map_err(|_| Error::storage())?;
         tx.execute("INSERT INTO telephone_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![p.record,s.connection_id,p.runtime,s.generation]).map_err(|_|Error::storage())?;
         workers::invalidate(&tx, &p.record)?;
-        native_handoffs::touch(&tx, &p.record, self)?;
+        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
         if !old_retired {
             emit(
                 &tx,
@@ -419,9 +585,60 @@ impl Store {
         )?;
         crate::session_reconnect::connected(&tx, &s.session_id)?;
         require_origin(&tx, &origin, false)?;
+        drop(ledger);
         tx.commit().map_err(|_| Error::storage())?;
         Ok(origin)
     }
+    /// Finish the same immutable projection after the original runtime has installed its routes.
+    /// A failed SQL write can be retried without redialing or repeating the cut.
+    pub fn complete_telephone_route_publication(
+        &self,
+        origin: &TelephoneMediaOrigin,
+    ) -> Result<()> {
+        local_owner(self, &origin.owner, &origin.runtime)?;
+        let (held, mut c) = self.telephone_state_change_sql(|c| {
+            let row = rows::by_record(c, &origin.record)?;
+            // Final acknowledgement changes no route eligibility. Reader custody
+            // protects its exact authorities without revoking the installed grants.
+            let mut scopes = admission::row_scopes(&row)?;
+            if row.record.state != OperationState::Completed {
+                scopes.extend(self.telephone_established_scopes(c, origin)?);
+                scopes.push(crate::AuthorityScope::record(
+                    &origin.record,
+                    crate::AuthorityMode::Write,
+                )?);
+            }
+            crate::AuthorityScope::merged(&scopes)
+        })?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let row = rows::by_record(&tx, &origin.record)?;
+        admission::require_row(self, &held, &row)?;
+        if row.record.state == OperationState::Completed {
+            return require_origin(&tx, origin, false);
+        }
+        let recorded_at = crate::now();
+        let permit = self.authority_writer_boundary.telephone_route_ack_ledger(
+            self,
+            &tx,
+            &held,
+            origin,
+            recorded_at,
+        )?;
+        let changed = tx.execute(
+            "UPDATE operations SET state='completed', result_json=(SELECT result_json FROM telephone_route_publications WHERE operation_record_id=?1),
+                 revision=revision+1,updated_at=?2 WHERE record_id=?1 AND state IN ('committing','unknown') AND result_json IS NULL",
+            params![origin.record, recorded_at],
+        ).map_err(|_| Error::storage())?;
+        if changed != 1 {
+            return Err(conflict());
+        }
+        drop(permit);
+        native_handoffs::event(&tx, &rows::by_record(&tx, &origin.record)?, self)?;
+        tx.commit().map_err(|_| Error::storage())
+    }
+
     pub fn settle_telephone_connection_cleanup(
         &self,
         origin: &TelephoneMediaOrigin,
@@ -446,6 +663,11 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         require_origin(&tx, origin, false)?;
+        // A physically absent projected route cannot become publicly established.
+        // Preserve the original confirmed cut for reconciliation.
+        if tx.execute("UPDATE operations SET state='unknown' WHERE record_id=?1 AND state='committing' AND EXISTS(SELECT 1 FROM telephone_route_publications WHERE operation_record_id=?1)", [&origin.record]).map_err(|_| Error::storage())? == 1 {
+            native_handoffs::touch(&tx, &origin.record, self)?;
+        }
         let retired: bool = tx
             .query_row(
                 "SELECT state='retired' FROM connections WHERE id=?1",

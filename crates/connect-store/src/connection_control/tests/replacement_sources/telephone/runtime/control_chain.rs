@@ -39,10 +39,13 @@ fn submission_control_waits_for_sql_and_same_attempt_write_remains_current_and_o
     assert_eq!(f.count("operation_effects"), before);
     let scene_scope =
         crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
-    let other = f
+    let media = f
         .store
         .try_acquire_authority(&[scene_scope.clone()])
         .unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let other = f.store.try_acquire_authority(&[record]).unwrap();
     assert!(f
         .store
         .try_begin_telephone_replacement_submission_with_wait(read, &wait)
@@ -86,6 +89,7 @@ fn submission_control_waits_for_sql_and_same_attempt_write_remains_current_and_o
         "reconciliation-required"
     );
     assert_eq!(f.count("operation_effects"), before + 1);
+    drop(media);
     f.store
         .record_telephone_replacement_uncertain(&attempt.uncertain())
         .unwrap();
@@ -227,7 +231,7 @@ fn expired_initial_submission_cap_never_renews_but_current_physical_write_is_ind
 }
 
 #[test]
-fn allocation_control_begin_returns_original_attempt_only_after_actual_reader_drain() {
+fn allocation_control_begin_excludes_only_an_original_record_reader() {
     let (f, origin, sources, _, key) = setup_runtime(true);
     let prepared = prepared(&f, &origin, &sources);
     let wait = crate::AuthorityWait::new(Duration::from_secs(2));
@@ -243,7 +247,10 @@ fn allocation_control_begin_returns_original_attempt_only_after_actual_reader_dr
         )
         .unwrap();
     let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
-    let other = f.store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let media = f.store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let other = f.store.try_acquire_authority(&[record]).unwrap();
     let before = f.count("operation_effects");
     assert!(f
         .store
@@ -275,6 +282,7 @@ fn allocation_control_begin_returns_original_attempt_only_after_actual_reader_dr
         .unwrap();
     assert!(read.current() && read.expires_at() <= until);
     drop(read);
+    drop(media);
     f.store
         .record_telephone_replacement_uncertain(&attempt.uncertain())
         .unwrap();

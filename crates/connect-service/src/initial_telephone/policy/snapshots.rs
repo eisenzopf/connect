@@ -74,7 +74,19 @@ impl Leg {
             .registration
             .lock()
             .map_err(|_| connect_protocol::Error::storage())?;
-        hold();
+        let origin = self
+            .origin()
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        if !self
+            .ordinary_lifetime_is_current(&origin, || Err(connect_protocol::Error::storage()))?
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let context = self.context.get().and_then(Weak::upgrade)
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        if !context.with_mapping_writer_for_test(hold) {
+            return Err(connect_protocol::Error::forbidden());
+        }
         Ok(())
     }
     pub(crate) fn enroll_snapshot_route(
@@ -121,6 +133,24 @@ impl Leg {
         );
         routes.published.store(Arc::new(next));
         Ok(())
+    }
+
+    /// The dialog watcher can use the same enrolled unary grant as the media
+    /// writer. A missing or revoked grant needs an authoritative lifetime
+    /// decision because the dialog may still carry a separately permitted signal.
+    pub(in crate::initial_telephone) fn ordinary_lifetime_is_current(
+        &self,
+        origin: &InitialTelephoneMediaOrigin,
+        fallback: impl FnOnce() -> connect_protocol::Result<bool>,
+    ) -> connect_protocol::Result<bool> {
+        if self.snapshot_read(None).is_ok_and(|(_, read)| {
+            read.phase() == connect_store::InitialTelephonePacketPhase::Ordinary
+                && read.phone().origin().record_id() == origin.record_id()
+                && read.current()
+        }) {
+            return Ok(true);
+        }
+        fallback()
     }
 
     pub(super) fn snapshot_read(

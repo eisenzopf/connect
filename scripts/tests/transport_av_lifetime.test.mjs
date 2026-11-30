@@ -108,6 +108,7 @@ async function exerciseLifetime(isolated = false) {
         }
         assert.equal(observation.original_tasks_joined, true);
         assert.equal(observation.original_tasks_started, 30);
+        assert.equal(observation.programme_join_deadline, null);
         assert.equal(pendingReads, 0); assert.equal(stoppedReads, 12);
         assert.equal(pendingFeedbackReads, 0); assert.equal(stoppedFeedbackReads, 6);
         assert.ok(performance.now() - began >= (isolated ? 62200 : 62500));

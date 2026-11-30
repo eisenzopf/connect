@@ -50,13 +50,20 @@ impl Runtime {
         let Some(uncertain) = uncertain else {
             return Ok(());
         };
-        retry_metadata(&self.stop, || {
+        let recorded = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let uncertain = uncertain.clone();
             store_call(move || store.native_replacement_start_uncertain(&uncertain))
         })
-        .await?;
-        retry_metadata(&self.stop, || {
+        .await;
+        if let Err(error) = &recorded {
+            tracing::debug!(target: "connect_service::original_replacement_terminal",
+                boundary = "pre-public-cleanup", stage = "uncertain-start-record",
+                record = %saved.origin.record_id(), result_code = %error.code, detail = %error.message,
+                "Original uncertain Start could not be recorded");
+        }
+        recorded?;
+        let stopped = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let uncertain = uncertain.clone();
             let absent = crate::canonical_native::Absent {
@@ -70,7 +77,14 @@ impl Runtime {
                     .map(|_| ())
             })
         })
-        .await
+        .await;
+        if let Err(error) = &stopped {
+            tracing::debug!(target: "connect_service::original_replacement_terminal",
+                boundary = "pre-public-cleanup", stage = "uncertain-start-stopped",
+                record = %saved.origin.record_id(), result_code = %error.code, detail = %error.message,
+                "Original uncertain Start could not be settled");
+        }
+        stopped
     }
 }
 

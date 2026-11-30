@@ -78,14 +78,15 @@ export class SwitchingMediaReader {
                     // original selection's paired capture reaches its caller.
                     const aborted = new AbortController();
                     let timer;
+                    const deadline = Symbol();
                     const stopped = new Promise(done => {
                         this.#parent.addEventListener("abort", () => done(false), { once: true, signal: aborted.signal });
-                        timer = setTimeout(() => done(false), Math.max(0, until - performance.now()));
+                        timer = setTimeout(() => done(deadline), Math.max(0, Math.ceil(until - performance.now())));
                     });
                     try {
                         const confirmed = await Promise.race([pending.observed, stopped]);
                         if (this.#parent.aborted) throw readError("cancelled");
-                        if (performance.now() >= until) throw readError("deadline");
+                        if (confirmed === deadline || performance.now() >= until) throw readError("deadline");
                         if (!confirmed) throw this.#failure ?? failure;
                     } finally { clearTimeout(timer); aborted.abort(); }
                     continue;

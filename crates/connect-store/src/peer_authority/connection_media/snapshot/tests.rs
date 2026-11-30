@@ -437,6 +437,19 @@ fn unchanged_packet_metadata_is_retained_for_each_bounded_sql_observer() {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_store(|_| ()).0
+    }
+
+    fn with_second_connection() -> (Self, Store) {
+        Self::with_store(|original| {
+            // Opening a Store validates the committed schema. Open both handles
+            // before adding the test table they will then observe independently.
+            Store::open_administration(original.path(), connect_protocol::Limits::default())
+                .unwrap()
+        })
+    }
+
+    fn with_store<T>(additional: impl FnOnce(&Store) -> T) -> (Self, T) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(
@@ -445,6 +458,7 @@ impl Fixture {
             )
             .unwrap(),
         );
+        let additional = additional(&store);
         store
             .connection()
             .unwrap()
@@ -454,13 +468,16 @@ impl Fixture {
             )
             .unwrap();
         let packet_scope = Some(store.retain_packet_observers().unwrap());
-        Self {
-            packet_scope,
-            _dir: dir,
-            store,
-            read: AuthorityScope::identity("packet-test", AuthorityMode::Read).unwrap(),
-            write: AuthorityScope::identity("packet-test", AuthorityMode::Write).unwrap(),
-        }
+        (
+            Self {
+                packet_scope,
+                _dir: dir,
+                store,
+                read: AuthorityScope::identity("packet-test", AuthorityMode::Read).unwrap(),
+                write: AuthorityScope::identity("packet-test", AuthorityMode::Write).unwrap(),
+            },
+            additional,
+        )
     }
     fn derive(&self, c: &Connection) -> Result<(i64, Vec<AuthorityScope>)> {
         let value = c
@@ -730,7 +747,7 @@ fn packet_metadata_memo_invalidates_external_own_clock_connection_and_source_cha
     // A second real clock change is independently valid, so establish one
     // unchanged wall-clock interval for the exact invocation-count assertions.
     for _ in 0..8 {
-        let f = Fixture::new();
+        let (f, other) = Fixture::with_second_connection();
         let memo = Memo::default();
         let source = new_metadata();
         let other_source = new_metadata();
@@ -800,8 +817,6 @@ fn packet_metadata_memo_invalidates_external_own_clock_connection_and_source_cha
         );
         // SQLite data_version/total_changes counters are connection-local; equal
         // counters from a different Connection can never validate this entry.
-        let other = Store::open_administration(f.store.path(), connect_protocol::Limits::default())
-            .unwrap();
         let _other_packet_scope = other.retain_packet_observers().unwrap();
         assert_eq!(cached(&other, &memo, None, derive).unwrap().0, 3);
         if crate::now() != second {

@@ -382,16 +382,10 @@ pub(super) fn recover_one(
         return super::native_consultations::recover_one(c, row, store);
     }
     if row.native_stream {
-        super::native_streams::recover_one(c, row, store)?;
-        return Ok(
-            rows::by_record(c, &row.record.record_id)?.record.revision != row.record.revision
-        );
+        return super::native_streams::recover_one(c, row, store, authority);
     }
     if row.native {
-        super::native_offers::recover_one(c, row, store)?;
-        return Ok(
-            rows::by_record(c, &row.record.record_id)?.record.revision != row.record.revision
-        );
+        return super::native_offers::recover_one(c, row, store, authority);
     }
     if !row.ledger || row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(false);

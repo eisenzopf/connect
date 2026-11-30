@@ -1,6 +1,6 @@
 //! Signed native AV resources and explicit post-commit video gates, not quality qualification.
 use super::*;
-#[path = "av/operation_completion.rs"]
+#[path = "../../../../media_operation_completion.rs"]
 mod operation_completion;
 #[path = "av/transfer.rs"]
 pub(super) mod transfer;

@@ -17,6 +17,21 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
         .join("../..")
         .canonicalize()
         .unwrap();
+    let mut filter = "off,connect_service::original_replacement_terminal=debug,connect_service::canonical_replacement=debug,connect_store::authority_summary=debug,rvoip_core::replacement_commit=debug".to_owned();
+    if std::env::var_os("CONNECT_GATE6_AUDIO_CUT_DIAGNOSTICS").as_deref() == Some("1".as_ref()) {
+        filter.push_str(
+            ",rvoip_core::managed_audio_cut_timing=trace,rvoip_core::audio_summary=debug",
+        );
+    }
+    let _audio_timeline = audio_trace::install(&root, Some(&filter));
+    if _audio_timeline.is_none() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_ansi(false)
+            .with_timer(tracing_subscriber::fmt::time::uptime())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     let mut f =
         Fixture::with_extra_scopes("EdDSA", 12, true, true, true, &["connection.replace"]).await;
     let ca = certificate(&mut f);
@@ -159,6 +174,35 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
     let mut runner = command.spawn().unwrap();
 
     let observed=AssertUnwindSafe(async {
+        if std::env::var_os("CONNECT_GATE6_HOLD_WARM_SUCCESSOR").is_some() {
+            let operation = format!("{ORIGINAL}-0-0");
+            let probe = f.server.service.arm_canonical_preparation_custody_probe_for_test(
+                &operation,
+                connect_service::canonical_media_projection_fixture::PreparationCustodyPhase::ManagedFinalPrepared,
+            ).unwrap();
+            tokio::time::timeout(Duration::from_secs(20), probe.entered())
+                .await.expect("exact warmed WebRTC successor reached final preparation");
+            let db = rusqlite::Connection::open_with_flags(
+                &f.config.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            ).unwrap();
+            let record: String = db.query_row(
+                "SELECT record_id FROM operations WHERE operation_id=?1", [&operation],
+                |row| row.get(0),
+            ).unwrap();
+            let original = f.server.service
+                .canonical_replacement_successor_observer_for_test(&record).unwrap();
+            let closed = tokio::time::timeout(Duration::from_millis(750), async {
+                loop {
+                    if original.snapshot().is_ok_and(|sample| sample.phase == Some("closed")) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }).await;
+            probe.release();
+            closed.expect("adapter expired the exact warmed packet before the first cut");
+            eprintln!("focused WebRTC cut held until original warmed reservation expired");
+        }
         let complete=tokio::time::timeout(Duration::from_secs(100),async {
             loop {
                 let path=directory.join("roundtrip-complete.json");
@@ -180,7 +224,22 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             let proof=moves.iter().find(|row|row["operation_id"]==operation_id).unwrap();
             let root=f.server.store.execute_operation_action(&source_credentials[phase],OperationAction::Get{operation_id:operation_id.clone()}).unwrap();
             assert_eq!(root.state,OperationState::Completed);assert_eq!(root.record_id,proof["record_id"]);
-            assert!(root.effects.iter().any(|effect|effect.provider=="native-replacement-commit"&&effect.state==connect_protocol::transitions::EffectState::Confirmed));
+            let commits: Vec<_> = root
+                .effects
+                .iter()
+                .filter(|effect| effect.provider == "native-replacement-commit")
+                .collect();
+            assert_eq!(
+                commits.len(),
+                1,
+                "{operation_id}: expected one final commit attempt on record {}",
+                root.record_id
+            );
+            assert_eq!(
+                commits[0].state,
+                connect_protocol::transitions::EffectState::Confirmed,
+                "{operation_id}: final commit was not confirmed"
+            );
             let (source,candidate,generation):(String,String,u64)=db.query_row(
                 "SELECT o.connection_id,n.candidate_connection_id,n.generation FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",[&root.record_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
             assert_eq!(source,proof["source"]);assert_eq!(candidate,proof["target"]);assert_eq!(generation,phase as u64+2);
@@ -196,7 +255,15 @@ async fn canonical_chromium_two_session_av_moves_and_returns_reuse_original_devi
             assert_eq!(device,if phase==0 {target.device_id.clone()}else{f.client.device_id.clone()});
             assert_eq!(proof["generation"],phase as u64+2);assert_eq!(proof["readiness"]["video"]["decoder_startup"],"fresh-peer-first-decoded-frame");
             assert!(proof["readiness"]["audio"]["decoded_samples"].as_u64().unwrap()>=960);
-            assert!(proof["readiness"]["video"]["decoded_keyframes"].as_u64().unwrap()>0);
+            let public_ready = &proof["public_video_ready"];
+            if public_ready.is_null() {
+                assert!(proof["readiness"]["video"]["decoded_keyframes"].as_u64().unwrap() > 0);
+            } else {
+                assert_eq!(public_ready["operation_record_id"], proof["record_id"]);
+                let decoded = &public_ready["public_video_readiness"];
+                assert_eq!(decoded["decoder_startup"], "fresh-receiver-first-decoded-frame");
+                assert!(decoded["decoded_keyframes"].as_u64().unwrap() > 0);
+            }
         }}
         for index in [1,3] {let (state,generation):(String,u64)=db.query_row("SELECT state,generation FROM connections WHERE id=?1",[format!("browser-wire-connection-{index}")],|row|Ok((row.get(0)?,row.get(1)?))).unwrap();assert_eq!((state.as_str(),generation),("ready",1));}
         for sid in &sessions {let state:String=db.query_row("SELECT state FROM sessions WHERE id=?1",[sid],|row|row.get(0)).unwrap();assert_eq!(state,"accepted");}

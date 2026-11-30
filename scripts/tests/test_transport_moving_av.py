@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,9 +15,31 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'scripts'))
 from lib.package_environment import fixture_environment
 from lib.transport_av import opus_packets, ivf_frames, decode_completed, marker_profile
-from lib.transport_moving_av import audio_decode, video_decode, timeline, rows, summarize, marker_alignment, arrival_marker_edges, original_audio_quantum, native_cut_membership
+from lib.transport_moving_av import audio_decode, video_decode, timeline, rows, summarize, marker_alignment, arrival_marker_edges, audio_marker_edges, original_audio_quantum, native_cut_membership
 from lib.transport_movement_profile import MOVE_START_OFFSETS_MS, MOVES_PER_SESSION, TOTAL_MOVES, MOVEMENT_PROFILE, MOVEMENT_PROFILE_SHA256
 from lib.media_transition_coverage import transition_coverage, clean_bin_durations
+
+
+class MovingAudioIdentity(unittest.TestCase):
+    def test_authored_gain_drop_cannot_mask_an_actual_wrong_tone(self):
+        from lib.transport_moving_av import audio_identity_block, FREQUENCIES
+
+        def tone(hz, packet, peak):
+            return [peak * math.sin(2 * math.pi * hz * (packet*120 + i) / 6000)
+                    for i in range(120)]
+
+        for index, expected in enumerate(FREQUENCIES):
+            reference = [tone(expected, packet, .7 if packet < 2 else .05)
+                         for packet in range(5)]
+            self.assertTrue(audio_identity_block(reference, index))
+            self.assertFalse(audio_identity_block([[0]*120 for _ in range(5)], index))
+            for wrong in set(FREQUENCIES) - {expected}:
+                for packet in range(5):
+                    for peak in (.05, .7):
+                        with self.subTest(expected=expected, wrong=wrong, packet=packet, peak=peak):
+                            mixed = reference.copy()
+                            mixed[packet] = tone(wrong, packet, peak)
+                            self.assertFalse(audio_identity_block(mixed, index))
 
 
 class TransitionCoverage(unittest.TestCase):
@@ -57,7 +80,7 @@ class TransitionCoverage(unittest.TestCase):
     def test_native_summary_keeps_raw_missing_media_and_source_refusals(self):
         route=dict(index=0,peer_index=3,excluded_rows={},received_clocks={'audio':1,'video':1},
             audio_cuts=[dict(id='original',atMs=15100)],video_cuts=[dict(id='original',atMs=15100)])
-        audio=[dict(row=dict(elapsed_ms=2000+i*20,original_programme_audio_quantum=i),level=.05)
+        audio=[dict(row=dict(elapsed_ms=2000+i*20,sequence=i,timestamp=i*960,ssrc=7,original_programme_audio_quantum=i),level=.05)
             for i in range(3000) if not 15000<=2000+i*20<15400]
         video=[dict(row=dict(elapsed_ms=2000+i*1000/30,timestamp=i*3000),level=0,hash=str(i),wrong_source=0)
             for i in range(1800) if not 15000<=2000+i*1000/30<15400]
@@ -107,6 +130,34 @@ class NativeSourceIdentity(unittest.TestCase):
 
 
 class MovingArrivalGroups(unittest.TestCase):
+    @staticmethod
+    def audio_packets(levels, arrivals):
+        return [dict(level=level, row=dict(elapsed_ms=arrival, ssrc=7,
+                    sequence=(65530 + n) % 2**16, timestamp=(2**32 - 4800 + 960*n) % 2**32))
+                for n, (level, arrival) in enumerate(zip(levels, arrivals))]
+
+    def test_original_contiguous_audio_late_arrival_preserves_real_pulse_time(self):
+        levels = [.035] * 13 + [.344, .494, .494]
+        arrivals = [20*n for n in range(12)] + [279.43, 282.16, 300.07, 302.33]
+        result = audio_marker_edges(self.audio_packets(levels, arrivals))
+        self.assertEqual(result['edges_seconds'], [282.16 / 1000])
+        self.assertEqual(result['missing_intervals'], 0)
+
+    def test_single_original_high_transient_cannot_count_as_cadence_pulse(self):
+        levels = [.035] * 13 + [.058, .049] + [.035] * 14 + [.344, .494]
+        result = audio_marker_edges(self.audio_packets(levels, [20*n for n in range(len(levels))]))
+        self.assertEqual(result['edges_seconds'], [.58])
+        self.assertEqual(result['unproven_onsets'], 1)
+
+    def test_audio_loss_at_pulse_cannot_borrow_the_preceding_quiet_run(self):
+        levels = [.035] * 13 + [.344, .494, .494]
+        packets = self.audio_packets(levels, [20*n for n in range(len(levels))])
+        del packets[12]
+        result = audio_marker_edges(packets)
+        self.assertEqual(result['edges_seconds'], [])
+        self.assertEqual(result['missing_intervals'], 1)
+        self.assertEqual(result['unproven_onsets'], 1)
+
     def test_equal_arrivals_establish_one_onset_without_retiming(self):
         times=[i*.02 for i in range(12)]+[.24,.24]
         result=arrival_marker_edges([.03]*12+[.7,.7],times,low=.045,high=.055,max_gap=.05)
@@ -275,8 +326,8 @@ class MovingCustody(unittest.TestCase):
         self.assertEqual(result['independently_decoded_receive_marker_alignment']['limits'],{'median_abs_skew_ms':80,'p95_abs_skew_ms':120})
 
     def test_onset_detector_cannot_rearm_across_separate_codec_histories(self):
-        old={'measurements':[dict(level=.03,row=dict(elapsed_ms=2000+i*20)) for i in range(12)]}
-        new={'measurements':[dict(level=.7,row=dict(elapsed_ms=2240))]}
+        old={'measurements': MovingArrivalGroups.audio_packets([.03]*12, [2000+i*20 for i in range(12)])}
+        new={'measurements': MovingArrivalGroups.audio_packets([.7], [2240])}
         observed=marker_alignment([old,new],[])
         self.assertEqual(observed['audio_observation']['edges_seconds'],[])
         self.assertEqual(observed['audio_observation']['unproven_onsets'],1)
@@ -291,7 +342,7 @@ class MovingCustody(unittest.TestCase):
     def test_audio_duplicate_or_unbound_original_quantum_cannot_inflate_physical_histories(self):
         base=dict(index=0,peer_index=3,excluded_rows={},received_clocks={'audio':1,'video':1})
         for values,reason in [([None],'unambiguous'),([100,100],'counted twice')]:
-            measurements=[dict(row=dict(elapsed_ms=2000+i*20,original_programme_audio_quantum=value),level=.05) for i,value in enumerate(values)]
+            measurements=[dict(row=dict(elapsed_ms=2000+i*20,sequence=i,timestamp=i*960,ssrc=7,original_programme_audio_quantum=value),level=.05) for i,value in enumerate(values)]
             audio=[dict(measurements=measurements,bad_identity_blocks=0,identity_blocks=1,measured_samples=960*len(values))]
             with self.subTest(values=values):
                 result=summarize(base,audio,[])
@@ -314,7 +365,7 @@ class IndependentMovingCodecs(unittest.TestCase):
         subprocess.run(common+['-f','lavfi','-i','testsrc2=size=640x360:rate=30:duration=1',
             '-vf','drawbox=x=0:y=0:w=80:h=80:color=red:t=fill,drawbox=x=96:y=0:w=80:h=80:color=black:t=fill',
             '-an','-c:v','libvpx','-threads','1','-deadline','realtime','-cpu-used','8','-b:v','500k','-g','30',str(video)],check=True,timeout=15,env=fixture_environment())
-        audio_rows=[dict(elapsed_ms=2000+i*20,timestamp=i*960,ssrc=7,payload=base64.b64encode(packet).decode()) for i,packet in enumerate(opus_packets(audio.read_bytes())[:50])]
+        audio_rows=[dict(elapsed_ms=2000+i*20,sequence=i,timestamp=i*960,ssrc=7,payload=base64.b64encode(packet).decode()) for i,packet in enumerate(opus_packets(audio.read_bytes())[:50])]
         ah=dict(rows=audio_rows,selected_indices=list(range(len(audio_rows))))
         a=audio_decode(self.directory,'audio',ah,440)
         self.assertEqual(a['measured_samples'],48000);self.assertEqual(a['bad_identity_blocks'],0)
@@ -344,7 +395,7 @@ class IndependentMovingCodecs(unittest.TestCase):
 class MeasurableAudioQualityAmendment(unittest.TestCase):
     def measured(self):
         route=dict(index=0,peer_index=3,excluded_rows={},received_clocks={'audio':1,'video':1})
-        audio=[dict(row=dict(elapsed_ms=2000+i*20,timestamp=i*960,ssrc=7,stream_id='audio',
+        audio=[dict(row=dict(elapsed_ms=2000+i*20,sequence=i,timestamp=i*960,ssrc=7,stream_id='audio',
             original_programme_audio_quantum=None),level=.05) for i in range(3000)]
         video=[dict(row=dict(elapsed_ms=2000+i*1000/30,timestamp=i*3000),level=0,hash=str(i),wrong_source=0)
             for i in range(1800)]

@@ -69,3 +69,72 @@ fn telephone_commit_preparation_and_same_attempt_readmission_keep_no_idle_writer
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     }
 }
+
+#[test]
+fn telephone_cold_planning_recovers_from_actual_sql_busy_without_starting_a_second_attempt() {
+    let (f, origin, sources, _, key) = setup_runtime(true);
+    let resources = prepared(&f, &origin, &sources, &key);
+    let read = f
+        .store
+        .try_telephone_replacement_scene_read(resources.clone(), &sources)
+        .unwrap();
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    {
+        let _sql = f.store.connection().unwrap();
+        let error = f
+            .store
+            .prepare_telephone_replacement_commit(&read)
+            .unwrap_err();
+        assert_eq!(error.code, "authority-busy");
+        assert_eq!(error.message, "Current state is busy");
+    }
+    let preparation = f.store.prepare_telephone_replacement_commit(&read).unwrap();
+    let binding = preparation.attempt_binding();
+    drop(read);
+
+    let read = f
+        .store
+        .try_telephone_replacement_scene_read(resources, &sources)
+        .unwrap();
+    {
+        let _sql = f.store.connection().unwrap();
+        let error = f
+            .store
+            .revalidate_prepared_telephone_replacement_commit(&preparation, &read)
+            .unwrap_err();
+        assert_eq!(error.code, "authority-busy");
+        assert_eq!(error.message, "Current state is busy");
+    }
+    f.store
+        .revalidate_prepared_telephone_replacement_commit(&preparation, &read)
+        .unwrap();
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
+    let (attempt, read) = f
+        .store
+        .try_begin_prepared_telephone_replacement_commit_with_wait(&preparation, read, &wait)
+        .unwrap()
+        .unwrap();
+    drop(read);
+    assert_eq!(
+        serde_json::to_value(attempt.snapshot()).unwrap(),
+        serde_json::to_value(preparation.snapshot()).unwrap()
+    );
+    let actual = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT s.attempt_id,s.effect_id,e.attempt FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='commit'",
+            [binding.0],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u64>(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (actual.0.as_str(), actual.1.as_str(), actual.2),
+        (binding.1, binding.2, 1)
+    );
+}
+
+mod record_fence;

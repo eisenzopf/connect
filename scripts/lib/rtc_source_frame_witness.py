@@ -826,11 +826,37 @@ class HeaderIndex:
         for a, b in self.timestamp_spans(flow, start, end):
             for i in range(a, b): yield ordered[i]
 
+    def complete_epoch_anchor(self, source, target, epoch):
+        # At a source handoff, a retired timeline can record the marker of a
+        # two-fragment input against the first output of that same frame. Only
+        # recover that exact boundary shape from both original wire frames.
+        # Never infer an offset from the disputed presentation or its neighbors.
+        if not epoch['ordinal']:
+            return epoch
+        source_ts, target_ts = epoch['input_timestamp'], epoch['output_timestamp']
+        source_rows = self.groups.get((source, source_ts), ())
+        target_rows = self.groups.get((target, target_ts), ())
+        if len(source_rows) != 2 or len(target_rows) != 2:
+            return epoch
+        _, sequences, _, markers, _, _, _ = self.columns
+        original = epoch['input_sequence']
+        first = (original - 1) % 65536
+        output = epoch['output_sequence']
+        source_header = {(sequences[row], markers[row]) for row in source_rows}
+        target_header = {(sequences[row], markers[row]) for row in target_rows}
+        if (source_header != {(first, 0), (original, 1)}
+            or target_header != {(output, 0), ((output + 1) % 65536, 1)}):
+            return epoch
+        complete = {**epoch, 'input_sequence': first, 'sequence_offset': (output - first) % 65536}
+        self.frame(source, target, source_ts, target_ts, complete)
+        return complete
+
     def prove_many(self, source_flow, target_flow, epoch, requests):
         source, target = self.flows.get(source_flow), self.flows.get(target_flow)
         need(source is not None and target is not None, 'primary-window-not-bijective')
+        reported_epoch = epoch
+        epoch = self.complete_epoch_anchor(source, target, epoch)
         anchor, end = epoch['output_timestamp'], epoch.get('_end_output_timestamp')
-        ordered = self.sorted[target]
         epoch_frames = sum(b - a for a, b in self.timestamp_spans(target, anchor, end))
         scratch = 64 * epoch_frames + 768 * len(requests) + 65536
         self.check(scratch)
@@ -881,6 +907,11 @@ class HeaderIndex:
         self.check()
         result = [{'matched_packets': prefix[hi + 1] - prefix[lo], 'original_timestamps': original,
                  'target_timestamps': target_ts} for (lo, hi), (original, target_ts) in zip(spans, requests)]
+        if epoch is not reported_epoch:
+            wire_anchor = dict(input_sequence=epoch['input_sequence'],
+                               sequence_offset=epoch['sequence_offset'], proof='closed-two-fragment-epoch-start')
+            for proof in result:
+                proof['wire_sequence_anchor'] = wire_anchor
         return result
 
 
@@ -1099,6 +1130,29 @@ def prepare_association_control(cycle, summaries, censuses=None, stats=None):
     return route, prepare_pair(cycle, route, dict(first=a, current=b), summaries, stats)
 
 
+def source_frame_capture(report):
+    """Remote Firefox's selected endpoints are visible on the server side."""
+    topology = report.get('actual_topology')
+    mac_guest = isinstance(topology, dict) and topology.get('kind') == 'macos-linux-guest'
+    requires_host = mac_guest or (
+        report.get('server_platform') == 'macos-arm64'
+        and report.get('network_profile') == 'remote-profile-fixture'
+    )
+    if not requires_host and 'host_packet_capture' not in report:
+        return report.get('packet_capture', {})
+    host = report.get('host_packet_capture')
+    if (not mac_guest
+            or report.get('server_platform') != 'macos-arm64'
+            or not isinstance(host, dict)
+            or host.get('capture_location') != dict(platform='macos-arm64', interface='lo0')
+            or host.get('transport') != 'firefox-wss-webrtc'
+            or host.get('observed') is not True or host.get('original_joined') is not True
+            or host.get('exit_code') != 0 or host.get('forced')
+            or host.get('kernel_dropped_packets') != 0):
+        return {}
+    return host
+
+
 def finalize(report, browser_folder, server_log, pcap_path):
     """Return a NEW final observation; original raw files and quality rows stay unchanged."""
     deadline = time.monotonic() + 30
@@ -1165,11 +1219,14 @@ def finalize(report, browser_folder, server_log, pcap_path):
     for number, value in enumerate(requests): grouped[value[0]].append(number)
     auxiliary = metadata_size(requests, grouped, contexts, context_ids, windows, [value.cache for value in statistics],
                               [value.requested for value in statistics], [value.completed for value in statistics], [value.receiver_owners for value in statistics], [value.roles for value in statistics], [value.boundaries for value in statistics], boundary_used, retirement_statistics_used, summaries.source_bindings, [value.publications for value in statistics], publication_used, deadline=deadline)
-    headers = capture_headers(pcap_path, report['packet_capture'], windows, cycles=len(cycles), deadline=deadline, auxiliary_bytes=auxiliary)
+    capture = source_frame_capture(report)
+    headers = capture_headers(pcap_path, capture, windows, cycles=len(cycles), deadline=deadline, auxiliary_bytes=auxiliary)
     compact, control_facts = [], []
     for context_id, numbers in enumerate(grouped):
         context = contexts[context_id]
         proofs = headers.prove_many(context['source_flow'], context['target_flow'], context['epoch'], [(list(requests[n][1]), list(requests[n][2])) for n in numbers])
+        if 'wire_sequence_anchor' in proofs[0]:
+            context['wire_sequence_anchor'] = proofs[0]['wire_sequence_anchor']
         for number, proof in zip(numbers, proofs):
             _, _, _, cycle_index, route_index, reference, control = requests[number]
             if control:
@@ -1196,7 +1253,8 @@ def finalize(report, browser_folder, server_log, pcap_path):
         for control in control_facts:
             if control['cycle'] == cycle_index:
                 used.update(i for i, context in enumerate(contexts) if context['timeline'] == control['timeline'] and context['epoch']['ordinal'] == control['epoch'])
-        encoded = json.dumps(dict(proofs=selected, epochs=[dict(timeline=contexts[i]['timeline'], epoch=contexts[i]['epoch']) for i in used],
+        encoded = json.dumps(dict(proofs=selected, epochs=[dict(timeline=contexts[i]['timeline'], epoch=contexts[i]['epoch'],
+                **({'wire_sequence_anchor': contexts[i]['wire_sequence_anchor']} if 'wire_sequence_anchor' in contexts[i] else {})) for i in used],
             controls=[control for control in control_facts if control['cycle'] == cycle_index],
             native_binding_boundaries=[value for value in boundary_used.values() if value['cycle']==cycle_index],
             native_retirement_statistics=[value for value in retirement_statistics_used.values() if value['cycle']==cycle_index],
@@ -1213,7 +1271,10 @@ def finalize(report, browser_folder, server_log, pcap_path):
         cycle['decoded_media']['passed'] = all(route['passed'] for route in cycle['decoded_media']['routes'])
         cycle['programme']['decoded_media'] = copy.deepcopy(cycle['decoded_media'])
         cycle['raw_quality_passed'] = cycle['passed']; cycle['passed'] = cycle['collection_passed'] and cycle['decoded_media']['passed']
-        if cycle.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'): cycle['raw_failure'] = cycle.pop('failure')
+        if cycle.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'):
+            cycle['raw_failure'] = cycle['failure']
+            if cycle['passed']:
+                cycle.pop('failure')
         need(len(json.dumps(cycle, separators=(',', ':')).encode()) <= CYCLE_JSON_BYTES, 'final-cycle-byte-bound')
         need(time.monotonic() < deadline, 'closed-metadata-time-bound')
     final = copy.deepcopy(raw); first = next((cycle for cycle in cycles if not cycle['passed']), cycles[0]); final.update(first)
@@ -1221,13 +1282,21 @@ def finalize(report, browser_folder, server_log, pcap_path):
     final['raw_quality_pending_original_source_witness'] = final.get('quality_pending_original_source_witness', False); final['quality_pending_original_source_witness'] = False
     final['cycles'] = [{**summary, 'raw_passed': summary['passed'], 'passed': cycle['passed']} for summary, cycle in zip(raw['cycles'], cycles)]
     for summary in final['cycles']:
-        if summary.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'): summary['raw_failure'] = summary.pop('failure')
-    if final['passed']: final.pop('first_failed_cycle', None)
+        if summary.get('failure') == dict(stage='decoded-media-quality', name='ProfileBudgetsFailed'):
+            summary['raw_failure'] = summary['failure']
+            if summary['passed']:
+                summary.pop('failure')
+    if final['passed']:
+        final.pop('first_failed_cycle', None)
+        final.pop('failure', None)
+    else:
+        final['first_failed_cycle'] = first['cycle']['index']
     final['original_source_frame_adjudication'] = dict(profile=PROFILE, complete=True, passed=final['passed'],
-        raw_browser_sha256=report['browser_observation_sha256'], pcap_sha256=report['packet_capture']['pcap_sha256'], server_log_sha256=log_sha,
+        raw_browser_sha256=report['browser_observation_sha256'], pcap_sha256=capture['pcap_sha256'], server_log_sha256=log_sha,
         source_revision=report['source_revision'], original_server_pid=actual[0]['original_pid'], association_controls=control_facts,
         proof_json=proof_json, proof_rows=len(compact), proof_layout=['cycle','route','original_pair_reference','epoch_descriptor','matched_packets'],
-        epochs=[dict(timeline=value['timeline'], epoch=value['epoch']) for value in contexts],
+        epochs=[dict(timeline=value['timeline'], epoch=value['epoch'],
+                     **({'wire_sequence_anchor': value['wire_sequence_anchor']} if 'wire_sequence_anchor' in value else {})) for value in contexts],
         source_publication_bindings_used=list(publication_used.values()),
         native_binding_boundaries_used=list(boundary_used.values()),
         native_retirement_statistics_used=list(retirement_statistics_used.values()),
@@ -1288,12 +1357,14 @@ def report_bound(report):
         return not markers and enabled in (None,False)
     if not markers:return False
     value = report.get('source_frame_adjudication', {})
+    pcap_sha256 = source_frame_capture(report).get('pcap_sha256')
     return (report.get('transport') == 'firefox-wss-webrtc' and report.get('stage') == 'quality'
             and report.get('browser_exit_code') == 0 and report.get('browser_owner_joined') is True
             and all(report.get(k) is True for k in ('source_inputs_unchanged','sdk_dist_inputs_unchanged','executable_unchanged'))
             and value.get('profile') == PROFILE and value.get('complete') is True and value.get('passed') is True
             and value.get('source_revision') == report.get('source_revision')
-            and value.get('pcap_sha256') == report.get('packet_capture', {}).get('pcap_sha256')
+            and isinstance(pcap_sha256, str) and re.fullmatch(r'[0-9a-f]{64}', pcap_sha256) is not None
+            and value.get('pcap_sha256') == pcap_sha256
             and compact_proof_bound(value, report)
             and uint(value.get('proof_rows'), 32) and value['proof_rows'] <= MAX_PAIRS
             and isinstance(value.get('association_controls'), list)

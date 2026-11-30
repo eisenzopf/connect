@@ -265,7 +265,7 @@ impl Store {
         conversation_id: &str,
         assistant_identity_id: &str,
     ) -> Result<RoutedInboundSession> {
-        let _authority = self.stable_authority(
+        let authority = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
@@ -279,7 +279,7 @@ impl Store {
                 )
             },
         )?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -330,10 +330,10 @@ impl Store {
         if reason.is_empty() || reason.len() > 128 {
             return Err(invalid("A routed session end reason is required"));
         }
-        let _authority = self.runtime_conversation_authority(|c| {
+        let authority = self.runtime_conversation_authority(|c| {
             Ok(vec![get_by_id(c, session_id)?.conversation_id])
         })?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -480,7 +480,7 @@ impl Store {
         session_id: &str,
         connection_id: &str,
     ) -> Result<Session> {
-        let _authority = self.stable_authority(
+        let authority = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
@@ -498,7 +498,7 @@ impl Store {
                 )
             },
         )?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -570,7 +570,7 @@ impl Store {
         let _runtime = self.require_runtime_owner()?;
         let kind = crate::startup_authority::Kind::VideoBindings;
         let (ids, guard) = self.startup_batch(kind, 1000)?;
-        let mut connection = self.connection()?;
+        let mut connection = self.connection_with_authority(&guard)?;
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -612,13 +612,13 @@ impl Store {
     /// Record a transient native connection interruption without ending its
     /// reconnectable durable Session.
     pub fn unbind_session_connection(&self, connection_id: &str) -> Result<Option<Session>> {
-        let _authority = self.runtime_conversation_authority(|c| {
+        let authority = self.runtime_conversation_authority(|c| {
             let mut st = c.prepare("SELECT DISTINCT s.conversation_id FROM session_bindings b JOIN sessions s ON s.id=b.session_id WHERE b.connection_id=?1 LIMIT 1025").map_err(|_| Error::storage())?;
             let cids = st.query_map([connection_id], |r| r.get::<_, String>(0)).map_err(|_| Error::storage())?.collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::storage())?;
             if cids.len()>1024 {return Err(Error::new("capacity-exceeded", "Authority scope capacity exceeded"));}
             Ok(cids)
         })?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;

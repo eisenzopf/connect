@@ -12,12 +12,34 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
+
 RUNNER = runpy.run_path(str(ROOT / 'scripts/rehearse-gate6-browser-matrix.py'))
 runtime_spec = RUNNER['runtime_spec']
 read_observation = RUNNER['read_browser_observation']
+local_linux_browser_command = RUNNER['local_linux_browser_command']
 
 
 class BrowserMatrixRuntime(unittest.TestCase):
+    def test_remote_firefox_witness_uses_the_guest_capture_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            browser_output = Path(directory) / 'private/browser'
+            browser_output.mkdir(parents=True)
+            capture = BrowserCapture(browser_output / BROWSER_CAPTURE_PATH.parent,
+                interface='fixture', server_ip='192.0.2.1', native=4433, wss=4443,
+                media_start=40000, transport='firefox-wss-webrtc', env={})
+            def announce_ready(*args, stderr, **kwargs):
+                stderr.write(b'listening on fixture\n')
+                stderr.flush()
+            with patch('lib.matrix_browser_capture.digest', return_value='fixture-binary'), \
+                    patch('lib.matrix_browser_capture.subprocess.Popen', side_effect=announce_ready) as spawn:
+                capture.start()
+            self.addCleanup(capture.stream.close)
+            self.assertEqual(capture.path, browser_output / RUNNER['BROWSER_CAPTURE_PATH'])
+            argv = spawn.call_args.args[0]
+            self.assertEqual(Path(argv[argv.index('-w') + 1]), capture.path)
+            self.assertEqual(capture.path.relative_to(browser_output), Path('packet-capture/browser.pcap'))
+
     def test_approved_mac_chrome157_and_linux_chrome156_use_client_platform_pins(self):
         contract = json.loads((ROOT / 'contracts/gate6-transport-matrix.json').read_text())
         for linux, platform, product, expected in [
@@ -49,6 +71,25 @@ class BrowserMatrixRuntime(unittest.TestCase):
             with patch.dict(runtime_spec.__globals__, ROOT=root):
                 self.assertEqual(runtime_spec(args, False)['expectedBrowserVersion'], 'Google Chrome 157.0.8103.40')
                 self.assertEqual(runtime_spec(args, True)['expectedBrowserVersion'], 'Google Chrome for Testing 156.0.8078.5')
+
+    def test_local_linux_pulse_output_is_inside_the_same_nested_checkout_as_the_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'workspace/.local/candidate/source'
+            output = root / '.local/run/private/browser'
+            output.mkdir(parents=True)
+            for network in [None, 'private-test-network']:
+                with self.subTest(network=network):
+                    command = local_linux_browser_command(root, output, output / 'input.json',
+                        output / 'container.cid', 'test-image', network, '192.0.2.1')
+                    alias = root / '.local/matrix-browser'
+                    self.assertTrue(alias.is_dir())
+                    self.assertIn(f'type=bind,source={output},target={alias}', command)
+                    self.assertEqual(Path(command[command.index('--output') + 1]), alias / 'audio')
+                    self.assertEqual(command[command.index('--network') + 1], network or 'host')
+                    if network is None:
+                        self.assertNotIn('--ip', command)
+                    else:
+                        self.assertEqual(command[command.index('--ip') + 1], '192.0.2.1')
 
     def test_missing_observation_preserves_original_nonzero_exit_and_private_error(self):
         with tempfile.TemporaryDirectory() as directory:

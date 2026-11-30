@@ -63,6 +63,43 @@ pub(super) fn stage(shared: &Shared, request: &str) -> (Envelope, payloads::Conn
     (callback, confirmation)
 }
 #[test]
+fn published_directions_match_the_negotiated_native_video_stream() {
+    for (local, server, receives, publishes) in [
+        ("inactive", "inactive", false, false),
+        ("recvonly", "sendonly", true, false),
+        ("sendonly", "recvonly", false, true),
+        ("sendrecv", "sendrecv", true, true),
+    ] {
+        let shared = Shared::default();
+        let mut offer = original();
+        offer["streams_offered"][0]["direction"] = json!(local);
+        shared.begin("offer".into(), scope(), offer).unwrap();
+        let (mut answer, mut callback) = pair("offer");
+        for frame in [&mut answer, &mut callback] {
+            frame["substrate_setup"]["streams"][0]["direction"] = json!(server);
+        }
+        answer["streams_answered"][0]["direction"] = json!(server);
+        callback["streams_offered"][0]["direction"] = json!(server);
+        shared
+            .verified(&scoped("connection.answer", answer, Some("offer")))
+            .unwrap();
+        shared
+            .verified(&scoped("connection.offer", callback, None))
+            .unwrap();
+        shared.confirmed().unwrap();
+        shared.verified(&epoch("offer", 1, false)).unwrap();
+        shared.verified(&epoch("offer", 1, true)).unwrap();
+
+        let published = shared.published.load_full().unwrap();
+        assert_eq!(published.receives(7), receives, "{local} receive projection");
+        assert_eq!(published.publishes(7), publishes, "{local} publish projection");
+        assert_eq!(published.active.contains_key(&(7, false)), receives);
+        assert_eq!(published.active.contains_key(&(7, true)), publishes);
+        assert!(!published.receives(8) && !published.publishes(8));
+    }
+}
+
+#[test]
 fn signed_epoch_rotation_retires_only_the_original_feedback_binding() {
     let shared = Shared::default();
     let (callback, answer) = stage(&shared, "offer");

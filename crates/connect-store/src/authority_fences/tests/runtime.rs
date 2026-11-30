@@ -504,7 +504,12 @@ fn voice_route_admin_cannot_cross_tenant_even_with_wildcard_recipients() {
         .issue(&other, Scope::operator(), crate::now() + 300)
         .unwrap();
     {
-        let c = f.store.connection().unwrap();
+        let scope = AuthorityScope::identity(&other, AuthorityMode::Write).unwrap();
+        let guard = f
+            .store
+            .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
+            .unwrap();
+        let c = f.store.connection_with_authority(&guard).unwrap();
         c.execute_batch("INSERT INTO tenants(id) VALUES('tnt_other')")
             .unwrap();
         c.execute(

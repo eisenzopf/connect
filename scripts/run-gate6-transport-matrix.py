@@ -106,9 +106,10 @@ def probe(chrome=None, firefox=None, browser_image=None):
     for name, supplied in (("chrome", chrome), ("firefox", firefox)):
         version = command_version([str(supplied or defaults[name]), "--version"])
         # Browser output is public version data. Paths and profile data are not published.
-        actual = version.split()[-1] if version else None
+        product = ("Mozilla Firefox" if name == "firefox" else
+                   "Google Chrome" if system == "Darwin" else "Google Chrome for Testing")
         browsers[name] = dict(version=version, expected_version=expected[name],
-                              matches_frozen_version=actual == expected[name])
+                              matches_frozen_version=version == f"{product} {expected[name]}")
     verified_image = None
     if browser_image is not None:
         if server != "ubuntu24-arm64" or not re.fullmatch(r"sha256:[0-9a-f]{64}", browser_image):
@@ -335,10 +336,10 @@ def main():
                 original_argv = sys.argv
                 sys.argv = [str(module.__file__), "--stage", cell["execution"]["stage"], "--transport", cell["transport"],
                             "--signing", cell["signing"], "--network", cell["network"], "--output", str(directory)]
-                # This prospective profile is explicit in BOTH host workers,
-                # and cannot accidentally disappear at the direct cell entry.
+                # Both host workers use the same real back-to-back source
+                # frames and independent RTP witness for Firefox quality.
                 if cell["transport"] == "firefox-wss-webrtc" and cell["execution"]["stage"] == "quality":
-                    sys.argv += ["--rtc-source-frame-witness"]
+                    sys.argv += ["--rtc-source-frame-witness", "--firefox-native-source"]
                 if args.rtc_audio_facts and cell["transport"].endswith("wss-webrtc"):
                     sys.argv += ["--rtc-audio-facts"]
                 if args.stage == "full":

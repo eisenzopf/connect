@@ -57,12 +57,28 @@ test("a failed original packet stops and joins siblings before returning its exa
 });
 
 test("one absolute5s join bound cancels overdue control but retains ownership until it joins", async () => {
-    const f = fixture(); await f.advance(62200); await f.advance(66999);
+    let observation;
+    const f = fixture({ observe: value => { observation = value; } });
+    await f.advance(62200); await f.advance(66999);
     assert.equal(f.controller.signal.aborted, false); assert.equal(f.complete, false);
     await f.advance(67000); assert.equal(f.controller.signal.reason.code, "media-programme-join-deadline");
     assert.equal(f.complete, false, "a timeout cannot abandon the outstanding original control owner");
     f.control.resolve(); await assert.rejects(f.run, error => error.code === "media-programme-join-deadline");
     assert.equal(f.stops, 1); assert.equal(f.timers.size, 0);
+    assert.deepEqual(observation.join_deadline, { elapsed_ms: 67000, cutoff_ms: 67000,
+        packet_tasks_pending: 0, control_task_pending: true, owner_stop_started: true, owner_indexes_pending: [] });
+});
+
+test("the cutoff retains outstanding packet and owner joins after their later cleanup", async () => {
+    const joining = deferred();
+    let observation;
+    const f = fixture({ stop: () => joining.promise, observe: value => { observation = value; } });
+    f.control.resolve();
+    await f.advance(62200); await f.advance(67000);
+    joining.resolve();
+    await assert.rejects(f.run, error => error.code === "media-programme-join-deadline");
+    assert.deepEqual(observation.join_deadline, { elapsed_ms: 67000, cutoff_ms: 67000,
+        packet_tasks_pending: 1, control_task_pending: false, owner_stop_started: true, owner_indexes_pending: [0] });
 });
 
 test("control failure joins every original packet owner and never substitutes deadline success", async () => {

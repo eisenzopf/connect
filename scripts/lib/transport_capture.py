@@ -12,6 +12,14 @@ import subprocess
 import time
 
 
+# Let the kernel deliver a partly filled capture buffer promptly while
+# tcpdump batches file writes. Owners inspect the file after joining.
+BUFFERED_MEDIA_CAPTURE = ("-B", "4096", "--immediate-mode")
+# The 4 MiB buffer dropped native traffic in the Linux and macOS drain-pause
+# checks. Immediate mode also delivers the final partly filled batch.
+NATIVE_MEDIA_CAPTURE = ("-B", "65536", "--immediate-mode")
+
+
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -96,17 +104,18 @@ class NativeCapture:
         self.directory.mkdir(mode=0o700)
         self.path = self.directory / "native.pcap"
         self.log = self.directory / "capture.log"
-        assert platform.system() in {"Linux", "Darwin"}
+        system = platform.system()
+        assert system in {"Linux", "Darwin"}
         if self.interface is None:
             assert self.server_ip == self.peer_ip == "127.0.0.1"
-            self.interface = "lo" if platform.system() == "Linux" else "lo0"
+            self.interface = "lo" if system == "Linux" else "lo0"
         elif self.mac_linux_guest:
-            assert platform.system() == "Linux" and re.fullmatch(r"(?:eth|en)[a-z0-9]{1,12}", self.interface)
+            assert system == "Linux" and re.fullmatch(r"(?:eth|en)[a-z0-9]{1,12}", self.interface)
             assert self.server_ip != self.peer_ip and all(ipaddress.ip_address(ip).is_private and not ipaddress.ip_address(ip).is_loopback for ip in (self.server_ip,self.peer_ip))
         else:
-            assert platform.system() == "Linux" and re.fullmatch(r"g6th[0-9a-f]{10}", self.interface)
+            assert system == "Linux" and re.fullmatch(r"g6th[0-9a-f]{10}", self.interface)
             assert (self.server_ip, self.peer_ip) == ("10.203.0.1", "10.203.0.2")
-        binary = Path("/usr/bin/tcpdump" if platform.system() == "Linux" else "/usr/sbin/tcpdump")
+        binary = Path("/usr/bin/tcpdump" if system == "Linux" else "/usr/sbin/tcpdump")
         metadata = binary.stat()
         assert metadata.st_uid == 0 and metadata.st_mode & 0o022 == 0
         version = subprocess.check_output([str(binary), "--version"], env=self.env, timeout=5, text=True).splitlines()[0]
@@ -116,7 +125,14 @@ class NativeCapture:
         self.version = version
         self.stream = self.log.open("xb")
         self.started = time.monotonic()
-        self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, "-U", "-s", "262144",
+        # High-rate media can outpace per-packet stdio flushes on an archive
+        # volume. Read packets promptly even when the final kernel buffer is
+        # partly full. The original owner flushes file output on SIGINT, and
+        # we verify its complete packet count only after it has joined.
+        capture_options = ("-U",)
+        if self.media_workload:
+            capture_options = NATIVE_MEDIA_CAPTURE
+        self.process = subprocess.Popen([str(binary), "-p", "-n", "-i", self.interface, *capture_options, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), "udp", "and", "host", self.server_ip, "and", "host", self.peer_ip, "and", "port", str(self.port)],
             env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
         until = time.monotonic() + 10
@@ -171,14 +187,16 @@ class NativeCapture:
             raw = self.log.read_text()
             captured = re.search(r"(?m)^(\d+) packets captured$", raw)
             dropped = re.search(r"(?m)^(\d+) packets dropped by kernel$", raw)
-            assert captured and dropped and int(dropped[1]) == 0, "capture-loss-or-incomplete-status"
+            assert captured and dropped, "capture-loss-or-incomplete-status"
+            report.update(captured_packets=int(captured[1]), kernel_dropped_packets=int(dropped[1]))
+            assert report["kernel_dropped_packets"] == 0, "capture-loss-or-incomplete-status"
             counts = inspect_pcap(self.path, self.port, self.server_ip, self.peer_ip, media_workload=self.media_workload, mac_linux_guest=self.mac_linux_guest, resource_cycles=self.resource_cycles)
             assert counts["packets"] < self.packet_limit, "capture-packet-limit-reached"
             assert counts["packets"] == int(captured[1]), "capture-count-disagreement"
             link_type = counts.pop("link_type")
             report.update(observed=True, resource_cycles=self.resource_cycles, packet_limit=self.packet_limit, media_workload=self.media_workload, version=self.version, executable_sha256=self.binary_sha256,
                 pcap_sha256=digest(self.path), pcap_bytes=self.path.stat().st_size,
-                captured_seconds=time.monotonic() - self.started, kernel_dropped_packets=0,
+                captured_seconds=time.monotonic() - self.started,
                 interface=self.interface if self.server_ip == "127.0.0.1" else "owned-veth", link_type=link_type,
                 filter="udp and exact owned fixture server/peer addresses and native server port",
                 counts=counts, raw_capture_private=True, decoded_media_verified=False)

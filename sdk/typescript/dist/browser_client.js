@@ -1,3 +1,4 @@
+import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
@@ -80,6 +81,23 @@ export class BrowserClientOpenError extends ConnectError {
         });
     }
 }
+// Signed control and physical media share a transport lifetime. Only a
+// committed A/V owner can keep that lifetime through a local read deadline.
+const mediaOwners = new WeakMap();
+export function publishBrowserMediaOwner(client, owner, active) {
+    const owners = mediaOwners.get(client);
+    if (active) {
+        if (owners)
+            owners.add(owner);
+        else
+            mediaOwners.set(client, new Set([owner]));
+    }
+    else if (owners) {
+        owners.delete(owner);
+        if (!owners.size)
+            mediaOwners.delete(client);
+    }
+}
 export function browserTransportSupport() {
     return {
         secureContext: globalThis.isSecureContext === true,
@@ -96,7 +114,7 @@ export class BrowserClient {
     reader;
     writer;
     pending = new Map();
-    abandonedReplacementReplies = new Map();
+    abandonedReplies = new Map();
     seen = new Map();
     events = [];
     eventBytes = 0;
@@ -354,10 +372,16 @@ export class BrowserClient {
                 if (this.seen.has(frame.id) || this.seen.size >= 4096)
                     throw new ConnectError("protocol", "Server replay or replay window exhausted");
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
-                this.expireReplacementReplies(now);
-                if (typeof frame.in_reply_to === "string" &&
-                    this.abandonedReplacementReplies.has(frame.in_reply_to))
+                this.expireAbandonedReplies(now);
+                const abandoned = typeof frame.in_reply_to === "string"
+                    ? this.abandonedReplies.get(frame.in_reply_to) : undefined;
+                if (abandoned) {
+                    for (const field of ["cid", "sid", "connid"]) {
+                        if (abandoned[field] !== undefined && frame[field] !== undefined && frame[field] !== abandoned[field])
+                            throw new ConnectError("protocol", "Late reply names a different media scope");
+                    }
                     continue;
+                }
                 const p = typeof frame.in_reply_to === "string"
                     ? this.pending.get(frame.in_reply_to)
                     : undefined;
@@ -456,8 +480,8 @@ export class BrowserClient {
                     typeof payload.operation_id !== "string" ||
                     !identifier(payload.operation_id)))
             throw new ConnectError("invalid-request", "Use a scoped original replacement continuation");
-        this.expireReplacementReplies(Date.now());
-        if (this.abandonedReplacementReplies.size + this.pending.size >= 64)
+        this.expireAbandonedReplies(Date.now());
+        if (this.abandonedReplies.size + this.pending.size >= 64)
             throw new ConnectError("backpressure", "Original replacement recovery window exhausted");
         if (type === "operation.get") {
             // Freeze logical inputs once; every retry is a fresh signed read,
@@ -479,8 +503,8 @@ export class BrowserClient {
             const remaining = until - performance.now();
             if (remaining < 1)
                 throw new ConnectError("timeout", "Original replacement status deadline");
-            this.expireReplacementReplies(Date.now());
-            if (this.abandonedReplacementReplies.size + this.pending.size >= 64)
+            this.expireAbandonedReplies(Date.now());
+            if (this.abandonedReplies.size + this.pending.size >= 64)
                 throw new ConnectError("backpressure", "Original replacement recovery window exhausted");
             try {
                 const frames = await this.exchange(envelope("operation.get", payload, scope), true, (value) => value.type === "ack" || value.type === "error" || value.type === options.terminalType, { ...options, timeoutMs: remaining }, false, true, until);
@@ -508,17 +532,17 @@ export class BrowserClient {
             }
         }
     }
-    expireReplacementReplies(now) {
-        for (const [id, until] of this.abandonedReplacementReplies)
-            if (until <= now)
-                this.abandonedReplacementReplies.delete(id);
+    expireAbandonedReplies(now) {
+        for (const [id, reply] of this.abandonedReplies)
+            if (reply.until <= now)
+                this.abandonedReplies.delete(id);
     }
     /** Fresh request ID binds the server's native media parameter exchange. */
     begin(type, payload, scope = {}, options = {}) {
         const frame = envelope(type, payload, scope);
         const response = this.exchange(frame, true, (f) => f.type === "ack" ||
             f.type === "error" ||
-            f.type === options.terminalType, options, options.validateCanonical === true);
+            f.type === options.terminalType, options, options.validateCanonical === true, mediaOwners.has(this) && FROZEN_READ_KINDS.includes(type));
         return { id: frame.id, response };
     }
     /** Signed one-way protocol response, such as confirming server media parameters. */
@@ -531,7 +555,7 @@ export class BrowserClient {
         await this.bound(this.write(frame, true), until, options.signal);
         return frame.id;
     }
-    write(frame, signed) {
+    write(frame, signed, shouldSubmit) {
         this.check();
         if (this.queuedWrites >= 16)
             throw new ConnectError("backpressure", "Control write queue exhausted");
@@ -539,10 +563,14 @@ export class BrowserClient {
         const write = this.writes
             .then(async () => {
             this.check();
+            if (shouldSubmit && !shouldSubmit())
+                return;
             const signedFrame = signed
                 ? await signEnvelope(frame, this.options.signing)
                 : frame;
             this.check();
+            if (shouldSubmit && !shouldSubmit())
+                return;
             await this.writer.write(encodeEnvelope(signedFrame));
         })
             .finally(() => {
@@ -557,6 +585,11 @@ export class BrowserClient {
         const until = originalReadUntil ?? performance.now() + this.timeout(options.timeoutMs);
         if (options.signal?.aborted)
             throw new ConnectError("cancelled", "Browser request cancelled before submission");
+        if (retainMediaOnReplyTimeout) {
+            this.expireAbandonedReplies(Date.now());
+            if (this.abandonedReplies.size + this.pending.size >= 64)
+                throw new ConnectError("backpressure", "Signed reply recovery window exhausted");
+        }
         if (this.pending.size >= 16)
             throw new ConnectError("backpressure", "Too many outstanding requests");
         let resolve, reject;
@@ -576,8 +609,14 @@ export class BrowserClient {
             terminal,
         });
         try {
-            const write = this.write(frame, signed);
-            await this.bound(write, until, options.signal);
+            // A queued read can expire before its turn on the signed writer.
+            // Drop that unsubmitted read while already submitted work keeps its ID.
+            const isolatedRead = retainMediaOnReplyTimeout && mediaOwners.has(this) && FROZEN_READ_KINDS.includes(frame.type);
+            const shouldSubmit = isolatedRead
+                ? () => this.pending.has(frame.id) && performance.now() < until && !options.signal?.aborted
+                : undefined;
+            const write = this.write(frame, signed, shouldSubmit);
+            await this.bound(write, until, options.signal, !isolatedRead);
             const frames = await result;
             received = true;
             if (validateCanonical) {
@@ -627,7 +666,12 @@ export class BrowserClient {
         finally {
             this.pending.delete(frame.id);
             if (retainMediaOnReplyTimeout && !received && !this.closed)
-                this.abandonedReplacementReplies.set(frame.id, Date.now() + 60000);
+                this.abandonedReplies.set(frame.id, {
+                    until: Date.now() + 60000,
+                    cid: typeof frame.cid === "string" ? frame.cid : undefined,
+                    sid: typeof frame.sid === "string" ? frame.sid : undefined,
+                    connid: typeof frame.connid === "string" ? frame.connid : undefined,
+                });
             void result.catch(() => { });
         }
     }
@@ -683,7 +727,8 @@ export class BrowserClient {
         for (const p of this.pending.values())
             p.fail(this.failure);
         this.pending.clear();
-        this.abandonedReplacementReplies.clear();
+        this.abandonedReplies.clear();
+        mediaOwners.delete(this);
         this.events = [];
         this.eventBytes = 0;
         this.listeners.clear();

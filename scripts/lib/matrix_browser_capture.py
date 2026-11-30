@@ -1,5 +1,6 @@
 """Private bounded capture of a cell's actual QUIC or WSS/WebRTC sockets."""
 import os
+from pathlib import Path
 import platform
 import re
 import signal
@@ -8,7 +9,10 @@ import struct
 import subprocess
 import time
 
+from .transport_capture import BUFFERED_MEDIA_CAPTURE
 from .transport_matrix import digest
+
+BROWSER_CAPTURE_PATH = Path("packet-capture/browser.pcap")
 
 
 class BrowserCapture:
@@ -26,11 +30,11 @@ class BrowserCapture:
 
     def start(self):
         self.directory.mkdir(mode=0o700)
-        self.path, self.log = self.directory / "browser.pcap", self.directory / "capture.log"
+        self.path, self.log = self.directory / BROWSER_CAPTURE_PATH.name, self.directory / "capture.log"
         self.binary = "/usr/bin/tcpdump" if platform.system() == "Linux" else "/usr/sbin/tcpdump"
         self.binary_hash = digest(self.binary)
         self.stream = self.log.open("xb")
-        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, "-U", "-s", "262144",
+        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, *BUFFERED_MEDIA_CAPTURE, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), self.filter], env=self.env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
         cutoff = time.monotonic() + 5

@@ -2,7 +2,7 @@ import { capturePublicationRegistration, ownPublicationFrame, } from "./browser_
 import { captureAudioNode, captureWorkletModule, } from "./browser_audio_source.js";
 import { captureDevices, } from "./browser_capture.js";
 import { ConnectError } from "./errors.js";
-import { boundedCanvasVideoCapture, captureVideoCanvas, } from "./browser_video_capture.js";
+import { boundedCanvasVideoCapture, boundedElementVideoCapture, captureVideoCanvas, captureVideoElement, } from "./browser_video_capture.js";
 export function browserCaptureSupport() {
     const media = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
     return {
@@ -89,7 +89,7 @@ export class BrowserMediaCapture {
                     s.direction !== "recvonly"))
                 throw new ConnectError("invalid-request", "Capture must use this Connection's negotiated sender Streams");
         }
-        const sourceNode = captureAudioNode(options, !!audio), sourceCanvas = captureVideoCanvas(options, video ? (options.videoSource ?? "camera") : undefined);
+        const sourceNode = captureAudioNode(options, !!audio), sourceElement = captureVideoElement(options, video ? (options.videoSource ?? "camera") : undefined), sourceCanvas = captureVideoCanvas(options, video ? (options.videoSource ?? "camera") : undefined);
         const devices = captureDevices(options, !!video, !!options.stream);
         if (options.videoSource === "screen" &&
             options.videoDeviceId !== undefined)
@@ -101,11 +101,12 @@ export class BrowserMediaCapture {
                 ((audio && !sourceNode && !support.microphone) ||
                     (video &&
                         !sourceCanvas &&
+                        !sourceElement &&
                         !(options.videoSource === "screen"
                             ? support.screen
                             : support.camera)))))
             throw new ConnectError("unsupported-media-profile", "Required capture APIs are unavailable");
-        const capture = new BrowserMediaCapture(connection, { ...options, audioNode: undefined, videoCanvas: undefined }, timeout);
+        const capture = new BrowserMediaCapture(connection, { ...options, audioNode: undefined, videoCanvas: undefined, videoElement: undefined }, timeout);
         try {
             if (capture.stopped)
                 throw new ConnectError("cancelled", "Media capture cancelled before permission");
@@ -121,7 +122,7 @@ export class BrowserMediaCapture {
                         },
                         audio: false,
                     }));
-                const camera = video && options.videoSource !== "screen" && !sourceCanvas;
+                const camera = video && options.videoSource !== "screen" && !sourceCanvas && !sourceElement;
                 if ((audio && !sourceNode) || camera)
                     await capture.permission(navigator.mediaDevices.getUserMedia({
                         audio: audio && !sourceNode
@@ -155,6 +156,10 @@ export class BrowserMediaCapture {
             }
             if (sourceCanvas) {
                 capture.canvasCapture = boundedCanvasVideoCapture(new MediaStream(), sourceCanvas, (error) => capture.close(error));
+                capture.own(capture.canvasCapture.stream);
+            }
+            if (sourceElement) {
+                capture.canvasCapture = boundedElementVideoCapture(sourceElement, (error) => capture.close(error));
                 capture.own(capture.canvasCapture.stream);
             }
             const tracks = [...capture.streams].flatMap((s) => s.getTracks());

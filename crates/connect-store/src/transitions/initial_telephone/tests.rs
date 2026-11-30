@@ -971,6 +971,29 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
             &ReadyFixture(value.clone())
         )
         .is_err());
+    // Inject a second mutation inside the same transaction. The receipt
+    // only authorizes advancing the observed media revision. A physical
+    // generation change must reject and roll back the entire operation.
+    f.store.connection().unwrap().execute_batch(
+        "CREATE TRIGGER stray_initial_generation AFTER UPDATE OF readiness_json ON connections
+         WHEN json_extract(NEW.readiness_json,'$.stream_revision')=2
+         BEGIN UPDATE connections SET generation=generation+1 WHERE id=NEW.id; END;",
+    ).unwrap();
+    assert!(f.store.record_initial_telephone_receive_projection(
+        media.clone(), &f.parts[0], 1, &ReadyFixture(value.clone()),
+    ).is_err());
+    {
+        let c = f.store.connection().unwrap();
+        let unchanged: (u64, u64, u64) = c.query_row(
+            "SELECT generation, json_extract(readiness_json,'$.stream_revision'),
+                (SELECT count(*) FROM initial_telephone_receive_projections WHERE operation_record_id=?2)
+             FROM connections WHERE id=?1",
+            params![media.connection_id(), media.record_id()],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).unwrap();
+        assert_eq!(unchanged, (1, 1, 0));
+        c.execute_batch("DROP TRIGGER stray_initial_generation").unwrap();
+    }
     f.store
         .record_initial_telephone_receive_projection(
             media.clone(),

@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) type Planning<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-pub(super) async fn read<'a, T, F>(
+pub(crate) async fn read<'a, T, F>(
     until: Instant,
     cancellation: [&CancellationToken; 2],
     mut current: F,
@@ -34,6 +34,116 @@ where
             _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
             _ = tokio::time::sleep_until(until.min(Instant::now() + Duration::from_millis(2))) => {}
         }
+    }
+}
+
+/// Core plan selection has no publication or journal attempt to replay.
+pub(crate) async fn select_native_plan<T: Send>(
+    until: Instant,
+    cancellation: [&CancellationToken; 2],
+    mut select: impl FnMut() -> std::result::Result<
+            T,
+            rvoip_core::orchestrator::participant_control::ParticipantControlError,
+        > + Send,
+) -> Result<T> {
+    read(until, cancellation, || {
+        let result = select().map_err(super::super::projection::core_plan_error);
+        Box::pin(std::future::ready(result))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use rvoip_core::staged_streams::StreamControlError;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    #[tokio::test]
+    async fn original_native_plan_recovers_after_old_state_lock_is_released() {
+        let old_state = Mutex::new(());
+        let held = old_state.lock().unwrap();
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let calls = AtomicUsize::new(0);
+        let original = ("same operation", "same candidate");
+        let plan = select_native_plan(
+            Instant::now() + Duration::from_secs(1),
+            [&stop, &cancel],
+            || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let _current = old_state
+                    .try_lock()
+                    .map_err(|_| StreamControlError::MetadataBusy)?;
+                Ok(&original)
+            },
+        );
+        tokio::pin!(plan);
+        tokio::select! {
+            biased;
+            result = &mut plan => panic!("old state exclusion returned before release: {result:?}"),
+            _ = async {
+                while calls.load(Ordering::Relaxed) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        drop(held);
+        assert!(std::ptr::eq(plan.await.unwrap(), &original));
+        assert!(calls.load(Ordering::Relaxed) >= 2);
+    }
+
+    #[tokio::test]
+    async fn an_original_cancel_or_elapsed_cutoff_prevents_another_plan_read() {
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let mut calls = 0;
+        let error = select_native_plan(
+            Instant::now() + Duration::from_secs(1),
+            [&stop, &cancel],
+            || {
+                calls += 1;
+                cancel.cancel();
+                Err::<(), _>(StreamControlError::MetadataBusy.into())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "forbidden");
+        assert_eq!(calls, 1);
+
+        let replacement = CancellationToken::new();
+        let result = select_native_plan(Instant::now(), [&stop, &replacement], || {
+            calls += 1;
+            Ok(())
+        })
+        .await;
+        assert_eq!(result.unwrap_err().code, "forbidden");
+        assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn a_changed_model_remains_a_definitive_single_refusal() {
+        use rvoip_core::stream_lifecycle::MediaTransitionError;
+
+        let stop = CancellationToken::new();
+        let cancel = CancellationToken::new();
+        let mut calls = 0;
+        let error = select_native_plan(
+            Instant::now() + Duration::from_secs(1),
+            [&stop, &cancel],
+            || {
+                calls += 1;
+                Err::<(), _>(StreamControlError::Model(MediaTransitionError::Conflict).into())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "forbidden");
+        assert_eq!(calls, 1);
     }
 }
 

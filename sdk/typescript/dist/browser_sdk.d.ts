@@ -1,4 +1,6 @@
 import { type BrowserRawCanonical } from "./browser_sdk_raw.js";
+import type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+export type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import { type BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRawCanonical, BrowserValidatedEnvelope, } from "./browser_sdk_raw.js";
@@ -374,11 +376,19 @@ export type BrowserCaptureInput = {
     state?: BrowserMediaCaptureOptions["state"];
 } & ({
     videoCanvas?: undefined;
+    videoElement?: undefined;
     video?: "camera" | "screen";
     videoDeviceId?: string;
 } | {
     /** Borrow a fixed-size 1–640 × 1–360 canvas; supplied streams may contain only audio. */
     videoCanvas: HTMLCanvasElement;
+    videoElement?: never;
+    video: "camera";
+    videoDeviceId?: never;
+} | {
+    /** Borrow a native presentation within the video profile. */
+    videoElement: HTMLVideoElement;
+    videoCanvas?: never;
     video: "camera";
     videoDeviceId?: never;
 }) & ({
@@ -483,6 +493,11 @@ export declare class BrowserConnection {
             canvas: HTMLCanvasElement;
         }[];
         volume?: number;
+        /** Use the browser's native WebRTC audio element output. */
+        audioOutput?: "element";
+        /** For a prepared WebRTC bridge target. Called when its original
+         * decoded audio output starts, before the SDK submits public Ready. */
+        onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
     }, options: BrowserSdkRequestOptions): Promise<BrowserRenderHandle>;
 }
 export declare class BrowserStream {

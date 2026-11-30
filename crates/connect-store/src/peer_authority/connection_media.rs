@@ -1418,6 +1418,22 @@ pub(crate) type SceneFacts = std::collections::BTreeMap<
     ),
 >;
 impl Store {
+    /// Exact retained peer facts for cold SIP successor enrollment. Keep the
+    /// actual native expiry instead of the temporary scene-observation bound.
+    pub(crate) fn telephone_programme_native_facts(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+    ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+        let (target, _, scopes, expires) = views(self, c, origin, None)?;
+        // Native-only private handoff audiences have exact directed pairs.
+        // A SIP successor has no Native incarnation in that private domain.
+        if target.handoff_preparation || handoff_lifetime::current(self, c, origin)?.is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok((target, scopes, expires))
+    }
+
     pub(crate) fn native_scene_facts(
         &self,
         c: &Connection,

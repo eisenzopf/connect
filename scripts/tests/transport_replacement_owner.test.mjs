@@ -8,12 +8,13 @@ import { startPhysicalReplacementTarget } from "../lib/transport_replacement_tar
 
 // A real separately owned process exercises controller lifecycle only. It is
 // explicitly synthetic and performs no native negotiation or media IO.
-async function fixture(body, failBeforeCompletion = false, preparationStates = null, malformedCompleted = null) {
+async function fixture(body, failBeforeCompletion = false, preparationStates = null,
+    malformedCompleted = null, submissionFailure = null, foreignRetirement = false) {
     const parent = resolve(".local"); await mkdir(parent, { recursive: true, mode: 0o700 });
     const root = await mkdtemp(join(parent, "replacement-owner-test-"));
     const executable = join(root, "synthetic-target"), config = join(root, "client.toml");
     await writeFile(config, "synthetic-config", { mode: 0o600 });
-    await writeFile(executable, `#!${process.execPath}\nif (${failBeforeCompletion}) process.exit(23);\n` + String.raw`
+    await writeFile(executable, `#!${process.execPath}\nif (${failBeforeCompletion}) process.exit(23);\nconst foreignRetirement = ${foreignRetirement};\n` + String.raw`
 const fs = require("node:fs");
 const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (input.media.owner_control !== true) process.exit(9);
@@ -26,14 +27,20 @@ fs.linkSync(stem + ".owner-ready.tmp", stem + ".owner-ready.json");
 fs.writeFileSync(stem + ".pid", String(process.pid), { mode: 0o600, flag: "wx" });
 const deadline = setTimeout(() => process.exit(8), 5000);
 const poll = setInterval(() => {
- if (!fs.existsSync(stem + ".owner-stop.json")) return;
- const stop = JSON.parse(fs.readFileSync(stem + ".owner-stop.json", "utf8"));
- if (stop.command !== "stop" || stop.operation_id !== input.command.operation_id) process.exit(10);
+ const stopped = fs.existsSync(stem + ".owner-stop.json");
+ const retiring = fs.existsSync(stem + ".owner-retirement-hint.json");
+ if (!stopped && !retiring) return;
+ if (stopped) {
+  const stop = JSON.parse(fs.readFileSync(stem + ".owner-stop.json", "utf8"));
+  if (stop.command !== "stop" || stop.operation_id !== input.command.operation_id) process.exit(10);
+ }
+ const verified = retiring ? JSON.parse(fs.readFileSync(stem + ".owner-retirement-hint.json", "utf8")) : undefined;
+ if (verified && foreignRetirement) verified.record_id = "foreign";
  clearTimeout(deadline); clearInterval(poll);
  fs.writeFileSync(input.output, JSON.stringify({ format: "connect/native-replacement-peer-observation/1",
   passed: true, original_client_joined: true, operation_completed_inferred: false, decoded_media_verified: false,
   sent_audio_packets: 1, skipped_original_frames: 0, video_enabled: false, received: [],
-  owner_control: true, owner_ready: true, stop_requested: true }), { mode: 0o600 });
+  owner_control: true, owner_ready: true, stop_requested: stopped, verified_retirement: verified }), { mode: 0o600 });
 }, 10);
 `, { mode: 0o700 });
     let submitted = 0, retired = 0, restored = 0, waitAborted = false;
@@ -54,7 +61,11 @@ const poll = setInterval(() => {
     } };
     let preparationReads = 0, preparationBudget = 8001;
     const controller = { conversations: { byId: () => ({ sessions: { byId: () => ({ connections: { byId: () => ({
-        replaceDevice: async () => { submitted++; return operation; },
+        replaceDevice: async () => {
+            submitted++;
+            if (submissionFailure) throw submissionFailure;
+            return operation;
+        },
         refresh: async () => ({ id: "source", state: "retired", generation: 2 }),
     }) } }) } }) }, operationKinds: { connection_replace: "kind" }, operations: { restore: saved => {
         assert.deepEqual(saved, reference); restored++; return operation;
@@ -87,7 +98,7 @@ const poll = setInterval(() => {
         assert.equal(failBeforeCompletion, false, "failed target unexpectedly admitted");
         await body({ owner, directory, preparationReads, counters: () => ({ submitted, retired, restored }) });
     } catch (error) {
-        if (!failBeforeCompletion && !malformedCompleted) throw error;
+        if (!failBeforeCompletion && !malformedCompleted && !submissionFailure) throw error;
         await body({ error, directory, waitAborted, counters: () => ({ submitted, retired, restored }) });
     } finally {
         await owner?.stopAndJoin().catch(() => {});
@@ -129,6 +140,32 @@ test("admission retains a live owner; concurrent join and repeated stop share on
             { command: "stop", operation_id: "original" });
         assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     });
+});
+
+test("normal retirement joins the previous owner using its successor record, independently of process cleanup", async () => {
+    await fixture(async ({ owner, directory }) => {
+        const proof = { recordId: "successor-record", reference: { command: "connection.replace", operation_id: "next",
+            scope: { conversation_id: "conversation", session_id: "session", connection_id: "destination" } },
+            movement: { retired: ["destination"] } };
+        await assert.rejects(owner.retireAndJoin({ ...proof, movement: { retired: ["neighbor"] } }));
+        const stage = await owner.retireAndJoin(proof);
+        assert.deepEqual(stage.target_signed_retirement, { original_operation_id: "original",
+            operation_id: "next", record_id: "successor-record", connection_id: "destination" });
+        await assert.rejects(stat(join(directory, "target-observation.owner-stop.json")), { code: "ENOENT" });
+    });
+});
+
+test("a joined child that returns a different retirement record cannot pass", async () => {
+    await fixture(async ({ owner, directory }) => {
+        const proof = { recordId: "successor-record", reference: { command: "connection.replace", operation_id: "next",
+            scope: { conversation_id: "conversation", session_id: "session", connection_id: "destination" } },
+            movement: { retired: ["destination"] } };
+        await assert.rejects(owner.retireAndJoin(proof));
+        const stage = JSON.parse(await readFile(join(directory, "stage.json"), "utf8"));
+        assert.equal(stage.passed, false);
+        assert.equal(stage.target_signed_retirement, undefined);
+        assert.equal(stage.target_worker_joined, true);
+    }, false, null, null, null, true);
 });
 
 test("a failed physical owner cannot turn completed admission into a passing final report", async () => {
@@ -173,4 +210,33 @@ test("a verified completed snapshot remains completion-observed before malformed
         assert.equal(proof.target_worker_joined,true);assert.equal(isolatedPrivateTargetFailure(error),false);
         assert.deepEqual(counters(),{submitted:1,retired:0,restored:0});
     },false,null,original);
+});
+
+test("an original cancellation known not submitted does not stop other media owners", async () => {
+    const original = Object.assign(Error("cancelled before original submission"), {
+        name: "NodeSdkError", kind: "cancelled", certainty: "not-submitted",
+    });
+    await fixture(async ({ error, directory, counters }) => {
+        assert.equal(error, original);
+        assert.equal(isolatedPrivateTargetFailure(error), true);
+        const { facts } = privateTargetCleanup(error);
+        assert.equal(facts.worker_started, false);
+        assert.equal(facts.original_source_owner_joined, false);
+        assert.equal(facts.completion_observed, false);
+        assert.equal(facts.logical_outcome, "not-submitted");
+        await assert.rejects(stat(join(directory, "target-input.json")), { code: "ENOENT" });
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, original);
+});
+
+test("an uncertain original cancellation still prevents isolated continuation", async () => {
+    const original = Object.assign(Error("cancelled after possible original submission"), {
+        name: "NodeSdkError", kind: "cancelled", certainty: "uncertain",
+    });
+    await fixture(async ({ error, counters }) => {
+        assert.equal(error, original);
+        assert.equal(isolatedPrivateTargetFailure(error), false);
+        assert.equal(privateTargetCleanup(error).facts.logical_outcome, "unknown");
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, original);
 });

@@ -41,7 +41,12 @@ impl Store {
             || {
                 let c = self.connection()?;
                 historical(self, &c, &origin.signal)?;
-                current_scopes(&c, original, true)
+                let mut scopes = current_scopes(&c, original, false)?;
+                scopes.push(AuthorityScope::record(
+                    origin.record_id(),
+                    AuthorityMode::Write,
+                )?);
+                AuthorityScope::merged(&scopes)
             },
         )?;
         let mut c = self.connection_with_authority(&held)?;
@@ -65,13 +70,20 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        tx.execute("INSERT INTO initial_telephone_receive_projections(operation_record_id,participant_id,membership_epoch,before_revision,after_revision,observation_json,recorded_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![origin.record_id(),participant,source.membership_epoch,before,value.stream_revision,details,crate::now()]).map_err(|_|Error::storage())?;
+        let recorded_at = crate::now();
+        tx.execute("INSERT INTO initial_telephone_receive_projections(operation_record_id,participant_id,membership_epoch,before_revision,after_revision,observation_json,recorded_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![origin.record_id(),participant,source.membership_epoch,before,value.stream_revision,details,recorded_at]).map_err(|_|Error::storage())?;
+        // The schema binds this append-only receipt to the answered original
+        // and its selected member. Only its two observed revisions may advance.
+        let permit = self
+            .authority_writer_boundary
+            .initial_receive_projection_ledger(self, &tx, &read, participant, recorded_at)?;
         let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4),revision=revision+1 WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND json_extract(readiness_json,'$.stream_revision')=?3",params![origin.connection_id(),self.runtime_epoch(),before,value.stream_revision]).map_err(|_|Error::storage())?;
         if changed != 1 || observation.observe()? != value {
             return Err(conflict());
         }
-        super::super::super::effects::touch(&tx, origin.record_id(), self)?;
+        super::super::super::effects::touch_at(&tx, origin.record_id(), self, recorded_at)?;
         emit_connection(&tx, self, &origin, "connection_ready")?;
+        drop(permit);
         tx.commit().map_err(|_| Error::storage())
     }
 }

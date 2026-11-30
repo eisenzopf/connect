@@ -12,15 +12,98 @@ use connect_store::{
     TelephoneMediaOrigin, TelephoneReplacementCommitUncertain, TelephoneReplacementCommitted,
 };
 use rvoip_core::{
-    adapter::EndReason, ids::{ConnectionId, SessionId}, participant_transitions::EndpointConfirmationPolicy,
+    adapter::EndReason, ids::{ConnectionId, ParticipantId, SessionId}, participant_transitions::EndpointConfirmationPolicy,
 };
+type MovementWork<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 #[derive(Clone)]
 pub(crate) enum Capture {
-    Known(Arc<TelephoneReplacementCommitted>),
+    Known(Arc<KnownCut>),
     Unknown(Arc<TelephoneReplacementCommitUncertain>),
 }
+pub(crate) struct KnownCut {
+    captured: Arc<TelephoneReplacementCommitted>,
+    programme: std::sync::Weak<connect_store::TelephoneProgrammePreparation>,
+    recorded: tokio::sync::OnceCell<()>,
+}
+impl KnownCut {
+    /// The preparation watcher and movement owner may observe one cut.
+    /// Once its immutable receipt is durable, neither reenters the writer.
+    pub(crate) async fn record(&self, runtime: &Runtime) -> Result<()> {
+        if self.recorded.get().is_some() {
+            return Ok(());
+        }
+        // The preparation watcher checks this same receipt. Only the cold
+        // writer future is boxed; the common already-durable path allocates nothing.
+        let write: MovementWork<'_> = Box::pin(async {
+            self.recorded.get_or_try_init(|| async {
+                retry_metadata(&runtime.stop, || {
+                    let store = runtime.media.store.clone();
+                    let capture = self.captured.clone();
+                    let programme = self.programme.clone();
+                    store_call(move || {
+                        let programme = programme.upgrade().ok_or_else(Error::forbidden)?;
+                        store.record_telephone_programme_committed(&capture, &programme)
+                    })
+                }).await.map(|_| ())
+            }).await.copied()
+        });
+        write.await
+    }
+}
 impl Runtime {
-    pub(super) async fn move_telephone_replacement(
+    // A handoff is one control action. Keep its future out of both the SIP
+    // signaling loop and the preparation watcher’s coroutine type graph.
+    pub(super) fn move_telephone_replacement<'a>(
+        self: &'a Arc<Self>,
+        root: &'a Arc<PreparedReplacement>,
+        leg: &'a Arc<allocation::Allocated>,
+        started: &'a Arc<media::Started>,
+    ) -> MovementWork<'a> {
+        Box::pin(async move {
+            // A single movement owns this latch from final preparation through
+            // durable projection or observed termination of this exact SIP route.
+            let _incumbent_projection = started.policy.incumbent_projection.clone().drop_guard();
+            let run: MovementWork<'_> = Box::pin(self.complete_telephone_movement(root, leg, started));
+            let result = run.await;
+            if result.is_err() && root.handle.is_committed()
+                && !started.policy.incumbent_projection.is_cancelled()
+            {
+                self.retire_unprojected_telephone_cut(root, leg).await;
+            }
+            result
+        })
+    }
+
+    async fn retire_unprojected_telephone_cut(
+        &self,
+        root: &PreparedReplacement,
+        leg: &allocation::Allocated,
+    ) {
+        let candidate = &root.handle.intent().replacement;
+        loop {
+            // The physical codec can stop before the SIP dialog. Check the
+            // exact allocated adapter and reserved candidate id on a blocking
+            // worker so its cold mapping mutex never parks a media executor.
+            let adapter = leg.adapter.clone();
+            let id = candidate.clone();
+            let live = crate::runtime_retention::spawn_blocking(
+                crate::runtime_retention::Kind::NativeRetirement,
+                move || adapter.is_connection_live(&id),
+            ).await;
+            if matches!(live, Ok(false)) {
+                break;
+            }
+            if matches!(live, Ok(true)) {
+                let _ = self.core.end_connection(candidate.clone(), EndReason::Normal).await;
+            }
+            tokio::select! {
+                _ = self.stop.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => (),
+            }
+        }
+    }
+
+    async fn complete_telephone_movement(
         self: &Arc<Self>,
         root: &Arc<PreparedReplacement>,
         leg: &Arc<allocation::Allocated>,
@@ -109,21 +192,53 @@ impl Runtime {
             stream_revision,
             revisions,
         )?);
-        *started.commit.lock().map_err(|_| Error::storage())? =
-            Some(Capture::Known(capture.clone()));
+        let prepared_routes = started.policy.programme.load_full()
+            .ok_or_else(Error::forbidden)?.preparation().clone();
+        let known = Arc::new(KnownCut {
+            captured: capture.clone(),
+            programme: Arc::downgrade(&prepared_routes),
+            recorded: tokio::sync::OnceCell::new(),
+        });
+        *started.commit.lock().map_err(|_| Error::storage())? = Some(Capture::Known(known.clone()));
         observed.recorded();
-        retry_metadata(&self.stop, || {
+        loop {
+            match known.record(self).await {
+                Ok(()) => break,
+                Err(error) if matches!(error.code.as_str(), "authority-busy" | "storage-unavailable")
+                    && !self.stop.is_cancelled() && started.policy.physical_current() => {
+                    tokio::select! {
+                        _ = self.stop.cancelled() => {},
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Core already committed this exact route. A temporarily unavailable
+        // projection writer must not return custody to pre-commit cleanup.
+        let origin = loop {
             let store = self.media.store.clone();
-            let capture = capture.clone();
-            store_call(move || store.record_telephone_replacement_committed(&capture))
-        })
-        .await?;
-        let origin = retry_metadata(&self.stop, || {
-            let store = self.media.store.clone();
-            let capture = capture.clone();
-            store_call(move || store.project_telephone_replacement_committed(&capture))
-        })
-        .await?;
+            let original = capture.clone();
+            let programme = prepared_routes.clone();
+            let result = store_call(move || store.prepare_telephone_programme_publication(&original, &programme)).await;
+            match result {
+                Ok(origin) => break origin,
+                Err(error) if matches!(error.code.as_str(), "authority-busy" | "storage-unavailable")
+                    && !self.stop.is_cancelled() && started.policy.physical_current() => {
+                    tokio::select! {
+                        _ = self.stop.cancelled() => {},
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        // The successor's durable appearance now exists. The former Native
+        // lifetime may settle without publishing a false participant departure.
+        started.policy.incumbent_projection.cancel();
+        // The packet policy retains these routes until normal enrollment has
+        // published. The settled journal witness keeps only a weak reference.
+        drop(prepared_routes);
         let mut confirmed = cleanup.is_ok();
         for id in handle.audience().commit().connections() {
             if id != &outcome.replaced
@@ -136,33 +251,57 @@ impl Runtime {
                 confirmed = false;
             }
         }
-        // Public status polls and the retained native packet readers can briefly
-        // own SQL here. A busy read is not evidence that the new route lost its
-        // authority; retry only metadata, never the already committed switch.
-        let current = retry_metadata(&self.stop, || {
-            let store = self.media.store.clone();
-            let origin = origin.clone();
-            store_call(move || store.try_telephone_media_read(origin))
-        })
-        .await;
-        if !confirmed || current.is_err() || !started.policy.physical_current() {
-            tracing::debug!(target:"connect_service::telephone_replacement",confirmed,code=?current.as_ref().err().map(|e|e.code.as_str()),physical=started.policy.physical_current(),"Known telephone target adoption refused");
-            drop(current);
+        // Upgrade the original cut's selected grants to the established route.
+        // Public completion follows enrollment of the enduring packet epochs.
+        if !confirmed || !started.policy.physical_current() {
             self.retire_telephone_connection(&origin, leg).await;
             return Err(Error::new(
                 "reconciliation-required",
                 "Known telephone movement lost target authority",
             ));
         }
-        drop(current);
-        started
-            .policy
-            .establish(origin.clone(), owner)
-            .map_err(|_| Error::forbidden())?;
-        leg.writer
-            .established
-            .set(origin.clone())
-            .map_err(|_| Error::forbidden())?;
+        if started.policy.establish(origin.clone(), owner).is_err()
+            || leg.writer.established.set(origin.clone()).is_err()
+        {
+            self.retire_telephone_connection(&origin, leg).await;
+            return Err(Error::forbidden());
+        }
+        let session = SessionId::from_string(origin.snapshot().session_id.clone());
+        let id = ConnectionId::from_string(origin.snapshot().runtime_connection_id.clone());
+        loop {
+            let publication = retry_metadata(&self.stop, || async {
+                if !started.policy.established_signal_current() {
+                    return Err(Error::forbidden());
+                }
+                // Revalidate the original physical owners and selected packet
+                // epochs after a failed acknowledgement, even on stable topology.
+                let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
+                self.try_enroll_selected_media_routes(&session, &id, &enrollment)?;
+                // All selected long-lived grants now have real current epochs.
+                // An in-flight old packet retains its exact, revocable lease.
+                started.policy.programme.store(None);
+                let store = self.media.store.clone();
+                let original = origin.clone();
+                store_call(move || store.complete_telephone_route_publication(&original)).await
+            }).await;
+            match publication {
+                Ok(()) => break,
+                Err(error) if !self.stop.is_cancelled()
+                    && matches!(error.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                    // The physical cut is irreversible. An unavailable journal
+                    // cannot withdraw an established route or authorize redial.
+                    tracing::debug!(target:"connect_service::telephone_replacement",code=%error.code,"Original SIP route acknowledgment is pending");
+                    tokio::select! {
+                        _ = self.stop.cancelled() => {},
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {},
+                    }
+                }
+                Err(error) => {
+                    self.retire_telephone_connection(&origin, leg).await;
+                    return Err(error);
+                }
+            }
+        }
         self.media.remove(&outcome.replaced);
         tracing::debug!(target:"connect_service::telephone_replacement",generation=origin.snapshot().generation,"Telephone actual managed movement committed");
         self.watch_telephone_connection(origin, leg, started).await;
@@ -182,6 +321,7 @@ impl Runtime {
         let mut received = None;
         let mut next_check = tokio::time::Instant::now();
         let session = SessionId::from_string(origin.snapshot().session_id.clone());
+        let participant = ParticipantId::from_string(origin.snapshot().participant_id.clone());
         let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
         loop {
             if self.stop.is_cancelled() || signal_leg.cancelled() {
@@ -191,18 +331,18 @@ impl Runtime {
                 self.enroll_selected_media_routes(&session, &id, &enrollment);
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.
-                let media_current = match self.media.store.try_telephone_media_read(origin.clone())
-                {
-                    Ok(read) => read.current(),
-                    Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
-                        false
-                    }
+                let role = match started.policy.control_role_or(|| {
+                    self.media.store.try_telephone_media_read(origin.clone())
+                        .map(|read| read.current().then(|| read.role().to_owned()))
+                }) {
+                    Ok(role) => role,
+                    Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => None,
                     Err(_) => {
                         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                         continue;
                     }
                 };
-                if !media_current {
+                if role.is_none() {
                     let mut signal_current = false;
                     let mut busy = false;
                     for direction in [
@@ -231,7 +371,14 @@ impl Runtime {
                         continue;
                     }
                 }
-                self.reconcile_connection_role(&id).await;
+                if let Some(role) = role {
+                    let desired = crate::canonical_runtime::participant_role(&role);
+                    if self.core.try_participant_role_snapshot(&session, &participant)
+                        .is_ok_and(|(_, current)| current != Some(desired))
+                    {
+                        self.reconcile_connection_role(&id).await;
+                    }
+                }
                 next_check = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
             }
             if received.is_none() {

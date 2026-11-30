@@ -95,6 +95,8 @@ pub use transitions::{
     SipNativeSignalRead, SipSignalOrigin, SipSignalRead, TelephoneAudioResources,
     TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot, TelephoneMediaOrigin,
     TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
+    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
+    TelephoneProgrammePreparation,
     TelephoneReplacementAllocated, TelephoneReplacementAttempt,
     TelephoneReplacementAudienceCapture, TelephoneReplacementCommitAttempt,
     TelephoneReplacementCommitPreparation, TelephoneReplacementCommitUncertain,
@@ -218,7 +220,7 @@ pub use tasks::{
     TaskObservationBinding, VapiSessionContext,
 };
 pub(crate) mod native_stream_projection;
-pub const SCHEMA_VERSION: u32 = 133;
+pub const SCHEMA_VERSION: u32 = 134;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 const OPERATION_SQL_CACHE_CAPACITY: usize = 32;
@@ -259,6 +261,7 @@ pub struct Store {
     packet_connections: packet_observation::Observers,
     session_readers: session_observation::Readers,
     snapshot_reader: events::SnapshotReader,
+    native_data_reader: events::SnapshotReader,
     pub(crate) limits: Limits,
     path: PathBuf,
     blob_directory: PathBuf,
@@ -699,6 +702,8 @@ impl Store {
             "../migrations/133_public_video_pre_cut_bridge.sql"
         ))
         .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!("../migrations/134_telephone_route_publications.sql"))
+            .map_err(|_| Error::storage())?;
         authority_writer_boundary::schema::install(&tx)?;
         tx.commit().map_err(|_| Error::storage())?;
         let blob_directory = Self::create_blob_directory(path)?;
@@ -733,6 +738,7 @@ impl Store {
             packet_connections: packet_observation::Observers::new(path)?,
             session_readers: session_observation::Readers::open(path)?,
             snapshot_reader: events::SnapshotReader::open(path)?,
+            native_data_reader: events::SnapshotReader::open_native_data(path)?,
             limits,
             path: path.into(),
             blob_directory,
@@ -836,6 +842,7 @@ impl Store {
             packet_connections: packet_observation::Observers::new(path)?,
             session_readers: session_observation::Readers::open(path)?,
             snapshot_reader: events::SnapshotReader::open(path)?,
+            native_data_reader: events::SnapshotReader::open_native_data(path)?,
             limits,
             path: path.into(),
             blob_directory,

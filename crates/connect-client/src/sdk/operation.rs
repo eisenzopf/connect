@@ -384,6 +384,7 @@ impl<T> Operation<T> {
             {
                 return Err(Error::request(ErrorKind::Protocol, Some(key), false));
             }
+            let mut retired = Vec::new();
             if consultations::is_command(&key.command) {
                 consultations::validate_observation(
                     raw_payload
@@ -392,7 +393,7 @@ impl<T> Operation<T> {
                     None,
                 )?;
                 if state == OperationState::Completed {
-                    consultations::validate_completion(
+                    retired = consultations::validate_completion(
                         update
                             .result
                             .as_ref()
@@ -417,6 +418,9 @@ impl<T> Operation<T> {
                     return Err(Error::request(ErrorKind::Protocol, None, false));
                 }
                 *known = Some(record.clone());
+            }
+            if !retired.is_empty() {
+                self.client.shared.retire_transition(key, &retired)?;
             }
             if selections::is_command(&key.command) {
                 self.client.shared.remember_selector(

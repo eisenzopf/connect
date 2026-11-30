@@ -76,3 +76,58 @@ fn ordinary_initial_sip_snapshot_keeps_connected_owner_without_packet_sql_or_idl
         std::panic::resume_unwind(panic);
     }
 }
+
+#[test]
+fn original_receive_receipt_preserves_admitted_audio_and_respects_real_revocation() {
+    let f = Fixture::new();
+    let phone = connected(&f);
+    let participant = f.parts[0].clone();
+    let ready = ReadyFixture(InitialTelephoneReadyObservation {
+        runtime_connection_id: phone.runtime_connection_id().into(),
+        call_id: phone.sip_call_id().into(),
+        participant_id: phone.source().target.participant_id.clone(),
+        membership_epoch: phone.source().target.membership_epoch,
+        generation: 1,
+        stream_revision: 2,
+        participant_revision: 1,
+        streams: vec!["telephone-audio".into()],
+    });
+    let cid = phone.source().conversation_id.clone();
+    let store = Arc::new(f.store);
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let until = Instant::now() + Duration::from_secs(2);
+        let route = enroll(until, || {
+            store.try_register_initial_telephone_media_snapshot(phone.clone(), None)
+        });
+        let packet = enroll(until, || route.admit());
+        let epoch = packet.packet_epoch();
+        let shared = store
+            .acquire_authority(
+                &[AuthorityScope::conversation(&cid, AuthorityMode::Read).unwrap()],
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            store.record_initial_telephone_receive_projection(phone.clone(), &participant, 1, &ready)
+                .expect("recording an installed original subscription must coexist with its active media readers");
+            assert!(packet.current() && epoch.current());
+            for _ in 0..32 {
+                assert!(route.admit().unwrap().current());
+            }
+        }
+        drop(shared);
+        drop(packet);
+        let _revoked = store
+            .acquire_authority(
+                &[AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()],
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+            .unwrap();
+        assert!(!epoch.current() && route.admit().is_err());
+    }));
+    watcher.shutdown().unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}

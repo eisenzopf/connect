@@ -1559,9 +1559,22 @@ async fn attach_candidate(
     database: &Path,
     cutoff: Instant,
 ) {
+    attach_candidate_streams(target, command, root, index, phase, source_generation, database, cutoff, true).await;
+}
+async fn attach_candidate_streams(
+    target: &mut Candidate,
+    command: &TransitionCommand,
+    root: &connect_client::canonical::payloads::OperationUpdated,
+    index: usize,
+    phase: &str,
+    source_generation: u64,
+    database: &Path,
+    cutoff: Instant,
+    include_data: bool,
+) {
     timeout_at(cutoff,async {
         let client=&mut target.client;
-        let offer=json!({"substrate":"quic","capabilities":{
+        let mut offer=json!({"substrate":"quic","capabilities":{
             "audio_codecs":[{"name":"opus","params":{"sample_rate":48000,"channels":1}}],
             "video_codecs":[{"name":"vp8","params":{"sample_rate":90000,"channels":0}}],
             "data_protocols":["binary"],"max_streams_per_connection":8,"video_feedback":"rtcp-pli-epoch/1"},
@@ -1570,6 +1583,10 @@ async fn attach_candidate(
                 {"id":format!("representative-{phase}-audio-{index}"),"kind":"audio","direction":"sendrecv","codec_preferences":["opus"]},
                 {"id":format!("representative-{phase}-video-{index}"),"kind":"video","direction":"sendonly","codec_preferences":["vp8"]},
                 {"id":format!("representative-{phase}-incoming-{index}"),"kind":"video","direction":"recvonly","codec_preferences":["vp8"]}]});
+        if !include_data {
+            offer["streams_offered"].as_array_mut().unwrap().retain(|s|s["kind"]!="data");
+            offer["capabilities"].as_object_mut().unwrap().remove("data_protocols");
+        }
         client.allocate_native_replacement_target(command,root,serde_json::from_value(offer.clone()).unwrap()).await.unwrap();
         let (_,scope)=client.begin_native_replacement_media(command,root,serde_json::from_value(offer).unwrap()).await.unwrap();
         assert_eq!(client.receive().await.unwrap().kind(),"connection.answer");

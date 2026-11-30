@@ -11,12 +11,18 @@ const pair = value => { fields(value, ["audio", "video"]); count(value.audio); c
 export function assertNativeCounterObservation(value) {
     const setup = value.failure?.direction === "setup";
     fields(value, ["format", "original_tasks_joined", "fixture_payload_arrays_released", "encoder_processes_joined",
-        "original_tasks_started", "elapsed_ms", "failure", "routes", "scope", setup ? "prepared_routes" : "control_task_started"]);
+        "original_tasks_started", "elapsed_ms", "failure", "routes", "scope",
+        ...(setup ? ["prepared_routes"] : ["control_task_started", "programme_join_deadline"])]);
     assert.equal(value.format, "connect/native-av-work-observation/1");
     for (const name of ["original_tasks_joined", "fixture_payload_arrays_released"])
         assert.equal(typeof value[name], "boolean", "release/join metadata must be boolean");
     for (const name of ["encoder_processes_joined", "original_tasks_started"]) count(value[name]);
-    if (setup) count(value.prepared_routes); else assert.equal(typeof value.control_task_started, "boolean");
+    if (setup) {
+        count(value.prepared_routes);
+    } else {
+        assert.equal(typeof value.control_task_started, "boolean");
+        assert.equal(value.programme_join_deadline, null, "these workloads must join without reaching the programme cutoff");
+    }
     assert.ok(Number.isFinite(value.elapsed_ms) && value.elapsed_ms >= 0);
     assert.equal(typeof value.scope, "string");
     if (value.failure !== null) {

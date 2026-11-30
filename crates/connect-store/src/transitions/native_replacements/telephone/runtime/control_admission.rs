@@ -10,6 +10,48 @@ impl Store {
             None => self.try_connection(),
         }
     }
+    /// Known receipt metadata uses exclusive custody only for its own record.
+    pub(super) fn telephone_record_admission(
+        &self,
+        record: &str,
+        mut scopes: Vec<crate::AuthorityScope>,
+        wait: Option<&crate::AuthorityWait>,
+    ) -> Result<
+        Option<(
+            Arc<crate::AuthorityGuardSet>,
+            crate::installation_ownership::ConnectionGuard<'_>,
+        )>,
+    > {
+        scopes.push(crate::AuthorityScope::record(
+            record,
+            crate::AuthorityMode::Write,
+        )?);
+        if let Some(wait) = wait {
+            return self.telephone_mutation_admission(Some(wait), |_| Ok(scopes.clone()));
+        }
+        let held = self.try_acquire_authority(&scopes)?;
+        let c = self.try_connection()?;
+        c.bind_available_mutation_authority(self, &held)?;
+        Ok(Some((held, c)))
+    }
+
+    pub(super) fn telephone_receipt_scopes(
+        c: &Connection,
+        record: &str,
+        known: bool,
+    ) -> Result<Vec<crate::AuthorityScope>> {
+        let row = rows::by_record(c, record)?;
+        if !known {
+            return admission::mutation_row_scopes(&row);
+        }
+        let mut scopes = admission::row_scopes(&row)?;
+        scopes.push(crate::AuthorityScope::record(
+            record,
+            crate::AuthorityMode::Write,
+        )?);
+        crate::AuthorityScope::merged(&scopes)
+    }
+
     pub(super) fn telephone_mutation_admission(
         &self,
         control_wait: Option<&crate::AuthorityWait>,

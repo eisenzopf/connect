@@ -218,7 +218,7 @@ pub(super) async fn wait_private(
     let session = SessionId::from_string(leg.signal.origin().source().session_id.clone());
     loop {
         runtime.enroll_selected_media_routes(&session, &leg.connection(), &leg.enrollment);
-        if !adapter.is_connection_live(&leg.connection()) {
+        if !leg.admitted_dialog_is_live() {
             return Ok(());
         }
         // No reader is retained while idle. Phases only keep the exact owned

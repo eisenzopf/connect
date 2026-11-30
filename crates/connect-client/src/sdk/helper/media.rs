@@ -229,27 +229,23 @@ pub(super) async fn execute(
                     }).collect::<Vec<_>>()})
             }
             Command::SendRtp { binding, stream_id, datagram_sequence } => {
-                binding.negotiation(&client)?;
                 let stream = binding.connection(&client).stream_by_id(stream_id.clone());
                 let accepted = stream.send_rtp(RtpPacket::new(datagram_sequence, frame.payload)?, options).await?;
                 json!({"type":"submitted","binding":binding,"stream_id":stream_id,
                     "boundary":"local-media-queue","datagram_sequence":accepted.datagram_sequence})
             }
             Command::SendClock { binding, stream_id, datagram_sequence, report } => {
-                binding.negotiation(&client)?;
                 let accepted = binding.connection(&client).stream_by_id(stream_id.clone())
                     .send_clock(datagram_sequence, report.try_into()?, options).await?;
                 json!({"type":"submitted","binding":binding,"stream_id":stream_id,
                     "boundary":"local-media-queue","datagram_sequence":accepted.datagram_sequence})
             }
             Command::RequestKeyframe { binding, stream_id } => {
-                binding.negotiation(&client)?;
                 let accepted=binding.connection(&client).stream_by_id(stream_id.clone()).request_keyframe(options).await?;
                 json!({"type":"submitted","binding":binding,"stream_id":stream_id,
                     "boundary":"local-media-queue","datagram_sequence":accepted.datagram_sequence})
             }
             Command::ReceiveVideoFeedback { binding, stream_id } => {
-                binding.negotiation(&client)?;
                 let request=binding.connection(&client).stream_by_id(stream_id.clone()).receive_video_feedback(options).await?;
                 let token=feedback.insert(request.clone())?;
                 json!({"type":"video_feedback","binding":binding,"stream_id":stream_id,"token":token,
@@ -264,7 +260,6 @@ pub(super) async fn execute(
                     "token":token,"remaining_ms":remaining})
             }
             Command::Receive { binding, stream_id } => {
-                binding.negotiation(&client)?;
                 let packet = binding.connection(&client).stream_by_id(stream_id.clone()).receive_packet(options).await?;
                 kind = media_ipc::Kind::Packet;
                 let packet = match packet {
@@ -335,6 +330,14 @@ pub(super) async fn execute(
         response(id, kind, metadata, payload)
     }.await;
     result.unwrap_or_else(|error| failure(id, error))
+}
+
+#[cfg(test)]
+pub(in crate::sdk) async fn execute_packet_for_test(
+    client: Client,
+    frame: media_ipc::Frame,
+) -> media_ipc::Frame {
+    execute(client, frame, CancellationToken::new(), Arc::default()).await
 }
 
 #[cfg(test)]

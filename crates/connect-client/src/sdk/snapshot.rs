@@ -193,7 +193,7 @@ pub(super) async fn read(
             if state.revision != current.revision {
                 return Err(Error::request(ErrorKind::Protocol, None, false));
             }
-            return Ok(Snapshot {
+            let snapshot = Snapshot {
                 facts,
                 conversation: ConversationSnapshot {
                     id: conversation_id.clone(),
@@ -208,7 +208,11 @@ pub(super) async fn read(
                 sessions,
                 connections,
                 streams,
-            });
+            };
+            // A different signer may own the movement. The completed signed
+            // snapshot repairs local retirement without polling from media IO.
+            client.shared.retire_snapshot(&snapshot)?;
+            return Ok(snapshot);
         }
         let next = current
             .next_page

@@ -1,6 +1,7 @@
 import { BrowserWebRtcReplacement, } from "./browser_webrtc_replacement.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { BrowserIceRestart, } from "./browser_webrtc_restart.js";
+import { publishBrowserMediaOwner } from "./browser_client.js";
 import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
@@ -359,6 +360,9 @@ export class CanonicalWebRtcSignaling {
             for (const frame of frames)
                 this.receive(frame);
             await bound(this.drain());
+            this.check();
+            publishBrowserMediaOwner(this.client, this, streams.some((stream) => jsonObject(stream) && (stream.kind === "audio" || stream.kind === "video") &&
+                stream.direction !== "inactive"));
         }
         catch (error) {
             this.die(error);
@@ -428,6 +432,7 @@ export class CanonicalWebRtcSignaling {
         this.rejectFinished(this.failure);
     }
     retire() {
+        publishBrowserMediaOwner(this.client, this, false);
         this.stopped = true;
         this.restartStop.abort();
         this.peer.removeEventListener("connectionstatechange", this.peerStateChanged);

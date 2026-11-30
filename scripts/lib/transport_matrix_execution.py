@@ -245,12 +245,53 @@ def browser_cycle_session_owners_verified(observation):
         return False
 
 
+def browser_renderer_drain(renderer):
+    """Verify the exact renderer owners reported by the original observer."""
+    if not isinstance(renderer, dict):
+        return "missing-owner-inventory"
+    count = renderer.get("owners")
+    if type(count) is not int or not 0 <= count <= 10:
+        return "missing-owner-inventory"
+    if renderer.get("joined") is not True or renderer.get("retained_surfaces") != 0:
+        return "renderer-retirement-incomplete"
+
+    def identities(rows, stage):
+        if not isinstance(rows, list) or len(rows) != count:
+            return None
+        result = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or row.get("stage") != stage or row.get("owner_index") != index:
+                return None
+            route, connection = row.get("route_index"), row.get("connection_id")
+            if type(route) is not int or not 0 <= route < 6 or not isinstance(connection, str) or not connection:
+                return None
+            result.append((route, connection))
+        return result if len(set(result)) == count else None
+
+    finished = renderer.get("owner_outcomes")
+    retired = renderer.get("retirement_outcomes")
+    actual = identities(finished, "original-render-finished")
+    if actual is None or actual != identities(retired, "original-render-retirement"):
+        return "renderer-owner-inventory-differs"
+    if any(row.get("status") != "fulfilled" for row in finished):
+        return "renderer-finished-rejected"
+    if any(row.get("status") != "fulfilled" for row in retired):
+        return "renderer-retirement-incomplete"
+    return "verified"
+
+
 def browser_cycle_joins_verified(observation):
     """Actual closed owners, including all original per-cycle joins and IDs."""
     try:
         local, retirement = observation["idle_resources"], observation["retirement"]
         closes = retirement["originalClientCloses"]
         ends, sessions = retirement["originalConnectionEnds"], retirement["originalSessionEnds"]
+        renderer = local.get("renderer", {})
+        renderer_joined = isinstance(renderer, dict) and renderer.get("joined") is True and (
+            renderer.get("owners") == 10
+            or (observation.get("programme", {}).get("passed") is False
+                and type(renderer.get("owners")) is int and 6 <= renderer["owners"] < 10
+                and browser_renderer_drain(renderer) == "verified"))
         exact = (browser_cycle_session_owners_verified(observation) and retirement.get("passed") is True and 0 <= retirement.get("allLocalOwnersElapsedMs", -1) <= 5000
             and retirement.get("originalEndsCompleted") == len(ends) == 6
             and retirement.get("originalSessionsEnded") == len(sessions) == 2
@@ -261,7 +302,7 @@ def browser_cycle_joins_verified(observation):
             and all(isinstance(row["operation_id"], str) and row["operation_id"] and row["status"] == "fulfilled" for row in ends + sessions)
             and all(row["status"] == "fulfilled" and row["deadline_met"] is True for row in closes)
             and local.get("localOwnersJoined") is True and local.get("active_bindings") == 0
-            and local.get("renderer", {}).get("joined") is True and local["renderer"].get("owners") == 10
+            and renderer_joined
             and local.get("diagnostic_hooks", {}).get("joined") is True
             and local.get("fixture_reference_retirement", {}).get("released") is True
             and observation.get("diagnostic_cycle_retirement", {}).get("released") is True)

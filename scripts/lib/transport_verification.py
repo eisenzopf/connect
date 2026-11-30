@@ -13,7 +13,8 @@ import runpy
 import stat
 import subprocess
 import zipfile
-from video.marker_calibration import PROGRAM, marker_frames, ordinal_sync
+from .transport_av import marker_profile
+from video.marker_calibration import ordinal_sync
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS = {"materializer", "actors", "conversation", "data", "media", "control"}
@@ -254,9 +255,7 @@ def verify_rehearsal(report, component, members):
             "media-source-or-endpoint-binding-missing")
         paired_required = decoded["source_manifest"].get("format") == "connect/native-av-sources/2"
         if paired_required:
-            require(decoded["source_manifest"].get("markers") == dict(program=PROGRAM,
-                frames=[frame for frame in marker_frames() if frame < 62 * 30], pulse_frames=3,
-                audio_peak_low=.05, audio_peak_high=.7, video_box=[96, 0, 80, 80]),
+            require(decoded["source_manifest"].get("markers") == marker_profile(),
                 "decoded-source-marker-profile-differs")
         for route in decoded["routes"]:
             video, audio = route["video"], route["audio"]

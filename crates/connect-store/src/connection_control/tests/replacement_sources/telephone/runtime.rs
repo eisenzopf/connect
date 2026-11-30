@@ -910,7 +910,7 @@ fn telephone_runtime_start_control_waits_for_sql_but_releases_authority_before_r
 mod media;
 
 #[test]
-fn telephone_begin_releases_own_read_but_waits_for_real_alias_before_one_writer_step() {
+fn telephone_begin_excludes_same_record_while_incumbent_media_remains_current() {
     let (f, origin, sources, _, key) = setup_runtime(true);
     let prepared = prepared(&f, &origin, &sources);
     let read = f
@@ -918,6 +918,9 @@ fn telephone_begin_releases_own_read_but_waits_for_real_alias_before_one_writer_
         .telephone_replacement_allocation_read(&prepared, &key, &policy())
         .unwrap();
     let alias = f.store.try_native_media_read(&sources[1], None).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let original_record = f.store.try_acquire_authority(&[record]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
         f.store
@@ -928,7 +931,7 @@ fn telephone_begin_releases_own_read_but_waits_for_real_alias_before_one_writer_
     );
     assert!(alias.current());
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
-    drop(alias);
+    drop(original_record);
     let read = f
         .store
         .telephone_replacement_allocation_read(&prepared, &key, &policy())
@@ -976,6 +979,7 @@ fn telephone_begin_releases_own_read_but_waits_for_real_alias_before_one_writer_
             .unwrap(),
         first
     );
+    assert!(alias.current());
     assert_eq!(f.count("native_replacement_steps"), 2);
 }
 #[test]
@@ -1044,7 +1048,7 @@ fn telephone_begun_attempt_survives_fresh_read_contention_without_repeating_begi
 }
 
 #[test]
-fn telephone_begin_retries_brief_real_packet_drain_and_reserves_exactly_one_original_step() {
+fn telephone_begin_retries_original_record_custody_without_draining_media() {
     let (f, origin, sources, _, key) = setup_runtime(true);
     let prepared = prepared(&f, &origin, &sources);
     let original = f
@@ -1054,6 +1058,9 @@ fn telephone_begin_retries_brief_real_packet_drain_and_reserves_exactly_one_orig
     let cutoff = original.expires_at();
     drop(original);
     let packet = f.store.try_native_media_read(&sources[1], None).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let original_record = f.store.try_acquire_authority(&[record]).unwrap();
     let f = Arc::new(f);
     let worker = f.clone();
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1083,14 +1090,15 @@ fn telephone_begin_retries_brief_real_packet_drain_and_reserves_exactly_one_orig
     });
     let first_busy = busy_rx.recv_timeout(std::time::Duration::from_secs(2));
     let packet_stayed_current = packet.current();
-    drop(packet);
+    drop(original_record);
     let attempt = task.join().unwrap();
     assert!(
         first_busy.is_ok(),
-        "real packet reader must force at least one deferred writer"
+        "the same original operation reader must defer its writer"
     );
     assert!(packet_stayed_current);
     let attempt = attempt.unwrap();
+    assert!(packet.current());
     assert!(attempts.load(std::sync::atomic::Ordering::Relaxed) >= 2);
     assert_eq!(f.count("native_replacement_steps"), 2);
     assert_eq!(f.count("sip_legs"), 0);
@@ -1103,7 +1111,7 @@ fn telephone_begin_retries_brief_real_packet_drain_and_reserves_exactly_one_orig
 }
 
 #[test]
-fn telephone_submission_scope_hints_drain_original_scene_but_preserve_independent_route_read() {
+fn telephone_submission_scopes_preserve_incumbent_and_carrier_reads() {
     let (f, origin, sources, _, key) = setup_runtime(true);
     let p = prepared(&f, &origin, &sources);
     let captured = allocated(&f, &p, &key);
@@ -1127,6 +1135,9 @@ fn telephone_submission_scope_hints_drain_original_scene_but_preserve_independen
         .store
         .try_acquire_authority(&[scene_scope.clone()])
         .unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let original_record = f.store.try_acquire_authority(&[record]).unwrap();
     let before = (
         f.count("operation_effects"),
         f.count("native_replacement_steps"),
@@ -1135,7 +1146,7 @@ fn telephone_submission_scope_hints_drain_original_scene_but_preserve_independen
         .store
         .begin_telephone_replacement_submission(read)
         .err()
-        .expect("original scene reader must defer the state change");
+        .expect("only this original Record reader defers the state change");
     assert_eq!(refused.code, "authority-busy");
     assert_eq!(
         before,
@@ -1144,7 +1155,7 @@ fn telephone_submission_scope_hints_drain_original_scene_but_preserve_independen
             f.count("native_replacement_steps")
         )
     );
-    drop(scene);
+    drop(original_record);
     let mut read = f
         .store
         .telephone_replacement_submission_read(captured.clone())
@@ -1157,6 +1168,7 @@ fn telephone_submission_scope_hints_drain_original_scene_but_preserve_independen
     // The external carrier is a current dependency, not part of the original
     // metadata mutation footprint; a blanket Read->Write promotion deadlocks.
     assert!(f.store.authority_covers(&carrier, &[route_scope]));
+    assert!(f.store.authority_covers(&scene, &[scene_scope.clone()]));
     assert!(
         f.store.try_acquire_authority(&[scene_scope]).is_ok(),
         "returned attempt retains no scene Writer"

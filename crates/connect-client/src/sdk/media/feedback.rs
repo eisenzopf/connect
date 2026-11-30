@@ -220,11 +220,9 @@ impl Inbox {
                 if s.ended {
                     return Err(Error::media(ErrorKind::Cancelled, false));
                 }
-                let q = s
-                    .queues
-                    .get_mut(key)
-                    .filter(|q| publishes(q))
-                    .ok_or_else(|| Error::media(ErrorKind::Unsupported, false))?;
+                let Some(q) = s.queues.get_mut(key).filter(|q| publishes(q)) else {
+                    return Err(Error::media(s.receive_missing(key), false));
+                };
                 if let Some((pending, arrived)) = &q.feedback.pending {
                     let expires = *arrived + RECEIVE_QUEUE_AGE;
                     if Instant::now() >= expires {

@@ -2,6 +2,7 @@
 import base64
 import array
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from lib.package_environment import fixture_environment
 from lib.transport_av import (opus_packets, decode_audio, ivf_frames, decode_completed,
     rtp_timing, source_pixels, clock_observation, submission_observation,
-    marker_edges, marker_profile, paired_marker_observation, verify, diagnose_original_routes)
+    marker_audio_pcm, marker_edges, marker_profile, paired_marker_observation, verify, diagnose_original_routes)
 
 
 @unittest.skipUnless(shutil.which('ffmpeg'), 'Independent FFmpeg calibration requires the named prerequisite')
@@ -152,6 +153,21 @@ class NativeObservationDiagnostics(unittest.TestCase):
 
 
 class NativePairedMarkers(unittest.TestCase):
+    def test_marker_audio_keeps_the_original_tone_and_ramps_inside_the_same_pulse(self):
+        pcm = marker_audio_pcm(1240, [3], 1)
+        self.assertEqual(len(pcm), 48000)
+        if sys.byteorder != 'little':
+            pcm.byteswap()
+        start, end = 4800, 9600
+        self.assertEqual(marker_profile()['audio_gain_ramp_ms'], 12.5)
+        for index in (start - 1, start, start + 300, start + 600,
+                      end - 601, end - 301, end - 1, end + 1):
+            with self.subTest(index=index):
+                tone = math.sin(math.tau * 1240 * index / 48000)
+                distance = min(index - start, end - 1 - index)
+                expected_gain = .05 if distance <= 0 else .375 if distance == 300 else .7
+                self.assertAlmostEqual(pcm[index], tone * expected_gain, places=6)
+
     def test_initial_high_short_low_and_unobserved_gap_cannot_invent_onsets(self):
         result = marker_edges([.7, .03, .7, .03, .03, .03, .7],
             [0, .02, .04, .06, .16, .26, .27], low=.045, high=.055, max_gap=.05)

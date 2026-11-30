@@ -64,6 +64,7 @@ interface Route {
     decodedObservation?: NativeDecodedObservation;
     receiveEpoch?: VideoNotice;
     audioSource?: NativeDecodeIdentity;
+    audioDatagramHighWater?: number;
     binding: Readonly<MediaBinding>;
     sender?: RtpSender;
     opus?: BrowserOpusCodec;

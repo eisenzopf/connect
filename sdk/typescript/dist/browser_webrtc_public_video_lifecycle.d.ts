@@ -5,6 +5,19 @@ import { WebRtcReceiveRoles } from "./browser_webrtc_receive_roles.js";
 import type { WebRtcReceiveReservationScope } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPreparedVideo } from "./browser_webrtc_readiness.js";
 type TrackTask = <T>(work: Promise<T>, cleanup?: boolean) => Promise<T>;
+export interface WebRtcAudioHandoffSelection {
+    readonly operationId: string;
+    readonly sourceConnectionId: string;
+    readonly targetConnectionId: string;
+    readonly targetGeneration: number;
+}
+interface AudioHandoff {
+    readonly ready: Promise<WebRtcAudioHandoffSelection>;
+    readonly selected: Promise<void>;
+    authorize(selection: WebRtcAudioHandoffSelection): void;
+    acknowledge(): void;
+    fail(error: unknown): void;
+}
 /** The same original warmed element is loaned to one renderer at a time. A
  * renderer close may pause it, but cannot detach/reset its decoder or replace
  * the original B track. Connection retirement owns its final release. */
@@ -30,6 +43,8 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private prearmed?;
     private provisional?;
     private completed?;
+    private audioHandoff?;
+    private audioHandoffClosed;
     private stopped;
     constructor(original: BrowserWebRtcReplacement, peer: RTCPeerConnection | undefined, roles: WebRtcReceiveRoles | undefined, scope: WebRtcReceiveReservationScope, budget: BrowserDeadline, signal: AbortSignal, trackTask: TrackTask);
     private check;
@@ -37,6 +52,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private run;
     private delay;
     private read;
+    reserveAudioHandoff(): Pick<AudioHandoff, "ready" | "acknowledge" | "fail">;
     private phase;
     complete(observePrivate: () => Promise<WebRtcDecodedReadiness>, privateCurrent: () => boolean): Promise<BrowserReplacementReceipt>;
     private perform;

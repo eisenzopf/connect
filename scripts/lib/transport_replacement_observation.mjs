@@ -203,8 +203,9 @@ export function physicalAvSegment(observed, expected) {
             // Use the actual recorded receive time for the unchanged200ms
             // assembly expiry, never the speed of this offline reader.
             const frame = epoch ? recovery.push(stream.streamId, { header: { ssrc: packet.ssrc,
-                timestamp: packet.timestamp, sequenceNumber: packet.sequence, datagramSequence:packet.datagramSequence, marker: packet.marker,
-                payloadType: packet.payloadType }, payload: packet.payload, videoEpoch: epoch }, elapsed_ms)
+                timestamp: packet.timestamp, sequenceNumber: packet.sequence, marker: packet.marker,
+                payloadType: packet.payloadType }, datagramSequence: packet.datagramSequence,
+                payload: packet.payload, videoEpoch: epoch }, elapsed_ms)
                 : assembler.push(packet, elapsed_ms);
             if (frame) {
                 const frameSequences=frame.datagramSequences;
@@ -224,6 +225,7 @@ export function physicalAvSegment(observed, expected) {
                 }
                 assert.ok(segments.get(packet.ssrc).length < 2000);
                 segments.get(packet.ssrc).push({ ...common, key: frame.key,
+                    rtp_first_sequence: frame.firstSequence, rtp_last_sequence: frame.lastSequence,
                     ...(epoch ? { video_epoch: epoch, decoder_history: frame.decoderHistory } : {}),
                     ...(receipt ? { original_decoder_ordinal: receipt.ordinal, original_decoder_encoded_sha256: receipt.encoded_sha256,
                         original_decoder_completed_programme_us: receipt.decoded_programme_us } : {}),
@@ -245,6 +247,7 @@ export function physicalAvSegment(observed, expected) {
         quarantined_precompletion_rows: quarantine, original_datagram_count: observed.received.length,
         negotiated_data_resources: dataResources, reliable_data_io_verified: false,
         original_datagram_bytes: bytes, pending_video_fragments: assembler.queuedFragments + recovery.pendingFragments,
+        video_startup: recovery.startupEvidence,
         decoded_media_verified: false, full_timeline_decoded: false, cell_qualified: false,
         scope: "Original receive times and codec bytes only, split by physical SSRC. Public membership is the original signed per-writer cut, independent of root reply arrival. Only original same-physical/stream/SSRC/generation/epoch private bytes can initialize the retained decoder; their outputs never enter public coverage. No PLC, gap filling, retiming or media quality inference." };
 }

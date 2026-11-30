@@ -208,10 +208,9 @@ impl Inbox {
                 if s.ended {
                     return Err(Error::request(ErrorKind::Cancelled, None, false));
                 }
-                let queue = s
-                    .queues
-                    .get_mut(key)
-                    .ok_or_else(|| Error::request(ErrorKind::Unsupported, None, false))?;
+                let Some(queue) = s.queues.get_mut(key) else {
+                    return Err(Error::request(s.receive_missing(key), None, false));
+                };
                 if !matches!(
                     queue.binding.stream.direction,
                     Direction::Recvonly | Direction::Sendrecv
@@ -658,7 +657,7 @@ mod tests {
         inbox.push(wire(1, 4, 160)).unwrap();
         assert_eq!(inbox.stats().unwrap().unknown_handles, 1);
         assert!(
-            matches!(inbox.receive(&root,options()).await,Err(e) if e.kind==ErrorKind::Unsupported)
+            matches!(inbox.receive(&root,options()).await,Err(e) if e.kind==ErrorKind::ResyncRequired)
         );
         assert!(
             matches!(inbox.receive(&other,options()).await.unwrap(),MediaPacket::Rtp(p) if p.datagram_sequence==3)
@@ -685,6 +684,10 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_millis(100), receive)
             .await
             .expect("retirement wakes pending reader");
-        assert!(matches!(result,Err(e) if e.kind==ErrorKind::Unsupported));
+        assert!(matches!(result,Err(e) if e.kind==ErrorKind::ResyncRequired));
+        assert!(matches!(
+            inbox.receive(&key(1), options()).await,
+            Err(e) if e.kind == ErrorKind::Unsupported
+        ));
     }
 }

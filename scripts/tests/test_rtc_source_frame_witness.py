@@ -220,6 +220,34 @@ class SourceFrameWitness(unittest.TestCase):
             self.assertEqual(final['original_source_frame_adjudication']['proof_rows'],0)
             self.assertEqual(len(final['original_source_frame_adjudication']['association_controls']),1)
 
+    def test_video_proof_preserves_final_audio_failure_and_its_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            sets = [facts(1, index) for index in (1, 2)]
+            failure = dict(stage='decoded-media-quality', name='ProfileBudgetsFailed')
+            for cycle, *_ in sets:
+                cycle['failure'] = failure
+            sets[1][1]['audio']['passed'] = False
+            report, log, _ = final_case(folder, sets)
+            report['browser_observation'].update(first_failed_cycle=1, failure=failure)
+            for summary in report['browser_observation']['cycles']:
+                summary['failure'] = failure
+
+            final, cycles = finalize(report, folder, log, folder/'original.pcap')
+
+            self.assertTrue(final['original_source_frame_adjudication']['complete'])
+            self.assertEqual(final['original_source_frame_adjudication']['proof_rows'], 2)
+            self.assertFalse(final['passed'])
+            self.assertEqual(final['first_failed_cycle'], 2)
+            self.assertEqual(final['failure'], failure)
+            self.assertNotIn('failure', final['cycles'][0])
+            self.assertEqual(final['cycles'][1]['failure'], failure)
+            self.assertTrue(cycles[0]['passed'])
+            self.assertFalse(cycles[1]['passed'])
+            self.assertTrue(cycles[1]['decoded_media']['routes'][0]['video']['passed'])
+            self.assertFalse(cycles[1]['decoded_media']['routes'][0]['audio']['passed'])
+            self.assertEqual(report['browser_observation']['first_failed_cycle'], 1)
+
     def test_authoritative_source_bridge_keeps_public_and_runtime_namespaces_and_generations_distinct(self):
         cycle,route,pair,maps,*_=facts()
         original=copy.deepcopy(cycle)
@@ -380,6 +408,37 @@ class SourceFrameWitness(unittest.TestCase):
         self.assertEqual(delta(20,0xfffffff0),36)
         with self.assertRaises(WitnessError):delta(0,0x80000000)
 
+    def test_wire_can_complete_exact_two_fragment_handoff_anchor(self):
+        *_, source, target, epoch, rows = facts()
+        epoch = {**epoch, 'ordinal': 2}
+        anchor = []
+        # The log paired the second input fragment with the first output.
+        # Shift the fixture's later sequences to keep them beyond the start.
+        rows = [{**row, 'seq': row['seq'] + 2} for row in rows]
+        for flow, ts, sequence, transit in ((source, 1000, 0, 0), (target, 2000, 101, 5000000)):
+            for offset, marker in ((0, False), (1, True)):
+                anchor.append(dict(flow=flow, ts=ts, seq=sequence + offset, marker=marker,
+                                   body_bytes=100 + offset, unix_ns=900000000 + transit + offset,
+                                   record=30 + len(anchor)))
+        for row in rows:
+            if row['flow'] == target:
+                row['seq'] += 1
+        args = (source, target, epoch, [199000,200530], [200000,201530])
+        proof = prove_headers(rows + anchor, *args)
+        self.assertEqual(proof['matched_packets'], 4)
+        self.assertEqual(proof['wire_sequence_anchor'],
+                         dict(input_sequence=0, sequence_offset=101, proof='closed-two-fragment-epoch-start'))
+        self.assertEqual(epoch['sequence_offset'], 100)
+        for broken in (anchor[:-1],
+                       [{**record, 'body_bytes': 203} if i == 2 else record for i, record in enumerate(anchor)],
+                       [{**record, 'unix_ns': 899999999} if i == 2 else record for i, record in enumerate(anchor)]):
+            with self.assertRaises(WitnessError):
+                prove_headers(rows + broken, *args)
+        with self.assertRaises(WitnessError):
+            prove_headers(rows + anchor, source, target, {**epoch, 'ordinal': 0}, *args[-2:])
+        with self.assertRaises(WitnessError):
+            prove_headers([*rows, *anchor, {**rows[1], 'record': 100}], *args)
+
     def test_original_closed_capture_hash_drops_and_regular_fd_are_mandatory(self):
         *_,sf,tf,e,rows=facts()
         with tempfile.TemporaryDirectory() as tmp:
@@ -453,6 +512,33 @@ class SourceFrameWitness(unittest.TestCase):
             elif change=='proof':changed['source_frame_adjudication'].pop('proof_json')
             else:changed.pop('diagnostic_options')
             self.assertFalse(report_bound(changed))
+        host = copy.deepcopy(report)
+        host.update(server_platform='macos-arm64', actual_topology=dict(kind='macos-linux-guest'),
+            host_packet_capture=dict(observed=True, original_joined=True, exit_code=0, kernel_dropped_packets=0,
+                transport='firefox-wss-webrtc', pcap_sha256='b'*64,
+                capture_location=dict(platform='macos-arm64', interface='lo0')))
+        host['packet_capture']['pcap_sha256'] = 'c'*64
+        self.assertTrue(report_bound(host))
+        # A complete guest capture can be on the translated side of the
+        # selected pair. The cross-host profile needs the original host file.
+        guest_only = copy.deepcopy(host)
+        guest_only.pop('host_packet_capture')
+        guest_only['packet_capture']['pcap_sha256'] = 'b'*64
+        self.assertFalse(report_bound(guest_only))
+        guest_only.pop('actual_topology')
+        guest_only['network_profile'] = 'remote-profile-fixture'
+        self.assertFalse(report_bound(guest_only))
+        for changes in [dict(pcap_sha256='c'*64), dict(original_joined=False),
+                        dict(kernel_dropped_packets=1), dict(forced=True),
+                        dict(capture_location=dict(platform='macos-arm64', interface='en0'))]:
+            invalid = copy.deepcopy(host)
+            invalid['host_packet_capture'].update(changes)
+            self.assertFalse(report_bound(invalid))
+        self.assertFalse(report_bound(dict(host, actual_topology=dict(kind='local-loopback'))))
+        missing = copy.deepcopy(host)
+        missing['host_packet_capture']['kernel_dropped_packets'] = 1
+        missing['source_frame_adjudication']['pcap_sha256'] = None
+        self.assertFalse(report_bound(missing))
         self.assertTrue(report_bound(dict(browser_observation=dict(decoded_media=dict(routes=[])))))
 
 

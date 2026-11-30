@@ -3,6 +3,13 @@ use super::*;
 use crate::{InitialTelephoneMediaOrigin, InitialTelephoneSignalDirection::*};
 use std::sync::Arc;
 
+struct Ready(crate::InitialTelephoneReadyObservation);
+impl crate::InitialTelephoneRuntimeObservation for Ready {
+    fn observe(&self) -> connect_protocol::Result<crate::InitialTelephoneReadyObservation> {
+        Ok(self.0.clone())
+    }
+}
+
 pub(super) fn fixture() -> (
     Fixture,
     Arc<crate::NativeMediaOrigin>,
@@ -82,12 +89,6 @@ pub(super) fn fixture() -> (
     let phone = recorded
         .media
         .expect(&format!("answer acceptance: {:?}", recorded.problem));
-    struct Ready(crate::InitialTelephoneReadyObservation);
-    impl crate::InitialTelephoneRuntimeObservation for Ready {
-        fn observe(&self) -> connect_protocol::Result<crate::InitialTelephoneReadyObservation> {
-            Ok(self.0.clone())
-        }
-    }
     f.store
         .record_initial_telephone_connected(
             phone.clone(),
@@ -105,6 +106,55 @@ pub(super) fn fixture() -> (
         .unwrap();
     (f, native, phone)
 }
+#[test]
+fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is_recorded() {
+    let (f, native, phone) = fixture();
+    let ready = Ready(crate::InitialTelephoneReadyObservation {
+        runtime_connection_id: phone.runtime_connection_id().into(),
+        call_id: phone.sip_call_id().into(),
+        participant_id: phone.source().target.participant_id.clone(),
+        membership_epoch: phone.source().target.membership_epoch,
+        generation: 1,
+        stream_revision: 2,
+        participant_revision: 1,
+        streams: vec!["telephone-audio".into()],
+    });
+    let store = Arc::new(f.store);
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let pair = store
+            .try_register_initial_telephone_media_snapshot(phone.clone(), Some(native.clone()))
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let packet = loop {
+            match pair.admit() {
+                Ok(packet) => break packet,
+                Err(error)
+                    if error.code == "authority-busy" && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("selected SIP/native pair enrollment: {error:?}"),
+            }
+        };
+        assert_eq!(
+            packet.native().unwrap().target().runtime_connection_id,
+            native.runtime_connection_id()
+        );
+        let epoch = packet.packet_epoch();
+        store
+            .record_initial_telephone_receive_projection(phone.clone(), &f.pids[0], 1, &ready)
+            .unwrap();
+        for _ in 0..32 {
+            assert!(epoch.current() && pair.admit().unwrap().current());
+        }
+    }));
+    watcher.shutdown().unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 fn operations(f: &Fixture, actor: usize, names: &[&str]) {
     let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
     let writer = f.store.write_identity_authority(&identity).unwrap();

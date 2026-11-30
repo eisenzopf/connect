@@ -119,8 +119,8 @@ impl NativeReplacementSceneSnapshotLease {
     }
 }
 impl Store {
-    /// Bounded route-miss enrollment only. Refresh uses the existing complete
-    /// scene resolver on the one owned Registry watcher, never the packet task.
+    /// Register the selected publisher at the original control boundary. The
+    /// existing watcher refreshes the descriptor using the full scene resolver.
     pub fn try_register_native_replacement_scene_snapshot(
         self: &Arc<Self>,
         origin: Arc<NativeReplacementMediaOrigin>,

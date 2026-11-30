@@ -344,6 +344,20 @@ lower-level negotiated WT capture. This option changes no HTTP, OpenAPI or
 UCTP payload and grants no server authority. Actual decoding, handoff quality,
 frame age and cleanup remain separately measured requirements.
 
+### Caller-owned video elements
+
+Use `video: "camera"` and `videoElement` to borrow a playing
+`HTMLVideoElement` with a native capture API and dimensions up to 640×360.
+Provide audio separately with `audioNode` or an owned audio-only stream.
+Each Connection owns its derived video track. Closing that capture leaves
+the element and any other Connection's capture playing. A dimension change,
+source removal, or playback end retires the affected captures.
+
+RTC applies the output frame-rate cap at the negotiated video sender. WT
+uses its existing encoder cap. The element supplies the original native
+frames and timing, including on browsers that leave frame rate out of the
+captured track's settings.
+
 `connection.end(input, mutation)` returns the original observable Operation;
 observing its completed receipt retires local media owners while preserving
 other Connections and the control client. Physical retirement also closes

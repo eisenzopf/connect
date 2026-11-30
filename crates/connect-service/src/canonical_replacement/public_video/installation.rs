@@ -34,7 +34,7 @@ impl Preparation {
             return Err(Error::forbidden());
         }
         self.require_native_keyframe_submission()?;
-        Ok(())
+        self.require_final_keyframe_submission()
     }
 }
 impl NativeReplacementInstallationGuard for Guard<'_> {
@@ -76,7 +76,10 @@ impl NativeReplacementInstallationGuard for Guard<'_> {
     {
         let p = &self.root.public_video;
         p.require_published_current(self.root)?;
-        Ok(p.receiver_video_boundary(self.root, true))
+        let release = p
+            .receiver_video_boundary(self.root, true)
+            .ok_or_else(Error::forbidden)?;
+        Ok(Some(release))
     }
     fn publish(&self, commit: Box<dyn FnOnce() -> Result<()> + '_>) -> Result<()> {
         self.inner.publish(Box::new(|| {

@@ -16,10 +16,19 @@ fn established() -> (
     f.store
         .record_telephone_replacement_committed(&capture)
         .unwrap();
-    let phone = f
-        .store
-        .project_telephone_replacement_committed(&capture)
-        .unwrap();
+    let phone = f.store.prepare_telephone_route_publication(&capture).unwrap();
+    // This helper establishes the prerequisite route for the signal tests.
+    // Production retries this five-millisecond control admission on the same
+    // projection. A refused credential or an expired route still fails here.
+    let deadline = std::time::Instant::now() + crate::authority_fences::DEFAULT_WAIT;
+    loop {
+        match f.store.complete_telephone_route_publication(&phone) {
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => break result.unwrap(),
+        }
+    }
     f.store
         .record_telephone_replacement_committed(&capture)
         .unwrap();

@@ -204,3 +204,31 @@ test('ownership diagnostics preserve the SAME underlying callback exception afte
     f.close();assert.throws(()=>f.fire(),error=>error===original);assert.equal(calls,1);
     assert.equal(f.invalid.length,0);assert.equal(f.retired.length,1);assert.equal(f.decoded.size,0);
 });
+
+test('mixed Firefox uses the original Native deadline after awaiting allocation and IPC transit', async () => {
+    const fixture = await fs.readFile(path.join(root, 'scripts/video/browser-native-public-b-target.mjs'), 'utf8');
+    const begin = fixture.indexOf('await globalThis.mixedReady()');
+    const end = fixture.indexOf('// Restore the original Rust SDK', begin);
+    assert.ok(begin >= 0 && end > begin);
+    const code = `(async () => { let moveUntil; ${fixture.slice(begin, end)} return opts().timeoutMs; })()`;
+    function observe(waitForRoot, remainingAtHost, transit, wallAdjustment = 0) {
+        let elapsed = 0;
+        const epoch = 1_800_000_000_000;
+        return vm.runInNewContext(code, {
+            performance: { now: () => elapsed },
+            Date: { now: () => epoch + elapsed + wallAdjustment },
+            check: assert.ok,
+            mixedReady: async () => {},
+            mixedRoot: async () => {
+                elapsed += waitForRoot;
+                const expires_at_ms = epoch + elapsed + remainingAtHost;
+                elapsed += transit;
+                return { expires_at_ms, remainingMs: remainingAtHost };
+            },
+        });
+    }
+    assert.equal(await observe(3500, 7000, 25), 6975);
+    assert.equal(await observe(0, 7000, 25), 6975);
+    assert.equal(await observe(3500, 7000, 0, -150), 7000);
+    await assert.rejects(observe(3500, 10, 10));
+});

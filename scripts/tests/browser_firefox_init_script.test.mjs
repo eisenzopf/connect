@@ -76,3 +76,14 @@ test('Owned browser rejects invalid numeric ICE scope before profile writes or e
             error=>error.message!=='Profile initializer must not run');
     }
 });
+
+test('BiDi forwards each public handoff checkpoint to its original callback', async()=>{
+    const bindings=new Map();
+    const page=bidiFirefoxPage({exposeFunction(name,callback){bindings.set(name,callback);}});
+    const marker={operation_id:'original-native-handoff', generation:2};
+    const ready=(stage,value)=>({stage,value});
+    await page.exposeFunction('mixedCheckpoint',ready);
+    assert.equal(bindings.get('mixedCheckpoint'),ready);
+    assert.deepEqual(await bindings.get('mixedCheckpoint')('before-public-ready',marker),
+        {stage:'before-public-ready',value:marker});
+});

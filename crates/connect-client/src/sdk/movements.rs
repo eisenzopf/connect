@@ -367,7 +367,7 @@ pub(super) fn validate_completion(
     value: &Value,
     key: &OperationKey,
     context: Option<&Continuation>,
-) -> Result<()> {
+) -> Result<Vec<ConnectionId>> {
     if !valid_continuation(&key.command, &key.scope, context) {
         return Err(bad(key, true));
     }
@@ -423,6 +423,7 @@ pub(super) fn validate_completion(
             }) {
                 return Err(bad(key, true));
             }
+            Ok(w.topology.retired_connection_ids)
         }
         Some(Continuation::Replacement {
             retained_connection_id,
@@ -440,10 +441,10 @@ pub(super) fn validate_completion(
             {
                 return Err(bad(key, true));
             }
+            Ok(w.topology.retired_connection_ids)
         }
-        _ => return Err(bad(key, true)),
+        _ => Err(bad(key, true)),
     }
-    Ok(())
 }
 fn session(client: &Client, key: &OperationKey) -> Result<Session> {
     Ok(client
@@ -472,6 +473,51 @@ fn topology(w: &WireTopology, s: &Session) -> TopologyChange {
         retired: w.retired_connection_ids.clone(),
         topology_revision: w.session_revision,
         conversation_revision: w.conversation_revision,
+    }
+}
+/// The caller has already matched the signed operation reply to its original
+/// request. Validate the record, native boundary and topology before retiring
+/// a manual physical owner's existing projection.
+pub(crate) fn confirmed_retirements(
+    observation: &crate::canonical::payloads::OperationUpdated,
+    scope: &crate::canonical::CommandScope,
+) -> Result<Vec<ConnectionId>> {
+    let protocol = || Error::local(ErrorKind::Protocol);
+    let key = OperationKey {
+        command: observation.command_type.clone().ok_or_else(protocol)?,
+        operation_id: observation
+            .operation_id
+            .as_str()
+            .parse()
+            .map_err(|_| protocol())?,
+        scope: OperationScope {
+            conversation_id: scope
+                .conversation_id
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| protocol())?,
+            session_id: scope
+                .session_id
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| protocol())?,
+            connection_id: scope
+                .connection_id
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| protocol())?,
+        },
+    };
+    let value = serde_json::to_value(observation).map_err(|_| protocol())?;
+    consultations::validate_observation(&value, &key, scope.expected_revision)?;
+    let result = observation.result.as_ref().ok_or_else(protocol)?;
+    match key.command.as_str() {
+        "connection.replace" => Ok(movement(result, &key)?.topology.retired_connection_ids),
+        "session.handoff" => Ok(handoff(result, &key)?.topology.retired_connection_ids),
+        _ => Err(protocol()),
     }
 }
 pub(super) fn decode_handoff(

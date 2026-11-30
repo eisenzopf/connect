@@ -401,7 +401,35 @@ impl Service {
             .get()
             .ok_or_else(Error::forbidden)?
             .media
-            .pause_replacement_projection_for_test(record)
+            .pause_replacement_projection_for_test(record, false)
+    }
+
+    /// Pause after durable Capture and before the final ordinary projection.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_replacement_ordinary_promotion_for_test(
+        &self,
+        record: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(record, true)
+    }
+
+    /// Observe the actual unary Store slot without retaining its read or handle.
+    #[cfg(feature = "test-support")]
+    pub fn canonical_replacement_unary_snapshot_for_test(
+        &self,
+        record: &str,
+        runtime: &str,
+        ordinary: bool,
+    ) -> Result<connect_store::NativeMediaSnapshotStamp> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .replacement_unary_snapshot_for_test(record, runtime, ordinary)
     }
 
     #[cfg(feature = "test-support")]
@@ -586,6 +614,14 @@ impl Service {
             .ok_or_else(Error::forbidden)?
             .media
             .with_native_registration_writers_for_test([&a, &b], hold)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn initial_sip_watcher_turns_for_test(&self, id: &str) -> Result<u64> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .initial_sip_watcher_turns_for_test(&rvoip_core::ids::ConnectionId::from_string(id))
     }
     #[cfg(feature = "test-support")]
     pub fn with_sip_route_registration_for_test(
@@ -874,6 +910,17 @@ impl Service {
                 );
             } else {
                 incomplete = true;
+            }
+            let native_egress = runtime
+                .native_egress
+                .lock()
+                .unwrap_or_else(|poison| {
+                    incomplete = true;
+                    poison.into_inner()
+                })
+                .take();
+            if let Some(native_egress) = native_egress {
+                incomplete |= native_egress.join().await.is_err();
             }
             // The periodic owner has joined and original physical/query users
             // are drained. At most four read-only closes, no query, no held

@@ -27,6 +27,7 @@ impl Route {
 struct ConnectionRoutes {
     conversation: ConversationId,
     session: SessionId,
+    ended: bool,
     streams: BTreeMap<StreamId, Arc<Route>>,
 }
 
@@ -45,12 +46,27 @@ impl Routes {
         })
     }
     pub(super) fn get(&self, key: &streams::StreamKey) -> Result<Arc<Route>> {
+        self.lookup(key, ErrorKind::Unsupported)
+    }
+
+    pub(super) fn get_for_packet_send(&self, key: &streams::StreamKey) -> Result<Arc<Route>> {
+        self.lookup(key, ErrorKind::ResyncRequired)
+    }
+
+    pub(super) fn get_for_receive(&self, key: &streams::StreamKey) -> Result<Arc<Route>> {
+        self.lookup(key, ErrorKind::ResyncRequired)
+    }
+
+    fn lookup(&self, key: &streams::StreamKey, ended: ErrorKind) -> Result<Arc<Route>> {
         let snapshot = self.connections.load();
         let connection = snapshot
             .get(&key.connection_id)
             .ok_or_else(|| Error::media(ErrorKind::Unsupported, false))?;
         if connection.session != key.session_id || connection.conversation != key.conversation_id {
             return Err(Error::media(ErrorKind::Validation, false));
+        }
+        if connection.ended {
+            return Err(Error::media(ended, false));
         }
         connection
             .streams
@@ -112,6 +128,7 @@ impl Routes {
             Arc::new(ConnectionRoutes {
                 session: entry.session.clone(),
                 conversation: entry.conversation.clone(),
+                ended: entry.ended,
                 streams,
             }),
         );

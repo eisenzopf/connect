@@ -53,24 +53,18 @@ fn preparing_one_resource_keeps_unrelated_scope_admission_live_and_own_writer_ex
 }
 
 #[test]
-fn busy_registry_after_resource_preparation_refuses_and_releases_its_original_file_lock() {
+fn cancelled_cold_publication_releases_its_original_file_lock() {
     let f = Fixture::new();
     let manager = &f.store.authority;
     let (name, reserved) = admission(&f);
-    let mut blocked = None;
-    let result = manager.read_resource(&name, None, || {
+    let wait = AuthorityWait::new(Duration::from_secs(1));
+    let result = manager.read_resource(&name, Some(&wait), || {
         let file = manager.lock_file(&format!("{name}.resource"))?;
-        blocked = Some(
-            manager
-                .readers
-                .try_write()
-                .expect("resource factory must run outside the registry"),
-        );
+        wait.cancel();
         Ok(file)
     });
-    drop(blocked);
     drop(reserved);
-    assert!(matches!(result, Err(ref error) if error.code == "authority-busy"));
+    assert!(matches!(result, Err(ref error) if error.code == "cancelled"));
     let independent = manager.file(&format!("{name}.resource")).unwrap();
     lock_with(&independent, None).expect("refused original retained a resource lock");
     drop(independent);
@@ -254,7 +248,7 @@ fn blocked_shared_reader_keeps_original_deadline_and_releases_partial_scopes() {
 }
 
 #[test]
-fn warm_readers_share_registry_and_original_resource_without_bypassing_writer() {
+fn warm_readers_share_original_resource_without_bypassing_writer() {
     let f = Fixture::new();
     let scope = f.scope(AuthorityMode::Read);
     let first = f.store.try_acquire_authority(&[scope.clone()]).unwrap();
@@ -265,9 +259,12 @@ fn warm_readers_share_registry_and_original_resource_without_bypassing_writer() 
         panic!("expected original reader");
     };
     let weak = Arc::downgrade(original);
-    // Hold a real shared metadata guard throughout the second complete Store
-    // admission. An exclusive warm lookup deterministically refuses here.
-    let registry = f.store.authority.readers.read().unwrap();
+    let name = f
+        .store
+        .authority
+        .name(&(scope.kind, scope.id.clone()))
+        .unwrap();
+    let registry = f.store.authority.readers_for(&name).load_full();
     let store = f.store.clone();
     let other_scope = scope.clone();
     let (sent, received) = mpsc::channel();
@@ -276,15 +273,18 @@ fn warm_readers_share_registry_and_original_resource_without_bypassing_writer() 
             .unwrap();
     });
     let result = received.recv_timeout(Duration::from_secs(1));
-    drop(registry);
     worker.join().unwrap();
     let second = result
-        .expect("warm admission blocked behind another shared registry guard")
-        .expect("warm registry readers must coexist");
+        .expect("warm admission must finish with another view retained")
+        .expect("warm reader must reuse current file ownership");
     let Held::Read { _resource: current } = &second._held[0] else {
         panic!("expected concurrent reader");
     };
     assert!(Arc::ptr_eq(original, current));
+    assert!(Arc::ptr_eq(
+        &registry,
+        &f.store.authority.readers_for(&name).load()
+    ));
     assert!(first.covers(&[scope.clone()]));
     assert!(second.covers(&[scope]));
     let write = f.scope(AuthorityMode::Write);
@@ -330,11 +330,20 @@ fn cold_publication_prunes_expired_weak_metadata_without_unlocking_a_foreign_own
     // The manager remains alive, but its stale weak entry holds no kernel lock.
     let foreign = manager.file(&format!("{name}.resource")).unwrap();
     lock_with(&foreign, None).expect("expired reader kept its resource locked");
-    assert!(manager.readers.read().unwrap().contains_key(&name));
-    let other = AuthorityScope::identity("cold_reader", AuthorityMode::Read).unwrap();
+    let shard = manager.readers_for(&name);
+    assert!(shard.load().contains_key(&name));
+    let other = (0..1024)
+        .map(|index| {
+            AuthorityScope::identity(&format!("cold_reader_{index}"), AuthorityMode::Read).unwrap()
+        })
+        .find(|scope| {
+            let key = manager.name(&(scope.kind, scope.id.clone())).unwrap();
+            std::ptr::eq(shard, manager.readers_for(&key))
+        })
+        .expect("find a distinct reader in the same shard");
     let fresh = f.store.try_acquire_authority(&[other]).unwrap();
     assert!(
-        !manager.readers.read().unwrap().contains_key(&name),
+        !shard.load().contains_key(&name),
         "cold publication did not sweep expired weak metadata"
     );
     let probe = manager.file(&format!("{name}.resource")).unwrap();

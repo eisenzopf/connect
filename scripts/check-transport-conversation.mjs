@@ -20,7 +20,7 @@ import { connectionSnapshots } from "./lib/transport_snapshot.mjs";
 import { nativeAv } from "./lib/transport_av.mjs";
 import { operationFailure } from "./lib/transport_failure.mjs";
 import { liveSessionUpgrade } from "./lib/transport_live_upgrade.mjs";
-import { deviceMovementWorkload } from "./lib/transport_movement_workload.mjs";
+import { deviceMovementWorkload, persistMovementSummary } from "./lib/transport_movement_workload.mjs";
 import { observeMovementSessions } from "./lib/transport_movement_sessions.mjs";
 import { writeJoinedMovementCapture, sealMovementCaptureRequest } from "./lib/transport_movement_capture_owner.mjs";
 import { TOTAL_MOVES } from "./lib/transport_movement_profile.mjs";
@@ -423,6 +423,8 @@ try {
                 sourcePrograms[index] = { audioPackets: source.audio.map(packet => [...Buffer.from(packet, "base64")]),
                     videoProgram: liveVideoProgramFromManifest(input.media_source_directory, sourceManifest, index) };
             }
+            const movementDirectory = join(privateDirectory, "movement");
+            let completedMovement, programmeError;
             try {
                 report.native_av = await nativeAv(connections, sessionRoles, input.media_source_directory, input.media_output_directory, plan,
                 (observation, joinedProgramme) => {
@@ -444,16 +446,22 @@ try {
                             targets: ["participant-1", "replacement-1"].map(role => ({
                                 endpointId: input.actors[role].media_endpoint_id, deviceId: input.actors[role].device_id,
                                 nativeConfig: input.actors[role].native_config })), sourcePrograms, privateRoot,
-                            directory: join(privateDirectory, "movement"), executable: input.physical_peer_executable,
+                            directory: movementDirectory, executable: input.physical_peer_executable,
                             executableSha256: input.physical_peer_sha256,
                             currentEnds: connections.map((item, index) => ({ index, operationId: plan[item.prefix + "-end"] })),
-                            observe: observation => { report.device_movement = observation; },
+                            observe: observation => {
+                                report.device_movement = observation;
+                                if (observation.passed !== false) completedMovement = observation;
+                            },
                             });
                         } });
                     report.current_control_session_observation = observed.observation;
                     report.device_movement = observed.value.observation;
                     return observed.value.observation;
                 });
+            } catch (error) {
+                programmeError = error;
+                throw error;
             } finally {
                 // nativeAv's observation follows the joined control task,
                 // including every late physical movement owner. Neither source
@@ -461,6 +469,16 @@ try {
                 if (report.native_av_observation?.original_tasks_joined === true &&
                     report.native_av_observation.fixture_payload_arrays_released === true)
                     for (const source of Object.values(sourcePrograms)) source.audioPackets.length = 0;
+                if (completedMovement) {
+                    try { await persistMovementSummary(movementDirectory, completedMovement); }
+                    catch (error) {
+                        if (!programmeError) {
+                            phase = "movement-summary-persistence";
+                            throw error;
+                        }
+                        report.movement_summary_persistence_failure = { name: error.name };
+                    }
+                }
             }
             report.replacement_media_ownership_observed = report.device_movement.original_moves_completed === TOTAL_MOVES;
             report.data_workload.current_owner_end = report.device_movement.current_owner_end;

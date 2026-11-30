@@ -35,6 +35,7 @@ const assets=http.createServer(async(request,response)=>{
   let file;
   if(url.pathname==='/rtc-observer.mjs')file=tapFile;
   else if(url.pathname==='/browser_matrix_rtc_audio_diagnostics.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_audio_diagnostics.mjs');
+  else if(url.pathname==='/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
   else if(url.pathname==='/pcm-identity.mjs')file=pcmFile;
   else if(url.pathname==='/pcm-boundary.mjs')file=boundaryFile;
   else {assert.ok(url.pathname.startsWith('/sdk/'));file=await fs.realpath(path.resolve(sdkRoot,'.'+url.pathname.slice(4)));assert.ok(file.startsWith(sdkRoot+path.sep)&&file.endsWith('.js'));}

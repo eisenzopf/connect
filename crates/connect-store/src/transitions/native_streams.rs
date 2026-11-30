@@ -131,6 +131,7 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
 /// Retry/status admission uses retained original provenance even after the real
 /// parent retires. This grants metadata only; a new attempt needs a live source.
 pub(crate) fn retained_scopes(
+    recover_due: Option<&Store>,
     c: &Connection,
     actor: &Actor,
     wire: &Intent,
@@ -162,6 +163,15 @@ pub(crate) fn retained_scopes(
         return Err(Error::forbidden());
     }
     let mut scopes = admission::row_scopes(&row)?;
+    if let Some(store) = recover_due {
+        if recovery_disposition(c, &row, store)?.is_some() {
+            let (hash, _) = digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
+            if row.digest != hash {
+                return Err(conflict());
+            }
+            scopes.push(admission::native_recovery_scope(&row)?);
+        }
+    }
     if wire.command == Command::Dtmf {
         scopes.extend(dtmf::recipient_scopes(c, actor, &row.record.record_id)?);
     }
@@ -217,30 +227,49 @@ fn fail_before_effect(
     rows::change(c, row, OperationState::Failed, None, store)?;
     close(c, row)
 }
-pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
+pub(super) fn recovery_disposition(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+) -> Result<Option<OperationState>> {
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
-        return Ok(());
+        return Ok(None);
     }
     let (started,runtime): (bool,Option<String>) = c.query_row("SELECT effect_started,attempt_runtime FROM native_stream_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-    let expired = row.record.expires_at.is_none_or(|t| t <= crate::now());
+    let now = crate::now();
+    let expired = row.record.expires_at.is_none_or(|t| t <= now);
     let abandoned = started
         && (runtime.as_deref() != Some(store.runtime_epoch())
-            || row.lease_until.is_none_or(|t| t <= crate::now()));
-    if expired || abandoned {
-        if started {
-            c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
-            rows::change(c, row, OperationState::Unknown, None, store)?;
-        } else {
-            fail_before_effect(
-                c,
-                row,
-                &Error::new("expired", "Native stream command expired before its effect"),
-                store,
-            )?;
-        }
-        workers::invalidate(c, &row.record.record_id)?;
+            || row.lease_until.is_none_or(|t| t <= now));
+    Ok((expired || abandoned).then_some(if started {
+        OperationState::Unknown
+    } else {
+        OperationState::Failed
+    }))
+}
+pub(super) fn recover_one(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+    authority: &crate::AuthorityGuardSet,
+) -> Result<bool> {
+    let Some(next) = recovery_disposition(c, row, store)? else {
+        return Ok(false);
+    };
+    admission::require_native_recovery(store, authority, row)?;
+    if next == OperationState::Unknown {
+        c.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND state='submitting'",[&row.record.record_id]).map_err(|_|Error::storage())?;
+        rows::change(c, row, next, None, store)?;
+    } else {
+        fail_before_effect(
+            c,
+            row,
+            &Error::new("expired", "Native stream command expired before its effect"),
+            store,
+        )?;
     }
-    Ok(())
+    workers::invalidate(c, &row.record.record_id)?;
+    Ok(true)
 }
 pub(super) fn cancel(c: &Connection, row: &rows::Saved, store: &Store) -> Result<&'static str> {
     let started: bool = c
@@ -310,12 +339,41 @@ impl Store {
         proof: &PeerAuthorityGuard,
     ) -> Result<Option<OperationRecord>> {
         let c = self.connection()?;
-        self.require_peer_source(&c, proof, credential)?;
-        let actor = actor_from_connection(&c, credential)?;
+        self.native_stream_record_at(&c, credential, proof)
+    }
+
+    /// An async control worker can retry a busy original lookup without
+    /// occupying a signaling worker or resubmitting the operation.
+    pub fn try_native_stream_record_with_peer(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<Option<OperationRecord>> {
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        let mut reader = self.native_data_reader.take(None)?;
+        let snapshot = reader.transaction().map_err(|_| Error::storage())?;
+        let record = self.native_stream_record_at(&snapshot, credential, proof)?;
+        if let Some(owner) = &owner {
+            owner.check(&self.path)?;
+        }
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(record)
+    }
+
+    fn native_stream_record_at(
+        &self,
+        c: &rusqlite::Connection,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<Option<OperationRecord>> {
+        self.require_peer_source(c, proof, credential)?;
+        let actor = actor_from_connection(c, credential)?;
         let wire = intent(proof)?;
         if rows::find(
-            &c,
-            &authority::tenant(&c, &actor)?,
+            c,
+            &authority::tenant(c, &actor)?,
             &actor.identity_id,
             &wire.operation_id,
         )?
@@ -323,8 +381,8 @@ impl Store {
         {
             return Ok(None);
         }
-        let row = checked_row(&c, self, credential, proof)?;
-        Ok(Some(rows::view(&c, &actor, row)?))
+        let row = checked_row(c, self, credential, proof)?;
+        Ok(Some(rows::view(c, &actor, row)?))
     }
     /// Retain exact stream intent in the common operation namespace before
     /// any engine action. Replay never creates a replacement effect or expiry.
@@ -359,7 +417,8 @@ impl Store {
     ) -> Result<Option<OperationRecord>> {
         let wire = intent(proof)?;
         let (hash, json) = digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?;
-        let mut c = self.connection()?;
+        let authority = Self::peer_scopes(proof);
+        let mut c = self.connection_with_authority(authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -368,7 +427,7 @@ impl Store {
         let tenant = authority::tenant(&tx, &actor)?;
         if rows::find(&tx, &tenant, &actor.identity_id, &wire.operation_id)?.is_some() {
             let row = checked_row(&tx, self, credential, proof)?;
-            recover_one(&tx, &row, self)?;
+            recover_one(&tx, &row, self, authority)?;
             let result = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
             self.require_peer_source(&tx, proof, credential)?;
             tx.commit().map_err(|_| Error::storage())?;
@@ -443,12 +502,13 @@ impl Store {
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<Option<(NativeStreamLease, OperationRecord)>> {
-        let mut c = self.connection()?;
+        let authority = Self::peer_scopes(proof);
+        let mut c = self.connection_with_authority(authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = checked_row(&tx, self, credential, proof)?;
-        recover_one(&tx, &row, self)?;
+        recover_one(&tx, &row, self, authority)?;
         let row = rows::by_record(&tx, &row.record.record_id)?;
         if row.record.state != OperationState::Accepted {
             tx.commit().map_err(|_| Error::storage())?;
@@ -673,7 +733,7 @@ impl Store {
                 .map_err(|_| Error::storage())?;
             let mut scopes = vec![];
             for id in &ids {
-                scopes.extend(admission::mutation_row_scopes(&rows::by_record(&c, id)?)?);
+                scopes.push(admission::native_recovery_scope(&rows::by_record(&c, id)?)?);
             }
             (ids, scopes)
         };
@@ -696,12 +756,7 @@ impl Store {
         let mut count = 0;
         for id in ids {
             let row = rows::by_record(&tx, &id)?;
-            if !self.authority_covers(&held, &admission::mutation_row_scopes(&row)?) {
-                return Err(Error::forbidden());
-            }
-            let before = row.record.revision;
-            recover_one(&tx, &row, self)?;
-            if rows::by_record(&tx, &id)?.record.revision != before {
+            if recover_one(&tx, &row, self, &held)? {
                 count += 1;
             }
         }

@@ -123,6 +123,8 @@ pub(crate) struct Leg {
     pub enrollment: crate::canonical_media::route_enrollment::EnrollmentGeneration,
     pub admitted: OnceLock<ParticipantObservation>,
     pub dtmf_registration: OnceLock<String>,
+    #[cfg(feature = "test-support")]
+    pub(crate) watcher_turns: std::sync::atomic::AtomicU64,
 }
 #[derive(Clone)]
 pub(crate) struct DialInvocation {
@@ -165,6 +167,16 @@ impl Leg {
         // It has no native signed resource confirmation to fabricate or carry.
         Ok(())
     }
+    /// Called only after the original SIP answer and media binding are established.
+    /// This exact context follows route cancellation and remap independently of audio readiness
+    /// without looking up the connection through the SIP signaling writer.
+    pub(crate) fn admitted_dialog_is_live(&self) -> bool {
+        self.context
+            .get()
+            .and_then(Weak::upgrade)
+            .is_some_and(|context| context.admitted_route_is_live())
+    }
+
     pub fn connection(&self) -> ConnectionId {
         ConnectionId::from_string(self.signal.runtime_connection_id().to_owned())
     }
@@ -252,7 +264,7 @@ impl Leg {
         let p = self.prepared.get().ok_or(StreamControlError::NotReady)?;
         let codec = self.codec.get().ok_or(StreamControlError::NotReady)?;
         if !read.current()
-            || !p.is_current()
+            || !p.ticket_is_current()
             || p.is_private_audio() != self.signal.origin().source().is_private_candidate()
             || read.is_private_audio() != p.is_private_audio()
             || read.source() != self.signal.origin().source()

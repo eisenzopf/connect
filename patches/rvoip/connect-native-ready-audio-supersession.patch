@@ -1,0 +1,157 @@
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio.rs
+@@ -167,6 +167,7 @@
+         mut queued: QueuedMedia,
+         mut packetizer: Packetizer,
+         route: Arc<SendRoute>,
++        mut has_successor: impl FnMut() -> bool,
+     ) -> Result<(Packetizer, ControlResult<()>), ()> {
+         loop {
+             if route.cancel.is_cancelled()
+@@ -190,6 +191,11 @@
+                     queued: original,
+                     problem,
+                 } if retryable_refusal(&problem) => {
++                    // Core refused before submission. Give the next original
++                    // its own admission attempt without waiting on this one.
++                    if matches!(problem, StreamControlError::NotReady) && has_successor() {
++                        return Ok((packetizer, Err(problem)));
++                    }
+                     queued = original;
+                     tokio::select! { biased;
+                         _=route.cancel.cancelled()=>return Ok((packetizer,Err(StreamControlError::Cancelled))),
+--- a/crates/uctp/rvoip-uctp/src/staged_media.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media.rs
+@@ -1671,11 +1671,15 @@
+                     last_report: None,
+                 });
+                 let mut incomplete = false;
++                let mut prefetched = None;
+                 loop {
+                     if let Some(port) = weak.upgrade() {
+                         port.observe_egress_queue();
+                     }
+                     let next = async {
++                        if let Some(queued) = prefetched.take() {
++                            return Some(queued);
++                        }
+                         match receiver.as_mut() {
+                             Some(receiver) => receiver.recv().await,
+                             None => std::future::pending().await,
+@@ -1707,6 +1711,10 @@
+                                 queued,
+                                 packetizer.take().expect("owned packetizer"),
+                                 send_route.clone(),
++                                || {
++                                    prefetched = receiver.as_mut().and_then(|rx| rx.try_recv().ok());
++                                    prefetched.is_some()
++                                },
+                             )
+                             .await
+                         {
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+@@ -134,7 +134,7 @@
+             let busy = self.busy.load(Ordering::Acquire);
+             if busy != 0 {
+                 self.refused.fetch_add(1, Ordering::AcqRel);
+-                if busy != 2 {
++                if busy != 2 && busy != 5 {
+                     self.busy.store(0, Ordering::Release);
+                 }
+                 if busy == 3 {
+@@ -142,7 +142,11 @@
+                 }
+                 // This is a genuine pre-effect policy refusal. No lease was
+                 // created; the native owner must retry its SAME returned copy.
+-                return Err(StreamControlError::MetadataBusy);
++                return Err(if busy == 5 {
++                    StreamControlError::NotReady
++                } else {
++                    StreamControlError::MetadataBusy
++                });
+             }
+         }
+         let read = self
+@@ -260,7 +264,7 @@
+         audio_subscriptions::{AudioSubscription, AudioSubscriptionChange},
+         test_support::ControlledAudioScene,
+     };
+-    let participants = if mode == 5 { &["alice", "bob", "carol"][..] } else { &["alice", "bob"][..] };
++    let participants = if matches!(mode, 5 | 6) { &["alice", "bob", "carol"][..] } else { &["alice", "bob"][..] };
+     let policy = Arc::new(Policy {
+         owners: Arc::new(RwLock::new(
+             participants.iter().map(|name| (name.to_string(), owner(name))).collect()
+@@ -341,9 +345,32 @@
+         scene.tick();
+         let queued = out.try_recv().unwrap();
+         assert!(queued.can_batch_audio());
++        if mode == 6 {
++            policy.busy.store(5, Ordering::Release);
++            publish(&ports[2], 41);
++            scene.tick();
++            let mut next = None;
++            let (p, result) = ready
++                .send(queued, packetizer(), route.clone(), || {
++                    next = out.try_recv().ok();
++                    next.is_some()
++                })
++                .await
++                .expect("refused epoch did not join");
++            assert!(matches!(result, Err(StreamControlError::NotReady)));
++            assert_eq!(policy.refused.load(Ordering::Acquire), 1);
++            assert_eq!(wire.attempts.load(Ordering::Acquire), 0);
++            let (_, result) = ready
++                .send(next.expect("independent original"), p, route, || false)
++                .await
++                .expect("independent epoch did not join");
++            assert!(result.is_ok(), "independent source was eligible: {result:?}");
++            assert_eq!(wire.attempts.load(Ordering::Acquire), 1);
++            return;
++        }
+         if mode == 5 {
+             policy.busy.store(2, Ordering::Release);
+-            let first = ready.send(queued, packetizer(), route.clone());
++            let first = ready.send(queued, packetizer(), route.clone(), || false);
+             tokio::pin!(first);
+             assert!(tokio::time::timeout(Duration::from_millis(45), &mut first).await.is_err());
+             assert!(policy.refused.load(Ordering::Acquire) > 0);
+@@ -355,7 +382,7 @@
+             assert_eq!(wire.attempts.load(Ordering::Acquire), 0);
+             let (p, result) = first.await.expect("expired audio owner did not join");
+             assert!(matches!(result, Err(StreamControlError::Deadline)));
+-            let (_, result) = ready.send(fresh, p, route).await.expect("fresh audio owner did not join");
++            let (_, result) = ready.send(fresh, p, route, || false).await.expect("fresh audio owner did not join");
+             assert!(result.is_ok(), "independent source was eligible: {result:?}");
+             assert_eq!(wire.attempts.load(Ordering::Acquire), 1);
+             return;
+@@ -365,7 +392,7 @@
+             .store(if mode == 4 { 0 } else { mode }, Ordering::Release);
+         wire.refuse.store(mode == 4, Ordering::Release);
+         let (mut p, result) = ready
+-            .send(queued, packetizer(), route.clone())
++            .send(queued, packetizer(), route.clone(), || false)
+             .await
+             .expect("actual native epoch did not join");
+         if mode == 1 {
+@@ -383,7 +410,7 @@
+             scene.tick();
+             let next = out.try_recv().unwrap();
+             let done = ready
+-                .send(next, p, route.clone())
++                .send(next, p, route.clone(), || false)
+                 .await
+                 .expect("next native epoch unjoined");
+             p = done.0;
+@@ -485,6 +512,11 @@
+     exercise(5).await;
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn not_ready_original_releases_packetizer_to_independent_queued_audio() {
++    exercise(6).await;
++}
++
+ mod native_video_exposure;
+ 
+ mod port_capture;

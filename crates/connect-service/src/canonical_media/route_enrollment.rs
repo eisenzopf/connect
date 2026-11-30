@@ -6,8 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Owned by one physical endpoint. Credential successors start unenrolled.
 /// The selection clock is only a hint. A busy pass keeps its prior generation.
-#[derive(Default)]
 pub(crate) struct EnrollmentGeneration(AtomicU64);
+impl Default for EnrollmentGeneration {
+    fn default() -> Self {
+        // Zero is a valid first selection generation.
+        Self(AtomicU64::new(u64::MAX))
+    }
+}
 
 enum Endpoint {
     Native(
@@ -93,27 +98,45 @@ impl Runtime {
         id: &ConnectionId,
         completed: &EnrollmentGeneration,
     ) {
-        let Ok(clock) = self.core.staged_media_selection_clock(session) else {
-            return;
-        };
+        let _ = self.try_enroll_selected_media_routes(session, id, completed);
+    }
+
+    pub(crate) fn try_enroll_selected_media_routes(
+        &self,
+        session: &SessionId,
+        id: &ConnectionId,
+        completed: &EnrollmentGeneration,
+    ) -> connect_protocol::Result<()> {
+        let clock = self.core.staged_media_selection_clock(session)
+            .map_err(crate::canonical_runtime::participant_observation_error)?;
         let observed = clock.generation();
         if observed != u64::MAX && completed.0.load(Ordering::Acquire) == observed {
-            return;
+            return Ok(());
         }
-        let Ok(mut routes) = self.core.staged_media_route_preparation_hints(session, id) else {
-            return;
-        };
-        // Unary admission is needed for direct/video-only and muted receivers too.
+        let mut routes = self.core.staged_media_route_preparation_hints(session, id)
+            .map_err(crate::canonical_runtime::participant_observation_error)?;
         routes.insert((id.clone(), None));
-        let mut complete = true;
+        let mut incomplete = None;
         for (target, source) in routes {
             if let Err(error) = self.media.enroll_selected_route(&target, source.as_ref()) {
-                tracing::debug!(target:"connect_service::route_enrollment", ?error, receiving = source.is_some(), "Selected media registration deferred to its control owner");
-                complete = false;
+                tracing::debug!(target:"connect_service::route_enrollment", ?error, receiving = source.is_some(), "Selected media registration refused");
+                let error = match error {
+                    StreamControlError::NotReady | StreamControlError::MetadataBusy =>
+                        connect_protocol::Error::new("authority-busy", "A selected media route is still being published"),
+                    _ => connect_protocol::Error::forbidden(),
+                };
+                if incomplete.is_none() || error.code == "forbidden" {
+                    incomplete = Some(error);
+                }
             }
         }
-        if complete {
-            completed.0.store(observed, Ordering::Release);
+        if let Some(error) = incomplete {
+            return Err(error);
         }
+        if clock.generation() != observed {
+            return Err(connect_protocol::Error::new("authority-busy", "The selected media routes changed during enrollment"));
+        }
+        completed.0.store(observed, Ordering::Release);
+        Ok(())
     }
 }

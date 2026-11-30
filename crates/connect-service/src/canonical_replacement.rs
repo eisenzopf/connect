@@ -10,6 +10,9 @@ mod media;
 pub(crate) use media::probe_held_start_control_for_test;
 pub(crate) use media::{held_start_control, Activation, TargetPolicy};
 mod movement;
+pub(crate) use movement::cold_metadata::{
+    read as read_cold_planning, select_native_plan as select_cold_replacement_plan,
+};
 mod packet_cancellation;
 mod preflight;
 mod preparation;
@@ -45,8 +48,8 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) struct PreparedReplacement {
-    pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub handle: Arc<DeviceReplacementPreparation>,
+    pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub(crate) operator: rvoip_core::AuthenticatedPrincipal,
     pub receipt: Arc<NativeReplacementPrepared>,
     origin: NativeReplacementOrigin,
@@ -672,6 +675,45 @@ impl Runtime {
                 .and_then(|a| a.clone())
                 .and_then(|a| a.started.lock().ok().and_then(|s| s.clone()))
                 .and_then(|s| s.commit.lock().ok().and_then(|c| c.clone()));
+            let allocated = saved.allocated.lock().ok().and_then(|a| a.clone());
+            if let (Some(movement::Capture::Refused(captured)), Some(physical)) = (
+                &captured,
+                allocated
+                    .as_ref()
+                    .and_then(|a| a.webrtc.as_ref())
+                    .filter(|_| saved.public_video.required()),
+            ) {
+                let result: Result<()> = async {
+                    self.retire_refused_original_public_video(&saved, physical)
+                        .await?;
+                    let store = self.media.store.clone();
+                    let captured = captured.clone();
+                    self.owned_store_call(move || {
+                        store.native_replacement_commit_uncertain(&captured)
+                    })
+                    .await?;
+                    Ok(())
+                }
+                .await;
+                match result {
+                    Ok(()) => {
+                        self.replacements
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .remove(&record);
+                    }
+                    Err(error) => {
+                        tracing::debug!(target:"connect_service::canonical_replacement",record=%record,code=%error.code,
+                            "Refused cut original WebRTC retirement remains owned");
+                        if !self.stop.is_cancelled() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            continue;
+                        }
+                        self.retirement_failed.store(true, Ordering::Release);
+                    }
+                }
+                return;
+            }
             if let Some(captured) = captured {
                 match captured {
                     movement::Capture::Known(captured) => {
@@ -684,7 +726,7 @@ impl Runtime {
                             })
                             .await;
                     }
-                    movement::Capture::Unknown(captured) => {
+                    movement::Capture::Unknown(captured) | movement::Capture::Refused(captured) => {
                         let _ = retry_metadata(&self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
@@ -704,26 +746,24 @@ impl Runtime {
                     }
                 }
             }
-            let allocated = saved.allocated.lock().ok().and_then(|a| a.clone());
             let telephone = saved.telephone.lock().ok().and_then(|a| a.clone());
             let telephone_capture = telephone
                 .as_ref()
                 .and_then(|leg| leg.resources.lock().ok().and_then(|s| s.clone()))
                 .and_then(|started| started.commit.lock().ok().and_then(|c| c.clone()));
             if let Some(captured) = telephone_capture {
-                let _ = retry_metadata(&self.stop, || {
-                    let store = self.media.store.clone();
-                    let captured = captured.clone();
-                    store_call(move || match captured {
-                        crate::telephone_replacement::movement::Capture::Known(c) => {
-                            store.record_telephone_replacement_committed(&c)
-                        }
-                        crate::telephone_replacement::movement::Capture::Unknown(c) => {
-                            store.record_telephone_replacement_commit_uncertain(&c)
-                        }
-                    })
-                })
-                .await;
+                match captured {
+                    crate::telephone_replacement::movement::Capture::Known(known) => {
+                        let _ = known.record(self).await;
+                    }
+                    crate::telephone_replacement::movement::Capture::Unknown(captured) => {
+                        let _ = retry_metadata(&self.stop, || {
+                            let store = self.media.store.clone();
+                            let capture = captured.clone();
+                            store_call(move || store.record_telephone_replacement_commit_uncertain(&capture))
+                        }).await;
+                    }
+                }
             }
             let mut diagnostic_stage = "target-current";
             let mut diagnostic_code = None;
@@ -853,7 +893,9 @@ impl Runtime {
                     operation=%saved.origin.request().operation_id,connection=%saved.handle.intent().replacement,
                     elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
                 let newly_cancelled = saved.handle.cancel();
-                if let Some(telephone) = &telephone {
+                if let Some(telephone) = telephone.as_ref().filter(|_| !saved.handle.is_committed()) {
+                    // Only private submissions belong to this preparation watcher.
+                    // The committed route has an independent owner and revocation path.
                     let _ = self.abandon_telephone_submission(telephone).await;
                 }
                 let original_public_cleanup = saved.public_video.required()
@@ -871,6 +913,10 @@ impl Runtime {
                     )
                     .await
                     {
+                        tracing::debug!(target:"connect_service::original_replacement_terminal",
+                            boundary="pre-public-cleanup",stage="cleanup-retry",record=%record,
+                            result_code=%error.code,detail=%error.message,
+                            "Original pre-public cleanup did not complete");
                         tracing::debug!(target:"connect_service::canonical_replacement",record=%record,code=%error.code,
                             "Original public candidate cleanup/OLD restoration remains owned");
                         if self.stop.is_cancelled() || error.code == "cleanup-incomplete" {

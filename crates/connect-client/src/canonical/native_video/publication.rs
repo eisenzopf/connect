@@ -40,13 +40,13 @@ impl Published {
     pub fn receives(&self, handle: u16) -> bool {
         self.selected
             .get(&handle)
-            .is_some_and(|dir| *dir != Direction::Sendonly)
+            .is_some_and(|dir| matches!(dir, Direction::Recvonly | Direction::Sendrecv))
     }
 
     pub fn publishes(&self, handle: u16) -> bool {
         self.selected
             .get(&handle)
-            .is_some_and(|dir| *dir != Direction::Recvonly)
+            .is_some_and(|dir| matches!(dir, Direction::Sendonly | Direction::Sendrecv))
     }
 }
 

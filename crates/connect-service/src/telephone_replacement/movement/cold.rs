@@ -1,5 +1,6 @@
 //! Grant-free cold preparation for the existing native-to-telephone mode.
 use super::*;
+use crate::canonical_replacement::{read_cold_planning, select_cold_replacement_plan};
 use rvoip_core::orchestrator::participant_control::{
     ManagedAudioDeviceReplacementPlan, ParticipantControlError, PreparedManagedCut,
 };
@@ -19,10 +20,11 @@ impl Runtime {
         started: &Arc<media::Started>,
         until: tokio::time::Instant,
     ) -> Result<ColdCommit> {
-        let plan = self
-            .core
-            .plan_staged_device_replacement(&root.handle, None)
-            .map_err(|_| Error::forbidden())?;
+        let cancel = root.handle.cancellation();
+        let plan = select_cold_replacement_plan(until, [&self.stop, &cancel], || {
+            self.core.plan_staged_device_replacement(&root.handle, None)
+        })
+        .await?;
         let context = started
             .policy
             .final_route_context()
@@ -30,33 +32,49 @@ impl Runtime {
         let route_resource = context.capture_managed_route_resource();
         let mut metadata: Option<Arc<connect_store::TelephoneReplacementCommitPreparation>> = None;
         loop {
-            let cancel = root.handle.cancellation();
             if self.stop.is_cancelled()
                 || cancel.is_cancelled()
                 || tokio::time::Instant::now() >= until
             {
                 return Err(Error::forbidden());
             }
-            let roles = self.role_projection.lock().await;
-            let mut i = self
-                .telephone_scene_until(root, started, Phase::Commit(plan.clone()), until)
-                .await?;
-            let read = i.read.clone();
-            let store = self.media.store.clone();
-            let prepared = if let Some(prepared) = metadata.as_ref() {
-                let same = prepared.clone();
-                store_call(move || {
-                    store.revalidate_prepared_telephone_replacement_commit(&same, &read)
+            let original_metadata = metadata.clone();
+            let (mut i, roles, prepared) = read_cold_planning(until, [&self.stop, &cancel], || {
+                let original_metadata = original_metadata.clone();
+                let plan = plan.clone();
+                let cancel = &cancel;
+                Box::pin(async move {
+                    let roles = tokio::select! { biased;
+                        _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                        _=cancel.cancelled()=>return Err(Error::forbidden()),
+                        _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+                        roles=self.role_projection.lock()=>roles,
+                    };
+                    let i = self
+                        .telephone_scene_until(root, started, Phase::Commit(plan), until)
+                        .await?;
+                    let read = i.read.clone();
+                    let store = self.media.store.clone();
+                    let prepared = if let Some(prepared) = original_metadata {
+                        let same = prepared.clone();
+                        store_call(move || {
+                            store.revalidate_prepared_telephone_replacement_commit(&same, &read)
+                        })
+                        .await?;
+                        prepared
+                    } else {
+                        Arc::new(
+                            store_call(move || store.prepare_telephone_replacement_commit(&read))
+                                .await?,
+                        )
+                    };
+                    Ok((i, roles, prepared))
                 })
-                .await?;
-                prepared.clone()
-            } else {
-                let prepared = Arc::new(
-                    store_call(move || store.prepare_telephone_replacement_commit(&read)).await?,
-                );
-                metadata = Some(prepared.clone());
-                prepared
-            };
+            })
+            .await?;
+            // Record the first successful immutable preparation across any
+            // later busy Core/SIP route read in this original cut.
+            metadata = Some(prepared.clone());
             // Current Store scene eligibility requires the existing old/native
             // sources. This does not introduce a new telephone-to-telephone mode.
             let scope = rvoip_sip::adapter::SipManagedRouteScope::new(

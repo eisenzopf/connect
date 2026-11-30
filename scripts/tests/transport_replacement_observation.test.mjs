@@ -170,6 +170,12 @@ test("selected replacement capture splits same-SSRC signed epochs and refuses st
     assert.deepEqual(result.video[0].rows.map(r=>r.timestamp),[960,6960]);
     assert.deepEqual(result.video[0].rows.map(r=>r.decoder_history),[1,2]);
     assert.deepEqual(result.video[0].rows.map(r=>r.elapsed_ms),[1,67]);
+    assert.deepEqual(result.video[0].rows.map(r => [r.rtp_first_sequence, r.rtp_last_sequence, r.native_datagram_sequences]),
+        [[1, 1, [1]], [3, 3, [3]]]);
+    assert.equal(result.video_startup.omitted, 0);
+    assert.deepEqual(result.video_startup.fragments.map(r => [r.epoch_revision, r.datagram_sequence, r.timestamp]),
+        [[1, 1, 960], [2, 2, 3960], [2, 3, 6960]]);
+
     for(const change of [c=>{c.received[1].video_epoch.epoch=one.epoch;},
         c=>{c.received[1].video_epoch.ssrc=13;},c=>{c.received[1].video_epoch.first_timestamp++;},
         c=>{c.received[1].video_epoch.revision=1;},c=>{delete c.received[1].video_epoch;},

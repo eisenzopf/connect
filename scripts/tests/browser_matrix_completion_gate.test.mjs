@@ -29,6 +29,42 @@ test('original cutoff ends hold without renewing it; listener removal prevents d
     await new Promise(resolve=>setTimeout(resolve,60));assert.equal(seen.length,0);assert.equal(gate.report().expired,true);
     assert.equal(gate.report().held_events_remaining,0);
 }));
+test('an early timer wake keeps the same original cutoff and releases only at that deadline',async()=>{
+    const realPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance');
+    const add=globalThis.setTimeout,remove=globalThis.clearTimeout;
+    let now=30,nextId=0;
+    const pending=new Map();
+    Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+    globalThis.setTimeout=(fn,delay)=>{const key=++nextId;pending.set(key,{fn,delay});return key;};
+    globalThis.clearTimeout=key=>pending.delete(key);
+    function wake(at){
+        now=at;
+        const [key,entry]=pending.entries().next().value;
+        pending.delete(key);
+        entry.fn();
+    }
+    try{
+        await fixture(500,async(gate,socket)=>{
+            const seen=[];
+            socket.addEventListener('message',event=>seen.push(event));
+            gate.arm({...root,until:50});
+            const original=send(socket,body());
+            wake(49.25);
+            assert.deepEqual(seen,[]);
+            assert.equal(gate.report().original_cutoff_ms,50);
+            assert.equal(gate.report().held_events_remaining,1);
+            assert.equal(pending.values().next().value.delay,1);
+            wake(50);
+            assert.deepEqual(seen,[original]);
+            assert.equal(gate.report().expired,true);
+            assert.equal(gate.report().events.filter(event=>event.kind==='release')[0].reason,'original-cutoff');
+            assert.equal(pending.size,0);
+        });
+    }finally{
+        Object.defineProperty(globalThis,'performance',realPerformance);
+        globalThis.setTimeout=add;globalThis.clearTimeout=remove;
+    }
+});
 test('cleanup releases original pending events and later traffic without creating or closing transport owners',()=>fixture(500,async(gate,socket)=>{
     const seen=[];socket.addEventListener('message',e=>seen.push(e));gate.arm({...root,until:performance.now()+1000});
     const original=send(socket,body());assert.equal(seen.length,0);gate.close();assert.deepEqual(seen,[original]);

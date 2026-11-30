@@ -45,6 +45,15 @@ supplied video track. Both transport paths retain their existing 30fps, codec,
 deadline and capture ownership bounds. Ordinary camera and supplied-track
 capture remain separate explicit inputs.
 
+A WebRTC connection can select the browser's native audio element with
+`connection.render({ audio: true, audioOutput: "element" }, { timeoutMs, signal })`.
+The renderer owns playback, volume, pause, resume and cleanup. Omitting
+`audioOutput` selects the WebAudio graph. For a prepared WebRTC handoff target,
+`onReplacementAudio` lets the application select the successor's audio before the
+SDK submits public Ready. Keep the original connection active through the signed
+completion. Use the validated completion to switch public video and retire the
+original.
+
 Source and API documentation: https://github.com/eisenzopf/connect
 
 MIT licensed; see LICENSE.

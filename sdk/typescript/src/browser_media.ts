@@ -138,6 +138,7 @@ interface Route {
     decodedObservation?: NativeDecodedObservation;
     receiveEpoch?: VideoNotice;
     audioSource?: NativeDecodeIdentity;
+    audioDatagramHighWater?: number;
     binding: Readonly<MediaBinding>;
     sender?: RtpSender;
     opus?: BrowserOpusCodec;
@@ -1411,6 +1412,17 @@ export class BrowserMediaPeer {
             this.counters.rejected++;
             return;
         }
+        const audioHighWater = route.audioDatagramHighWater;
+        const audioDatagramDelta = audioHighWater === undefined ? 1
+            : (packet.datagramSequence - audioHighWater) | 0;
+        const audioSourceChanged = route.opus !== undefined
+            && route.audioSource !== undefined && route.audioSource.ssrc !== packet.ssrc;
+        // A late predecessor cannot roll back a decoder source transition.
+        // Outer datagram numbering remains continuous across an audio SSRC change.
+        if (audioSourceChanged && audioDatagramDelta <= 0) {
+            this.counters.rejected++;
+            return;
+        }
         this.counters.received++;
         route.observed.received++;
         const timing = route.clock.timestamp(
@@ -1429,8 +1441,7 @@ export class BrowserMediaPeer {
                 generation: route.binding.generation,
                 ssrc: packet.ssrc,
             };
-            route.audioSource = identity;
-            route.opus.decode(packet.payload, timing.timestampUs, (frame) => {
+            const accepted = route.opus.decode(packet.payload, timing.timestampUs, (frame) => {
                 route.decodedObservation = route.nativeEgress
                     ? Object.freeze({
                           profile: "connect/native-decoded-sequence/1",
@@ -1463,7 +1474,12 @@ export class BrowserMediaPeer {
                         arrived,
                         samples: frame.numberOfFrames,
                     });
-            });
+            }, audioSourceChanged);
+            if (accepted) {
+                route.audioSource = identity;
+                if (audioDatagramDelta > 0)
+                    route.audioDatagramHighWater = packet.datagramSequence;
+            }
         } else {
             let complete;
             try {

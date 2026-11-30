@@ -429,6 +429,8 @@ impl Runner {
             enrollment: Default::default(),
             admitted: OnceLock::new(),
             dtmf_registration: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            watcher_turns: Default::default(),
         });
         runtime
             .media
@@ -705,19 +707,26 @@ impl Runner {
             .map_err(|_| Error::forbidden())?;
         let mut received = None;
         let mut projected = std::collections::BTreeSet::new();
+        // Core has already installed this selection. Only its durable observation may be retried.
+        let mut pending_projection: Option<(String, u64)> = None;
         loop {
             if leg.cancel.is_cancelled() || runtime.stop.is_cancelled() {
                 return Ok(());
             }
-            if !self.adapter.is_connection_live(&leg.connection()) {
+            if !leg.admitted_dialog_is_live() {
                 return Ok(());
             }
-            match runtime
-                .media
-                .store
-                .try_initial_telephone_media_read(origin.clone())
-            {
-                Ok(read) if read.current() => {}
+            match leg.ordinary_lifetime_is_current(&origin, || {
+                runtime
+                    .media
+                    .store
+                    .try_initial_telephone_media_read(origin.clone())
+                    .map(|read| read.current())
+            }) {
+                Ok(true) => {
+                    #[cfg(feature = "test-support")]
+                    leg.watcher_turns.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
                 Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
                     // Named signal authority is independent of media/codec
                     // permission. Keeping this existing physical call alive
@@ -744,10 +753,9 @@ impl Runner {
                         return Ok(());
                     }
                 }
-                // Packet guards still refuse while Store/fences are busy. A
-                // failed metadata probe is not evidence that a live leg ended.
+                // The packet owner enforces its own grant during a control refresh.
                 Err(_) => {}
-                Ok(_) => return Ok(()),
+                Ok(false) => return Ok(()),
             }
             runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
             if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
@@ -757,41 +765,66 @@ impl Runner {
                     {
                         continue;
                     }
-                    if runtime.media.enroll_initial_receive_participant(&leg, &source.participant_id).is_err() {
-                        continue;
-                    }
-                    let before = controller.revision();
-                    let result=runtime.core.change_staged_audio_subscriptions(
-                        &sid, &leg.connection(), before,
-                        rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(ParticipantId::from_string(source.participant_id.clone()))]),
-                        tokio::time::Instant::now()+Duration::from_secs(2),leg.cancel.clone(),None,
-                    ).await;
-                    match result {
-                        Ok(after) if after == before + 1 => {
-                            let store = runtime.media.store.clone();
-                            let saved = origin.clone();
-                            let participant = source.participant_id.clone();
-                            let ready = policy::Ready { leg: leg.clone() };
-                            // Reconcile the original fixed receive intent. A failed
-                            // metadata settlement cannot trigger another Core write.
-                            crate::canonical_consultation::store_call(move || {
-                                store.record_initial_telephone_receive_projection(
-                                    saved,
-                                    &participant,
-                                    before,
-                                    &ready,
-                                )
-                            })
-                            .await?;
-                            projected.insert(source.participant_id.clone());
+                    let participant = &source.participant_id;
+                    let before = if let Some((pending, before)) = &pending_projection {
+                        if pending != participant {
+                            continue;
                         }
-                        Err(_) if controller.revision() == before => (),
-                        _ => {
-                            return Err(Error::new(
-                                "reconciliation-required",
-                                "Initial receive projection is uncertain",
-                            ))
+                        *before
+                    } else {
+                        if runtime
+                            .media
+                            .enroll_initial_receive_participant(&leg, participant)
+                            .is_err()
+                        {
+                            continue;
                         }
+                        let before = controller.revision();
+                        let selection = rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
+                            ParticipantId::from_string(participant.clone()),
+                        );
+                        let result = runtime.core.change_staged_audio_subscriptions(
+                            &sid, &leg.connection(), before,
+                            rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
+                            tokio::time::Instant::now() + Duration::from_secs(2), leg.cancel.clone(), None,
+                        ).await;
+                        match result {
+                            Ok(after) if after == before + 1 => before,
+                            Err(_) if controller.revision() == before => continue,
+                            _ => {
+                                return Err(Error::new(
+                                    "reconciliation-required",
+                                    "Initial receive projection is uncertain",
+                                ))
+                            }
+                        }
+                    };
+                    let store = runtime.media.store.clone();
+                    let saved = origin.clone();
+                    let selected = participant.clone();
+                    let ready = policy::Ready { leg: leg.clone() };
+                    let recorded = crate::canonical_consultation::store_call(move || {
+                        store.record_initial_telephone_receive_projection(
+                            saved, &selected, before, &ready,
+                        )
+                    })
+                    .await;
+                    match recorded {
+                        Ok(()) => {
+                            pending_projection = None;
+                            projected.insert(participant.clone());
+                        }
+                        Err(error)
+                            if matches!(
+                                error.code.as_str(),
+                                "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+                            ) =>
+                        {
+                            tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,before,"Initial telephone receive projection awaits durable recording");
+                            pending_projection = Some((participant.clone(), before));
+                            break;
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
             }

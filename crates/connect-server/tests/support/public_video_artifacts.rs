@@ -279,6 +279,7 @@ impl Drop for Capture {
 // decisions, so its allocated PID anchors the original PGID against reuse.
 #[derive(Clone, Copy)]
 struct BrowserOwner {
+    engine: &'static str,
     pid: u32,
     pgid: u32,
 }
@@ -337,7 +338,7 @@ async fn process_rows(until: tokio::time::Instant) -> Result<Vec<ProcessRow>, St
     .await
     .map_err(|_| "numeric ps exceeded original cutoff".to_string());
     // Every helper subprocess is joined even on bound/error. This cleanup never
-    // changes the original Chromium qualification cutoff.
+    // changes the original browser qualification cutoff.
     if !matches!(&result, Ok(Ok(_))) {
         let _ = child.kill().await;
         let _ = child.wait().await;
@@ -349,17 +350,30 @@ impl Capture {
         &mut self,
         child: &mut std::process::Child,
     ) -> Result<(), String> {
+        self.browser_started_for(child, "chrome").await
+    }
+    pub(super) async fn browser_started_for(
+        &mut self,
+        child: &mut std::process::Child,
+        engine: &str,
+    ) -> Result<(), String> {
+        let engine = match engine {
+            "chrome" => "chromium",
+            "firefox" => "firefox",
+            _ => return Err("unknown owned browser".into()),
+        };
         let pid = child.id();
         // No try_wait here: preserve the Child until all group decisions finish.
         let rows = process_rows(tokio::time::Instant::now() + Duration::from_secs(2)).await?;
         let row = rows
             .iter()
             .find(|r| r.pid == pid)
-            .ok_or("original Chromium PID absent at capture")?;
+            .ok_or("original browser PID absent at capture")?;
         if row.zombie || row.pgid != pid {
-            return Err("original Chromium not live in its own actual group".into());
+            return Err("original browser not live in its own actual group".into());
         }
         let owner = BrowserOwner {
+            engine,
             pid,
             pgid: row.pgid,
         };
@@ -367,7 +381,7 @@ impl Capture {
         private_file(
             &self.source.join("original-browser-owner.json"),
             &serde_json::to_vec_pretty(&json!({
-                "profile":"connect/original-chromium-owner/1","pid":owner.pid,"pgid":owner.pgid,
+                "profile":format!("connect/original-{engine}-owner/1"),"pid":owner.pid,"pgid":owner.pgid,
                 "observed_while_original_child_live":true,"pgid_inferred":false
             }))
             .map_err(|e| e.to_string())?,
@@ -385,9 +399,9 @@ impl Capture {
         let until = began + Duration::from_secs(5); // replaces the original timeout, never renewed
         let owner = self
             .browser
-            .ok_or("original Chromium owner was not captured")?;
+            .ok_or("original browser owner was not captured")?;
         if child.id() != owner.pid {
-            return Err("different Chromium Child at original cleanup".into());
+            return Err("different browser Child at original cleanup".into());
         }
         let mut reaped = false;
         let mut success = false;
@@ -398,11 +412,11 @@ impl Capture {
                 let rows = process_rows(until).await?;
                 let Some(leader) = rows.iter().find(|r| r.pid == owner.pid) else {
                     *disarmed = true; // ownership unknown: never signal old PGID
-                    return Err("unreaped original Chromium leader absent".into());
+                    return Err("unreaped original browser leader absent".into());
                 };
                 if leader.pgid != owner.pgid {
                     *disarmed = true;
-                    return Err("original Chromium group changed".to_string());
+                    return Err("original browser group changed".to_string());
                 }
                 let group: Vec<_> = rows.iter().filter(|r| r.pgid == owner.pgid).collect();
                 // Even zombie workers must disappear; only the original unreaped
@@ -413,7 +427,7 @@ impl Capture {
                         Err(error) => {
                             *disarmed = true;
                             return Err(format!(
-                                "original Chromium wait ownership unknown: {error}"
+                                "original browser wait ownership unknown: {error}"
                             ));
                         }
                     };
@@ -427,7 +441,7 @@ impl Capture {
                     absent = !rows.iter().any(|r| r.pgid == owner.pgid);
                     if !success || !absent {
                         return Err(
-                            "Chromium status unsuccessful or original group still present".into(),
+                            "browser status unsuccessful or original group still present".into(),
                         );
                     }
                     return Ok::<(), String>(());
@@ -467,7 +481,7 @@ impl Capture {
         let within = tokio::time::Instant::now() <= until;
         let qualified =
             natural.is_ok() && !forced && reaped && *disarmed && success && absent && within;
-        let value = json!({"profile":"connect/original-chromium-closure/1","pid":owner.pid,"pgid":owner.pgid,
+        let value = json!({"profile":format!("connect/original-{}-closure/1",owner.engine),"pid":owner.pid,"pgid":owner.pgid,
             "original_cleanup_seconds":5,"deadline_renewed":false,"elapsed_seconds":began.elapsed().as_secs_f64(),
             "child_wait_returned":reaped,"owning_drop_disarmed_at_reap":reaped && *disarmed,"exit_code":exit_code,"exit_success":success,"forced":forced,"group_absent":absent,
             "absence_observed_within_original_cutoff":absent && within,"qualified":qualified,
@@ -479,7 +493,7 @@ impl Capture {
         if qualified {
             Ok(())
         } else {
-            Err("original Chromium group did not close naturally within original cutoff; inspect original-browser-closure.json".into())
+            Err("original browser group did not close naturally within original cutoff; inspect original-browser-closure.json".into())
         }
     }
 }

@@ -13,7 +13,10 @@ fn resources_and_phase_control_admissions_preserve_original_custody_on_reader_co
         .telephone_replacement_media_origin_with_wait(submitted, &mut until, &wait)
         .unwrap();
     let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
-    let held = f.store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let media_reader = f.store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let held = f.store.try_acquire_authority(&[record]).unwrap();
     let before = f.count("operation_effects");
     assert!(f
         .store
@@ -42,11 +45,15 @@ fn resources_and_phase_control_admissions_preserve_original_custody_on_reader_co
     f.store
         .record_telephone_replacement_resources(&capture)
         .unwrap();
+    drop(media_reader);
     let read = f
         .store
         .telephone_replacement_scene_read_with_wait(capture.clone(), &sources, &mut until, &wait)
         .unwrap();
-    let held = f.store.try_acquire_authority(&[scope]).unwrap();
+    let incumbent = f.store.try_acquire_authority(&[scope]).unwrap();
+    let record =
+        crate::AuthorityScope::record(origin.record_id(), crate::AuthorityMode::Read).unwrap();
+    let held = f.store.try_acquire_authority(&[record]).unwrap();
     let before = f.count("operation_effects");
     assert!(f
         .store
@@ -87,6 +94,7 @@ fn resources_and_phase_control_admissions_preserve_original_custody_on_reader_co
             .code,
         "reconciliation-required"
     );
+    drop(incumbent);
     assert_eq!(f.count("operation_effects"), before + 1);
 }
 

@@ -67,13 +67,12 @@ impl Preparation {
         root: &PreparedReplacement,
         published: bool,
     ) -> Option<ReceiverVideoRelease> {
-        if !self.bridge_decoded_recorded() || !self.cut_recorded.load(Ordering::Acquire) {
+        if !self.cut_recorded.load(Ordering::Acquire) {
             return None;
         }
-        let scope = self.bridge_scope.get()?;
+        let bridge = self.bridge_scope.get();
         let reserved = self.reserved().ok()?;
         let reservation = self.reservation().ok()?;
-        let output = self.bridge.output.get()?;
         let negotiated = self.negotiated.get()?;
         let cut = self.cut.get()?;
         let warm = self.warm.get()?;
@@ -86,16 +85,42 @@ impl Preparation {
             || (!published && !warm.is_current())
             || !warm.matches_original_plan(&cut.plan)
             || !Arc::ptr_eq(current.frontier_owner(), &cut.frontier)
-            || current.target() != scope.target()
             || current.target() != reserved.target()
-            || output.target() != current.target()
-            || output.primary_ssrc() != negotiated.native.primary_ssrc
             || reservation.operation_record_id() != root.origin.record_id()
         {
             return None;
         }
-        let frame = output.first_complete()?;
-        let original = frame.original_point();
+        let (original, last_old_ordinal, first_public_rtp_timestamp) = if let Some(bridge) = bridge
+        {
+            let output = self.bridge.output.get()?;
+            if !self.bridge_decoded_recorded()
+                || current.target() != bridge.target()
+                || output.target() != current.target()
+                || output.primary_ssrc() != negotiated.native.primary_ssrc
+            {
+                return None;
+            }
+            let frame = output.first_complete()?;
+            (
+                frame.original_point(),
+                cut.frontier.ordinal(),
+                frame.rtp_timestamp(),
+            )
+        } else {
+            // The new receiver warms against an earlier anchor. Only the final
+            // sealed old egress and its subsequent whole keyframe can release it.
+            if !published {
+                return None;
+            }
+            self.require_final_keyframe_submission().ok()?;
+            let frame = current.successful_final_keyframe_submission()?;
+            (
+                frame.original_frame().frame_realm()?,
+                cut.frontier.final_ordinal()?,
+                frame.timestamp_rtp(),
+            )
+        };
+        let target = current.target();
         let observation = ReceiverVideoRelease {
             profile: if published {
                 connect_protocol::replacement_receiver_video_release::PROFILE
@@ -110,23 +135,20 @@ impl Preparation {
             reservation_id: reservation.intent().reservation_id.clone(),
             source_connection_id: root.origin.request().connection_id.clone()?,
             target_connection_id: reservation.candidate_connection_id().into(),
-            stream_id: scope.target().logical_id.as_str().into(),
-            stream_generation: scope.target().stream_generation,
-            connection_generation: scope.target().connection_generation,
+            stream_id: target.logical_id.as_str().into(),
+            stream_generation: target.stream_generation,
+            connection_generation: target.connection_generation,
             target_generation: reservation.target_generation(),
             source_cut_id: cut.id.clone(),
             original_frame: OriginalFrameFloor {
                 realm: format!("{:032x}", original.incarnation()),
-                last_old_ordinal: cut.frontier.ordinal().to_string(),
+                last_old_ordinal: last_old_ordinal.to_string(),
                 ordinal: original.ordinal().to_string(),
             },
             floor: PresentationFloor::WebrtcRtp {
-                physical_writer_incarnation: format!(
-                    "{:032x}",
-                    scope.target().physical_writer_incarnation
-                ),
-                primary_ssrc: output.primary_ssrc(),
-                first_public_rtp_timestamp: frame.rtp_timestamp(),
+                physical_writer_incarnation: format!("{:032x}", target.physical_writer_incarnation),
+                primary_ssrc: negotiated.native.primary_ssrc,
+                first_public_rtp_timestamp,
             },
         };
         if original.incarnation() != cut.frontier.realm_incarnation() {

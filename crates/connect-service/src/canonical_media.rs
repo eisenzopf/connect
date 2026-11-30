@@ -805,6 +805,13 @@ impl Policy {
             .get(id)
             .and_then(Weak::upgrade))
     }
+    pub(crate) fn pending_telephone_projection_for(
+        &self,
+        original: &connect_store::NativeOfferLease,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        self.telephone_targets.snapshot().ok()?.values().filter_map(Weak::upgrade)
+            .find_map(|target| target.incumbent_projection_for(original))
+    }
     pub(crate) fn remove_telephone_target(&self, id: &ConnectionId) {
         if let Ok(mut targets) = self.telephone_targets.lock() {
             targets.remove(id);

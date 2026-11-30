@@ -606,6 +606,80 @@ async fn production_native_data_preflight_and_pending_replay_cannot_borrow_anoth
     drop(target);
     f.server.shutdown().await.unwrap();
 }
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_native_data_uses_original_signed_send_during_conversation_reader_saturation() {
+    use futures_util::FutureExt;
+    let Running {
+        f,
+        source,
+        target,
+        cid,
+        pid,
+        audio,
+        ..
+    } = setup(true).await;
+    let (source_audio, target_audio) = audio.unwrap();
+    let mut clients = vec![source, target];
+    assert_audio_reaches_other_participant(&mut clients, source_audio, &[target_audio], 24000).await;
+
+    let store = f.server.store.clone();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::sync_channel(1);
+    let holder = tokio::task::spawn_blocking(move || {
+        store.with_conversation_readers_held_for_test(|| {
+            entered.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(15)).is_ok()
+        })
+    });
+    let observed = std::panic::AssertUnwindSafe(async {
+        tokio::time::timeout(Duration::from_secs(2), ready)
+            .await
+            .expect("all original Conversation readers were acquired")
+            .unwrap();
+        publish(
+            &mut clients[0],
+            &cid,
+            "data-with-conversation-readers-held",
+            "isolated-reader-message",
+            &pid,
+            "{\"isolated\":true}",
+        )
+        .await;
+        let packet = clients[1].receive_control().await.unwrap();
+        assert_eq!(packet.original()["payload"]["msg_id"], "isolated-reader-message");
+        assert_eq!(packet.original()["payload"]["body"], "{\"isolated\":true}");
+        assert_audio_reaches_other_participant(&mut clients, source_audio, &[target_audio], 24200)
+            .await;
+        let c = rusqlite::Connection::open_with_flags(
+            &f.config.database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM native_data_messages m JOIN operations o
+                 ON o.record_id=m.operation_record_id
+                 WHERE o.operation_id='data-with-conversation-readers-held' AND o.state='completed'",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .unwrap(),
+            1
+        );
+    })
+    .catch_unwind()
+    .await;
+    let _ = release.send(());
+    let readers_joined = holder.await.unwrap().unwrap();
+    drop(clients);
+    f.server.shutdown().await.unwrap();
+    assert!(readers_joined, "the retained readers did not expire early");
+    if let Err(error) = observed {
+        std::panic::resume_unwind(error);
+    }
+}
+
 #[tokio::test]
 async fn production_native_data_writer_storage_recovery_preserves_audio_and_other_connections() {
     let Running {

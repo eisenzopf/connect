@@ -109,7 +109,7 @@ test('only the actual RTC renderer is tapped and frame metadata stays bound to i
     }
 });
 
-async function warmSourceObservation(run, { own = false, measurementOrigin = null } = {}) {
+async function warmSourceObservation(run, { own = false, measurementOrigin = null, asyncAttachment = false } = {}) {
   const names = [
     "AudioContext",
     "MediaStreamAudioSourceNode",
@@ -182,6 +182,21 @@ async function warmSourceObservation(run, { own = false, measurementOrigin = nul
       return Promise.resolve({});
     }
   }
+  let ready;
+  if (asyncAttachment) {
+    const handoff = new Promise(resolve => { ready = resolve; });
+    Rtc.prototype.connectRenderAudio = function(node, gain, destination) {
+      assert.equal(destination, context.destination, "Forward the original Web Audio destination");
+      node.connect(gain);
+      gain.connect(destination);
+    };
+    Rtc.prototype.render = async function() {
+      await handoff;
+      this.connectRenderAudio(source, context.createGain(), context.destination);
+      return {};
+    };
+  }
+  const originalRenderAudio = Rtc.prototype.connectRenderAudio;
   Object.assign(globalThis, {
     AudioContext,
     MediaStreamAudioSourceNode,
@@ -212,6 +227,8 @@ async function warmSourceObservation(run, { own = false, measurementOrigin = nul
       observer,
       descriptor,
       original,
+      originalRenderAudio,
+      ready,
       MediaStreamAudioSourceNode,
     });
   } finally {
@@ -252,6 +269,30 @@ test("RTC observer captures the actual already-warm source public connection onc
     assert.equal(f.audio[0][1], 99);
     assert.deepEqual(f.errors, []);
   }));
+
+test("RTC observer follows the exact renderer through asynchronous audio handoff", () =>
+  warmSourceObservation(async (f) => {
+    const receiver = new f.Rtc();
+    const startup = receiver.render();
+    // The same private source and an unrelated source both connect before
+    // the authorized renderer resumes. Neither qualifies for public evidence.
+    f.source.connect(f.muted);
+    const unrelated = new f.MediaStreamAudioSourceNode(f.context);
+    unrelated.connect(f.muted);
+    await Promise.resolve();
+    assert.equal(f.nodes.length, 0);
+    f.ready();
+    await startup;
+    assert.equal(f.nodes.length, 1);
+    assert.ok(f.source.connections.includes(f.nodes[0]));
+    assert.ok(!unrelated.connections.includes(f.nodes[0]));
+    f.nodes[0].port.onmessage({data:{type:"pcm",samples:new Float32Array(960),timestamp:20000}});
+    assert.equal(f.audio.length, 1);
+    assert.equal(f.audio[0][0], "same-target");
+    await f.observer.close();
+    assert.equal(f.Rtc.prototype.connectRenderAudio, f.originalRenderAudio);
+    assert.deepEqual(f.errors, []);
+  }, {asyncAttachment:true}));
 
 test("RTC observer restores original inherited and own source connect descriptors after public adoption", async () => {
   for (const own of [false, true])

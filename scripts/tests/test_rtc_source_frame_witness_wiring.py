@@ -17,14 +17,16 @@ class Wiring(unittest.TestCase):
   forwarded=next(n for n in run.body if isinstance(n,ast.AugAssign)and ast.unparse(n.target)=='worker'and '--rtc-source-frame-witness' in ast.unparse(n.value))
   values=execute([declared,forwarded],{'revision':'original-source'})
   self.assertEqual(values['worker'],['--phase','worker','--stage','full','--expected-revision','original-source','--rtc-source-frame-witness'])
- def test_actual_direct_executor_only_selects_firefox_quality_in_both_network_profiles(self):
+ def test_actual_direct_executor_selects_native_video_and_witness_for_every_firefox_quality_cell(self):
   node=next(n for n in ast.walk(tree('scripts/run-gate6-transport-matrix.py')) if isinstance(n,ast.If)
    and 'firefox-wss-webrtc' in ast.unparse(n.test)and '--rtc-source-frame-witness' in ast.unparse(n))
   for transport in ['native-quic','chrome-webtransport','chrome-wss-webrtc','firefox-wss-webrtc']:
    for stage in ['admission','programme','quality']:
     for network in ['local','remote-profile-fixture']:
-     argv=['original'];execute([node],{'cell':{'transport':transport,'network':network,'execution':{'stage':stage}},'sys':SimpleNamespace(argv=argv)})
-     self.assertEqual(argv,['original']+(['--rtc-source-frame-witness']if transport=='firefox-wss-webrtc'and stage=='quality'else []))
+     for host in ['macos-arm64','ubuntu24-arm64']:
+      argv=['original'];execute([node],{'cell':{'server':host,'transport':transport,'network':network,'execution':{'stage':stage}},'sys':SimpleNamespace(argv=argv)})
+      expected=['--rtc-source-frame-witness','--firefox-native-source'] if transport=='firefox-wss-webrtc' and stage=='quality' else []
+      self.assertEqual(argv,['original']+expected)
  def test_frame_witness_opts_into_failure_only_refusal_targets_without_audio_fact_buffers(self):
   main=next(n for n in tree('scripts/rehearse-gate6-browser-matrix.py').body if isinstance(n,ast.FunctionDef)and n.name=='main')
   branch=next(n for n in main.body if isinstance(n,ast.If)and ast.unparse(n.test)=='args.rtc_source_frame_witness'

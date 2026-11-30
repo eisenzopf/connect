@@ -17,7 +17,7 @@ CYCLE_POLICY = dict(profile="connect/matrix-idle-ownership/1", idle_seconds=10,
 GIB = 1024 * 1024 * 1024
 SERVER_SOURCE_INPUTS = {
     "crates/connect-server/src/main.rs": "acd9b8a3eb7e80342e38d08055e2dd3cb6018b6cc9ed2b6223cae5d3e6dd0a58",
-    "Cargo.lock": "e3bec568b2a4c6e8ad91906bc47bfd708a76363cf7b81ef395c204f56ab7da5e"}
+    "Cargo.lock": "2b401db458867f61d60d52be787b50308f3691053aff214d085daf4f16fc5499"}
 SERVER_RUNTIME_CONFIGURATION = dict(
     format="connect/matrix-server-runtime-capacity/1",
     runtime="tokio", version="1.53.2", builder="tokio::main-default-multi-thread",
@@ -45,9 +45,17 @@ def _valid_usage(usage):
     return isinstance(usage, dict) and {'physical_owners', 'owned_tasks'} <= usage.keys() and all((type(v) is int and v >= 0 for v in usage.values()))
 
 
-def _valid_groups(groups):
-    return isinstance(groups, dict) and 'server' in groups and (len(groups) >= 2) and all((isinstance(g, dict) and g.get('root_state') == 'available' and (g.get('unavailable_processes') == 0) and (g.get('open_resource_unavailable_processes') == 0) and all((type(g.get(k)) is int and g[k] >= 0 for k in MEASURES)) and (g['live_processes'] > 0) and (g['sampled_rss_bytes'] > 0) for g in groups.values()))
+def _valid_group(group):
+    return (isinstance(group, dict) and group.get('root_state') == 'available'
+            and group.get('unavailable_processes') == 0
+            and group.get('open_resource_unavailable_processes') == 0
+            and all(type(group.get(key)) is int and group[key] >= 0 for key in MEASURES)
+            and group['live_processes'] > 0 and group['sampled_rss_bytes'] > 0)
 
+
+def _valid_groups(groups):
+    return (isinstance(groups, dict) and 'server' in groups
+            and len(groups) >= 2 and all(_valid_group(group) for group in groups.values()))
 
 def cycle_restoration(baseline, sample):
     """Session ownership only; OS counter availability is mandatory, not cold equality."""

@@ -205,6 +205,7 @@ impl Runtime {
                 .core
                 .plan_staged_device_replacement_muted_activation(&root.handle)
                 .map_err(|_| Error::forbidden())?;
+            let candidate_only = plan.is_muted_endpoint_preparation();
             let (attempt, i) = self
                 .begin_telephone_phase(root, started, Phase::Activate(plan.clone()), Step::Activate)
                 .await?;
@@ -212,31 +213,47 @@ impl Runtime {
                 .core
                 .activate_staged_device_replacement_with_held(&root.handle, plan, &i)
                 .await;
-            let capture = match &result {
-                Ok(context) => {
+            let observation = match &result {
+                Ok(context) => (|| {
                     let mut revisions = std::collections::BTreeMap::new();
                     for id in context.commit().connections() {
                         let controller = if id == &root.handle.intent().replacement {
                             started.controller.clone()
                         } else {
-                            self.connection_native_adapter(id)?
-                                .media_controller(id)
-                                .map_err(|_| Error::forbidden())?
+                            self.connection_media_controller(id)?
                         };
-                        let (_, revision) = context
+                        let revision = context
                             .commit()
                             .revisions_for(&controller)
                             .map_err(|_| Error::forbidden())?;
                         revisions.insert(id.as_str().to_owned(), revision);
                     }
+                    let audience = if candidate_only {
+                        i.read
+                            .capture_candidate_only_activation_revisions(revisions)
+                    } else {
+                        i.read.capture_activation_revisions(
+                            revisions
+                                .into_iter()
+                                .map(|(id, (_, after))| (id, after))
+                                .collect(),
+                        )
+                    }?;
                     attempt
                         .applied(phase_observation(&i, "activate", true, false))?
-                        .with_audience(i.read.capture_activation_revisions(revisions)?)?
-                }
-                Err(_) => attempt.uncertain(),
+                        .with_audience(audience)
+                })(),
+                Err(_) => Ok(attempt.uncertain()),
             };
             drop(i);
+            let (capture, observation_error) = match observation {
+                Ok(capture) => (capture, None),
+                Err(error) => (attempt.uncertain(), Some(error)),
+            };
             self.save_telephone_phase(started, capture).await?;
+            if let Some(error) = observation_error {
+                return Err(error);
+            }
             result.map_err(|e| { tracing::debug!(target:"connect_service::telephone_replacement",?e,"Private SIP activation refused"); Error::forbidden() })?
         };
         for id in context.commit().connections() {

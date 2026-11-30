@@ -23,6 +23,7 @@ impl Drop for PausedAudioDiagnostic {
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) enum Case {
     Duplex,
+    OrdinaryAlias,
     Writer,
     Revoke,
     Retire,
@@ -84,6 +85,11 @@ async fn production_paused_replacement_projection_keeps_explicit_video_transfer_
 async fn production_paused_replacement_projection_keeps_original_duplex() {
     exercise(Case::Duplex).await;
 }
+#[tokio::test]
+async fn production_native_replacement_reuses_pending_audio_snapshot_at_ordinary_promotion() {
+    exercise(Case::OrdinaryAlias).await;
+}
+
 #[tokio::test]
 async fn production_paused_replacement_projection_writer_drains_and_fresh_authority_recovers() {
     exercise(Case::Writer).await;
@@ -355,6 +361,30 @@ pub(in super::super) async fn paused(
         );
     }
     drop(audio_diagnostic);
+    let runtime = target.as_str();
+    let record_id = current.record_id.as_str();
+    let snapshot = |ordinary| async move {
+        let service = &f.server.service;
+        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match service
+                .canonical_replacement_unary_snapshot_for_test(record_id, runtime, ordinary)
+            {
+                Ok(stamp) => break stamp,
+                Err(error)
+                    if error.code == "authority-busy" && tokio::time::Instant::now() < until =>
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(error) => panic!("current original route snapshot unavailable: {error}"),
+            }
+        }
+    };
+    let original_snapshot = if matches!(case, Case::OrdinaryAlias) {
+        Some(snapshot(false).await)
+    } else {
+        None
+    };
     pause.release();
     tokio::time::timeout(Duration::from_secs(2), pause.left())
         .await
@@ -372,6 +402,12 @@ pub(in super::super) async fn paused(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        if let Some(original) = original_snapshot {
+            assert!(
+                snapshot(true).await == original,
+                "the same original Store snapshot must remain current on the ordinary route"
+            );
+        }
         let boundary = original_preparation
             .activation_from_completed(&serde_json::to_value(&completed).unwrap())
             .unwrap();

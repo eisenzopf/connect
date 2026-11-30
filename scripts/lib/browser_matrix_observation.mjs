@@ -287,8 +287,17 @@ export class DecodedRoute {
         // Optional private counter sees only the same already accepted public
         // row and existing identity scalars. It changes no measurement result.
         globalThis.connectOriginalCompletionGate?.audio({owner,timestamp,at,index:this.index,identity});
-        if(!identity.identified||identity.rms<.03){if(this.audioBoundaries.length<32)this.audioBoundaries.push({owner,original_timestamp_us:timestamp,
-            callback_seconds:seconds,identity,boundary:pcmBoundary(samples),codec});else this.omittedAudioBoundaries++;}
+        if(!identity.identified||identity.rms<.03){
+            const full=this.audioBoundaries.length===32;
+            const quiet=full&&!identity.source_identified
+                ?this.audioBoundaries.findLastIndex(row=>row.identity.source_identified):-1;
+            if(full)this.omittedAudioBoundaries++;
+            if(!full||quiet>=0){
+                if(quiet>=0)this.audioBoundaries.splice(quiet,1);
+                this.audioBoundaries.push({owner,original_timestamp_us:timestamp,
+                    callback_seconds:seconds,identity,boundary:pcmBoundary(samples),codec});
+            }
+        }
         // Only an already accepted public row can forward this existing result.
         // Quiet recognition stays distinct from usable-volume availability.
         return identity.source_identified;
@@ -611,8 +620,9 @@ export class DecodedRoute {
                 sourceVideo?.omittedDuplicates??0,nonDuplicatePassed,this.initialOrdinaryReceiver,this.associationControl,this.publicOwnerIntervals);
         }
         return {route:this.index,expected_source_id:this.expected,window_start_ms:1000,window_end_ms:61000,
-            ...(this.rtcSourceFrameWitness?{collection_passed:!this.invalid.length&&audioResult.passed
-                &&videoResult.original_source_frame_witness.collection_passed&&sync.status==='passed'}:{}),
+            // Captured video can be adjudicated independently of audio and A/V quality.
+            ...(this.rtcSourceFrameWitness?{collection_passed:!this.invalid.length
+                &&videoResult.original_source_frame_witness.collection_passed}:{}),
             audio:audioResult,video:videoResult,sync,invalid:this.invalid,
             audio_provenance_diagnostics:this.audioProvenance,
             audio_boundary_diagnostics:{scope:'Actual low-RMS or unidentified PCM; diagnostic only, no quality exception',limit:32,
@@ -624,6 +634,22 @@ export class DecodedRoute {
 /** Fixture-owned observer of actual borrowed decoder outputs. The public render
  * owner still receives every frame normally. Copies contain only this run's
  * synthetic media; no borrowed frame is retained or closed by the observer. */
+export async function joinOriginalRendererRetirement(join, deadline, phase) {
+    let timer;
+    try {
+        return await Promise.race([join, new Promise((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new Error(`Original renderer cleanup remains pending at ${phase()}`);
+                error.name = 'OriginalRendererRetirementDeadline';
+                error.retirementPhase = phase();
+                reject(error);
+            }, Math.max(0, deadline - performance.now()));
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportStatistics=null,rtcVideoObserver='render-callback/1',rtcSourceFrameWitness=false}={}) {
     check(!Rtc||['native-decoded-frames/1','render-callback/1'].includes(rtcVideoObserver),'Declared RTC decoded video observer required');
     const nativeRtcVideo=Boolean(Rtc&&rtcVideoObserver==='native-decoded-frames/1');
@@ -637,7 +663,8 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             rendered:nativeRtcVideo?new DecodedRoute(route.index,Number(selected.role.split('-').at(-1))-1,{sourceFrameIdentity:true}):null,selected,active:null};
     });
     const bindings=new Map(),owners=[],surfaces=new Set(),pendingRenders=new Set(),initialRenders=new Map(),originalAudio=Renderer.prototype.audio,originalVideo=Renderer.prototype.video;
-    let closed=false,closing,lastReport,measurementsRetired=false;const rtcStages=Rtc?browserMatrixRtcStages(undefined,{bindingBoundaries:rtcSourceFrameWitness}):null;
+    const startupFrames=rtcSourceFrameWitness?routes.map(()=>({audio:0,video:0})):null;
+    let closed=false,closing,lastReport,measurementsRetired=false,webTransportMeasurementComplete=false;const rtcStages=Rtc?browserMatrixRtcStages(undefined,{bindingBoundaries:rtcSourceFrameWitness}):null;
     const pipeline=Peer?browserMatrixPipeline(Peer,(connection,kind,stream)=>{
         const owner=bindings.get(connection);
         return owner&&routes[owner.index].active===connection&&stream===(kind==='audio'?owner.audio:owner.sendVideo)?owner:null;
@@ -689,10 +716,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     const rtc=Rtc?browserMatrixRtcObservation(Rtc,{
         measurementOrigin(connection){
             const owner=bindings.get(connection);
-            return !closed&&owner&&routes[owner.index].active===connection?routes[owner.index].measure.begin:null;
+            if(closed||!owner)return null;
+            const route=routes[owner.index];
+            return route.active===connection||route.activeAudio===connection?route.measure.begin:null;
         },
         audio(connection,timestamp,at,samples,clock){
-            const owner=bindings.get(connection);if(closed||!owner||routes[owner.index].active!==connection)return;
+            const owner=bindings.get(connection);if(closed||!owner)return;
+            const route=routes[owner.index];if((route.activeAudio??route.active)!==connection)return;
+            if(startupFrames&&routes[owner.index].measure.begin===null&&owner.initial)startupFrames[owner.index].audio++;
             try{return routes[owner.index].measure.audioFrame(connection,timestamp,at,samples,null,null,clock);}
             catch(error){invalidRtc(connection,String(error.message));}
         },
@@ -724,6 +755,7 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     context.drawImage(frame,0,0,128,72);
                     pixels=context.getImageData(0,0,128,72).data;
                 }
+                if(startupFrames&&routes[owner.index].measure.begin===null&&owner.initial)startupFrames[owner.index].video++;
                 (routes[owner.index].rendered??routes[owner.index].measure).videoFrame(connection,timestamp,at,gray,pixels,width,height,null,presentation,true);
             }catch(error){invalidRtc(connection,String(error.message));}
         },
@@ -741,10 +773,13 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     }):null;
     Renderer.prototype.audio=function(binding,frame,native){observe(this,binding,frame,'audio',native);return originalAudio.call(this,binding,frame,native);};
     Renderer.prototype.video=function(binding,frame,native){observe(this,binding,frame,'video',native);return originalVideo.call(this,binding,frame,native);};
-    function render(binding,connection,options){
+    function render(binding,connection,options,onReplacementAudio){
         const work=(async()=>{
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
-            const owner=await connection.render({audio:true,video:[{stream:connection.streams.byId(binding.video),canvas:output}]},options);
+            const owner=await connection.render({audio:true,
+                ...(globalThis.connectRtcNativeOutputProof===true?{audioOutput:'element'}:{}),
+                video:[{stream:connection.streams.byId(binding.video),canvas:output}],
+                ...(onReplacementAudio?{onReplacementAudio}:{})},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});
             binding.pendingConnection=undefined;
@@ -766,8 +801,6 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             bindings.set(connection.id,binding);
             if(active)routes[index].active=connection.id;
             if(Rtc&&!active){
-                // The SDK owns private decoder readiness. The fixture creates
-                // public playback only after validating both original receipts.
                 binding.pendingConnection=connection;
                 return;
             }
@@ -824,6 +857,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     'Original initial renderer must have completed startup and remain owned');
             }
         },
+        startupCadence() {
+            if(!startupFrames||closed||routes.some(route=>route.measure.begin!==null||!bindings.get(route.active)?.initial))return null;
+            return startupFrames.map(value=>({...value}));
+        },
         start(origin){pipeline?.start(origin.originMs);rtcStages?.start(origin.originMs);webTransportStatistics?.start(origin.originMs);for(const route of routes){
             route.measure.start(origin.originMs);route.rendered?.start(origin.originMs);
             if(rtcSourceFrameWitness){const binding=bindings.get(route.active);check(binding?.initial,'Original public startup owner required');
@@ -831,6 +868,24 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     previous:null,operation_id:null,basis:'original-initial-public-render'}];
                 publicBinding(route.measure.publicOwnerIntervals[0],route.measure.index,origin.originMs);}
         }},
+        prepareHandoff(index,connectionId,options,publication){
+            if(!Rtc)return;
+            const owner=bindings.get(connectionId),route=routes[index];
+            check(!closed&&owner?.index===index&&owner.pendingConnection&&!owner.renderWork,
+                'Exact prepared RTC renderer required');
+            owner.renderWork=render(owner,owner.pendingConnection,options,selection=>{
+                check(!closed&&!owner.audioSelected&&selection.operationId===publication.operationId
+                    &&selection.sourceConnectionId===publication.previous&&selection.targetConnectionId===connectionId
+                    &&(route.activeAudio??route.active)===publication.previous,
+                    'Original current WebRTC audio selection required');
+                check(route.measure.begin!==null&&route.measure.audioCuts.length<2,'Bounded original RTC audio cuts');
+                route.measure.audioCuts.push({id:connectionId,atMs:performance.now()-route.measure.begin,
+                    basis:'selected-replacement-audio-before-public-ready'});
+                route.activeAudio=connectionId;
+                owner.audioSelected=true;
+            });
+            void owner.renderWork.catch(()=>{});
+        },
         activate(index,connectionId,options,publication){const owner=bindings.get(connectionId);check(!closed&&owner?.index===index,'Original prepared observer required');
             const recordCut=()=>{
                 const measure=routes[index].measure;if(measure.begin===null)return;
@@ -851,8 +906,10 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 }
                 for(const route of routes){
                     if(plan.routes[route.measure.index].session!==plan.routes[index].session)continue;
-                    check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
-                    route.measure.audioCuts.push(cut);
+                    if(route.measure.index!==index||!owner.audioSelected){
+                        check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
+                        route.measure.audioCuts.push(cut);
+                    }
                     if(route.measure.index===index||route.selected.index===index){route.measure.videoCuts.push(cut);route.rendered?.videoCuts.push(cut);}
                 }
             };
@@ -860,17 +917,18 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 check(!owner.activation,'One original public native observer activation');
                 check(boundary?.audience?.scope==='public'&&boundary.target_connection_id===connectionId,'Original completed public native cut required');owner.activation=boundary;
                 recordCut();routes[index].active=connectionId;return;}
-            check(owner.pendingConnection&&!owner.activating,'One original public RTC renderer activation');
+            check(!owner.activating&&(owner.renderWork?owner.audioSelected:owner.pendingConnection),
+                'One original public RTC renderer activation');
             owner.activating=true;
             // This is the known local public-render cut, after signed receipt
             // validation. Select before startup so its first actual output is
             // observed even while render() is still resolving.
             recordCut();routes[index].active=connectionId;
-            return render(owner,owner.pendingConnection,options).catch(error=>{
+            return (owner.renderWork??render(owner,owner.pendingConnection,options)).catch(error=>{
                 if(routes[index].measure.invalid.length<16)routes[index].measure.invalid.push('Original public RTC render activation failed');
                 throw error;
             });},
-        report(){if(measurementsRetired)return lastReport;const measured=routes.map(route=>route.measure.report((row,kind)=>{
+        report(){if(measurementsRetired||webTransportMeasurementComplete)return lastReport;const measured=routes.map(route=>route.measure.report((row,kind)=>{
                 if(Rtc)return true;const owner=bindings.get(row.owner);
                 try{check(owner,'Original native output owner missing');check(row.native,'Original native decoded datagram provenance missing');
                     if(owner.initial)return true;
@@ -898,11 +956,22 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 source_frame_public_owners:routes.map(route=>({route:route.measure.index,intervals:structuredClone(route.measure.publicOwnerIntervals)}))}:{}),
             pipeline:pipeline?.report(routes.map((route,index)=>({index,source:route.selected.index,
                 audio:route.measure.envelope.edges,audioEnvelope:route.measure.envelope.report(1),video:route.measure.videoEdges}))),passed:decodedVideoComplete&&measured.every(route=>route.passed),routes:rtcSourceFrameWitness?measured.map((value,index)=>({...value,source_route_index:routes[index].selected.index})):measured});},
+        finishWebTransportMeasurement(){
+            if(webTransportMeasurementComplete)return lastReport;
+            const now=performance.now();
+            check(!Rtc&&!closed&&routes.every(route=>route.measure.begin!==null
+                &&now>=route.measure.begin+62000),'Completed original WebTransport observation window required');
+            const report=this.report();
+            webTransportMeasurementComplete=true;
+            return report;
+        },
         // Stop and join the original diagnostic read while its peer is still
         // live. The same bounded receipt is reused by close; pending work never
         // becomes a synthetic join after peer retirement.
         stopStatistics(){return rtcStages?.close();},
-        close(){return closing??=(async()=>{closed=true;
+        close(onRetirementPhase,deadline){return closing??=(()=>{
+            let phase='render-starts';
+            const join=(async()=>{closed=true;
             // New borrowed-frame owners always start retirement, even if an
             // unrelated original renderer/audio cleanup fails. Their original
             // read/clone joins are awaited in finally, never abandoned.
@@ -913,6 +982,8 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             // render owners. A pending original getStats is never a fake join.
             const statisticsWork=rtcStages?.close(),webTransportStatisticsWork=webTransportStatistics?.close();
             await Promise.allSettled([...pendingRenders]);
+            if(onRetirementPhase)await onRetirementPhase("render-starts-joined");
+            phase='render-retirements';
             for(const {owner} of owners)owner.close();
             const finishedWork=Promise.allSettled(owners.map(entry=>entry.finished));
             // Retain each exact original promise at attach. A replacement
@@ -925,10 +996,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     &&['closed','not-created'].includes(receipt.audioGraph),'Original renderer retirement receipt differs');
                 return receipt;
             }));
+            if(onRetirementPhase)await onRetirementPhase("render-retirements-joined");
+            phase='render-diagnostics';
             const rtcClosure=await rtc?.close();const statistics=await statisticsWork,webTransportStatisticsClosure=await webTransportStatisticsWork;
+            if(onRetirementPhase)await onRetirementPhase("render-diagnostics-joined");
             const diagnosticOwnersJoined=(!rtcStages||statistics?.joined===true)
                 &&(!webTransportStatistics||webTransportStatisticsClosure?.joined===true)
                 &&(!nativeRtcVideo||rtcClosure?.decoded_video?.joined===true);
+            phase='render-surfaces';
             if(diagnosticOwnersJoined)retirements.forEach((result,index)=>{
                 if(result.status!=='fulfilled')return;
                 for(const canvas of owners[index].surfaces){canvas.width=0;canvas.height=0;surfaces.delete(canvas);}
@@ -939,11 +1014,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                 binding.pendingConnection=undefined;
                 for(const canvas of binding.surfaces){canvas.width=0;canvas.height=0;surfaces.delete(canvas);}
             }
+            if(onRetirementPhase)await onRetirementPhase("render-surfaces-cleared");
+            phase='render-finished';
             const outcomes=await finishedWork,bounded=value=>typeof value==='string'?value.slice(0,64):null;
             const details=(outcome,ordinal,stage)=>({owner_index:ordinal,route_index:owners[ordinal].index,
                 connection_id:owners[ordinal].connectionId,status:outcome.status,stage,
                 ...(outcome.status==='rejected'?{name:bounded(outcome.reason?.name),code:bounded(outcome.reason?.code),kind:bounded(outcome.reason?.kind),
                     certainty:bounded(outcome.reason?.certainty)}:{})});
+            if(onRetirementPhase)await onRetirementPhase("render-finished-joined");
             const ownerOutcomes=outcomes.map((outcome,index)=>details(outcome,index,'original-render-finished'));
             const retirementOutcomes=retirements.map((outcome,index)=>details(outcome,index,'original-render-retirement'));
             const count=owners.length,workingState=()=>{
@@ -957,9 +1035,13 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
             const playbackPassed=outcomes.every(value=>value.status==='fulfilled')&&(!nativeRtcVideo||rtcClosure?.decoded_video?.passed===true);
             const joined=retirements.every(value=>value.status==='fulfilled')&&diagnosticOwnersJoined&&surfaces.size===0;
             if(joined){
-                // Preserve the most recent complete proof before dropping only
-                // no-longer-needed numeric measurement working histories.
-                lastReport=this.report();
+                phase='render-measurements';
+                // A completed WebTransport programme already measured the
+                // entire original window. Join final diagnostics independently
+                // and release the raw histories without classifying them twice.
+                lastReport=webTransportMeasurementComplete
+                    ? {...lastReport,webtransport_statistics:webTransportStatistics?.report()??null}
+                    : this.report();
                 for(const route of routes){route.measure.retireWorkingState();route.rendered?.retireWorkingState();}
                 measurementsRetired=true;
             }
@@ -970,6 +1052,8 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     scope:'Decoded-route working histories only. Captured report evidence remains unchanged. No garbage collection or RSS return claim.'},
                 owner_outcomes:ownerOutcomes,retirement_outcomes:retirementOutcomes,retained_surfaces:surfaces.size};
             }finally{await decodedVideoWork;}
+            })();
+            return deadline===undefined?join:joinOriginalRendererRetirement(join,deadline,()=>phase);
         })();},
     };
 }

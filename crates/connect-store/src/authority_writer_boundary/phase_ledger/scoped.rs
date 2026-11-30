@@ -8,12 +8,21 @@ use std::collections::BTreeMap;
 mod retirement;
 pub(crate) use retirement::retire_plan;
 mod strict_validation;
+mod telephone_programme;
+mod initial_receive;
+pub(super) use initial_receive::capture as initial_receive_capture;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Table {
     Operations,
     Effects,
     ReplacementSteps,
+    TelephoneReplacementCommits,
+    TelephoneReplacementPhases,
+    TelephoneReplacementResources,
+    TelephoneRoutePublications,
+    TelephoneConnectionLifetimes,
+    SessionReconnectBoundaries,
     Connections,
     Offers,
     Sessions,
@@ -26,6 +35,12 @@ impl Table {
             "operations" => Some(Self::Operations),
             "operation_effects" => Some(Self::Effects),
             "native_replacement_steps" => Some(Self::ReplacementSteps),
+            "telephone_replacement_commits" => Some(Self::TelephoneReplacementCommits),
+            "telephone_replacement_phases" => Some(Self::TelephoneReplacementPhases),
+            "telephone_replacement_resources" => Some(Self::TelephoneReplacementResources),
+            "telephone_route_publications" => Some(Self::TelephoneRoutePublications),
+            "telephone_connection_lifetimes" => Some(Self::TelephoneConnectionLifetimes),
+            "session_reconnect_boundaries" => Some(Self::SessionReconnectBoundaries),
             "connections" => Some(Self::Connections),
             "connection_offers" => Some(Self::Offers),
             "sessions" => Some(Self::Sessions),
@@ -39,6 +54,12 @@ impl Table {
             Self::Operations => "operations",
             Self::Effects => "operation_effects",
             Self::ReplacementSteps => "native_replacement_steps",
+            Self::TelephoneReplacementCommits => "telephone_replacement_commits",
+            Self::TelephoneReplacementPhases => "telephone_replacement_phases",
+            Self::TelephoneReplacementResources => "telephone_replacement_resources",
+            Self::TelephoneRoutePublications => "telephone_route_publications",
+            Self::TelephoneConnectionLifetimes => "telephone_connection_lifetimes",
+            Self::SessionReconnectBoundaries => "session_reconnect_boundaries",
             Self::Connections => "connections",
             Self::Offers => "connection_offers",
             Self::Sessions => "sessions",
@@ -96,6 +117,40 @@ impl Table {
                 "effect_id",
                 "started",
                 "observation_json",
+            ],
+            Self::TelephoneReplacementCommits => &[
+                "operation_record_id",
+                "runtime_epoch",
+                "attempt_id",
+                "effect_id",
+                "descriptor_json",
+                "observation_json",
+                "audience_json",
+            ],
+            Self::TelephoneReplacementPhases => &[
+                "operation_record_id",
+                "phase",
+                "runtime_epoch",
+                "attempt_id",
+                "effect_id",
+                "observation_json",
+                "audience_json",
+            ],
+            Self::TelephoneReplacementResources => &[
+                "operation_record_id",
+                "runtime_epoch",
+                "attempt_id",
+                "effect_id",
+                "descriptor_json",
+                "observation_json",
+            ],
+            Self::TelephoneRoutePublications => &["operation_record_id", "result_json"],
+            Self::TelephoneConnectionLifetimes => Self::NativeConnectionLifetimes.columns(),
+            Self::SessionReconnectBoundaries => &[
+                "session_id",
+                "grace_seconds",
+                "lost_at_millis",
+                "deadline_millis",
             ],
             Self::Connections => &[
                 "id",
@@ -164,7 +219,14 @@ impl Table {
         match self {
             Self::Operations => &["record_id"],
             Self::Effects => &["id"],
-            Self::ReplacementSteps => &["operation_record_id", "phase"],
+            Self::ReplacementSteps | Self::TelephoneReplacementPhases => {
+                &["operation_record_id", "phase"]
+            }
+            Self::TelephoneReplacementCommits
+            | Self::TelephoneReplacementResources
+            | Self::TelephoneRoutePublications
+            | Self::TelephoneConnectionLifetimes => &["operation_record_id"],
+            Self::SessionReconnectBoundaries => &["session_id"],
             Self::Connections => &["id"],
             Self::Offers => &["connection_id"],
             Self::Sessions => &["id"],
@@ -395,6 +457,46 @@ pub(super) fn original_not_submitted_capture(
     ))
 }
 
+/// Only the original sealed telephone projection may acknowledge this exact
+/// operation tuple. The final ledger update never changes the media authority.
+pub(super) fn telephone_route_ack_capture(
+    store: &Store,
+    c: &Connection,
+    proof: &Arc<AuthorityGuardSet>,
+    origin: &crate::TelephoneMediaOrigin,
+    recorded_at: i64,
+) -> Result<(Key, Capture)> {
+    let (key, required, until) = origin.publication_ack_facts(store, c)?;
+    if !store.authority_covers(proof, &required) {
+        return Err(Error::forbidden());
+    }
+    let old = row_snapshot(c, Table::Operations, &[Value::Text(key.record.clone())])?
+        .ok_or_else(Error::forbidden)?;
+    let mut new = old.clone();
+    let revision = integer(&old, "revision")?;
+    if revision >= 9_007_199_254_740_990 {
+        return Err(Error::forbidden());
+    }
+    new.set("state", Value::Text("completed".into()))?;
+    new.set("result_json", Value::Text(key.expected.clone()))?;
+    new.set("updated_at", Value::Integer(recorded_at))?;
+    new.set("revision", Value::Integer(revision + 1))?;
+    Ok((
+        key,
+        Capture {
+            rows: vec![Transition::new(c, Some(&old), Some(&new))?],
+            until: Some(until),
+        },
+    ))
+}
+
+pub(super) use telephone_programme::{
+    capture_begin as telephone_programme_begin,
+    capture_observation as telephone_programme_observation,
+    capture_private_phase as telephone_programme_private_phase,
+    capture_publication as telephone_programme_publication,
+};
+
 pub(super) fn matches(
     active: &Active,
     action: &str,
@@ -529,6 +631,12 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
     let fail = || Error::forbidden();
     let owned_connection = |id: &str| id == p.source || p.candidate.as_deref() == Some(id);
     let column_changes = match t.table {
+        Table::TelephoneReplacementPhases
+        | Table::TelephoneReplacementResources
+        | Table::TelephoneReplacementCommits
+        | Table::TelephoneRoutePublications
+        | Table::TelephoneConnectionLifetimes
+        | Table::SessionReconnectBoundaries => return Err(Error::forbidden()),
         Table::Operations => {
             if text(row, "record_id")? != p.key.record {
                 return Err(fail());

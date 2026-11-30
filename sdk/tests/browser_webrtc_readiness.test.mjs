@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {observeWebRtcDecodedReadiness} from '../typescript/dist/browser_webrtc_readiness.js';
 import {BrowserDeadline} from '../typescript/dist/browser_deadline.js';
 import {BrowserRtcConnection} from '../typescript/dist/browser_sdk_webrtc.js';
+import {BrowserWebRtcPublicVideoLifecycle} from '../typescript/dist/browser_webrtc_public_video_lifecycle.js';
 import {BrowserTasks} from '../typescript/dist/browser_tasks.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 async function fixture(run,{video=false}={}) {
@@ -525,4 +526,49 @@ test('replacement first public draw refuses unavailable or invalid native presen
    assert.equal(f.elements[1].pauses,1);assert.equal(f.pendingFrame(),undefined);
   }finally{if(saved)Object.defineProperty(globalThis,'performance',saved);else delete globalThis.performance;}
  },{video:true});
+});
+
+
+test('activated replacement graph delivers requested volume during held audio play notification and fences late completion', async () => {
+ for (const cancel of [false, true]) await fixture(async f => {
+  const decoder = await retainedVideo(f);
+  const owner = f.publicOwner(decoder, Promise.resolve());
+  owner.receiveReservation = {intent: {public_stream_id: 'receive'}};
+  const lifecycle = Object.assign(Object.create(BrowserWebRtcPublicVideoLifecycle.prototype), {
+   original: {reservedContext: () => ({})}, stopped: false,
+  });
+  owner.publicVideoLifecycle = lifecycle;
+  const options = {timeoutMs: 500};
+  const input = {audio: true, volume: 0.37};
+  await assert.rejects(owner.render(input, options), {code: 'unsupported-media-profile'});
+  assert.equal(f.gains.length, 1);
+  assert.equal(f.gains[0].gain.value, 0, 'original private graph is muted');
+  lifecycle.completed = {};
+  const playing = originalDeferred(), notification = originalDeferred(), abort = new AbortController();
+  f.elements[0].play = () => { playing.resolve(); return notification.promise; };
+  const pending = owner.render(input, {...options, signal: abort.signal});
+  void pending.catch(() => {});
+  try {
+   await playing.promise;
+   const output = f.gains[1];
+   assert.deepEqual(f.sources[0].connections, [output]);
+   assert.deepEqual(output.connections, [f.contexts[0].destination]);
+   assert.equal(output.gain.value, input.volume, 'same authorised public destination passes original PCM');
+   if (cancel) {
+    abort.abort();
+    await assert.rejects(pending, {code: 'cancelled'});
+   } else {
+    notification.resolve();
+    const render = await pending;
+    render.close();
+    await render.retirement;
+   }
+   assert.deepEqual(output.connections, []);
+   assert.deepEqual(f.sources[0].connections, []);
+   notification.resolve();
+   await tick();
+   assert.deepEqual(output.connections, [], 'late play cannot restore a disconnected graph');
+   assert.equal(f.elements[0].srcObject, null);
+  } finally { notification.resolve(); await pending.catch(() => {}); }
+ }, {video: true});
 });

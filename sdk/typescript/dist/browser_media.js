@@ -4,6 +4,7 @@ import { BrowserNativeReadiness, } from "./browser_native_readiness.js";
 import { BrowserVideoOrder, } from "./browser_video_order.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { BrowserTasks } from "./browser_tasks.js";
+import { publishBrowserMediaOwner } from "./browser_client.js";
 import { BrowserOpusCodec, BrowserVp8Codec, browserCodecSupport, } from "./browser_codecs.js";
 import { MediaBindings, MediaSendQueue, RtpSender, Vp8Assembler, MEDIA_LIMITS, } from "./browser_rtp.js";
 import { decodeNativeRtpDatagram, decodeNativeVideoEpoch, decodeNativeVideoFeedback, VIDEO_FEEDBACK_PROFILE, } from "./browser_video_wire.js";
@@ -722,6 +723,7 @@ export class BrowserMediaPeer {
         state.received = plan.received;
         state.revision = plan.revision;
         state.connectionGeneration = plan.connectionGeneration;
+        publishBrowserMediaOwner(this.client, state, current.size > 0);
     }
     async drain() {
         if (this.sending || this.stopped)
@@ -901,6 +903,17 @@ export class BrowserMediaPeer {
             this.counters.rejected++;
             return;
         }
+        const audioHighWater = route.audioDatagramHighWater;
+        const audioDatagramDelta = audioHighWater === undefined ? 1
+            : (packet.datagramSequence - audioHighWater) | 0;
+        const audioSourceChanged = route.opus !== undefined
+            && route.audioSource !== undefined && route.audioSource.ssrc !== packet.ssrc;
+        // A late predecessor cannot roll back a decoder source transition.
+        // Outer datagram numbering remains continuous across an audio SSRC change.
+        if (audioSourceChanged && audioDatagramDelta <= 0) {
+            this.counters.rejected++;
+            return;
+        }
         this.counters.received++;
         route.observed.received++;
         const timing = route.clock.timestamp(packet.handle, packet.ssrc, packet.timestamp);
@@ -916,8 +929,7 @@ export class BrowserMediaPeer {
                 generation: route.binding.generation,
                 ssrc: packet.ssrc,
             };
-            route.audioSource = identity;
-            route.opus.decode(packet.payload, timing.timestampUs, (frame) => {
+            const accepted = route.opus.decode(packet.payload, timing.timestampUs, (frame) => {
                 route.decodedObservation = route.nativeEgress
                     ? Object.freeze({
                         profile: "connect/native-decoded-sequence/1",
@@ -948,7 +960,12 @@ export class BrowserMediaPeer {
                         arrived,
                         samples: frame.numberOfFrames,
                     });
-            });
+            }, audioSourceChanged);
+            if (accepted) {
+                route.audioSource = identity;
+                if (audioDatagramDelta > 0)
+                    route.audioDatagramHighWater = packet.datagramSequence;
+            }
         }
         else {
             let complete;
@@ -1920,6 +1937,7 @@ export class BrowserMediaPeer {
         const state = this.connections.get(id);
         if (!state)
             return;
+        publishBrowserMediaOwner(this.client, state, false);
         state.nativeReadiness?.close();
         for (const route of state.routes.values())
             this.remove(route);

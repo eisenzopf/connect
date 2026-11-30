@@ -3561,6 +3561,23 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-isolate-guarded-conference-media-worker.patch",
       "sha256": "c7b1cdbdf3e4a4a5b0fe6bf6624dea538c5577f1d71034d62c92ee0ea14a01f3"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-audio-egress-head-of-line-repro.patch",
+      "sha256": "ea07103c3539c0cbf3e651534283d80f141e8dbf78c55de825c56190e4cd1eff"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-ingress-held-port-regression.patch",
+      "sha256": "18d0036d9d608610153356274aac9ecd9de808acbc307e80d2e557d030d75da9",
+      "source": "G6-058 native ingress regression exercises the actual held port writer independently of real pre-publication refusal, expiry and revocation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-ready-audio-supersession.patch",
+      "sha256": "5e18295b47cee33960cd187c8801449059b2476c24f7d2983b56525f924309be",
+      "source": "G6-058 release native packetizer ownership after definite pre-submission NotReady when another original is queued. Retain bounded retry without a successor and preserve MetadataBusy and submitted IO semantics."
     }
   ]
 }

@@ -994,8 +994,13 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
                 for stage in ("durable-retirement-recorded", "durable-retirement-retry", "durable-retirement-join")}
             report["native_custodian_terminal_observations"] = custodians[:32]
         report["source_inputs_unchanged"] = before is not None and source() == before
-        report["executables_unchanged"] = (binary is not None and digest(binary) == report["binary_sha256"]
-            and (remote is not None and report.get("remote_binaries_unchanged") is True or not media_workload or peer is not None and digest(peer) == report["peer_binary_sha256"]))
+        try:
+            report["executables_unchanged"] = (binary is not None and digest(binary) == report["binary_sha256"]
+                and (not media_workload or (remote is not None and report.get("remote_binaries_unchanged") is True)
+                     or (peer is not None and digest(peer) == report["peer_binary_sha256"])))
+        except OSError:
+            # A failed seal or disappearing file must leave the original phase report intact.
+            report["executables_unchanged"] = False
         if sdk_before is not None:
             report["sdk_dist_inputs_unchanged"] = sdk_inputs() == sdk_before
             report["passed"] = bool(report["passed"] and report["sdk_dist_inputs_unchanged"])

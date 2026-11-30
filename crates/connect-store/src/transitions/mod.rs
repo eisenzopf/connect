@@ -52,6 +52,8 @@ pub use native_replacements::{
     TelephoneReplacementPhase, TelephoneReplacementPhaseAttempt, TelephoneReplacementPhaseCapture,
     TelephoneReplacementPolicy, TelephoneReplacementRead, TelephoneReplacementResourcesAttempt,
     TelephoneReplacementResourcesCapture, TelephoneReplacementSceneRead,
+    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
+    TelephoneProgrammePreparation,
     TelephoneReplacementSubmitted, TelephoneReplacementUncertain, TelephoneReplacementWriteRead,
     TelephoneSignalDirection, TelephoneSignalRead,
 };
@@ -63,6 +65,7 @@ pub use native_handoffs::{
 };
 mod native_consultations;
 mod native_offers;
+pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
 pub(crate) use native_consultations::settle_after_provider_closed;
 pub use native_consultations::{

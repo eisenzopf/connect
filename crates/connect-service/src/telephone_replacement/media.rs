@@ -40,6 +40,8 @@ pub(crate) struct Policy {
     pub(super) proof: OnceLock<Arc<PreparedMediaObservation>>,
     proof_activation: Mutex<()>,
     pub(super) established: OnceLock<Arc<super::established::Established>>,
+    pub(super) programme: arc_swap::ArcSwapOption<super::programme::Programme>,
+    pub(super) incumbent_projection: tokio_util::sync::CancellationToken,
     pub(super) binding: OnceLock<ReadyMediaBinding>,
     pub preparation_operation: OnceLock<String>,
     pub(super) preparation_snapshot: OnceLock<Arc<connect_store::ReplacementPreparationSnapshot>>,
@@ -389,6 +391,11 @@ impl MediaPolicy for Policy {
         self.preparation_authority(scope, purpose, true)
     }
     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        if !matches!(scope.purpose, MediaPurpose::Control) {
+            if let Some(programme) = self.programme.load_full() {
+                return programme.telephone_packet(self, scope);
+            }
+        }
         if self.established.get().is_some() {
             return self.established_current(scope);
         }
@@ -526,6 +533,8 @@ impl Runtime {
             proof: OnceLock::new(),
             proof_activation: Mutex::new(()),
             established: OnceLock::new(),
+            programme: arc_swap::ArcSwapOption::empty(),
+            incumbent_projection: tokio_util::sync::CancellationToken::new(),
             binding: OnceLock::new(),
             preparation_operation: OnceLock::new(),
             preparation_snapshot: OnceLock::new(),

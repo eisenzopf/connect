@@ -29,13 +29,13 @@ async function scenario(run,options={}){
     let now=10,revision=0,phaseName,committed=false,privateFrames=1,privateBFrames=0,publicFrames=0,statusState,
         phaseChange=options.phaseChange,publicCalls=0,privateCalls=0,statusCalls=0,wholeQueries=0,receiverQueries=0,blockedStats;
     const requests=[],canvasDraws=[];
-    const selectedBinding={...binding,physical_writer_incarnation:options.bridge?'a'.repeat(32):binding.physical_writer_incarnation};
+    const selectedBinding={...binding,physical_writer_incarnation:'a'.repeat(32)};
     const bridgeSeen=deferred(),keyframesPolled=deferred(),keyframeReads=[];let bridgeFeeding=false,bridgeMarker,bridgeCalls=0;
     let keyframes=options.noPreCutKeyframes?undefined:[12000];
     const bridgeSnapshot=()=>({opt_in:{...WEBRTC_BRIDGE_OPT_IN},feeding:bridgeFeeding?{profile:WEBRTC_BRIDGE_OPT_IN.profile,phase:'feeding',reservation_id:intent.reservation_id,operation_record_id:root.recordId,operation_id:root.operationId,target_connection_id:root.targetConnectionId,target_generation:2,binding:{...selectedBinding},bridge_readiness:{nonce:'bridge-nonce',expires_at:Math.floor(Date.now()/1000)+5,decoder_startup:'fresh-b-receiver-precut-keyframe'}}:null,decoded_ready:bridgeMarker??null});
     // Immutable original Store challenge, never renewed on a metadata read.
     const bridgeExpiry=Math.floor(Date.now()/1000)+5;
-    const witness=profile=>({profile,operation_record_id:'record',operation_id:'move',reservation_id:'reservation',source_connection_id:'old',target_connection_id:'target',stream_id:'public-b',stream_generation:1,connection_generation:1,target_generation:2,source_cut_id:'cut',original_frame:{realm:'b'.repeat(32),ordinal:'8',last_old_ordinal:'7'},floor:{carrier:'webrtc-rtp',physical_writer_incarnation:selectedBinding.physical_writer_incarnation,primary_ssrc:44,first_public_rtp_timestamp:21000}});
+    const witness=profile=>({profile,operation_record_id:'record',operation_id:'move',reservation_id:'reservation',source_connection_id:'old',target_connection_id:'target',stream_id:'public-b',stream_generation:1,connection_generation:1,target_generation:2,source_cut_id:'cut',original_frame:{realm:'b'.repeat(32),ordinal:'8',last_old_ordinal:'7'},floor:{carrier:'webrtc-rtp',physical_writer_incarnation:selectedBinding.physical_writer_incarnation,primary_ssrc:44,first_public_rtp_timestamp:options.releaseTimestamp??(options.bridge?21000:15000)}});
     class Track{constructor(kind,index){this.kind=kind;this.id=`original-${index}`;this.readyState='live';this.stops=0;}stop(){this.stops++;this.readyState='ended';}}
     class Stream{constructor(tracks){this.tracks=tracks;}getTracks(){return this.tracks;}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}}
     const receiverReport=()=>new Map([
@@ -92,7 +92,7 @@ async function scenario(run,options={}){
         ...(options.crossPhaseKeys&&phaseName==='cut-bound-post-f'?{receiver_video_pre_cut_keyframes:[12000]}:{}),
         ...(options.bridge&&phaseName==='cut-bound-post-f'?{receiver_video_post_cut:witness('connect-receiver-video-post-cut-v1')}:{ }),
         ...(options.bridge&&phaseName==='decoded-ready'&&options.decodedWitnessChange?{receiver_video_post_cut:options.decodedWitnessChange(witness('connect-receiver-video-post-cut-v1'))}:{ }),
-        ...(options.bridge&&state==='completed'?{receiver_video_release:witness('connect-receiver-video-release-v1')}:{ }),
+        ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
     },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
     const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){eventListeners.add(fn);return()=>eventListeners.delete(fn);},
@@ -173,6 +173,40 @@ test('actual reserved constructor privately decodes A/audio then adopts same war
     const retry=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:200});await f.renderFrame(retry,picture);const again=await retry;again.close();await again.closed;
     assert.equal(f.canvasDraws[1],picture);assert.equal(f.counts().publicCalls,1);assert.equal(f.peers[0].transceivers[1].sender.track,null,'Camera sender is not replaced by decoder adoption');
 }));
+
+test('incumbent overlap renders only original B frames at or above the final signed RTP floor', () => scenario(async f => {
+    await f.privateInput();
+    await f.privateSeen();
+    const picture = await f.publicInput();
+    await f.publicCaptured();
+    const selectedTrack = picture.srcObject;
+    f.commit();
+    await f.begun.completed;
+    const rendered = f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:200});
+    await f.renderFrame(rendered, picture); // 15,000 still belonged to OLD.
+    await f.renderFrame(rendered, picture); // 18,000 also predates final release.
+    assert.deepEqual(f.canvasDraws, []);
+    await f.renderFrame(rendered, picture); // The original decoder reached 21,000.
+    const renderer = await rendered;
+    assert.deepEqual(f.canvasDraws, [picture]);
+    assert.equal(picture.srcObject, selectedTrack);
+    renderer.close();
+    await renderer.closed;
+}, {releaseTimestamp:21000}));
+
+test('incumbent overlap rejects missing and foreign final release receipts', async () => {
+    for (const options of [{missingRelease:true}, {releaseChange:v=>({...v,operation_id:'other'})}]) {
+        await scenario(async f => {
+            await f.privateInput();
+            await f.privateSeen();
+            await f.publicInput();
+            await f.publicCaptured();
+            f.commit();
+            await assert.rejects(f.begun.completed);
+            assert.equal(f.canvasDraws.length, 0);
+        }, options);
+    }
+});
 
 test('reserved public readiness replays identical frozen marker only after current original cut-bound read and never reruns private decode',()=>scenario(async f=>{
     await f.privateInput();await f.privateSeen();await f.publicInput();await f.publicAttempt();await tick();f.advance(100);await f.publicCaptured();
@@ -259,6 +293,86 @@ test('post-cut coordinate is retained across decoded-ready reads that omit the t
     assert.equal(picture.srcObject,stream);assert.equal(f.counts().publicCalls,1);
 },{bridge:true}));
 
+for(const audioOutput of [undefined,'element'])test(`signed public Ready waits for selected replacement audio (${audioOutput??'graph'}) while public video waits for activation`,()=>scenario(async f=>{
+    await f.begun.prepared;
+    const selected=deferred(), started=deferred(), playback=deferred(), accept=deferred();
+    const rendering=f.begun.owner.render({video:{'public-b':f.canvas},audioOutput,onReplacementAudio(selection){
+        assert.equal(f.counts().publicCalls,0);
+        selected.resolve(selection);
+        return accept.promise;
+    }},{timeoutMs:500});
+    void rendering.catch(()=>{});
+    const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
+    const audio=f.elements.find(element=>element.kind==='audio');assert.ok(audio);
+    audio.play=()=>{audio.paused=false;started.resolve();return playback.promise;};
+    await f.publicInput();await f.bridgeSeen();
+    for(let frame=0;frame<3;frame++)f.frame(picture);
+    await f.wait(started.promise);
+    assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+    assert.equal(audio.muted,audioOutput!=='element');
+    assert.equal(f.contexts[0].closes,audioOutput==='element'?1:0);
+    playback.resolve();
+    assert.deepEqual(await f.wait(selected.promise),{operationId:'move',sourceConnectionId:'old',targetConnectionId:'target',targetGeneration:2});
+    await tick();assert.equal(f.counts().publicCalls,0);
+    accept.resolve();
+    await f.publicCaptured();assert.equal(f.canvasDraws.length,0);
+    f.commit();await f.begun.completed;await f.renderFrame(rendering,picture);
+    const renderer=await rendering;assert.deepEqual(f.canvasDraws,[picture]);
+    renderer.close();await renderer.retirement;
+    assert.equal(f.contexts[0].closes,1);
+},{bridge:true}));
+
+test('refusing the replacement audio renderer does not submit public Ready',()=>scenario(async f=>{
+    await f.begun.prepared;
+    const rendering=f.begun.owner.render({video:{'public-b':f.canvas},onReplacementAudio(){
+        throw Error('refused playback cannot select audio');
+    }},{timeoutMs:500});
+    const refusal=assert.rejects(rendering,{code:'media',message:'Audio playback failed'});
+    const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
+    const audio=f.elements.find(element=>element.kind==='audio');assert.ok(audio);
+    audio.play=()=>Promise.reject(Error('controlled playback refusal'));
+    await f.publicInput();await f.bridgeSeen();
+    for(let frame=0;frame<3;frame++)f.frame(picture);
+    await refusal;await assert.rejects(f.begun.completed,{code:'media'});
+    assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+},{bridge:true}));
+
+for (const audioOutput of [undefined, 'element']) {
+    test(`cancelling during replacement audio selection never publishes public Ready (${audioOutput ?? 'graph'})`, () => scenario(async f => {
+        await f.begun.prepared;
+        const selectionStarted = deferred();
+        const selectionAccepted = deferred();
+        const rendering = f.begun.owner.render({
+            video: {'public-b': f.canvas},
+            audioOutput,
+            onReplacementAudio(selection) {
+                selectionStarted.resolve(selection);
+                return selectionAccepted.promise;
+            },
+        }, {timeoutMs: 500});
+        const renderRefused = assert.rejects(rendering, {code: 'cancelled'});
+        const completionRefused = assert.rejects(f.begun.completed, {code: 'cancelled'});
+        const picture = await f.publicElement();
+        await f.privateInput();
+        await f.privateSeen();
+        await f.publicInput();
+        await f.bridgeSeen();
+        for (let frame = 0; frame < 3; frame++) f.frame(picture);
+        const selection = await f.wait(selectionStarted.promise);
+        assert.equal(selection.targetConnectionId, 'target');
+        assert.equal(f.counts().publicCalls, 0);
+        f.abort();
+        selectionAccepted.resolve();
+        await Promise.all([renderRefused, completionRefused]);
+        await tick();
+        assert.equal(f.counts().publicCalls, 0);
+        assert.equal(f.canvasDraws.length, 0);
+        assert.equal(picture.srcObject, null);
+        assert.equal(f.contexts[0].closes, 1);
+        assert.equal(f.elements.find(element => element.kind === 'audio').srcObject, null);
+    }, {bridge: true}));
+}
+
 test('repeated post-cut metadata cannot change the retained original receiver coordinate',()=>scenario(async f=>{
     await f.begun.prepared;const picture=await f.publicElement();await f.privateInput();await f.privateSeen();
     await f.publicInput();await f.bridgeSeen();
@@ -315,3 +429,46 @@ test('missing retained keyframe metadata remains cancellable on the same origina
     await assert.rejects(f.begun.completed,{code:'cancelled'});assert.equal(picture.srcObject,null);
     assert.equal(f.counts().privateCalls,1);assert.equal(f.canvasDraws.length,0);
 },{bridge:true,noPreCutKeyframes:true}));
+
+test('released public B starts during original audio resume and renderer still awaits audio playback',()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    f.commit();await f.begun.completed;
+    const resume=deferred(),play=deferred(),audio=f.elements.find(element=>element.kind==='audio');
+    assert.ok(audio);
+    f.contexts[0].resume=()=>resume.promise;
+    audio.play=()=>play.promise;
+    let returned=false;
+    const rendered=f.begun.owner.render({video:{'public-b':f.canvas}},{timeoutMs:200});
+    const finished=rendered.then(handle=>{returned=true;return handle;});
+    void finished.catch(()=>{});
+    await f.renderFrame(rendered,picture);
+    assert.deepEqual(f.canvasDraws,[picture]);
+    assert.equal(returned,false);
+    resume.resolve();await tick();
+    assert.equal(returned,false);
+    play.resolve();
+    const handle=await finished;
+    handle.close();await handle.retirement;
+}));
+
+test('audio startup refusal or cancellation closes the exact concurrent public B renderer',async()=>{
+    for(const cancelled of [false,true])await scenario(async f=>{
+        await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+        f.commit();await f.begun.completed;
+        const control=new AbortController(),play=deferred(),started=deferred();
+        const audio=f.elements.find(element=>element.kind==='audio');
+        assert.ok(audio);
+        audio.play=()=>{started.resolve();return play.promise;};
+        const rendered=f.begun.owner.render({video:{'public-b':f.canvas}},{timeoutMs:200,signal:control.signal});
+        const result=assert.rejects(rendered,cancelled?{code:'cancelled'}:{code:'media',message:'Audio playback failed'});
+        await started.promise;
+        await f.renderFrame(rendered,picture);
+        if(cancelled)control.abort();
+        else play.reject(Error('original audio playback refused'));
+        await result;
+        play.resolve();
+        assert.equal(picture.callbacks.size,0);
+        assert.equal(f.contexts[0].closes,1);
+        assert.equal(f.canvasDraws.length,1);
+    });
+});

@@ -10,6 +10,7 @@ pub(in crate::transitions) fn operation_source_scopes(
     actor: &Actor,
     claim: &PeerOperationClaim,
     require_permission: bool,
+    recover: Option<&Store>,
 ) -> Result<Vec<AuthorityScope>> {
     let (target, scope) = peer::action_scope(&claim.action);
     id(target)?;
@@ -93,5 +94,20 @@ pub(in crate::transitions) fn operation_source_scopes(
     // Validate current typed provenance only after the bounded decision walk;
     // authority::read follows those links recursively.
     authority::read(c, actor, row)?;
+    if let Some(store) = recover {
+        if matches!(&claim.action, OperationAction::Get { .. }) {
+            if row.telephone_commit_attempt
+                && crate::transitions::native_replacements::recovery_disposition(c, row, store)?.is_some()
+            {
+                let (_, _, recovery) = store.native_replacement_bookkeeping_scopes(c, &row.record.record_id)?;
+                sources.extend(recovery);
+                return AuthorityScope::merged(&sources);
+            }
+            if let Some(recovery) = admission::native_recovery_scopes(c, row, store)? {
+                sources.extend(recovery);
+                return AuthorityScope::merged(&sources);
+            }
+        }
+    }
     Ok(sources)
 }

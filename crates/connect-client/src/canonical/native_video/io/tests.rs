@@ -1,5 +1,6 @@
 use super::super::tests::{epoch, original, scope};
 use super::*;
+mod movement;
 fn video() -> Vec<u8> {
     let mut bytes = vec![
         1, 0, 0, 7, 0, 0, 0, 0, 0x80, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 83, 0x10, 0x31, 0, 0,
@@ -114,6 +115,10 @@ pub(crate) async fn emit(
         let Ok(bytes) = connection.read_datagram().await else {
             return;
         };
+        if bytes.as_ref() == paced_audio(249) {
+            movement::emit(connection,writer,reader,signer).await;
+            return;
+        }
         if bytes.as_ref() == paced_audio(250) {
             emit_paced_av(connection).await;
             continue;

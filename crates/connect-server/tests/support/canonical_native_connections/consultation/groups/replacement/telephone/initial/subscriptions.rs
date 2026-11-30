@@ -32,6 +32,41 @@ async fn production_initial_sip_subscription_signed_rehearsals_preserve_complete
     }
 }
 
+pub(super) async fn assert_receive_projection_settled(
+    db: &rusqlite::Connection,
+    operation_id: &str,
+    participant_id: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let revisions: Option<(u64, u64, u64)> = db
+            .query_row(
+                "SELECT p.before_revision, p.after_revision,
+                        json_extract(c.readiness_json, '$.stream_revision')
+                   FROM initial_telephone_receive_projections p
+                   JOIN initial_telephone_operations i ON i.operation_record_id = p.operation_record_id
+                   JOIN operations parent ON parent.record_id = i.parent_record_id
+                   JOIN operations child ON child.record_id = i.operation_record_id
+                   JOIN connections c ON c.id = child.connection_id
+                  WHERE parent.operation_id = ?1 AND i.parent_kind = 'invitation'
+                    AND p.participant_id = ?2",
+                [operation_id, participant_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .unwrap();
+        if let Some(revisions) = revisions {
+            assert_eq!(revisions, (1, 2, 2));
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the original call never recorded its installed receive subscription"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 pub(super) async fn replay(f: &Fixture, client: &mut CanonicalClient, cid: &str) {
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,

@@ -67,7 +67,12 @@ impl Store {
         let wait = wait.bounded(remaining);
         let mut request = origin.binding.clone();
         request.command = PeerCommand::NativeConnectionOffer(origin.intent.clone());
-        let mut proof = self.admit_peer_authority_mode(&request, &wait, mutation)?;
+        let mode = if mutation {
+            PeerAdmissionMode::NativeOfferActivation
+        } else {
+            PeerAdmissionMode::Read
+        };
+        let mut proof = self.admit_peer_authority_scoped(&request, &wait, mode)?;
         proof.limit_expiry(expires_at)?;
         self.validate_native_offer_attempt(credential, attempt, &proof)?;
         if proof.key.public_key != origin.public_key

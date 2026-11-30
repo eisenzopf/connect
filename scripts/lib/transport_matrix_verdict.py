@@ -98,7 +98,7 @@ def native_late_controls_verified(report):
 
 def evaluate_cell(cell, report, report_sha256, *, environment, revision):
     """Evaluate all 12 native / 14 browser requirements, without short circuit."""
-    from .transport_matrix_execution import browser_selection_verified, browser_resource_plateau_verified
+    from .transport_matrix_execution import browser_selection_verified, browser_resource_plateau_verified, browser_renderer_drain
     from .matrix_idle import idle_verdict
     from .native_matrix_idle import native_idle_verdict
     from .matrix_plateau import plateau_verdict
@@ -244,6 +244,15 @@ def evaluate_cell(cell, report, report_sha256, *, environment, revision):
            and len(report.get("servers", [])) == 2
            and all(s.get("original_joined") is True for s in report.get("servers", [])), "idle_resources")
     if browser:
+        renderer_drains = [
+            dict(cycle=cycle.get("cycle", {}).get("index"),
+                 owners=renderer.get("owners"), status=browser_renderer_drain(renderer))
+            for cycle in cycles
+            if isinstance(cycle, dict)
+            and isinstance(renderer := (cycle.get("idle_resources") or {}).get("renderer"), dict)
+        ]
+        if renderer_drains:
+            outcomes["owned-drain-and-resource-reclamation"]["evidence"]["renderer_drains"] = renderer_drains
         for name in SELECTION_CHECKS:
             record(name, bool(observation.get("selection")),
                    (complete_cycles and all(browser_selection_verified({**observation, **c,

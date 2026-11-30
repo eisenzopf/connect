@@ -3,6 +3,7 @@
 use super::*;
 use tokio_util::sync::CancellationToken;
 pub(crate) struct Pause {
+    after_capture: bool,
     entered: CancellationToken,
     release: CancellationToken,
     left: CancellationToken,
@@ -100,9 +101,49 @@ impl Policy {
         owners.push(continuation.entry.clone());
         Ok(owners.iter().map(Arc::downgrade).collect())
     }
+    pub(crate) fn replacement_unary_snapshot_for_test(
+        &self,
+        record: &str,
+        runtime: &str,
+        ordinary: bool,
+    ) -> connect_protocol::Result<connect_store::NativeMediaSnapshotStamp> {
+        let id = ConnectionId::from_string(runtime);
+        let target = self
+            .replacement_target(&id)
+            .map_err(|_| connect_protocol::Error::forbidden())?;
+        if ordinary && target.is_some() {
+            return Err(connect_protocol::Error::new(
+                "authority-busy",
+                "Original ordinary promotion has not reached the installed routes",
+            ));
+        }
+        let continuation = target
+            .map(|target| target.current_continuation())
+            .transpose()
+            .map_err(|_| connect_protocol::Error::forbidden())?
+            .flatten();
+        if !ordinary && continuation.is_none() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let entry = match &continuation {
+            Some(continuation) => continuation.entry.clone(),
+            None => self
+                .entry(&id)
+                .map_err(|_| connect_protocol::Error::forbidden())?,
+        };
+        if entry.origin.offer_record_id() != record {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        entry
+            .snapshot_read_for(None, None, continuation.as_ref(), None)?
+            .snapshot_stamp()
+            .ok_or_else(connect_protocol::Error::forbidden)
+    }
+
     pub(crate) fn pause_replacement_projection_for_test(
         &self,
         record: &str,
+        after_capture: bool,
     ) -> connect_protocol::Result<ReplacementProjectionPause> {
         let mut pauses = self
             .replacement_projection_pauses
@@ -112,6 +153,7 @@ impl Policy {
             return Err(connect_protocol::Error::forbidden());
         }
         let pause = Arc::new(Pause {
+            after_capture,
             entered: CancellationToken::new(),
             release: CancellationToken::new(),
             left: CancellationToken::new(),
@@ -122,14 +164,24 @@ impl Policy {
     pub(crate) async fn await_replacement_projection_for_test(
         &self,
         record: &str,
+        after_capture: bool,
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
     ) -> connect_protocol::Result<()> {
-        let pause = self
-            .replacement_projection_pauses
-            .lock()
-            .map_err(|_| connect_protocol::Error::storage())?
-            .remove(record);
+        let pause = {
+            let mut pauses = self
+                .replacement_projection_pauses
+                .lock()
+                .map_err(|_| connect_protocol::Error::storage())?;
+            if pauses
+                .get(record)
+                .is_some_and(|pause| pause.after_capture == after_capture)
+            {
+                pauses.remove(record)
+            } else {
+                None
+            }
+        };
         if let Some(pause) = pause {
             let _leaving = Leaving(pause.clone());
             pause.entered.cancel();

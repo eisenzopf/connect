@@ -6,7 +6,7 @@ use super::{
     start::StartedReplacement,
 };
 mod cold;
-mod cold_metadata;
+pub(super) mod cold_metadata;
 mod commit_admission;
 mod final_current;
 mod managed_final;
@@ -19,6 +19,7 @@ use rvoip_core::{
 pub(super) enum Capture {
     Known(Arc<KnownCapture>),
     Unknown(Arc<NativeReplacementCommitUncertain>),
+    Refused(Arc<NativeReplacementCommitUncertain>),
     NotSubmitted(Arc<NativeReplacementCommitNotSubmitted>),
 }
 impl Runtime {
@@ -128,10 +129,19 @@ impl Runtime {
                     .await;
                 return Err(error);
             }
-            managed_final::Outcome::Uncertain { attempt, error } => {
+            outcome @ (managed_final::Outcome::Refused { .. }
+            | managed_final::Outcome::Uncertain { .. }) => {
+                let (attempt, error, refused) = match outcome {
+                    managed_final::Outcome::Refused { attempt, error } => (attempt, error, true),
+                    managed_final::Outcome::Uncertain { attempt, error } => (attempt, error, false),
+                    _ => unreachable!(),
+                };
                 let capture = Arc::new(attempt.uncertain());
-                *started.commit.lock().map_err(|_| Error::storage())? =
-                    Some(Capture::Unknown(capture.clone()));
+                *started.commit.lock().map_err(|_| Error::storage())? = Some(if refused {
+                    Capture::Refused(capture.clone())
+                } else {
+                    Capture::Unknown(capture.clone())
+                });
                 retry_metadata(&self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
@@ -171,6 +181,7 @@ impl Runtime {
         self.media
             .await_replacement_projection_for_test(
                 root.origin.record_id(),
+                false,
                 root.deadline,
                 &self.stop,
             )
@@ -223,7 +234,7 @@ impl Runtime {
             .with_audience_revisions(revisions)?;
         // No new conversion failure may erase an actual moved effect. The
         // exact original capture remains intact until this attachment succeeds.
-        let activation_result = (|| -> Result<()> {
+        let activation_result = (|| -> Result<bool> {
             let boundary = outcome
                 .media
                 .replacement_activation
@@ -270,8 +281,10 @@ impl Runtime {
                     reason: "non-native-adapter".into(),
                 },
             };
-            committed.capture_native_activation(audience)
+            committed.capture_native_activation(audience)?;
+            Ok(matches!(boundary.scope(), CoreScope::PublicNative))
         })();
+        let captured_public_native = activation_result.as_ref().is_ok_and(|public| *public);
         let capture = Arc::new(KnownCapture::new(committed));
         *started.commit.lock().map_err(|_| Error::storage())? =
             Some(Capture::Known(capture.clone()));
@@ -329,13 +342,17 @@ impl Runtime {
         });
         // A confirmation refusal is propagated only after this Known effect
         // has been recorded, just like a refused activation boundary.
-        let preserve_successor_snapshot = root.public_video.required();
+        let video_cutover = root.public_video.required();
+        let prefer_pending_unary = !video_cutover
+            && captured_public_native
+            && capture.value.supports_native_quic_successor_projection();
+        let preserve_successor_snapshot = video_cutover || prefer_pending_unary;
         let recording = super::diagnostics::metadata(
             &self.stop,
             &capture.value,
             super::diagnostics::Phase::Capture,
             Some(&capture.recording),
-            preserve_successor_snapshot,
+            video_cutover,
             || {
                 let store = self.media.store.clone();
                 let capture = capture.value.clone();
@@ -380,7 +397,7 @@ impl Runtime {
             || async {
                 if let Some(projection) = &successor_projection {
                     adoption
-                        .capture_committed_projection(projection.clone())
+                        .capture_committed_projection(projection.clone(), prefer_pending_unary)
                         .map_err(|error| match error {
                             StreamControlError::MetadataBusy | StreamControlError::NotReady => {
                                 Error::new(
@@ -462,6 +479,15 @@ impl Runtime {
             started: started.clone(),
             adoption,
         });
+        #[cfg(feature = "test-support")]
+        self.media
+            .await_replacement_projection_for_test(
+                root.origin.record_id(),
+                true,
+                root.deadline,
+                &self.stop,
+            )
+            .await?;
         let projected = super::diagnostics::metadata(
             &self.stop,
             &capture.value,

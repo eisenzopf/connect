@@ -1,6 +1,9 @@
 import {markerFrames,markerProgram} from '../video/marker_calibration.mjs';
 import {markerCells} from '../video/source_identity.mjs';
 const durationMs=62000;
+export const matrixNativeVideoLeadIn = 8;
+const videoDrawGapThresholdMs = 80;
+const videoDrawGapLimit = 16;
 // A14x pulse amplitude step can make an otherwise clean20ms tone block
 // spectrally ambiguous. Keep every block identifiable while preserving the
 // fixed100ms pulse schedule and unchanged decoded RMS/identity thresholds.
@@ -21,7 +24,7 @@ export function matrixSourceFrame(elapsedMs) {
 // Keep the independently sampled 8x8 identity/pulse centres untouched. The
 // bottom macroblock starts below their final y=337.5 centre; its eight visible
 // rows remain inside the observer's actual 128x72 change sample.
-function paintMatrixVideoFrame(paint, {frame, pulse, footerFrame=frame}, role) {
+export function paintMatrixVideoFrame(paint, {frame, pulse, footerFrame=frame}, role) {
     paint.fillStyle = `hsl(${frame % 360} 90% 40%)`;
     paint.fillRect(0, 0, 640, 360);
     paint.fillStyle = 'white';
@@ -42,17 +45,102 @@ function paintMatrixVideoFrame(paint, {frame, pulse, footerFrame=frame}, role) {
     }
 }
 
-/** Caller-owned graph/canvas sources survive per-Connection capture retirement.
+function nativeVideoOperation(signal, operation) {
+    return new Promise((resolve, reject) => {
+        const cutoff = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        const interrupted = () => reject(cutoff.reason);
+        if (cutoff.aborted) {
+            interrupted();
+            return;
+        }
+        cutoff.addEventListener('abort', interrupted, {once:true});
+        Promise.resolve().then(() => {cutoff.throwIfAborted();return operation(cutoff);}).then(resolve, reject)
+            .finally(() => cutoff.removeEventListener('abort', interrupted));
+    });
+}
+
+function openNativeVideo(role, lifetime) {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.width = 2;
+    video.height = 2;
+    video.src = `/_matrix/source-video/${role}.webm`;
+    document.body.append(video);
+    let preroll, finalFrames, closed = false;
+    const frameCount = () => finalFrames ?? video.getVideoPlaybackQuality().totalVideoFrames;
+    const ready = nativeVideoOperation(lifetime, async signal => {
+        await video.play();
+        signal.throwIfAborted();
+        if (closed) throw new Error('Original native video source closed during playback startup');
+        preroll = setInterval(() => {
+            if (video.currentTime >= matrixNativeVideoLeadIn - 3) video.currentTime = 0;
+        }, 100);
+    });
+    return {
+        element:video, ready, frameCount,
+        live: () => !closed && video.readyState >= 2 && !video.ended,
+        async prepareProgramme() {
+            clearInterval(preroll);
+            video.pause();
+            // Leave two seconds of native playback before ordinal zero so
+            // all sources can supply a presentation anchor and schedule audio.
+            const start = matrixNativeVideoLeadIn - 2;
+            if (!video.seeking && Math.abs(video.currentTime - start) < .001) return;
+            await nativeVideoOperation(lifetime, signal => new Promise(resolve => {
+                video.addEventListener('seeked', resolve, {once:true, signal});
+                video.currentTime = start;
+            }));
+        },
+        startProgramme() {
+            return nativeVideoOperation(lifetime, async signal => {
+                await video.play();
+                signal.throwIfAborted();
+                return new Promise((resolve, reject) => {
+                    const abort = () => video.cancelVideoFrameCallback(callback);
+                    const callback = video.requestVideoFrameCallback((_, metadata) => {
+                        signal.removeEventListener('abort', abort);
+                        const {mediaTime, presentationTime} = metadata;
+                        if (!Number.isFinite(presentationTime) || !Number.isFinite(mediaTime)
+                            || mediaTime >= matrixNativeVideoLeadIn) {
+                            reject(new Error('Original native video programme anchor unavailable'));
+                            return;
+                        }
+                        resolve(presentationTime + (matrixNativeVideoLeadIn - mediaTime) * 1000);
+                    });
+                    signal.addEventListener('abort', abort, {once:true});
+                });
+            });
+        },
+        close() {
+            if (closed) return;
+            closed = true;
+            clearInterval(preroll);
+            finalFrames = frameCount();
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+            video.remove();
+        },
+    };
+}
+
+/** Caller-owned sources survive per-Connection capture retirement.
  * The SDK creates and retires each derived track. The original six sources and
  * fixed clock stay here; generated input never qualifies decoded quality. */
-export async function browserMatrixSources() {
+export async function browserMatrixSources({nativeFirefoxVideo=false}={}) {
     let audio=new AudioContext({sampleRate:48000});
     try{await audio.resume();if(audio.state!=='running')throw Error('Owned real-time audio output did not start');}
     catch(error){await audio.close();throw error;}
     const sources=[];
     const bindings=new Map(),starts=new Set();
+    const sourceLifetime = new AbortController();
+    const videoCaptureMode = nativeFirefoxVideo ? 'caller-owned-native-video-element' : 'caller-owned-canvas';
+    const videoDrawGaps = [];
+    let omittedVideoDrawGaps = 0;
     let retiredSnapshot,referenceRetirement;
     let stopped=false,closing,programme,programmeTimer,terminalTimer,terminal=false,cleanupFailures=0;
+    let programmePreparing = false;
     const retireConnection=connectionId=>{
         const binding=bindings.get(connectionId);if(!binding)return;
         bindings.delete(connectionId);binding.retired=true;
@@ -60,14 +148,65 @@ export async function browserMatrixSources() {
     };
     const stopSources=()=>{
         if(terminal)return;terminal=true;clearTimeout(terminalTimer);clearInterval(programmeTimer);programmeTimer=undefined;
+        sourceLifetime.abort();
         for(const connectionId of [...bindings.keys()])retireConnection(connectionId);
         for(const source of sources){
             clearInterval(source.timer);source.timer=undefined;
             source.retired=true;
+            source.native?.close();
             source.oscillator.stop();source.oscillator.disconnect();source.gain.disconnect();
         }
     };
-    const owner={sources,
+    function startProgramme(audioOriginSeconds, originMs, nativeVideoOrigins) {
+        programme=Object.freeze({audioOriginSeconds,originMs,deadlineMs:originMs+durationMs,durationMs,
+            markerProgram,sourcePulseMs:100,audioCaptureMode:'caller-owned-audio-node',videoCaptureMode,
+            ...(nativeVideoOrigins ? {nativeVideoOriginMs:Object.freeze([...nativeVideoOrigins])} : {}),
+            audioPeakLow:matrixAudioProfile.lowPeak,audioPeakHigh:matrixAudioProfile.highPeak});
+        for(const source of sources){
+            clearInterval(source.timer);source.timer=undefined;
+            source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds);
+            for(const frame of pulses){
+                source.gain.gain.setValueAtTime(matrixAudioProfile.highPeak,audioOriginSeconds+frame/30);
+                source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds+frame/30+.1);
+            }
+        }
+        // All six sources share one original AudioContext coordinate.
+        // Use one poll and paint only when that coordinate advances.
+        let lastFrame=null, lastProgrammeDrawMs=null;
+        if (!nativeFirefoxVideo) programmeTimer=setInterval(()=>{
+            if(stopped||terminal)return;
+            const now=performance.now();
+            if(now>=programme.deadlineMs){stopSources();return;}
+            const elapsed=(audio.currentTime-programme.audioOriginSeconds)*1000;
+            const coordinate=matrixSourceFrame(elapsed);
+            if(coordinate===null||coordinate.frame===lastFrame)return;
+            if (lastProgrammeDrawMs !== null && now-lastProgrammeDrawMs >= videoDrawGapThresholdMs) {
+                if (videoDrawGaps.length < videoDrawGapLimit) {
+                    videoDrawGaps.push({
+                        previous_frame: lastFrame,
+                        current_frame: coordinate.frame,
+                        previous_draw_ms: lastProgrammeDrawMs-programme.originMs,
+                        current_draw_ms: now-programme.originMs,
+                        skipped_frames: Math.max(0, coordinate.frame-lastFrame-1),
+                    });
+                } else {
+                    omittedVideoDrawGaps++;
+                }
+            }
+            lastFrame=coordinate.frame;
+            lastProgrammeDrawMs=now;
+            for(const source of sources)source.draw(now,coordinate);
+        },5);
+        const stopAtOriginalDeadline=()=>{
+            if(stopped||terminal)return;
+            const remaining=programme.deadlineMs-performance.now();
+            if(remaining>0){terminalTimer=setTimeout(stopAtOriginalDeadline,remaining);return;}
+            stopSources();
+        };
+        terminalTimer=setTimeout(stopAtOriginalDeadline,Math.max(0,programme.deadlineMs-performance.now()));
+        return programme;
+    }
+    const owner={sources,captureInputMode:`caller-owned-audio-node+${videoCaptureMode}`,
         start(input) {
             const work=(async({route,connection,options})=>{
             if(stopped||terminal)throw Error('Original media source owner retired');
@@ -80,20 +219,23 @@ export async function browserMatrixSources() {
             if(record&&record.attachments.length>=3)throw Error('Original source permits one switch and one return');
             if(!record){
                 if(programme)throw Error('All original sources must exist before the programme');
-                const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
-                const paint=canvas.getContext('2d'),oscillator=audio.createOscillator(),gain=audio.createGain();
-                if(!paint)throw Error('Original canvas source context unavailable');
+                const native = nativeFirefoxVideo ? openNativeVideo(role, sourceLifetime.signal) : null;
+                const canvas = native ? null : document.createElement('canvas');
+                if (canvas) {canvas.width=640;canvas.height=360;}
+                const paint=canvas?.getContext('2d'),oscillator=audio.createOscillator(),gain=audio.createGain();
+                if(!native&&!paint)throw Error('Original canvas source context unavailable');
                 oscillator.frequency.value=440+220*role;gain.gain.value=matrixAudioProfile.lowPeak;
                 oscillator.connect(gain);oscillator.start();
-                record={index:route.index,sourceId:role,draws:0,oscillator,gain,canvas,
+                record={index:route.index,sourceId:role,draws:0,oscillator,gain,canvas,native,
                     capture:undefined,timer:undefined,retired:false,oscillatorEnded:false,
                     canvasCaptureMode:'sdk-owned-native-canvas-per-connection',
                     attachments:[],programmeDraws:0,lastProgrammeFrame:null,skippedProgrammeFrames:0,
                     maximumDrawGapMs:0,lastDrawMs:null,pulseOrdinals:[],lastPulseOrdinal:null};
                 oscillator.onended=()=>{record.oscillatorEnded=true;};
                 record.ownerLive=()=>!stopped&&!terminal&&!record.retired&&!record.oscillatorEnded
-                    &&audio.state==='running'&&(record.timer!==undefined||programmeTimer!==undefined)
-                    &&record.canvas.width===640&&record.canvas.height===360;
+                    &&audio.state==='running'&&(native ? native.live() :
+                        (record.timer!==undefined||programmeTimer!==undefined)
+                        &&record.canvas.width===640&&record.canvas.height===360);
                 sources.push(record);
                 const draw=(now,programmeFrame)=>{
                     if(stopped||terminal)return;
@@ -117,15 +259,22 @@ export async function browserMatrixSources() {
                     record.draws++;
                 };
                 record.draw=draw;
-                const drawBeforeProgramme=()=>draw(performance.now(),null);
-                drawBeforeProgramme();record.timer=setInterval(drawBeforeProgramme,1000/30);
+                if (!native) {
+                    const drawBeforeProgramme=()=>draw(performance.now(),null);
+                    drawBeforeProgramme();record.timer=setInterval(drawBeforeProgramme,1000/30);
+                }
             }
             const publicContext=typeof connection.conversationId==='string'&&typeof connection.sessionId==='string'?
                 Object.freeze({conversation_id:connection.conversationId,session_id:connection.sessionId}):null;
             const binding={connectionId:connection.id,capture:undefined,retired:false,publicContext};
             bindings.set(connection.id,binding);record.attachments.push(binding);
             try{
-                binding.capture=await connection.capture({audio:true,audioNode:record.gain,video:'camera',videoCanvas:record.canvas},options);
+                if (record.native) {
+                    await record.native.ready;
+                    if (stopped || terminal || binding.retired) throw Error('Source retired during native video startup');
+                }
+                binding.capture=await connection.capture({audio:true,audioNode:record.gain,video:'camera',
+                    ...(record.native ? {videoElement:record.native.element} : {videoCanvas:record.canvas})},options);
                 if(stopped||terminal||bindings.get(connection.id)!==binding){
                     binding.capture.close();
                     throw Error('Source retired during capture admission');
@@ -136,54 +285,38 @@ export async function browserMatrixSources() {
             starts.add(work);void work.then(()=>starts.delete(work),()=>starts.delete(work));return work;
         },
         retireConnection,
+        startupCadence() {
+            if(stopped||terminal||programme||audio.state!=='running'||sources.length!==6)return null;
+            if(sources.some(source=>!source.ownerLive()||!source.attachments.some(binding=>!binding.retired&&binding.capture&&!binding.capture.closed)))return null;
+            return {audioMs:audio.currentTime*1000,draws:sources.map(source=>source.native?.frameCount()??source.draws)};
+        },
         beginProgramme() {
-            if(stopped||terminal||programme||audio.state!=='running'||sources.length!==6||sources.some(source=>
+            if(stopped||terminal||programme||programmePreparing||audio.state!=='running'||sources.length!==6||sources.some(source=>
                 !source.ownerLive()||!source.attachments.some(binding=>!binding.retired&&binding.capture&&!binding.capture.closed)))
                 throw Error('One running original programme requires six actual original captures');
+            if (nativeFirefoxVideo) {
+                programmePreparing = true;
+                return (async () => {
+                    await Promise.all(sources.map(source=>source.native.prepareProgramme()));
+                    const anchors = await Promise.all(sources.map(source=>source.native.startProgramme()));
+                    const origin = anchors.reduce((sum, at)=>sum+at,0) / anchors.length;
+                    const until = origin-performance.now();
+                    if (until <= 0 || stopped || terminal) throw new Error('Original native source missed the shared audio start');
+                    return startProgramme(audio.currentTime + until / 1000, origin, anchors);
+                })();
+            }
             // Capture these coordinates once; never rebase after movement or
             // stalled audio. The monotonic terminal remains fixed either way.
-            const audioOriginSeconds=audio.currentTime+.1,originMs=performance.now()+100;
-            programme=Object.freeze({audioOriginSeconds,originMs,deadlineMs:originMs+durationMs,durationMs,
-                markerProgram,sourcePulseMs:100,audioCaptureMode:'caller-owned-audio-node',videoCaptureMode:'caller-owned-canvas',audioPeakLow:matrixAudioProfile.lowPeak,audioPeakHigh:matrixAudioProfile.highPeak});
-            for(const source of sources){
-                clearInterval(source.timer);source.timer=undefined;
-                source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds);
-                for(const frame of pulses){
-                    source.gain.gain.setValueAtTime(matrixAudioProfile.highPeak,audioOriginSeconds+frame/30);
-                    source.gain.gain.setValueAtTime(matrixAudioProfile.lowPeak,audioOriginSeconds+frame/30+.1);
-                }
-            }
-            // All six sources share one original AudioContext coordinate.
-            // Use one poll and paint only when that coordinate advances.
-            let lastFrame=null;
-            programmeTimer=setInterval(()=>{
-                if(stopped||terminal)return;
-                const now=performance.now();
-                if(now>=programme.deadlineMs){stopSources();return;}
-                const elapsed=(audio.currentTime-programme.audioOriginSeconds)*1000;
-                const coordinate=matrixSourceFrame(elapsed);
-                if(coordinate===null||coordinate.frame===lastFrame)return;
-                lastFrame=coordinate.frame;
-                for(const source of sources)source.draw(now,coordinate);
-            },5);
-            const stopAtOriginalDeadline=()=>{
-                if(stopped||terminal)return;
-                const remaining=programme.deadlineMs-performance.now();
-                if(remaining>0){terminalTimer=setTimeout(stopAtOriginalDeadline,remaining);return;}
-                stopSources();
-            };
-            terminalTimer=setTimeout(stopAtOriginalDeadline,Math.max(0,programme.deadlineMs-performance.now()));
-            return programme;
+            return startProgramme(audio.currentTime+.1, performance.now()+100);
         },
         close() {
             return closing??=(async()=>{
                 stopped=true;stopSources();
                 await audio.close();
                 if(cleanupFailures)throw Error('Source capture cleanup failed');
-                // These are the caller's original canvas surfaces. Closed
-                // captures no longer use them; release their backing stores
-                // before observing idle resources, without resizing live input.
-                for(const source of sources){source.canvas.width=0;source.canvas.height=0;}
+                for(const source of sources){
+                    if (source.canvas) {source.canvas.width=0;source.canvas.height=0;}
+                }
             })();
         },
         retireReferences(){return referenceRetirement??=(async()=>{
@@ -197,16 +330,21 @@ export async function browserMatrixSources() {
             sources.length=0;audio=undefined;
             return Object.freeze({joined:true,released:true,source_snapshot:retiredSnapshot});
         })();},
-        observation:()=>retiredSnapshot??({capture_input_mode:'caller-owned-audio-node+caller-owned-canvas',video_track_ownership:'sdk-per-connection',audio_context_ownership:'original-source-owner',real_time_audio_state:audio.state,programme:programme??null,source_terminal:terminal,cleanup_failures:cleanupFailures,
+        observation:()=>retiredSnapshot??({capture_input_mode:owner.captureInputMode,video_track_ownership:'sdk-per-connection',audio_context_ownership:'original-source-owner',real_time_audio_state:audio.state,programme:programme??null,source_terminal:terminal,cleanup_failures:cleanupFailures,
             source_audio_elapsed_ms:programme?(audio.currentTime-programme.audioOriginSeconds)*1000:null,
-            sources:sources.map(source=>({index:source.index,source_id:source.sourceId,draws:source.draws,
-                canvas_capture_mode:source.canvasCaptureMode,
+            video_source_timing:{
+                scope:'Shared original programme draw timing before capture',
+                threshold_ms:videoDrawGapThresholdMs, limit:videoDrawGapLimit,
+                gaps:videoDrawGaps.map(gap=>({...gap})), omitted:omittedVideoDrawGaps,
+            },
+            sources:sources.map(source=>({index:source.index,source_id:source.sourceId,draws:source.native?.frameCount()??source.draws,
+                canvas_capture_mode:source.native ? null : source.canvasCaptureMode,
                 capture_started:Boolean(source.capture),programme_draws:source.programmeDraws,
                 skipped_programme_frames:source.skippedProgrammeFrames,maximum_draw_gap_ms:source.maximumDrawGapMs,
                 pulse_ordinals:[...source.pulseOrdinals],last_programme_frame:source.lastProgrammeFrame,
                 original_source_owner_live:source.ownerLive(),original_source_timer_active:source.timer!==undefined||programmeTimer!==undefined,
                 original_source_retired:source.retired,original_oscillator_ended:source.oscillatorEnded,
-                original_canvas_backing_released:source.canvas.width===0&&source.canvas.height===0,
+                original_canvas_backing_released:source.canvas?.width===0&&source.canvas?.height===0,
                 attachments:source.attachments.map(binding=>({connection_id:binding.connectionId,retired:binding.retired,
                     ...(binding.publicContext?{public_context:{...binding.publicContext}}:{}),
                     capture_started:Boolean(binding.capture)}))})),

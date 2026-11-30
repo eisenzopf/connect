@@ -33,7 +33,7 @@ impl Store {
             || {
                 let c = self.connection()?;
                 let actor = actor_from_connection(&c, credential)?;
-                peer::operation_source_scopes(&c, &actor, claim, true)
+                peer::peer_operation_scopes(self, &c, &actor, claim)
             },
         )
     }
@@ -163,6 +163,13 @@ impl Store {
                 "gone",
                 "Operation result expired; ID remains reserved",
             ));
+        }
+        // The original SIP attempt can be reserved between admission and this transaction.
+        // A signed decision must include its exact Record writer before changing that attempt.
+        if own.is_some() && row.telephone_commit_attempt
+            && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
+        {
+            return Err(Error::new("authority-busy", "Current authority is busy; retry the same logical operation"));
         }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required

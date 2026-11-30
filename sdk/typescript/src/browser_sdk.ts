@@ -4,6 +4,8 @@ import {
 } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveReservationIntentOwner, type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
+import type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+export type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import {
     preserveRenderRetirement,
     type BrowserRenderRetirement,
@@ -3371,12 +3373,21 @@ export type BrowserCaptureInput = {
 } & (
     | {
           videoCanvas?: undefined;
+          videoElement?: undefined;
           video?: "camera" | "screen";
           videoDeviceId?: string;
       }
     | {
           /** Borrow a fixed-size 1–640 × 1–360 canvas; supplied streams may contain only audio. */
           videoCanvas: HTMLCanvasElement;
+          videoElement?: never;
+          video: "camera";
+          videoDeviceId?: never;
+      }
+    | {
+          /** Borrow a native presentation within the video profile. */
+          videoElement: HTMLVideoElement;
+          videoCanvas?: never;
           video: "camera";
           videoDeviceId?: never;
       }
@@ -3874,6 +3885,7 @@ export class BrowserConnection {
                           stream: captured.stream,
                           audioNode: captured.audioNode,
                           videoCanvas: captured.videoCanvas,
+                          videoElement: captured.videoElement,
                           state,
                           ...budget.options(),
                       }),
@@ -3909,12 +3921,19 @@ export class BrowserConnection {
                 canvas: HTMLCanvasElement;
             }[];
             volume?: number;
+            /** Use the browser's native WebRTC audio element output. */
+            audioOutput?: "element";
+            /** For a prepared WebRTC bridge target. Called when its original
+             * decoded audio output starts, before the SDK submits public Ready. */
+            onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
         },
         options: BrowserSdkRequestOptions,
     ): Promise<BrowserRenderHandle> {
         if (
             !input ||
             (input.audio !== undefined && typeof input.audio !== "boolean") ||
+            (input.audioOutput !== undefined && (input.audioOutput !== "element" || input.audio === false)) ||
+            (input.onReplacementAudio !== undefined && typeof input.onReplacementAudio !== "function") ||
             (input.video !== undefined &&
                 (!Array.isArray(input.video) || input.video.length > 8))
         )
@@ -3937,17 +3956,21 @@ export class BrowserConnection {
         }
         const audio = input.audio,
             volume = input.volume,
+            audioOutput = input.audioOutput,
+            onReplacementAudio = input.onReplacementAudio,
             budget = new Budget(options),
             { native, s, peer, epoch } = await this.native(
                 budget.options() as BrowserSdkRequestOptions,
             );
         if (s.renderers.has(this.id))
             throw new BrowserSdkError("conflict", "read-only");
+        if ((audioOutput || onReplacementAudio) && !(native instanceof BrowserRtcConnection))
+            throw new BrowserSdkError("unsupported", "read-only");
         let renderer: BrowserMediaRenderer | BrowserRenderHandle | undefined;
         try {
             renderer = await s.cleanup.track(
                 native instanceof BrowserRtcConnection
-                    ? native.render({ audio, video, volume }, budget.options())
+                    ? native.render({ audio, video, volume, audioOutput, onReplacementAudio }, budget.options())
                     : BrowserMediaRenderer.open(native, {
                           audio,
                           video,

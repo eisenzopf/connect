@@ -21,6 +21,7 @@ pub(crate) struct Saved {
     pub native_return: bool,
     pub native_handoff: bool,
     pub native_replacement: bool,
+    pub telephone_commit_attempt: bool,
     pub native_decision: bool,
     pub tombstoned: bool,
     pub generation: u64,
@@ -200,6 +201,14 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
     } else {
         (Vec::new(), 0)
     };
+    let (native_replacement, telephone_commit_attempt) = cached_row(
+        c,
+        "SELECT count(n.operation_record_id)>0, count(t.operation_record_id)>0
+         FROM native_replacements n LEFT JOIN telephone_replacement_commits t
+           ON t.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).map_err(|_| Error::storage())?;
     Ok(Saved {
         record: OperationRecord {
             operation_id,
@@ -232,7 +241,8 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         native_provider:cached_row(c, "SELECT EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         native_consultation:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         native_return:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
-        native_replacement:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_replacements WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
+        native_replacement,
+        telephone_commit_attempt,
         native_handoff:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         session_codecs: cached_row(c, "SELECT EXISTS(SELECT 1 FROM session_codec_batches WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         received_dtmf: cached_row(c, "SELECT EXISTS(SELECT 1 FROM received_dtmf_sources WHERE operation_record_id=?1)", [id], |r|r.get(0)).map_err(|_|Error::storage())?,

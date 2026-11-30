@@ -19,6 +19,12 @@ async function save(path, value) {
     finally { await file.close(); }
 }
 
+// The aggregate is evidence for the owning fixture. All original per-connection
+// retirements and target joins are verified inside the programme deadline.
+export function persistMovementSummary(directory, observation) {
+    return save(join(directory, "movement.json"), observation);
+}
+
 export async function deviceMovementWorkload({ workload, controllers, conversationId, sessions,
     connections, streamIds, participantIds, targets, sourcePrograms, privateRoot, directory,
     executable, executableSha256, currentEnds, dataClients, startTarget = startPhysicalReplacementTarget,
@@ -120,14 +126,59 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
     const assertCurrent = () => {
         if (stop.signal.aborted) throw firstFailure ?? Object.assign(Error("original movement workload cancelled"), { kind: "cancelled", certainty: "read-only" });
     };
-    const collect = async (owner, sourceIndex, moveDirectory, natural = false) => {
-        const stage = await (natural ? owner.join() : owner.stopAndJoin());
+    const retirementRemaining = () => {
+        assertCurrent();
+        const remaining = Math.floor(workload.startedAt + 67000 - now());
+        assert.ok(remaining > 0 && remaining <= 5000, "original-physical-owner-retirement-cutoff");
+        return remaining;
+    };
+    const observeRetirement = async (owner, sourceIndex) => {
+        const { end, sha256 } = await owner.waitForFinalEnd({ startedAt: workload.startedAt, now, signal: stop.signal });
+        assert.equal(end.operation_id, currentEnds.find(end => end.index === sourceIndex).operationId);
+        assert.equal(end.connection_id, owner.connection.id);
+        assert.equal(end.mutation_submissions, 1);
+        assert.equal(end.original_cutoff_ms, 67000);
+        assert.ok(end.elapsed_since_programme_end_ms >= 0 && end.elapsed_since_programme_end_ms < 5000);
+        const generation = owner.movement.binding.generation;
+        assert.ok(Number.isSafeInteger(generation) && generation > 0);
+        const sid = workload.routes[sourceIndex].sessionIndex;
+        for (;;) {
+            try {
+                // The final handle was created by this exact controller.
+                // Read fresh metadata; never borrow another credential's view.
+                const snapshot = await connectionSnapshots(controllers[sid], conversationId,
+                    [{ id: owner.connection.id, sessionId: sessions[sid].id }],
+                    { timeoutMs: retirementRemaining(), signal: stop.signal });
+                retirementRemaining();
+                const retired = snapshot.connections[0];
+                assert.equal(retired.id, owner.connection.id);
+                if (retired.state === "retired" && retired.generation > generation) {
+                    return { end, sha256, receipt: { index: sourceIndex, ...end, admitted_generation: generation,
+                        retired_generation: retired.generation, retirement_observed_ms: now() - workload.startedAt - 62000 } };
+                }
+            } catch (failure) {
+                const busy = failure.problem?.code === 503 && failure.problem?.reason === "storage-unavailable";
+                // A deadline during an active SDK read fences that helper.
+                // Only a signed storage refusal permits another read on it.
+                if (!busy) throw failure;
+            }
+            await sleep(Math.min(50, retirementRemaining()), undefined, { signal: stop.signal });
+        }
+    };
+    const collect = async (owner, sourceIndex, moveDirectory, retirementProof) => {
+        const natural = retirementProof === undefined;
+        const joining = natural ? owner.join() : owner.retireAndJoin(retirementProof);
+        // The owner's verified End marker precedes capture collection. Let the
+        // existing controller verify that exact retirement while the capture
+        // owner joins. The original deadline and both proofs are required.
+        const retirement = natural ? observeRetirement(owner, sourceIndex) : undefined;
+        const [joined, verified] = await Promise.allSettled([joining, retirement]);
+        if (joined.status === "rejected") throw joined.reason;
+        const stage = joined.value;
         assert.equal(stage.passed, true);
         if (dataWorkload) assert.equal(stage.physical_data_exchange_verified, true);
         owners.delete(owner);
         const observation = join(moveDirectory, "target-observation.json");
-        // finish() already owns the first joined, SHA-bound capture inspection.
-        // Keep the original67s current-owner refresh free of a second full parse.
         assert.equal(stage.capture_inspection_worker_joined, true);
         assert.equal(stage.capture_root_boundaries_verified, true);
         assert.match(stage.target_observation_sha256, /^[0-9a-f]{64}$/);
@@ -135,43 +186,14 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
         assert.deepEqual(stage.original_program_clock, workload.programClock);
         segments.push({ sourceIndex, observation, sha256: stage.target_observation_sha256 });
         if (natural) {
-            const end = stage.final_current_owner_end;
-            assert.equal(end?.operation_id, currentEnds.find(end => end.index === sourceIndex).operationId);
-            assert.equal(end.connection_id, owner.connection.id);
-            assert.equal(end.mutation_submissions, 1);
-            assert.equal(end.original_cutoff_ms, 67000);
-            assert.ok(end.elapsed_since_programme_end_ms >= 0 && end.elapsed_since_programme_end_ms < 5000);
-            const generation = owner.movement.binding.generation;
-            assert.ok(Number.isSafeInteger(generation) && generation > 0);
-            const remaining = () => {
-                assertCurrent(); const remaining = Math.floor(workload.startedAt + 67000 - now());
-                assert.ok(remaining > 0 && remaining <= 5000, "original-physical-owner-retirement-cutoff"); return remaining;
-            };
-            let retired;
-            for (;;) {
-                try {
-                    // The final handle was created by this exact controller.
-                    // Read fresh metadata; never borrow another credential's view.
-                    const sid = workload.routes[sourceIndex].sessionIndex;
-                    const snapshot = await connectionSnapshots(controllers[sid], conversationId,
-                        [{ id: owner.connection.id, sessionId: sessions[sid].id }],
-                        { timeoutMs: remaining(), signal: stop.signal });
-                    retired = snapshot.connections[0];
-                }
-                catch (failure) {
-                    if (!(failure.problem?.code === 503 && failure.problem?.reason === "storage-unavailable")) throw failure;
-                }
-                remaining();
-                if (retired) {
-                    assert.equal(retired.id, owner.connection.id);
-                    if (retired.state === "retired" && retired.generation > generation) break;
-                }
-                await new Promise(done => setTimeout(done, Math.min(50, remaining())));
-            }
-            remaining();
-            const receipt = { index: sourceIndex, ...end, admitted_generation: generation,
-                retired_generation: retired.generation, retirement_observed_ms: now() - workload.startedAt - 62000 };
-            await save(join(moveDirectory, "final-current-retirement.json"), receipt); remaining();
+            if (verified.status === "rejected") throw verified.reason;
+            const { end, sha256, receipt } = verified.value;
+            assert.deepEqual(end, stage.final_current_owner_end);
+            assert.match(sha256, /^[0-9a-f]{64}$/);
+            assert.equal(sha256, stage.final_owner_end_files["owner-end-receipt"]);
+            retirementRemaining();
+            await save(join(moveDirectory, "final-current-retirement.json"), receipt);
+            retirementRemaining();
             physicalEnds.push(receipt);
         }
         return stage;
@@ -231,7 +253,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
                         ssrc: 0x47000002 + sourceIndex * 256 + step.ordinal * 2, program: source.videoProgram } },
                 retireOriginal: async proof => {
                     stage("previous-owner-join");
-                    if (previous) await collect(previous, sourceIndex, previousDirectory);
+                    if (previous) await collect(previous, sourceIndex, previousDirectory, proof);
                     else { confirm(proof); await route.stopAndJoin(); }
                     stage("physical-target-readiness");
                 },
@@ -278,7 +300,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
         // original62s boundary. Its joined receipt proves the current owner.
         stages.set(sourceIndex, { source_index: sourceIndex, session_index: sid, ordinal: MOVES_PER_SESSION - 1,
             stage: "final-natural-owner-join" });
-        await collect(previous, sourceIndex, previousDirectory, true);
+        await collect(previous, sourceIndex, previousDirectory);
         return { sourceIndex, connection: current };
     }
     try {
@@ -338,7 +360,6 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
                 current_connections_ended: 6, original_cutoff_monotonic_ms: workload.startedAt + 67000 },
             moves: completed, physical_segments: segments,
             full_timeline_decoded: false, cell_qualified: false, task_complete: false, whole_gate_qualified: false };
-        await save(join(directory, "movement.json"), observation);
         // Preserve this original completed receipt before the surrounding
         // Session observer can report its independent read-only failure.
         // Its failure still fails the programme; no handoff is reconstructed.

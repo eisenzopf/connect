@@ -10,6 +10,8 @@ export interface BrowserMediaCaptureOptions extends BrowserCaptureDevices {
     audioNode?: AudioNode;
     /** Borrows fixed-size canvas changes; selects camera video without a device or supplied video track. */
     videoCanvas?: HTMLCanvasElement;
+    /** Borrows a native video element without taking ownership of playback. */
+    videoElement?: HTMLVideoElement;
     timeoutMs?: number;
     signal?: AbortSignal;
     state?: (state: "active" | "paused" | "closed", error?: Error) => void;

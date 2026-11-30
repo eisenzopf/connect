@@ -106,6 +106,62 @@ impl CapturedStreamOutcome {
         settle_stream_recording(stop, || self.record(store)).await
     }
 }
+pub(crate) fn stream_recording_retryable(error: &Error) -> bool {
+    // These failures leave the same historical receipt unrecorded.
+    matches!(
+        error.code.as_str(),
+        "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+    )
+}
+
+async fn settle_completed_native_end(
+    mut receipt: connect_store::NativeStreamCommitted,
+    store: &Arc<connect_store::Store>,
+    stop: &tokio_util::sync::CancellationToken,
+) -> bool {
+    while !stop.is_cancelled() {
+        // This short fair wait is used only after the physical connection has
+        // ended. Do not run it on the async media/control executor or retain
+        // the initiating authorized envelope while waiting for its writer.
+        let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
+        let blocking_wait = wait.clone();
+        let store = store.clone();
+        let mut original = crate::runtime_retention::spawn_blocking(
+            crate::runtime_retention::Kind::NativeRetirement,
+            move || {
+                let outcome = store.complete_native_end_with_wait(&receipt, &blocking_wait);
+                (receipt, outcome)
+            },
+        );
+        let completed = tokio::select! {
+            result = &mut original => result,
+            _ = stop.cancelled() => {
+                wait.cancel();
+                // The original owner's stop still joins the current Store call.
+                let _ = original.await;
+                return false;
+            }
+        };
+        let Ok((original_receipt, outcome)) = completed else {
+            return false;
+        };
+        receipt = original_receipt;
+        match outcome {
+            Ok(_) => return true,
+            Err(error) if stream_recording_retryable(&error) => {}
+            Err(error) => {
+                tracing::debug!(code = %error.code, "Original physical end recording refused permanently");
+                return false;
+            }
+        }
+        tokio::select! {
+            _ = stop.cancelled() => return false,
+            _ = tokio::time::sleep(Duration::from_millis(15)) => {},
+        }
+    }
+    false
+}
+
 async fn settle_stream_recording<T>(
     stop: &tokio_util::sync::CancellationToken,
     mut record: impl FnMut() -> Result<T>,
@@ -116,13 +172,7 @@ async fn settle_stream_recording<T>(
         }
         match record() {
             Ok(_) => return true,
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    // The same historical receipt may wait for durable journal
-                    // space/reservations to recover; this never retries media IO.
-                    "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                ) => {}
+            Err(error) if stream_recording_retryable(&error) => {}
             Err(error) => {
                 tracing::debug!(code=%error.code, "Original stream outcome recording refused permanently");
                 return false;
@@ -817,7 +867,13 @@ impl Runtime {
         drop(a);
         drop(physical);
         drop(credential);
-        if captured.settle(store, &self.stop).await {
+        let recorded = match captured {
+            CapturedStreamOutcome::Committed(receipt) if ending => {
+                settle_completed_native_end(receipt, store, &self.stop).await
+            }
+            outcome => outcome.settle(store, &self.stop).await,
+        };
+        if recorded {
             if let Some((declaration, entry, record)) = capability.take() {
                 self.publish_capability(declaration, entry, record).await;
             }

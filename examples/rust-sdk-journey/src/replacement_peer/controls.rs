@@ -63,10 +63,13 @@ pub(super) async fn completion(
         result.is_none() && matches!(value["state"].as_str(), Some("accepted" | "preparing"));
     Ok(result)
 }
+pub(super) fn transient_observation(error: &ClientError) -> bool {
+    matches!(error, ClientError::Application(problem) if problem.code == "storage-unavailable")
+}
 fn completion_read_pending(batch: &ReplyBatch) -> Result<bool> {
     match batch.ack() {
         Ok(_) => Ok(false),
-        Err(ClientError::Application(problem)) if problem.code == "storage-unavailable" => Ok(true),
+        Err(error) if transient_observation(&error) => Ok(true),
         Err(error) => Err(error.into()),
     }
 }

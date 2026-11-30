@@ -105,6 +105,25 @@ class BrowserCycleJoinTests(unittest.TestCase):
         self.assertFalse(browser_cycle_joins_verified(rtc))
 
 
+    def test_incomplete_programme_can_prove_drain_for_its_exact_owners(self):
+        from lib.transport_matrix_execution import browser_cycle_joins_verified
+
+        cycle = self.original()
+        cycle["programme"] = {"passed": False}
+        owners = [dict(owner_index=i, route_index=i % 6, connection_id=f"connection-{i}", status="fulfilled")
+                  for i in range(8)]
+        renderer = cycle["idle_resources"]["renderer"]
+        renderer.update(owners=8, retained_surfaces=0,
+            owner_outcomes=[dict(row, stage="original-render-finished") for row in owners],
+            retirement_outcomes=[dict(row, stage="original-render-retirement") for row in owners])
+        self.assertTrue(browser_cycle_joins_verified(cycle))
+        cycle["programme"]["passed"] = True
+        self.assertFalse(browser_cycle_joins_verified(cycle))
+        cycle["programme"]["passed"] = False
+        renderer["retirement_outcomes"][2]["status"] = "rejected"
+        self.assertFalse(browser_cycle_joins_verified(cycle))
+
+
     def test_actual_session_joins_do_not_hide_failed_functional_connection_ends(self):
         from lib.transport_matrix_execution import browser_cycle_session_owners_verified, browser_cycle_joins_verified
         import copy

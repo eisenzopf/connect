@@ -5,6 +5,11 @@ mod configured;
 mod dtmf;
 #[path = "telephone/initial.rs"]
 mod initial;
+#[path = "telephone/projection_recovery.rs"]
+mod projection_recovery;
+#[cfg(feature = "test-support")]
+#[path = "telephone/programme_playout.rs"]
+mod programme_playout;
 #[path = "telephone/private_primary.rs"]
 mod private_primary;
 #[path = "telephone/received.rs"]
@@ -321,21 +326,24 @@ impl PeerSip {
     }
     async fn rtp_pattern(&self, payload: u8, period: usize) {
         assert!(period > 1 && 160 % period == 0);
-        let target = self.media_target.lock().unwrap().unwrap();
         for _ in 0..30u16 {
-            let sequence = self
-                .rtp_sequence
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let mut packet = vec![0x80, payload];
-            packet.extend_from_slice(&sequence.to_be_bytes());
-            packet.extend_from_slice(
-                &((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-            );
-            packet.extend_from_slice(&0x19374621u32.to_be_bytes());
-            packet.extend((0..160).map(|i| if i % period < period / 2 { 0x80 } else { 0x00 }));
-            self.media.send_to(&packet, target).await.unwrap();
+            self.send_rtp_marker(payload, period).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+    async fn send_rtp_marker(&self, payload: u8, period: usize) {
+        let samples = std::array::from_fn(|i| if i % period < period / 2 { 0x80 } else { 0x00 });
+        self.send_rtp_frame(payload, &samples).await;
+    }
+    async fn send_rtp_frame(&self, payload: u8, samples: &[u8; 160]) {
+        let target = self.media_target.lock().unwrap().unwrap();
+        let sequence = self.rtp_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut packet = vec![0x80, payload];
+        packet.extend_from_slice(&sequence.to_be_bytes());
+        packet.extend_from_slice(&((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes());
+        packet.extend_from_slice(&0x19374621u32.to_be_bytes());
+        packet.extend_from_slice(samples);
+        self.media.send_to(&packet, target).await.unwrap();
     }
     fn unique(&self) -> usize {
         self.calls
@@ -352,6 +360,23 @@ impl Drop for PeerSip {
         self.task.abort();
     }
 }
+fn sip_rtp_payload(packet: &[u8], payload: u8) -> Option<&[u8]> {
+    if packet.len() < 12 || packet[0] >> 6 != 2 || (200..=211).contains(&packet[1]) {
+        return None;
+    }
+    assert_eq!(packet[1] & 0x7f, payload);
+    let mut header = 12 + usize::from(packet[0] & 15) * 4;
+    if packet[0] & 0x10 != 0 {
+        header += 4 + 4 * usize::from(u16::from_be_bytes([packet[header + 2], packet[header + 3]]));
+    }
+    let end = if packet[0] & 0x20 != 0 {
+        packet.len() - usize::from(*packet.last().unwrap())
+    } else {
+        packet.len()
+    };
+    Some(&packet[header..end])
+}
+
 async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     let until = tokio::time::Instant::now() + duration;
     let mut bytes = [0; 4096];
@@ -359,22 +384,10 @@ async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     while let Ok(Ok((n, _))) =
         tokio::time::timeout_at(until, peer.media.recv_from(&mut bytes)).await
     {
-        if n < 12 || bytes[0] >> 6 != 2 || (200..=211).contains(&bytes[1]) {
+        let Some(data) = sip_rtp_payload(&bytes[..n], payload) else {
             continue;
-        }
-        assert_eq!(bytes[1] & 0x7f, payload);
-        let mut header = 12 + usize::from(bytes[0] & 15) * 4;
-        if bytes[0] & 0x10 != 0 {
-            header +=
-                4 + 4 * usize::from(u16::from_be_bytes([bytes[header + 2], bytes[header + 3]]));
-        }
-        let end = if bytes[0] & 0x20 != 0 {
-            n - usize::from(bytes[n - 1])
-        } else {
-            n
         };
-        assert!(header <= end);
-        if bytes[header..end].iter().any(|b| {
+        if data.iter().any(|b| {
             if payload == 0 {
                 !matches!(*b, 0xff | 0x7f)
             } else {
@@ -386,6 +399,20 @@ async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     }
     marked
 }
+async fn set_credential_operations(f: &Fixture, identity: &str, key: &str, operations: Vec<String>) {
+    let store = f.server.store.clone();
+    let admin = store.authenticate(&f.admin).unwrap();
+    let identity = identity.to_owned();
+    let key = key.to_owned();
+    tokio::task::spawn_blocking(move || {
+        store
+            .set_credential_operations_for_test(&admin, &identity, &key, &operations)
+            .unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg(feature = "test-support")]
 async fn hold_sip_registration(
     f: &Fixture,
@@ -405,6 +432,65 @@ async fn hold_sip_registration(
     ready.await.unwrap();
     (release, holder)
 }
+#[cfg(feature = "test-support")]
+async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
+    use super::super::super::super::cleanup::pcmu_marker;
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+
+    // Preserve each original clock and SSRC. Every earlier packet has period 16.
+    // Only one packet per direction contains its new frequency. Silent fillers
+    // keep playout moving without polluting the following duplex audience check.
+    let source = async {
+        peer.send_rtp_marker(0, 8).await;
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            peer.send_rtp_frame(0, &[0xff; 160]).await;
+        }
+    };
+    let receive = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let bytes = native.client.receive_native_media_datagram().await.unwrap();
+            if pcmu_marker::tone_decoded(&bytes, native.handle, 8) {
+                break;
+            }
+        }
+    });
+    let (_, first) = tokio::join!(source, receive);
+    first.expect("first post-completion PCMU marker must decode with SIP registration held");
+
+    let source = async {
+        for frame in 0..13 {
+            native.sequence += 1;
+            let samples = (0..160).map(|i| if frame != 0 { 0xff } else if i % 32 < 16 { 0x80 } else { 0x00 }).collect::<Vec<_>>();
+            let packet = pack_rtp_datagram(&RtpDatagram {
+                flags: 0,
+                stream_local_id: native.handle,
+                seq: native.sequence,
+                rtp: RtpMediaPayload {
+                    payload: samples.into(),
+                    payload_type: 0,
+                    sequence_number: native.sequence as u16,
+                    timestamp: (native.clock.elapsed().as_micros() * 8 / 1000) as u32,
+                    ssrc: 0x4736_8000,
+                },
+            }).unwrap();
+            native.client.send_native_media_datagram(&packet).unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let receive = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut buffer = [0; 4096];
+        loop {
+            let (n, _) = peer.media.recv_from(&mut buffer).await.unwrap();
+            if sip_rtp_payload(&buffer[..n], 0).is_some_and(|data| pcmu_marker::payload_has_tone(data, 32)) {
+                break;
+            }
+        }
+    });
+    let (_, first) = tokio::join!(source, receive);
+    first.expect("first native programme packet must decode on actual SIP with registration held");
+}
+
 async fn sip_native_duplex(peer: &PeerSip, peers: &mut [Peer], payload: u8, name: &str) {
     let receive = async {
         let until = tokio::time::Instant::now() + Duration::from_millis(900);
@@ -442,6 +528,11 @@ async fn sip_native_duplex(peer: &PeerSip, peers: &mut [Peer], payload: u8, name
     );
 }
 async fn private_input_isolation(peers: &mut [Peer]) {
+    private_input_isolation_after_programme(peers, false).await;
+}
+async fn private_input_isolation_after_programme(peers: &mut [Peer], incumbent: bool) {
+    use super::super::super::super::cleanup::pcmu_marker;
+    let mut incumbent_packets = 0;
     let until = tokio::time::Instant::now() + Duration::from_millis(900);
     loop {
         let receives = peers
@@ -456,9 +547,25 @@ async fn private_input_isolation(peers: &mut [Peer]) {
             _=tokio::time::sleep_until(until)=>break,
             ((i,bytes),_,_)=select_all(receives)=>{
                 let packet=rvoip_uctp::substrate::unpack_rtp_datagram(&bytes.unwrap()).unwrap();
-                assert!(packet.rtp.payload.iter().all(|b| matches!(*b,0xff|0x7f)),"private SIP input leaked to native receiver {i}");
+                let audio = &packet.rtp.payload;
+                if audio.iter().all(|b| matches!(*b, 0xff | 0x7f)) {
+                    continue;
+                }
+                // The early preparation witness has just sent active public speakers.
+                // Each listener may drain its own queued incumbent programme. The
+                // private SIP sender uses period 16 throughout this privacy check.
+                let expected = if incumbent { [8, 32].get(i).copied() } else { None };
+                assert!(
+                    expected.is_some_and(|period| pcmu_marker::payload_has_tone(audio, period))
+                        && !pcmu_marker::payload_has_tone(audio, 16),
+                    "unexpected non-silent audio reached native receiver {i} during private SIP input"
+                );
+                incumbent_packets += 1;
             }
         }
+    }
+    if incumbent {
+        eprintln!("SIP early private isolation: queued incumbent markers={incumbent_packets}");
     }
 }
 async fn until(check: impl Fn() -> bool) {
@@ -508,6 +615,12 @@ enum Stop {
     Endpoint,
     AnsweredPcmu,
     AnsweredPcma,
+    ProgrammePcmu,
+    ProgrammePcma,
+    RevokedProgrammePcma,
+    EarlyPrivateProgramme,
+    ProjectionRecovery,
+    ProjectionRevocation,
     Shutdown,
     Voicemail,
     RejectedConfirmation,
@@ -556,8 +669,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         .try_init();
     let answered = match stop {
         Stop::AnsweredPcmu
+        | Stop::ProgrammePcmu
         | Stop::Voicemail
         | Stop::RejectedConfirmation
+        | Stop::EarlyPrivateProgramme
         | Stop::PrivateCancel
         | Stop::PrivateRestart
         | Stop::CommittedRestart
@@ -573,7 +688,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::ReturnNative
         | Stop::ReturnObserver
         | Stop::Refresh => Some(0),
-        Stop::AnsweredPcma => Some(8),
+        Stop::AnsweredPcma | Stop::ProgrammePcma | Stop::RevokedProgrammePcma | Stop::ProjectionRecovery | Stop::ProjectionRevocation => Some(8),
         _ => None,
     };
     let peer = if answered.is_some() {
@@ -668,8 +783,14 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::LostReply
                         | Stop::AnsweredPcmu
                         | Stop::AnsweredPcma
+                        | Stop::ProgrammePcmu
+                        | Stop::ProgrammePcma
+                        | Stop::RevokedProgrammePcma
+                        | Stop::ProjectionRecovery
+                        | Stop::ProjectionRevocation
                         | Stop::Voicemail
                         | Stop::RejectedConfirmation
+                        | Stop::EarlyPrivateProgramme
                         | Stop::PrivateCancel
                         | Stop::PrivateRestart
                         | Stop::CommittedRestart
@@ -843,6 +964,13 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     let unread_reply = if matches!(stop, Stop::LostReply) {
         Some(restart::submit_without_read(&f, &controller_key.token, &command).await)
     } else {
+        #[cfg(feature = "test-support")]
+        if matches!(stop, Stop::EarlyPrivateProgramme) {
+            programme_playout::early::through_private_activation(&f, &mut controller, &command, &mut peers).await;
+        } else {
+            controller.transition(command.clone()).await.unwrap();
+        }
+        #[cfg(not(feature = "test-support"))]
         controller.transition(command.clone()).await.unwrap();
         None
     };
@@ -1007,13 +1135,17 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             stop,
             Stop::Voicemail
                 | Stop::RejectedConfirmation
+                | Stop::EarlyPrivateProgramme
                 | Stop::PrivateCancel
                 | Stop::PrivateRestart
                 | Stop::PrivateDrop
         ) {
             // An answered audio-producing endpoint still needs the configured
             // attributed confirmation; audio is not a human/voicemail classifier.
-            tokio::join!(peer.rtp(payload), private_input_isolation(&mut peers));
+            tokio::join!(
+                peer.rtp(payload),
+                private_input_isolation_after_programme(&mut peers, matches!(stop, Stop::EarlyPrivateProgramme))
+            );
             assert_eq!(readiness(), 0);
             if matches!(stop, Stop::RejectedConfirmation) {
                 for digit in ["9", "9", "#"] {
@@ -1044,7 +1176,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 .await;
                 return;
             }
-            if matches!(stop, Stop::PrivateCancel) {
+            if matches!(stop, Stop::EarlyPrivateProgramme | Stop::PrivateCancel) {
                 controller
                     .request_value(
                         "operation.cancel",
@@ -1101,6 +1233,38 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(readiness(), 0, "output-only confirmation became ready");
+        #[cfg(feature = "test-support")]
+        let held_ack = if matches!(stop, Stop::AnsweredPcmu) {
+            // Only the original command's final receipt fails. Keep the
+            // existing inspection connection read-only for every assertion.
+            let connection = rusqlite::Connection::open_with_flags(
+                &f.config.database,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            ).unwrap();
+            // A bound parameter is not legal in CREATE TRIGGER. quote() yields
+            // an SQLite literal for this exact logical operation.
+            let original: String = connection.query_row(
+                "SELECT quote(?1)", [&command.operation_id], |row| row.get(0)
+            ).unwrap();
+            connection.execute_batch(&format!(
+                "CREATE TRIGGER hold_hosted_sip_ack BEFORE UPDATE OF state ON operations
+                 WHEN OLD.operation_id={original} AND OLD.command_type='connection.replace'
+                   AND OLD.state IN ('committing','unknown') AND NEW.state='completed'
+                 BEGIN SELECT RAISE(ABORT,'withheld final SIP acknowledgement'); END;"
+            )).unwrap();
+            Some(connection)
+        } else {
+            None
+        };
+        let projection_hold = matches!(stop, Stop::ProjectionRecovery | Stop::ProjectionRevocation)
+            .then(|| projection_recovery::hold_original(&f, &command.operation_id));
+        if matches!(stop, Stop::ProgrammePcmu | Stop::ProgrammePcma | Stop::RevokedProgrammePcma) {
+            #[cfg(feature = "test-support")]
+            programme_playout::exercise(
+                &f, &db, &peer, &mut peers, payload, &command.operation_id, &controller_key.id, &route_key.id,
+                matches!(stop, Stop::RevokedProgrammePcma),
+            ).await;
+        } else {
         // Actual decoded input establishes the live private IO incarnation.
         tokio::join!(peer.rtp(payload), async {
             private_input_isolation(&mut peers).await;
@@ -1158,6 +1322,43 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                 );
             }
         });
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(held_ack) = held_ack {
+            until(|| db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_route_publications p JOIN operations o ON o.record_id=p.operation_record_id WHERE o.operation_id=?1)", [&command.operation_id], |r| r.get::<_, bool>(0)).unwrap()).await;
+            let pending = status(&f, &controller_key.id, &command.operation_id).await;
+            assert_eq!(pending.state, OperationState::Committing);
+            assert!(pending.result.is_none());
+            assert_eq!(pending.effects.len(), 8);
+            assert!(pending.effects.iter().all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            assert_eq!(peer.unique(), 1);
+            held_ack.execute_batch("DROP TRIGGER hold_hosted_sip_ack").unwrap();
+        }
+        if let Some(held) = projection_hold {
+            let revoked = matches!(stop, Stop::ProjectionRevocation);
+            projection_recovery::release_after_expiry(
+                &f, &db, held, &command.operation_id, &controller_key.id, &route_key.id, &peer, revoked,
+            ).await;
+        }
+        if matches!(stop, Stop::ProjectionRevocation | Stop::RevokedProgrammePcma) {
+            projection_recovery::verify_refused(
+                &f, &db, &command.operation_id, &controller_key.id, &peer, adapter.as_ref().unwrap(),
+            ).await;
+            // The original physical cut already retired peer 1. Probe both
+            // directions again on the retained native and real UDP peer.
+            peers[1].live = false;
+            tokio::join!(peer.rtp(payload), private_input_isolation(&mut peers));
+            let (_, leaked) = tokio::join!(
+                probe(&mut peers, 0, &[], "telephone-unpublished-revocation-preserves-retained-native"),
+                sip_audio(&peer, payload, Duration::from_millis(2600)),
+            );
+            assert_eq!(leaked, 0, "native programme reached the revoked SIP dialog");
+            drop(peers);
+            f.server.shutdown().await.unwrap();
+            adapter.as_ref().unwrap().drain().await.unwrap();
+            coordinator.as_ref().unwrap().shutdown_gracefully(Some(Duration::from_secs(3))).await.unwrap();
+            return;
+        }
         let completed_until = tokio::time::Instant::now() + Duration::from_secs(10);
         let done = loop {
             let state = status(&f, &controller_key.id, &command.operation_id).await;
@@ -1217,6 +1418,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         } else {
             None
         };
+        #[cfg(feature = "test-support")]
+        if registration.is_some() {
+            assert_eq!(payload, 0);
+            first_sip_programme_packets(&peer, &mut peers[0]).await;
+        }
         sip_native_duplex(&peer, &mut peers, payload, "telephone-after-compound-move").await;
         #[cfg(feature = "test-support")]
         if let Some((release, holder)) = registration {
@@ -1633,8 +1839,14 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .unwrap()
             .unwrap();
         }
-        Stop::Voicemail
+        Stop::ProgrammePcmu
+        | Stop::ProgrammePcma
+        | Stop::RevokedProgrammePcma
+        | Stop::ProjectionRecovery
+        | Stop::ProjectionRevocation
+        | Stop::Voicemail
         | Stop::RejectedConfirmation
+        | Stop::EarlyPrivateProgramme
         | Stop::PrivateCancel
         | Stop::PrivateRestart
         | Stop::CommittedRestart

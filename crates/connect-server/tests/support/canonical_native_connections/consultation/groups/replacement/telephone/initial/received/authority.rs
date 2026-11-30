@@ -19,36 +19,6 @@ async fn production_initial_sip_received_signal_only_and_current_direction_permi
         .await;
     }
 }
-async fn permissions(f: &Fixture, identity: &str, key: &str, operations: Vec<String>) {
-    let store = f.server.store.clone();
-    let identity = identity.to_owned();
-    let key = key.to_owned();
-    let path = f.config.database.clone();
-    tokio::task::spawn_blocking(move || {
-        let _writer = store
-            .acquire_authority(
-                &[connect_store::AuthorityScope::identity(
-                    &identity,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-            .unwrap();
-        assert_eq!(
-            rusqlite::Connection::open(path)
-                .unwrap()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    rusqlite::params![key, serde_json::to_string(&operations).unwrap()]
-                )
-                .unwrap(),
-            1
-        );
-    })
-    .await
-    .unwrap();
-}
 async fn signal(client: &mut CanonicalClient, phase: &str) -> Envelope {
     for _ in 0..128 {
         let frame = client
@@ -159,7 +129,7 @@ pub(in super::super) async fn exercise(
         .state,
         OperationState::Completed
     );
-    permissions(
+    set_credential_operations(
         f,
         &f.peer.identity_id,
         phone_key,
@@ -227,7 +197,7 @@ pub(in super::super) async fn exercise(
         );
     }
     assert_eq!(count(&db), 3);
-    permissions(
+    set_credential_operations(
         f,
         &f.client.identity_id,
         &native_key,
@@ -259,7 +229,7 @@ pub(in super::super) async fn exercise(
     assert_eq!(status.state, OperationState::Completed);
     samples.push(json!({"phase":"both-signal-only","operation":status,"frame":frame.original()}));
     assert_eq!(count(&db), 4);
-    permissions(
+    set_credential_operations(
         f,
         &f.peer.identity_id,
         phone_key,
@@ -279,7 +249,7 @@ pub(in super::super) async fn exercise(
         4,
         "source receive permission borrowed source send authority"
     );
-    permissions(
+    set_credential_operations(
         f,
         &f.peer.identity_id,
         phone_key,
@@ -312,7 +282,7 @@ pub(in super::super) async fn exercise(
         .filter(|v| v.as_str() != "dtmf.receive")
         .cloned()
         .collect();
-    permissions(f, &f.client.identity_id, &native_key, without_receive).await;
+    set_credential_operations(f, &f.client.identity_id, &native_key, without_receive).await;
     let mut next = Box::pin(signal(&mut native[0].client, "recipient-recovery"));
     peer.digit("8").await;
     until(|| {
@@ -337,7 +307,7 @@ pub(in super::super) async fn exercise(
         denied.problem.as_ref().unwrap()["signal"]["recipients"],
         json!([])
     );
-    permissions(f, &f.client.identity_id, &native_key, original_native).await;
+    set_credential_operations(f, &f.client.identity_id, &native_key, original_native).await;
     send_info(peer).await;
     let recovered = tokio::time::timeout(Duration::from_secs(5), next.as_mut())
         .await

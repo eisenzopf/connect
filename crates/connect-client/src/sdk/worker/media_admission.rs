@@ -11,7 +11,7 @@ impl Encoded {
         key: &streams::StreamKey,
         packet: &MediaPacket,
     ) -> Result<Self> {
-        let route = routes.get(key)?;
+        let route = routes.get_for_packet_send(key)?;
         route
             .generation
             .ok_or_else(|| Error::media(ErrorKind::Protocol, false))?;
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn public_stream_sends_and_receives_rtp_while_control_writers_are_held() {
+    async fn node_helper_sends_and_receives_rtp_while_control_writers_are_held() {
         let (key, cache, inbox) = fixture();
         {
             let control = cache.lock().unwrap();
@@ -260,11 +260,15 @@ mod tests {
             native_video_feedback: false,
             application: None,
         };
-        let stream = client
-            .conversation_by_id(key.conversation_id)
-            .session_by_id(key.session_id)
-            .connection_by_id(key.connection_id)
-            .stream_by_id(key.stream_id);
+        use crate::sdk::helper::{
+            media::execute_packet_for_test,
+            media_ipc::{Frame, Kind},
+        };
+        let binding = serde_json::json!({
+            "conversation_id": key.conversation_id,
+            "session_id": key.session_id,
+            "connection_id": key.connection_id
+        });
         let wire = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let destination = peer.local_addr().unwrap();
@@ -296,21 +300,36 @@ mod tests {
         let raw = vec![
             0x80, 111, 0, 42, 0, 0, 3, 192, 0, 0, 0, 41, 0xf8, 0xff, 0xfe,
         ];
-        let packet = RtpPacket::new(99, raw.clone()).unwrap();
-        let options = || RequestOptions::new(Duration::from_secs(1)).unwrap();
-        assert_eq!(
-            stream
-                .send_rtp(packet, options())
-                .await
-                .unwrap()
-                .datagram_sequence,
-            99
-        );
-        let MediaPacket::Rtp(received) = stream.receive_packet(options()).await.unwrap() else {
-            panic!("expected RTP");
+        let request = |id, action, payload| {
+            let mut command = serde_json::json!({
+                "action": action,
+                "binding": binding,
+                "stream_id": key.stream_id
+            });
+            if action == "send_rtp" {
+                command["datagram_sequence"] = serde_json::json!(99);
+            }
+            Frame {
+                kind: Kind::Request,
+                request_id: id,
+                metadata: serde_json::to_vec(
+                    &serde_json::json!({"timeout_ms": 1000, "command": command}),
+                )
+                .unwrap(),
+                payload,
+            }
         };
-        assert_eq!(received.bytes(), raw);
-        assert_eq!(received.datagram_sequence, 99);
+        let submitted =
+            execute_packet_for_test(client.clone(), request(1, "send_rtp", raw.clone())).await;
+        assert_eq!(submitted.kind, Kind::Response);
+        let submitted: serde_json::Value = serde_json::from_slice(&submitted.metadata).unwrap();
+        assert_eq!(submitted["datagram_sequence"], 99);
+        assert_eq!(submitted["boundary"], "local-media-queue");
+        let received = execute_packet_for_test(client, request(2, "receive", Vec::new())).await;
+        assert_eq!(received.kind, Kind::Packet);
+        assert_eq!(received.payload, raw);
+        let received: serde_json::Value = serde_json::from_slice(&received.metadata).unwrap();
+        assert_eq!(received["packet"]["datagram_sequence"], 99);
         transport.await.unwrap();
         release.send(()).unwrap();
         assert!(
@@ -371,6 +390,22 @@ mod tests {
                     _ => entry.selected.streams[0].direction = Direction::Recvonly,
                 }
                 inbox.routes.publish(&key.connection_id, entry);
+            }
+            if changed != 0 {
+                let mut unknown = key.clone();
+                unknown.stream_id = "foreign-stream".parse().unwrap();
+                let error = inbox.routes.get_for_receive(&unknown).err().unwrap();
+                assert_eq!(error.kind, ErrorKind::Unsupported);
+            } else {
+                let error = inbox.routes.get_for_packet_send(&key).err().unwrap();
+                assert_eq!(error.kind, ErrorKind::ResyncRequired);
+                assert_eq!(error.certainty, Certainty::NotSubmitted);
+                let error = inbox.routes.get_for_receive(&key).err().unwrap();
+                assert_eq!(error.kind, ErrorKind::ResyncRequired);
+                let mut unknown = key.clone();
+                unknown.connection_id = "foreign-connection".parse().unwrap();
+                let error = inbox.routes.get_for_receive(&unknown).err().unwrap();
+                assert_eq!(error.kind, ErrorKind::Unsupported);
             }
             let result =
                 pending.try_send_with(&stop, |_| panic!("changed binding reached local enqueue"));

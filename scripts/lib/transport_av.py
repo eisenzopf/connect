@@ -12,6 +12,8 @@ import shutil
 from pathlib import Path
 import struct
 import subprocess
+import sys
+import tempfile
 
 from .package_environment import fixture_environment
 from .matrix_storage import source_budget
@@ -22,11 +24,42 @@ SECONDS = 62  # two seconds to establish clocks, then the frozen 60-second windo
 COLORS = ('red', 'lime', 'blue', 'yellow', 'cyan', 'magenta')
 FREQUENCIES = (440, 600, 760, 920, 1080, 1240)
 MAX_FILE = 32 * 1024 * 1024
+MARKER_AUDIO_RATE = 48000
+MARKER_AUDIO_LOW = .05
+MARKER_AUDIO_HIGH = .7
+# Keep the high-to-low transition recognizable after two Opus generations
+# across an independent mixer's 20 ms packet boundaries.
+MARKER_AUDIO_RAMP_MS = 12.5
+MARKER_PULSE_FRAMES = 3
 
 
 def marker_profile():
     return dict(program=PROGRAM, frames=[frame for frame in marker_frames() if frame < SECONDS * 30],
-        pulse_frames=3, audio_peak_low=.05, audio_peak_high=.7, video_box=[96, 0, 80, 80])
+        pulse_frames=MARKER_PULSE_FRAMES, audio_peak_low=MARKER_AUDIO_LOW,
+        audio_peak_high=MARKER_AUDIO_HIGH, audio_gain_ramp_ms=MARKER_AUDIO_RAMP_MS,
+        video_box=[96, 0, 80, 80])
+
+
+def marker_audio_pcm(hz, frames, seconds):
+    """Smooth the gain changes within the same original marker interval."""
+    rate = MARKER_AUDIO_RATE
+    period = rate // math.gcd(hz, rate)
+    tone = [math.sin(math.tau * hz * i / rate) for i in range(period)]
+    length = seconds * rate
+    quiet = array.array('f', (sample * MARKER_AUDIO_LOW for sample in tone))
+    pcm = (quiet * ((length + period - 1) // period))[:length]
+    pulse_samples = MARKER_PULSE_FRAMES * rate // 30
+    ramp_samples = int(MARKER_AUDIO_RAMP_MS * rate / 1000)
+    for frame in frames:
+        start = frame * rate // 30
+        for offset in range(min(pulse_samples, length - start)):
+            edge = min(offset, pulse_samples - 1 - offset, ramp_samples)
+            envelope = (1 - math.cos(math.pi * edge / ramp_samples)) / 2
+            level = MARKER_AUDIO_LOW + (MARKER_AUDIO_HIGH - MARKER_AUDIO_LOW) * envelope
+            pcm[start + offset] = tone[(start + offset) % period] * level
+    if sys.byteorder != 'little':
+        pcm.byteswap()
+    return pcm
 
 
 def checksum(path):
@@ -136,14 +169,16 @@ def prepare(directory):
     encoder['file'] = 'live-vp8-encoder'
     records = []
     pulses = marker_profile()['frames']
-    audio_gate = '+'.join(f'gte(t,{frame}/30)*lt(t,{frame + 3}/30)' for frame in pulses)
-    video_gate = '+'.join(f'gte(n,{frame})*lt(n,{frame + 3})' for frame in pulses)
+    video_gate = '+'.join(f'gte(n,{frame})*lt(n,{frame + MARKER_PULSE_FRAMES})' for frame in pulses)
     for index, (hz, color) in enumerate(zip(FREQUENCIES, COLORS)):
         audio = directory / f'source-{index}.ogg'; video = directory / f'source-{index}.ivf'
         common = ['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y']
-        command(common + ['-f', 'lavfi', '-i',
-            f"aevalsrc='sin(2*PI*{hz}*t)*if(gt({audio_gate},0),0.7,0.05)':s=48000:d={SECONDS}",
-            '-ac', '1', '-c:a', 'libopus', '-b:a', '32k', '-vbr', 'off', '-frame_duration', '20', '-application', 'audio', str(audio)], directory / f'encode-audio-{index}.log')
+        with tempfile.NamedTemporaryFile(dir=directory, suffix='.f32') as samples:
+            marker_audio_pcm(hz, pulses, SECONDS).tofile(samples)
+            samples.flush()
+            command(common + ['-f', 'f32le', '-ar', str(MARKER_AUDIO_RATE), '-ac', '1',
+                '-i', samples.name, '-c:a', 'libopus', '-b:a', '32k', '-vbr', 'off',
+                '-frame_duration', '20', '-application', 'audio', str(audio)], directory / f'encode-audio-{index}.log')
         raw_video = directory / f'source-{index}.i420'
         # Precreate privately before FFmpeg writes any raw source bytes.
         with raw_video.open('xb'):

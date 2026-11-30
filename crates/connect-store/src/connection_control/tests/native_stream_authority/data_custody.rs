@@ -475,3 +475,58 @@ fn native_data_successor_preserves_uncertainty_message_and_original_effect_witho
         .unwrap();
     assert_eq!(messages, 1);
 }
+#[test]
+fn native_data_preflight_and_replay_have_capacity_with_all_conversation_readers_held() {
+    let (f, request, parent) = data_request(true);
+    let proof = admit(&f, &request).unwrap();
+    let before = counts(&f);
+    let readers = (0..4)
+        .map(|_| f.store.snapshot_reader.take(None).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        f.store.snapshot_reader.take(None).err().unwrap().code,
+        "authority-busy"
+    );
+    assert!(f
+        .store
+        .try_native_stream_record_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .is_none());
+    let projection = f
+        .store
+        .try_project_native_data_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    assert_eq!(projection.source.parent_record_id, parent);
+    assert_eq!(projection.message.message_id, "application-message");
+    assert_eq!(projection.message.bytes, b"{\"hello\":true}");
+    assert_eq!(projection.recipients.len(), 1);
+    assert_eq!(projection.recipients[0].participant_id, f.pids[1]);
+    assert_eq!(
+        f.store
+            .try_native_stream_record_with_peer(&f.keys[1], &proof)
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(counts(&f), before);
+
+    let accepted = f
+        .store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    assert_eq!(accepted.state, OperationState::Accepted);
+    assert!(accepted.effects.is_empty());
+    let replay = f
+        .store
+        .try_native_stream_record_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay, accepted);
+    assert_eq!(f.count("native_data_messages"), 1);
+    assert_eq!(
+        f.store.snapshot_reader.take(None).err().unwrap().code,
+        "authority-busy"
+    );
+    drop(readers);
+}

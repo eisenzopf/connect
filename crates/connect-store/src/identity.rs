@@ -284,6 +284,44 @@ impl Store {
         let connection = self.connection()?;
         actor_from_connection(&connection, credential_id)
     }
+    /// Exercise a live permission change on one existing credential in local fixtures.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_credential_operations_for_test(
+        &self,
+        admin: &Actor,
+        identity: &str,
+        credential: &str,
+        operations: &[String],
+    ) -> Result<()> {
+        let proof = self.stable_authority(
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(2)),
+            || {
+                let c = self.connection()?;
+                crate::user_delegation::write_scopes(&c, identity)
+            },
+        )?;
+        let mut connection = self.connection_with_authority(&proof)?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        actor_from_connection(&tx, &admin.credential_id)?.require("admin")?;
+        let changed = tx
+            .execute(
+                "UPDATE credentials SET operations=?3 WHERE id=?1 AND identity_id=?2 AND revoked=0",
+                params![
+                    credential,
+                    identity,
+                    serde_json::to_string(operations).map_err(|_| Error::storage())?
+                ],
+            )
+            .map_err(|_| Error::storage())?;
+        if changed != 1 {
+            return Err(Error::forbidden());
+        }
+        tx.commit().map_err(|_| Error::storage())
+    }
+
     pub fn revoke(&self, actor: &Actor, id: &str) -> Result<()> {
         let owner = self.credential_owner(id)?;
         let _authority = self.stable_authority(

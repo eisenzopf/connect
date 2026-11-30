@@ -67,7 +67,7 @@ impl Description {
 pub(super) struct Directory {
     streams: BTreeMap<StreamKey, Arc<Description>>,
     pub(super) handles: BTreeMap<u16, StreamKey>,
-    retired: std::collections::BTreeSet<ConnectionId>,
+    retired: std::collections::BTreeSet<StreamKey>,
     generation: u64,
     changed_streams: Vec<StreamKey>,
 }
@@ -308,9 +308,9 @@ impl Inbox {
             let keep = |k: &StreamKey| {
                 &k.conversation_id != cid || &k.session_id != sid || &k.connection_id != conn
             };
+            d.retired.extend(d.streams.keys().filter(|k| !keep(k)).cloned());
             d.streams.retain(|k, _| keep(k));
             d.handles.retain(|_, k| keep(k));
-            d.retired.insert(conn.clone());
             Ok(())
         })
     }
@@ -328,6 +328,14 @@ impl Inbox {
     }
 }
 impl State {
+    pub(super) fn receive_missing(&self, key: &StreamKey) -> ErrorKind {
+        if self.applied.retired.contains(key) {
+            ErrorKind::ResyncRequired
+        } else {
+            ErrorKind::Unsupported
+        }
+    }
+
     fn apply(&mut self, current: &Arc<Directory>) {
         let before = std::mem::replace(&mut self.applied, current.clone());
         if before.generation.checked_add(1) == Some(current.generation) {
@@ -356,7 +364,7 @@ impl State {
                 let packets = queue.items.len();
                 self.packets -= packets;
                 self.bytes -= queue.items.iter().map(|(_, bytes, _)| bytes).sum::<usize>();
-                if !current.retired.contains(&key.connection_id) {
+                if !current.retired.contains(key) {
                     self.stats.binding_change_drops += packets as u64;
                 }
             }

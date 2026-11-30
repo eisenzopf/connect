@@ -110,6 +110,12 @@ fn current(c: &Connection, actor: &Actor) -> Result<()> {
     Ok(())
 }
 impl Store {
+    /// Hold the real Conversation reader capacity during one isolated control test.
+    #[cfg(feature = "test-support")]
+    pub fn with_conversation_readers_held_for_test<T>(&self, test: impl FnOnce() -> T) -> Result<T> {
+        self.snapshot_reader.with_all_held_for_test(test)
+    }
+
     pub fn conversation_snapshot(
         &self,
         credential: &str,

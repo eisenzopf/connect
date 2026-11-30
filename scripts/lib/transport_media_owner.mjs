@@ -49,11 +49,13 @@ export class ConnectionMediaOwner {
         assert.equal(this.signal.aborted, false, "retired Connection cannot acquire new packet tasks");
         const task = Promise.resolve().then(() => work(this.signal)).catch(failure => {
             if (this.signal.aborted && failure.kind === "cancelled") return;
-            // Only an explicit read-only refusal can wait for the exact root's
-            // completed retirement proof. Uncertain writes always fail intact.
+            // A completed retirement must explain the original refusal.
+            // A packet admission resync is eligible only before submission.
             const retirement = this.#retirement;
-            if (retirement && failure.certainty === "read-only" &&
-                ["resync-required", "not-found", "cancelled"].includes(failure.kind)) {
+            const retiredRead = failure.certainty === "read-only" &&
+                ["resync-required", "not-found", "cancelled"].includes(failure.kind);
+            const refusedPacket = failure.certainty === "not-submitted" && failure.kind === "resync-required";
+            if (retirement && (retiredRead || refusedPacket)) {
                 return retirement.observed.then(confirmed => {
                     if (!confirmed) throw failure;
                     this.#retiredRefusals++;

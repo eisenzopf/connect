@@ -31,8 +31,11 @@ export async function launchMatrixBrowser(spec,profile,initializeProfile){
         new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]);}finally{clearTimeout(timer);}};
     let browser,closing;
     const close=()=>closing??=(async()=>{
+        // BiDi can acknowledge tab closure before Firefox finishes its
+        // process shutdown. Share the existing 5s + 1s grace period.
+        const gracefulCutoff=performance.now()+6000;
         if(browser)await bounded(browser.close().catch(()=>null),5000);
-        let status=await bounded(exited,1000),forced=false;
+        let status=await bounded(exited,Math.max(0,gracefulCutoff-performance.now())),forced=false;
         if(!status){child.kill('SIGTERM');status=await bounded(exited,5000);}
         if(!status){forced=true;child.kill('SIGKILL');status=await bounded(exited,5000);}
         return {original_process_joined:status!==null,forced_kill:forced,exit:status};

@@ -2,6 +2,14 @@ export interface CanvasVideoCapture {
     readonly stream: MediaStream;
     close(): void;
 }
+export declare function captureVideoElement(options: {
+    videoElement?: HTMLVideoElement;
+    videoCanvas?: HTMLCanvasElement;
+    videoDeviceId?: string;
+    stream?: MediaStream;
+}, source: "camera" | "screen" | undefined): HTMLVideoElement | undefined;
+/** Borrow the original presentation while owning only this capture's tracks. */
+export declare function boundedElementVideoCapture(element: HTMLVideoElement, fail: (error: Error) => void): CanvasVideoCapture;
 /** An explicit canvas source is never inferred from an arbitrary supplied track.
  * Validate before taking track ownership or requesting a device permission. */
 export declare function captureVideoCanvas(options: {

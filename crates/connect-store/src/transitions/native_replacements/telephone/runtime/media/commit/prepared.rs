@@ -102,7 +102,7 @@ impl Store {
         let (_, descriptor, _) = self.telephone_commit_preparation_facts(&c, read, None)?;
         preparation.require_snapshot(read, &descriptor)
     }
-    pub(super) fn telephone_commit_preparation_facts(
+    pub(in super::super) fn telephone_commit_preparation_facts(
         &self,
         c: &Connection,
         read: &TelephoneReplacementSceneRead,
@@ -206,7 +206,7 @@ impl Store {
         let expected = crate::provisioning::canonical_json(&snapshot.expected_movement)?;
         Ok((snapshot, descriptor, expected))
     }
-    fn require_unpublished_telephone_commit_attempt(
+    pub(crate) fn require_unpublished_telephone_commit_attempt(
         &self,
         c: &Connection,
         attempt: &TelephoneReplacementCommitAttempt,
@@ -230,13 +230,51 @@ impl Store {
         attempt: &TelephoneReplacementCommitAttempt,
         wait: &crate::AuthorityWait,
     ) -> Result<TelephoneReplacementSceneRead> {
+        self.telephone_final_scene(attempt, wait, None)
+    }
+
+    /// Original record custody for the physical cut. The staged programme owns
+    /// its own successor readers. This proof must be released after Core returns.
+    pub fn telephone_programme_final_scene(
+        &self,
+        attempt: &Arc<TelephoneReplacementCommitAttempt>,
+        programme: &super::super::programme::TelephoneProgrammePreparation,
+        wait: &crate::AuthorityWait,
+    ) -> Result<TelephoneReplacementSceneRead> {
+        if !programme.matches_attempt(attempt) {
+            return Err(Error::forbidden());
+        }
+        self.telephone_final_scene(attempt, wait, Some(programme))
+    }
+
+    fn telephone_final_scene(
+        &self,
+        attempt: &TelephoneReplacementCommitAttempt,
+        wait: &crate::AuthorityWait,
+        programme: Option<&super::super::programme::TelephoneProgrammePreparation>,
+    ) -> Result<TelephoneReplacementSceneRead> {
         let until = attempt.original_until;
         let wait = wait.bounded(std::time::Duration::from_secs(
             (until - crate::now()).max(0) as u64,
         ));
         let derive = |c: &Connection| {
             self.require_unpublished_telephone_commit_attempt(c, attempt)?;
-            self.telephone_replacement_phase_scopes(c, &attempt.resources, &attempt.sources, true)
+            let mut required = self.telephone_replacement_phase_scopes(
+                c,
+                &attempt.resources,
+                &attempt.sources,
+                false,
+            )?;
+            // The programme cut has only one exclusive fence. A future change
+            // to the selection resolver must never revoke the staged peer leases.
+            if required.iter().any(|s| s != &s.read_scope()) {
+                return Err(Error::forbidden());
+            }
+            required.push(crate::AuthorityScope::record(
+                attempt.attempt_binding().0,
+                crate::AuthorityMode::Write,
+            )?);
+            Ok(required)
         };
         let Some((held, c)) = self.telephone_mutation_admission(Some(&wait), derive)? else {
             return Err(Error::new(
@@ -244,16 +282,7 @@ impl Store {
                 "Same telephone attempt final admission is busy",
             ));
         };
-        self.require_unpublished_telephone_commit_attempt(&c, attempt)?;
-        if !self.authority_covers(
-            &held,
-            &self.telephone_replacement_phase_scopes(
-                &c,
-                &attempt.resources,
-                &attempt.sources,
-                true,
-            )?,
-        ) {
+        if !self.authority_covers(&held, &derive(&c)?) {
             return Err(Error::new(
                 "authority-busy",
                 "Same telephone attempt scope changed",
@@ -273,6 +302,12 @@ impl Store {
             || !read.current()
         {
             return Err(Error::forbidden());
+        }
+        if programme.is_some_and(|programme| !programme.ready_for_cut()) {
+            return Err(Error::new(
+                "authority-busy",
+                "Original SIP programme is unavailable for its cut",
+            ));
         }
         wait.check()?;
         Ok(read)

@@ -98,6 +98,18 @@ async function audioGraph(run){
  Object.defineProperty(globalThis,'AudioContext',{configurable:true,value:Context});
  try{return await run(contexts);}finally{if(original)Object.defineProperty(globalThis,'AudioContext',original);else delete globalThis.AudioContext;}
 }
+test('WSS native audio output plays the exact track without creating a WebAudio graph',()=>scenario(async({begun,peer,client,elements,f})=>audioGraph(async contexts=>{
+ const owner=await begun.ready,requests=f.sent.length;
+ await assert.rejects(owner.render({audio:false,audioOutput:'element'},{timeoutMs:100}),{code:'invalid-request'});
+ const renderer=await owner.render({audioOutput:'element',volume:.25},{timeoutMs:100}),element=elements[0],track=peer().getTransceivers()[0].receiver.track;
+ assert.equal(contexts.length,0);assert.equal(element.muted,false);assert.equal(element.volume,.25);
+ assert.deepEqual(element.srcObject.getAudioTracks(),[track]);assert.equal(element.plays,1);
+ renderer.pause();assert.equal(element.pauses,1);await renderer.resume();assert.equal(element.plays,2);
+ renderer.close();assert.equal((await renderer.retirement).audioGraph,'not-created');await renderer.finished;
+ assert.equal(element.srcObject,null);assert.equal(track.readyState,'live');assert.equal(client.closed,false);
+ assert.equal(f.sent.length,requests);
+})));
+
 test('WSS renderer owns the muted decoder sink and its graph across pause, visibility, resume and close',()=>scenario(async({begun,peer,client,elements,f})=>audioGraph(async contexts=>{
  const owner=await begun.ready,renderer=await owner.render({audio:true,volume:.25},{timeoutMs:100}),element=elements[0],context=contexts[0],track=peer().getTransceivers()[0].receiver.track,requests=f.sent.length;
  assert.equal(element.muted,true);assert.deepEqual(element.srcObject.getAudioTracks(),[track]);assert.equal(context.gains[0].gain.value,.25);assert.equal(element.plays,1);

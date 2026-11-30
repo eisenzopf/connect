@@ -1,0 +1,82 @@
+--- a/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_media/ready_audio/metadata_busy_tests.rs
+@@ -260,11 +260,11 @@
+         audio_subscriptions::{AudioSubscription, AudioSubscriptionChange},
+         test_support::ControlledAudioScene,
+     };
++    let participants = if mode == 5 { &["alice", "bob", "carol"][..] } else { &["alice", "bob"][..] };
+     let policy = Arc::new(Policy {
+-        owners: Arc::new(RwLock::new(BTreeMap::from([
+-            ("alice".into(), owner("alice")),
+-            ("bob".into(), owner("bob")),
+-        ]))),
++        owners: Arc::new(RwLock::new(
++            participants.iter().map(|name| (name.to_string(), owner(name))).collect()
++        )),
+         busy: AtomicUsize::new(0),
+         refused: AtomicUsize::new(0),
+         revoked: AtomicBool::new(false),
+@@ -280,7 +280,7 @@
+     // Register every actual controller before its first awaited preparation;
+     // setup failures have exactly the same cleanup owner as send assertions.
+     let work = std::panic::AssertUnwindSafe(async {
+-        for name in ["alice", "bob"] {
++        for &name in participants {
+             let adapter = Arc::new(Adapter::default());
+             let controller = StreamController::new(
+                 ConversationId::from_string("conversation"),
+@@ -313,13 +313,13 @@
+                 .unwrap();
+             ports.push(adapter.0.lock().unwrap().as_ref().unwrap().clone());
+         }
++        let sources = participants.iter().filter(|&&name| name != "bob")
++            .map(|name| AudioSubscription::Connection(ConnectionId::from_string(*name))).collect();
+         scene
+             .change_subscriptions(
+                 &ConnectionId::from_string("bob"),
+                 controllers[1].revision(),
+-                AudioSubscriptionChange::Subscribe(vec![AudioSubscription::Connection(
+-                    ConnectionId::from_string("alice"),
+-                )]),
++                AudioSubscriptionChange::Subscribe(sources),
+                 tokio::time::Instant::now() + Duration::from_secs(2),
+             )
+             .await
+@@ -341,6 +341,25 @@
+         scene.tick();
+         let queued = out.try_recv().unwrap();
+         assert!(queued.can_batch_audio());
++        if mode == 5 {
++            policy.busy.store(2, Ordering::Release);
++            let first = ready.send(queued, packetizer(), route.clone());
++            tokio::pin!(first);
++            assert!(tokio::time::timeout(Duration::from_millis(45), &mut first).await.is_err());
++            assert!(policy.refused.load(Ordering::Acquire) > 0);
++            publish(&ports[2], 41);
++            scene.tick();
++            let fresh = out.try_recv().expect("independent source queued during the refusal");
++            assert!(fresh.can_batch_audio());
++            assert!(tokio::time::timeout(Duration::from_millis(45), &mut first).await.is_err());
++            assert_eq!(wire.attempts.load(Ordering::Acquire), 0);
++            let (p, result) = first.await.expect("expired audio owner did not join");
++            assert!(matches!(result, Err(StreamControlError::Deadline)));
++            let (_, result) = ready.send(fresh, p, route).await.expect("fresh audio owner did not join");
++            assert!(result.is_ok(), "independent source was eligible: {result:?}");
++            assert_eq!(wire.attempts.load(Ordering::Acquire), 1);
++            return;
++        }
+         policy
+             .busy
+             .store(if mode == 4 { 0 } else { mode }, Ordering::Release);
+@@ -461,6 +480,11 @@
+     }
+ }
+ 
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn busy_original_occupies_native_packetizer_while_independent_audio_is_queued() {
++    exercise(5).await;
++}
++
+ mod native_video_exposure;
+ 
+ mod port_capture;

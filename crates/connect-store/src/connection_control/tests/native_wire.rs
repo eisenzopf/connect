@@ -168,10 +168,11 @@ fn native_effect_correlations_preserve_owner_scoped_offer_and_stream_operation_i
             .begin_native_offer_with_peer(&f.keys[actor], &proof)
             .unwrap()
             .unwrap();
+        drop(proof);
         {
             // Controlled readiness qualifies ledger namespacing only. Runtime
             // tests separately prove actual transport negotiation and IO.
-            let c = f.store.connection().unwrap();
+            let c = f.change_fixture();
             c.execute(
                 "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
                 [lease.effect_id()],
@@ -185,7 +186,6 @@ fn native_effect_correlations_preserve_owner_scoped_offer_and_stream_operation_i
             c.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![connection,f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
             c.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),connection,f.store.runtime_epoch(),lease.generation()]).unwrap();
         }
-        drop(proof);
         request.command = crate::PeerCommand::NativeStream(
             connect_protocol::native_streams::Intent {
                 operation_id: "shared-stream-id".into(),
@@ -360,7 +360,7 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-        let (_, proof) = prepared(&f, 600);
+        let (request, proof) = prepared(&f, 600);
         f.store
             .accept_native_offer_with_peer(&f.keys[0], &proof)
             .unwrap();
@@ -375,6 +375,7 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
         } else {
             None
         };
+        drop(proof);
         let action = OperationAction::Cancel {
             operation_id: "cancel-native".into(),
             target_operation_id: "prepare-native".into(),
@@ -401,11 +402,13 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
                 OperationState::Cancelled
             }
         );
-        assert!(f
-            .store
-            .begin_native_offer_with_peer(&f.keys[0], &proof)
-            .unwrap()
-            .is_none());
+        let proof = f.admit(&request);
+        assert!(
+            f.store
+                .begin_native_offer_with_peer(&f.keys[0], &proof)
+                .unwrap()
+                .is_none()
+        );
         let c = f.store.connection().unwrap();
         let (state, generation): (String, u64) = c
             .query_row(
@@ -428,14 +431,60 @@ fn native_wire_cancel_before_effect_retires_only_dormant_slot_but_attempted_canc
 fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_allocating_media() {
     let f = Fixture::new();
     let (request, mut proof) = prepared(&f, 600);
-    proof.limit_expiry(crate::now() + 2).unwrap();
+    proof.limit_expiry(crate::now() + 3).unwrap();
     let original = f
         .store
         .accept_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap();
     drop(proof);
-    std::thread::sleep(Duration::from_millis(2100));
-    assert_eq!(status(&f).state, OperationState::Failed);
+    let mut status_request = request.clone();
+    let action = OperationAction::Get {
+        operation_id: original.operation_id.clone(),
+    };
+    status_request.command = crate::PeerCommand::Operation(crate::PeerOperationClaim {
+        action: action.clone(),
+        conversation_id: Some(f.cid.clone()),
+        session_id: original.session_id.clone(),
+        connection_id: original.connection_id.clone(),
+    });
+    let writer = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
+    let reader = f.admit(&status_request);
+    assert!(
+        !f.store
+            .authority_covers(crate::Store::peer_scopes(&reader), &[writer.clone()])
+    );
+    assert_eq!(
+        f.store
+            .execute_operation_action_with_peer(&f.keys[0], action.clone(), &reader)
+            .unwrap()
+            .state,
+        OperationState::Accepted
+    );
+    std::thread::sleep(Duration::from_millis(3100));
+    let refused = f
+        .store
+        .execute_operation_action_with_peer(&f.keys[0], action.clone(), &reader)
+        .unwrap_err();
+    drop(reader);
+    assert_eq!(refused.code, "authority-busy");
+    let recovery = f.admit(&status_request);
+    assert!(
+        f.store
+            .authority_covers(crate::Store::peer_scopes(&recovery), &[writer])
+    );
+    let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let owner_write = crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap();
+    assert!(
+        !f.store
+            .authority_covers(crate::Store::peer_scopes(&recovery), &[owner_write])
+    );
+    let failed = f
+        .store
+        .execute_operation_action_with_peer(&f.keys[0], action, &recovery)
+        .unwrap();
+    drop(recovery);
+    assert_eq!(failed.state, OperationState::Failed);
+    assert_eq!(status(&f).revision, failed.revision);
     let fresh = f.admit(&request);
     let replay = f
         .store
@@ -443,11 +492,12 @@ fn native_wire_source_expiry_before_effect_fails_without_extending_replay_or_all
         .unwrap();
     assert_eq!(replay.expires_at, original.expires_at);
     assert_eq!(replay.state, OperationState::Failed);
-    assert!(f
-        .store
-        .begin_native_offer_with_peer(&f.keys[0], &fresh)
-        .unwrap()
-        .is_none());
+    assert!(
+        f.store
+            .begin_native_offer_with_peer(&f.keys[0], &fresh)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(f.count("native_offer_operations"), 1);
 }
 #[test]
@@ -776,6 +826,7 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
     f.store
         .accept_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap();
+    drop(proof);
     f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_retirement_outage BEFORE INSERT ON journal WHEN NEW.kind='connection_retired' BEGIN SELECT RAISE(ABORT,'controlled retirement outage'); END;").unwrap();
     assert_eq!(
         f.store
@@ -824,7 +875,6 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
         )
         .unwrap();
     assert_eq!(facts, 4);
-    drop(proof);
     for (actor, key) in f.keys.iter().enumerate() {
         let page = f
             .store
@@ -901,6 +951,7 @@ fn native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fa
                 .unwrap()
                 .unwrap();
         }
+        drop(proof);
         let denied = Operation::Send {
             request_id: "cannot-use-reserve".into(),
             conversation_id: f.cid.clone(),
@@ -976,9 +1027,7 @@ fn native_cleanup_preserves_successor_generation_and_rolls_back_old_attempt_meta
             .unwrap()
             .unwrap();
         drop(proof);
-        f.store
-            .connection()
-            .unwrap()
+        f.change_fixture()
             .execute(
                 "UPDATE connections SET generation=?2,observed_runtime_id=?3,state=?4 WHERE id=?1",
                 params![lease.connection_id(), generation, observed, state],

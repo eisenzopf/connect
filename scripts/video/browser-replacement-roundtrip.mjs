@@ -35,6 +35,7 @@ const assets=http.createServer(async(request,response)=>{
   let file;
   if(url.pathname==='/rtc-observer.mjs')file=tapFile;
   else if(url.pathname==='/browser_matrix_rtc_audio_diagnostics.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_audio_diagnostics.mjs');
+  else if(url.pathname==='/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
   else if(url.pathname==='/pcm-identity.mjs')file=pcmFile;
   else if(url.pathname==='/pcm-boundary.mjs')file=boundaryFile;
   else {assert.ok(url.pathname.startsWith('/sdk/'));file=await fs.realpath(path.resolve(sdkRoot,'.'+url.pathname.slice(4)));assert.ok(file.startsWith(sdkRoot+path.sep)&&file.endsWith('.js'));}
@@ -70,7 +71,7 @@ try{
  result=await page.evaluate(async spec=>{
   const {BrowserSdkClient}=await import('/sdk/browser_sdk.js');
   const {BrowserRtcConnection}=await import('/sdk/browser_sdk_webrtc.js');
-  const {CanonicalWebRtcSignaling}=await import('/sdk/browser_webrtc_signaling.js');
+  const {BrowserClient}=await import('/sdk/browser_client.js');
   const {browserMatrixRtcObservation}=await import('/rtc-observer.mjs');
   const {strictPcmIdentity:pcmIdentity,PcmSampleLedger}=await import('/pcm-identity.mjs');
   const pcmLedger=new PcmSampleLedger();
@@ -81,20 +82,105 @@ try{
   const wait=async(predicate,until,message)=>{while(!predicate()){check(performance.now()<until,message);await new Promise(resolve=>setTimeout(resolve,5));}};
   const clients=[],captures=[],renders=[],timers=[],oscillators=[],surfaces=[];
   const current=[],byConnection=new Map(),active=new Map(),progress=new Map(),ready=new Map(),moves=[];
+  const publicReady=new Map(),wireProgress=new Map();
   const sourceHz=[440,660,880,1100],expected=[1,0,3,2],observationFailures=[];
   const renderTimes=new Map(),audioFailures=[];
   globalThis.connectRtcAudioFacts=true;
   const audio=new AudioContext({sampleRate:48000});await audio.resume();
   let observer,functionalFailure,cleanupFailures=[],measuring=false;
-  const complete=CanonicalWebRtcSignaling.prototype.completeReplacement;
-  // Passive copy of the actual SDK decoder evidence immediately before its
-  // unchanged signed continuation. This wrapper never creates or edits Ready.
-  CanonicalWebRtcSignaling.prototype.completeReplacement=function(evidence,...args){
-   check(!ready.has(evidence.audio.stream_id),'one original decoded readiness per target');
-   ready.set(evidence.audio.stream_id,structuredClone(evidence));return complete.call(this,evidence,...args);
+  const continuation=BrowserClient.prototype.requestReplacementContinuation;
+  const NativePeer=globalThis.RTCPeerConnection,beginReplacement=BrowserRtcConnection.beginReplacement;
+  const begin=BrowserRtcConnection.begin;
+  const candidates=new Map(),retainedPeers=new Map(),retainedAudio=[];
+  const retainedAudioIds=new Set(['browser-wire-connection-1','browser-wire-connection-3']);
+  const receiverCounters=['ssrc','packetsReceived','packetsLost','packetsDiscarded','totalSamplesReceived',
+   'concealedSamples','silentConcealedSamples','concealmentEvents','insertedSamplesForDeceleration',
+   'removedSamplesForAcceleration','jitterBufferEmittedCount','jitterBufferDelay','jitterBufferTargetDelay'];
+  let arming;
+  let retainedPoll;
+  globalThis.RTCPeerConnection=class extends NativePeer{
+   constructor(...args){
+    super(...args);
+    if(arming?.candidate&&candidates.size<4)candidates.set(arming.id,this);
+    if(arming&&!arming.candidate&&retainedAudioIds.has(arming.id))retainedPeers.set(arming.id,this);
+   }
+  };
+  BrowserRtcConnection.beginReplacement=function(...args){
+   arming={id:args[1].connectionId,candidate:true};
+   try{return beginReplacement.apply(this,args);}finally{arming=undefined;}
+  };
+  if(spec.sampledRetainedAudio)BrowserRtcConnection.begin=function(...args){
+   arming={id:args[1].connectionId,candidate:false};
+   try{return begin.apply(this,args);}finally{arming=undefined;}
+  };
+  const pollRetainedAudio=()=>{
+   if(retainedPoll||retainedAudio.length>=400||retainedPeers.size!==2)return;
+   const started=performance.now();
+   retainedPoll=Promise.all([...retainedPeers].map(async([connection,peer])=>{
+    const audio=peer.getReceivers().filter(receiver=>receiver.track.kind==='audio');
+    if(audio.length!==1)return {connection,started,unavailable:'audio-receiver-not-unique'};
+    const receiver=audio[0];
+    try{
+     const report=await receiver.getStats(),completed=performance.now();
+     const inbound=[...report.values()].filter(row=>row.type==='inbound-rtp'&&(row.kind??row.mediaType)==='audio');
+     if(peer.connectionState!=='connected'||receiver.track.readyState!=='live'||
+        !peer.getReceivers().includes(receiver)||inbound.length!==1){
+      return {connection,started,completed,unavailable:'exact-audio-rtp-row-unavailable'};
+     }
+     const [row]=inbound;
+     return {connection,started,completed,report_time_ms:row.timestamp,
+      counters:Object.fromEntries(receiverCounters.map(field=>[field,Number.isFinite(row[field])?row[field]:null]))};
+    }catch{
+     return {connection,started,completed:performance.now(),unavailable:'get-stats-failed'};
+    }
+   })).then(rows=>retainedAudio.push(...rows)).finally(()=>{retainedPoll=undefined;});
+  };
+  const candidateStats=async()=>Promise.all([...candidates].map(async([connection,peer])=>{
+   const video=peer.getTransceivers().filter(value=>value.receiver.track.kind==='video');
+   const receivers=await Promise.all(video.map(async({mid,receiver})=>{
+    try{
+     const stats=await receiver.getStats();
+     return {mid,track:receiver.track.readyState,inbound:[...stats.values()].filter(item=>item.type==='inbound-rtp').map(item=>({
+      packets:item.packetsReceived,decoded:item.framesDecoded,keyframes:item.keyFramesDecoded,dropped:item.framesDropped,nacks:item.nackCount,
+     }))};
+    }catch(error){return {mid,error:error.name};}
+   }));
+   return {connection,state:peer.connectionState,receivers};
+  }));
+  const observeWire=(operation,event)=>{
+   if(typeof operation!=='string'||!operation.startsWith(`${spec.operationId}-`))return;
+   const events=wireProgress.get(operation)??[];
+   const previous=events.at(-1);
+   if(events.length>=32||JSON.stringify(previous?.event)===JSON.stringify(event))return;
+   events.push({at:performance.now(),event});wireProgress.set(operation,events);
+  };
+  // Both WebRTC paths submit this original private decoder marker. Observe
+  // the existing continuation without creating or editing a Ready request.
+  BrowserClient.prototype.requestReplacementContinuation=function(type,payload,scope,options){
+   const marker=payload.replacement_preparation;
+   if(type==='connection.offer'&&marker?.profile==='connect-replacement-ready-v1'){
+    const evidence=marker.readiness,prior=ready.get(evidence.audio.stream_id);
+    if(prior)check(JSON.stringify(prior)===JSON.stringify(evidence),'same original decoded readiness on recovery');
+    else ready.set(evidence.audio.stream_id,structuredClone(evidence));
+   }
+   if(type==='connection.offer'&&marker?.profile==='connect-replacement-public-video-ready-v1'){
+    const prior=publicReady.get(scope.operation_id);
+    if(prior)check(JSON.stringify(prior)===JSON.stringify(marker),'same original public readiness on recovery');
+    else publicReady.set(scope.operation_id,structuredClone(marker));
+   }
+   const response=continuation.call(this,type,payload,scope,options);
+   if(type==='operation.get')return response.then(frames=>{
+    const original=frames.find(frame=>frame.type==='operation.updated')?.payload;
+    if(original)observeWire(payload.operation_id,{state:original.state,phase:original.webrtc_public_video_phase?.phase,
+     public_mid:original.webrtc_public_video_phase?.binding?.mid,
+     post_cut_witness:original.receiver_video_post_cut!==undefined,released:original.receiver_video_release!==undefined});
+    return frames;
+   });
+   if(marker)observeWire(scope.operation_id,{sent:marker.profile});
+   return response;
   };
   const invalid=message=>{if(measuring&&observationFailures.length<16)observationFailures.push(String(message).slice(0,160));};
-  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-roundtrip',operation_id:spec.operationId,at,render_origins:[...renderTimes].map(([connection_id,value])=>({connection_id,...value})),audio_failures:audioFailures,observation_failures:observationFailures,receivers:[...progress].map(([connection_id,p])=>({connection_id,i:byConnection.get(connection_id),selected:active.get(byConnection.get(connection_id))===connection_id,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo,audio_age_ms:p.lastAudio===null?null:at-p.lastAudio,video_age_ms:p.lastVideo===null?null:at-p.lastVideo})),current:current.map((value,i)=>({i,connection_id:value.connection.id})),moves:moves.map(value=>({operation_id:value.operation_id,record_id:value.record_id,source:value.source,target:value.target,generation:value.generation})),audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();const candidate_stats=stage==='failure'?await Promise.race([candidateStats(),new Promise(resolve=>setTimeout(()=>resolve([]),200))]):[];await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-replacement-roundtrip',operation_id:spec.operationId,at,wire_progress:Object.fromEntries(wireProgress),candidate_stats,retained_audio_stats:{enabled:spec.sampledRetainedAudio,time_origin_ms:performance.timeOrigin,rows:retainedAudio.slice(),pending:!!retainedPoll},render_origins:[...renderTimes].map(([connection_id,value])=>({connection_id,...value})),audio_failures:audioFailures,observation_failures:observationFailures,receivers:[...progress].map(([connection_id,p])=>({connection_id,i:byConnection.get(connection_id),selected:active.get(byConnection.get(connection_id))===connection_id,audio:p.audio,video:p.video,changing:p.changing,lastAudio:p.lastAudio,lastVideo:p.lastVideo,audio_age_ms:p.lastAudio===null?null:at-p.lastAudio,video_age_ms:p.lastVideo===null?null:at-p.lastVideo})),current:current.map((value,i)=>({i,connection_id:value.connection.id})),moves:moves.map(value=>({operation_id:value.operation_id,record_id:value.record_id,source:value.source,target:value.target,generation:value.generation})),audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    for(const actor of spec.actors){
     const algorithm=actor.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
@@ -196,6 +282,10 @@ try{
    const fresh=(id,after)=>{const p=progress.get(id),now=performance.now();return p&&p.audio>=3&&p.video>=3&&p.changing>0&&p.lastAudio>=after&&p.lastVideo>=after&&now-p.lastAudio<200&&now-p.lastVideo<200;};
    const startup=performance.now()+8000;
    await wait(()=>current.every(value=>fresh(value.connection.id,0)),startup,'four original decoded AV receivers');measuring=true;
+   if(spec.sampledRetainedAudio){
+    pollRetainedAudio();
+    timers.push(setInterval(pollRetainedAudio,100));
+   }
    const epochs=clients.map(client=>client.transport.physicalEpoch);check(epochs.every(value=>Number.isSafeInteger(value)&&value>0),'actual original control epochs');
    for(let phase=0;phase<2;phase++){
     const retainedBefore=[progress.get(current[1].connection.id).video,progress.get(current[3].connection.id).video];
@@ -217,14 +307,24 @@ try{
       video:{send:streams.send,receive:streams.receive}},options());
      const capture=await startCapture(i,prepared.connection,options());
      const receipts=await Promise.allSettled([operation.wait(options()),prepared.completion]);
-     for(const receipt of receipts)if(receipt.status==='rejected')throw receipt.reason;
+     const errors=[];
+     for(const [index,receipt] of receipts.entries())if(receipt.status==='rejected'){
+      const step=index===0?'original operation wait':'target completion';
+      errors.push(Error(`${step} reported ${receipt.reason}`,{cause:receipt.reason}));
+     }
+     if(errors.length)throw new AggregateError(errors,`phase ${phase+1}, session ${sid+1} ${errors.map(error=>error.message).join(', ')}`);
      const a=receipts[0].value.value,b=receipts[1].value.value;
      for(const result of [a,b]){
       check(result.connection.id===prepared.connection.id&&result.activationState==='ready','both original receipts name one ready target');
       check(result.binding.generation===phase+2&&result.binding.deviceId===spec.actors[targetActor].device.id&&result.binding.endpointId===targetEndpoint,'exact new generation Device and Endpoint');
       check(result.retired.length===1&&result.retired[0]===before.connection.id&&result.retained.length===1&&result.retained[0].id===retain.connection.id,'exact old source retirement and unchanged retained peer');
      }
-     const evidence=ready.get(streams.audio);check(evidence?.audio.decoded_samples>=960&&evidence.video?.stream_id===streams.receive&&evidence.video.decoded_frames>0&&evidence.video.decoded_keyframes>0&&evidence.video.decoder_startup==='fresh-peer-first-decoded-frame','actual SDK fresh candidate decoded audio and keyframe');
+     const evidence=ready.get(streams.audio),publicMarker=publicReady.get(operationId);
+     const readyVideo=publicMarker?.public_video_readiness;
+     check(evidence?.audio.decoded_samples>=960&&evidence.video?.stream_id===(readyVideo?streams.send:streams.receive)&&evidence.video.decoded_frames>0&&evidence.video.decoder_startup==='fresh-peer-first-decoded-frame','actual SDK fresh candidate decoded audio and preview');
+     if(readyVideo){
+      check(readyVideo.binding.stream_id===streams.receive&&readyVideo.decoded_frames>0&&readyVideo.decoded_keyframes>0&&readyVideo.decoder_startup==='fresh-receiver-first-decoded-frame','actual SDK public receiver decoded keyframe');
+     }else check(evidence.video.decoded_keyframes>0,'actual SDK original receiver decoded keyframe');
      check(captures.find(value=>value.id===before.connection.id)?.owner.closed===true,'exact original capture retired by actual SDK receipt');
      check(capture.closed===false,'actual candidate capture remains live');
      const next={connection:prepared.connection,actor:targetActor,audio:streams.audio,send:streams.send,receive:streams.receive};
@@ -233,11 +333,12 @@ try{
      const retired=await before.connection.refresh(options());check(retired.state==='retired','original source retired in normal SDK snapshot');
      const retained=await retain.connection.refresh(options());check(retained.state==='ready'&&retained.generation===1,'original retained peer stays generation1');
      const status=await operation.status(options());check(status.state==='completed'&&status.recordId,'same original durable root completed');
+     if(publicMarker)check(publicMarker.operation_record_id===status.recordId,'public decoder names the same original durable root');
      current[i]=next;
      return {operation_id:operationId,record_id:status.recordId,source:before.connection.id,target:next.connection.id,
       retained:retain.connection.id,source_actor:before.actor,target_actor:targetActor,generation:phase+2,
       source_generation:phase+1,endpoint_id:targetEndpoint,device_id:spec.actors[targetActor].device.id,
-      readiness:evidence,reference,elapsed_ms:performance.now()-started,public_output:{audio:progress.get(next.connection.id).audio,video:progress.get(next.connection.id).video}};
+      readiness:evidence,public_video_ready:publicMarker??null,reference,elapsed_ms:performance.now()-started,public_output:{audio:progress.get(next.connection.id).audio,video:progress.get(next.connection.id).video}};
     }));
     for(const outcome of outcomes)if(outcome.status==='rejected')throw outcome.reason;
     moves.push(...outcomes.map(value=>value.value));
@@ -273,11 +374,15 @@ try{
     catch{cleanupFailures.push('session-end');}
    }
    for(const client of clients){try{await client.close(opts());}catch{cleanupFailures.push('sdk-close');}}
-   CanonicalWebRtcSignaling.prototype.completeReplacement=complete;ready.clear();byConnection.clear();active.clear();progress.clear();
+   BrowserClient.prototype.requestReplacementContinuation=continuation;
+   if(retainedPoll)await Promise.race([retainedPoll,new Promise(resolve=>setTimeout(resolve,500))]);
+   BrowserRtcConnection.begin=begin;BrowserRtcConnection.beginReplacement=beginReplacement;
+   globalThis.RTCPeerConnection=NativePeer;candidates.clear();retainedPeers.clear();
+   ready.clear();publicReady.clear();byConnection.clear();active.clear();progress.clear();
    for(const group of surfaces){for(const canvas of [group.canvas,group.measurement,...group.outputs]){canvas.width=0;canvas.height=0;}}
    if(!functionalFailure)check(cleanupFailures.length===0,'original owned browser work did not join');
   }
- },spec);
+ },{...spec,sampledRetainedAudio:process.env.CONNECT_GATE6_AUDIO_CUT_DIAGNOSTICS==='1'});
 }catch(error){primaryFailure=error;throw error;}
 finally{
  const cleanup=await closeOwnedChromium({browser,context,assets});

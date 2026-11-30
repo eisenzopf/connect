@@ -30,17 +30,24 @@ impl Runtime {
         started: &Arc<StartedReplacement>,
         until: tokio::time::Instant,
     ) -> Result<ColdCommit> {
-        // Select exactly once. In particular, this preserves the previously
-        // recorded F and its nonce rather than recreating it after a Busy turn.
+        // Keep an already selected public plan and its original frontier.
+        // Native plan selection can yield before any attempt is reserved.
         let plan = if root.public_video.required() {
             root.public_video.commit_plan()?
         } else {
-            self.core
-                .plan_staged_device_replacement(&root.handle, replacement_video(&root.plan)?)
-                .map_err(|error| {
-                    tracing::debug!(target:"connect_service::canonical_replacement",stage="managed-cold-select-plan",?error,"Managed replacement cold stage refused");
-                    super::super::projection::core_plan_error(error)
-                })?
+            let video = replacement_video(&root.plan)?;
+            let cancel = root.handle.cancellation();
+            super::cold_metadata::select_native_plan(until, [&self.stop, &cancel], || {
+                self
+                    .core
+                    .plan_staged_device_replacement(&root.handle, video.clone())
+                    .inspect_err(|error| {
+                        if !super::super::projection::is_core_metadata_busy(error) {
+                            tracing::debug!(target:"connect_service::canonical_replacement",stage="managed-cold-select-plan",?error,"Managed replacement cold stage refused");
+                        }
+                    })
+            })
+            .await?
         };
         let plan = if let Some(parent) = plan.media().private_predecessor() {
             let original = {
@@ -69,6 +76,7 @@ impl Runtime {
         .timestamp();
         let mut metadata: Option<Arc<connect_store::NativeReplacementCommitPreparation>> = None;
         let mut route_resource = None;
+        let planning_began = tokio::time::Instant::now();
         loop {
             let cancel = root.handle.cancellation();
             if self.stop.is_cancelled()
@@ -79,10 +87,12 @@ impl Runtime {
                 return Err(Error::forbidden());
             }
             let original_metadata = metadata.clone();
+            let mut turns = 0_u64;
             let (mut i, roles, prepared) = super::cold_metadata::read(
                 until,
                 [&self.stop, &cancel],
                 || {
+                    turns += 1;
                     let original_metadata = original_metadata.clone();
                     let plan = plan.clone();
                     Box::pin(async move {
@@ -125,7 +135,12 @@ impl Runtime {
                         Ok((i, roles, prepared))
                     })
                 },
-            ).await?;
+            ).await.inspect_err(|error| {
+                tracing::debug!(target:"connect_service::canonical_replacement",
+                    stage="managed-cold-planning-ended", operation_record=root.origin.record_id(),
+                    code=%error.code, turns, elapsed_ms=planning_began.elapsed().as_millis() as u64,
+                    "Original managed cut planning ended without facts");
+            })?;
             if metadata.is_none() {
                 metadata = Some(prepared.clone());
             }
@@ -215,12 +230,20 @@ impl Runtime {
                 })?;
             self.stage_dormant_replacement_routes(root, &adoption, plan.media().request(), until)
                 .await;
+            let core_began = tokio::time::Instant::now();
             let cut = self
                 .core
                 .prepare_staged_managed_cut(facts)
                 .await
                 .map_err(|error| {
-                    tracing::debug!(target:"connect_service::canonical_replacement",stage="managed-cold-prepare-core-cut",?error,"Managed replacement cold stage refused");
+                    tracing::debug!(target:"connect_service::canonical_replacement",
+                        stage="managed-cold-prepare-core-cut", operation_record=root.origin.record_id(),
+                        planning_turns=turns,
+                        before_core_ms=core_began.duration_since(planning_began).as_millis() as u64,
+                        core_ms=core_began.elapsed().as_millis() as u64, ?error,
+                        runtime_stopped=self.stop.is_cancelled(), root_cancelled=cancel.is_cancelled(),
+                        cutoff_elapsed=tokio::time::Instant::now() >= until,
+                        "Managed replacement cold stage refused");
                     super::super::projection::core_plan_error(error)
                 })?;
             #[cfg(feature="test-support")]

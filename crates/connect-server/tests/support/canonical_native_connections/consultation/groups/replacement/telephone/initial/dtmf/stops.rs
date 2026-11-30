@@ -40,36 +40,13 @@ pub(super) async fn signal_only(
     native: &mut [Peer],
     credential: &str,
 ) {
-    let store = f.server.store.clone();
-    let identity = f.peer.identity_id.clone();
-    let key = credential.to_owned();
-    let path = f.config.database.clone();
-    // A controlled credential withdrawal takes the actual Store writer fence;
-    // no already admitted media reader may survive this commit. This is not a
-    // claim of public credential-edit API qualification.
-    tokio::task::spawn_blocking(move || {
-        let _writer = store
-            .acquire_authority(
-                &[connect_store::AuthorityScope::identity(
-                    &identity,
-                    connect_store::AuthorityMode::Write,
-                )
-                .unwrap()],
-                &connect_store::AuthorityWait::new(Duration::from_secs(2)),
-            )
-            .unwrap();
-        let db = rusqlite::Connection::open(path).unwrap();
-        assert_eq!(
-            db.execute(
-                "UPDATE credentials SET operations='[\"dtmf.receive\"]' WHERE id=?1",
-                [key]
-            )
-            .unwrap(),
-            1
-        );
-    })
-    .await
-    .unwrap();
+    set_credential_operations(
+        f,
+        &f.peer.identity_id,
+        credential,
+        vec!["dtmf.receive".into()],
+    )
+    .await;
     // Let the actual call monitor cross its former media-only cleanup path,
     // and discard packets admitted before the withdrawal commit.
     tokio::time::sleep(Duration::from_millis(350)).await;
