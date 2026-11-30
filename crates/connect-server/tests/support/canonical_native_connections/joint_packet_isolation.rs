@@ -102,6 +102,13 @@ pub(super) async fn run(
         )
         .unwrap()
     });
+    let conversation: String = db
+        .query_row(
+            "SELECT s.conversation_id FROM sessions s JOIN connections c ON c.session_id=s.id WHERE c.id='video-source'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     drop(db);
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap();
@@ -143,12 +150,22 @@ pub(super) async fn run(
         eprintln!("Joint exclusion: projection watcher acknowledged its pause");
         let writer = worker_store
             .acquire_authority(
-                &[sign_write],
+                std::slice::from_ref(&sign_write),
                 &connect_store::AuthorityWait::new(Duration::from_secs(2)),
             )
             .unwrap();
         assert!(worker_store
             .try_acquire_authority(std::slice::from_ref(&sign_read))
+            .is_err());
+        let route_write = connect_store::AuthorityScope::conversation(
+            &conversation,
+            connect_store::AuthorityMode::Write,
+        )
+        .unwrap();
+        // A signaling write that also requests this live conversation cannot
+        // reserve its first scope. It must leave both admitted routes intact.
+        assert!(worker_store
+            .try_acquire_authority(&[sign_write, route_write])
             .is_err());
         service
             .with_native_registration_writers_for_test(route_ids, || {
@@ -269,6 +286,7 @@ pub(super) async fn run(
     while let Ok(Ok(_)) =
         tokio::time::timeout_at(drained, target[0].receive_native_media_datagram()).await
     {}
+    let _ = source[0].send_native_media_datagram(&datagram(sends[0], 18560, false));
     let _ = source[0].send_native_media_datagram(&datagram(sends[1], 32, true));
     let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
     while let Ok(result) =
@@ -279,6 +297,11 @@ pub(super) async fn run(
         assert_ne!(
             packet.stream_local_id, receives[1],
             "revoked video reached the retained target"
+        );
+        assert_eq!(
+            count_packet(&bytes, receives, &mut assembler).0,
+            0,
+            "revoked marked audio reached the retained target"
         );
     }
     println!("G6_JOINT_PACKET_ISOLATION first_vp8=1 audio={audio} vp8={video} callbacks={} packet_registrations=0 packet_sql=0 packet_projections=0 source_revoked=true audio_gap_ms={} video_gap_ms={}",after.0-before.0, gaps[0].as_millis(), gaps[1].as_millis());

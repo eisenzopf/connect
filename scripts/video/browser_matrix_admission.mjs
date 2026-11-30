@@ -295,7 +295,7 @@ try{
         const {installOriginalCompletionGate}=spec.originalCompletionDeferral
             ?await import('/_matrix/completion-gate.mjs'):{};
         const completionGate=spec.originalCompletionDeferral?installOriginalCompletionGate(spec.originalCompletionDeferral):null;
-        const {browserMatrixProgramme,browserMatrixKeepalive,retireBrowserMatrixProgramme,closeBrowserMatrixProgramme,browserMatrixCleanupMoves,browserMatrixRetirementStatistics}=await import('/_matrix/programme.mjs');
+        const {browserMatrixProgramme,browserMatrixKeepalive,retireBrowserMatrixProgramme,closeBrowserMatrixProgramme,joinBrowserMatrixLocalOwners,browserMatrixCleanupMoves,browserMatrixRetirementStatistics}=await import('/_matrix/programme.mjs');
         const pin=Uint8Array.from(spec.tls.leafSha256.match(/../g),value=>parseInt(value,16));
         let pinRefusal;
         if(selected==='webtransport'){
@@ -395,30 +395,29 @@ try{
                 }finally{retirementStatistics?.close();}
             }
             completionGate?.close();
-            const retirement=await retireBrowserMatrixProgramme({keepalive,report:programmeReport,retire:async()=>{
+            const retired=await retireBrowserMatrixProgramme({keepalive,report:programmeReport,retire:async()=>{
                 window.matrixPhase='original-retirement';
                 if(spec.stage==='quality'){
                     resourceTerminalRequested=true;
                     await resources('terminal',resourceClock.host+(programmeReport.terminal_ms-resourceClock.browser)/1000);
                     await window.matrixRetirementPhase(cycle.index,'terminal-acknowledged');
                 }
-                return retireBrowserMatrixAdmission({state,actors,plan,journal:event=>journal(event),cleanupMoves,
+                const retireClients=()=>retireBrowserMatrixAdmission({state,actors,plan,journal:event=>journal(event),cleanupMoves,
                     closeOriginalClients:perform=>retiredReferences.closeClients(perform),
                     ...(spec.stage==='quality'?{onRetirementPhase:phase=>window.matrixRetirementPhase(cycle.index,phase)}:{}),
                     ...(spec.stage!=='admission'?{terminalMs:programmeReport.terminal_ms,reason:'matrix-programme-complete'}:{})});
+                if(spec.stage!=='quality')return {retirement:await retireClients()};
+                return joinBrowserMatrixLocalOwners({
+                    observer,sources,hooks:retirementHooks,retireClients,mark:phase=>window.matrixRetirementPhase(cycle.index,phase),
+                    deadline:Math.min(cycleDeadline,programmeReport.terminal_ms+5000),
+                });
             }});
+            const {retirement}=retired;
             let idleResources;
             if(spec.stage==='quality'){
-                await window.matrixRetirementPhase(cycle.index,'admission-retired');
-                const renderer=await observer.close(phase=>window.matrixRetirementPhase(cycle.index,phase),
-                    Math.min(cycleDeadline,performance.now()+5000));
-                await window.matrixRetirementPhase(cycle.index,'renderer-closed');
-                await sources.close();
-                await window.matrixRetirementPhase(cycle.index,'sources-closed');
-                const sourceReferences=await sources.retireReferences(),source=sources.observation();
-                await window.matrixRetirementPhase(cycle.index,'source-references-retired');
-                const diagnosticHooks=await retirementHooks.finish();diagnosticHooksReported=true;
-                await window.matrixRetirementPhase(cycle.index,'diagnostics-retired');
+                const {renderer,sourceReferences,diagnosticHooks}=retired;
+                diagnosticHooksReported=true;
+                const source=sources.observation();
                 const peers=diagnosticHooks.peers,rtc=diagnosticHooks.rtc;
                 const transportOwnersJoined=diagnosticHooks.joined&&(selected==='webtransport'
                     ?peers.length>=4&&peers.every(p=>p.activeBindings===0&&p.queuedPackets===0&&p.queuedBytes===0)

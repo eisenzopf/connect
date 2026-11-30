@@ -863,8 +863,8 @@ impl Registry {
         Ok(())
     }
 
-    /// Invoke before any local writer waits for file admission; retain returned
-    /// notice until its original full Write interval and SQL outcome have ended.
+    /// Exclude publication before a writer waits for the resource fence. Retain
+    /// the notice until the original Write interval and SQL outcome have ended.
     pub(crate) fn before_write(
         self: &Arc<Self>,
         scopes: &[AuthorityScope],

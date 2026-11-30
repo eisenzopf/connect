@@ -59,6 +59,39 @@ export async function closeBrowserMatrixProgramme({keepalive,observer,sources,re
     return {outcomes,...(unrecorded?{failure:unrecorded.reason}:{})};
 }
 
+/** After the media programme terminal, fixture rendering and capture can
+ * retire while original client shutdown is in flight. Transport diagnostics
+ * still require the original client joins. */
+export async function joinBrowserMatrixLocalOwners({observer,sources,hooks,retireClients,mark,deadline}){
+    const clients=Promise.resolve().then(retireClients);
+    const outcomes=await Promise.allSettled([
+        clients,
+        Promise.resolve().then(async()=>{
+            const renderer=await observer.close(mark,deadline);
+            await mark('renderer-closed');
+            return renderer;
+        }),
+        Promise.resolve().then(async()=>{
+            await sources.close();
+            await mark('sources-closed');
+            const references=await sources.retireReferences();
+            await mark('source-references-retired');
+            return references;
+        }),
+        Promise.resolve().then(async()=>{
+            await clients;
+            await mark('admission-retired');
+            const diagnostics=await hooks.finish();
+            await mark('diagnostics-retired');
+            return diagnostics;
+        }),
+    ]);
+    const failed=outcomes.find(outcome=>outcome.status==='rejected');
+    if(failed)throw failed.reason;
+    const [retirement,renderer,sourceReferences,diagnosticHooks]=outcomes.map(outcome=>outcome.value);
+    return {retirement,renderer,sourceReferences,diagnosticHooks};
+}
+
 /** Read-only cleanup recovery for at most four already-submitted original moves.
  * This never changes programme results or submits/repeats a replacement. */
 export function browserMatrixCleanupMoves(input){

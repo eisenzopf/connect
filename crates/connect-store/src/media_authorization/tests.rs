@@ -187,6 +187,34 @@ fn local_writer_revokes_before_wait_and_drains_actual_io_without_renewing_queued
 }
 
 #[test]
+fn writer_blocked_at_signaling_admission_keeps_original_media_generation() {
+    let f = Fixture::new();
+    let signaling = AuthorityScope::identity("held-signaling", AuthorityMode::Write).unwrap();
+    let media = AuthorityScope::conversation("live-media", AuthorityMode::Read).unwrap();
+    let signaling_guard = f.manager.try_acquire(&[signaling.clone()]).unwrap();
+    let handle = f.register_for(&media, Instant::now() + Duration::from_secs(10));
+    let mut watcher = f.start();
+    let original = admit(&handle);
+    let stamp = original.stamp();
+
+    let blocked = f
+        .manager
+        .try_acquire(&[signaling, media.write_scope()])
+        .unwrap_err();
+    assert_eq!(blocked.code, "authority-busy");
+    assert!(original.current());
+    assert!(handle.admit_original(stamp).is_ok());
+
+    drop(signaling_guard);
+    drop(original);
+    let writer = f.manager.try_acquire(&[media.write_scope()]).unwrap();
+    assert!(handle.admit_original(stamp).is_err());
+    drop(writer);
+    assert!(admit(&handle).stamp() != stamp);
+    watcher.shutdown().unwrap();
+}
+
+#[test]
 fn monotonic_original_expiry_refuses_even_before_watcher_reaps_publication() {
     let f = Fixture::new();
     let deadline = Instant::now() + Duration::from_millis(100);

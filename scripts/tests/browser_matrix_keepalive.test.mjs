@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {browserMatrixKeepalive,retireBrowserMatrixProgramme,closeBrowserMatrixProgramme} from '../lib/browser_matrix_programme.mjs';
+import {browserMatrixKeepalive,retireBrowserMatrixProgramme,closeBrowserMatrixProgramme,joinBrowserMatrixLocalOwners} from '../lib/browser_matrix_programme.mjs';
 const deferred=()=>{let resolve;const promise=new Promise(value=>{resolve=value;});return {promise,resolve};};
 const flush=async()=>{for(let n=0;n<80;n++)await Promise.resolve();};
 
@@ -155,4 +155,31 @@ test('joined keepalive rejection preserves its exact original error after diagno
         assert.equal(f.owner.observation().failed,true);assert.throws(()=>f.owner.check(),error=>error===original);
         assert.equal(f.owner.close(),closing);await assert.rejects(f.owner.close(),error=>error===original);
     });
+});
+
+test('local owner retirement starts independent joins and waits for them after a failure', async () => {
+    const started=[];
+    let releaseClients,releaseSources;
+    const clientsClosed=new Promise(resolve=>{releaseClients=resolve;});
+    const sourcesClosed=new Promise(resolve=>{releaseSources=resolve;});
+    const originalFailure=new Error('renderer failed');
+    const work=joinBrowserMatrixLocalOwners({
+        retireClients(){started.push('clients');return clientsClosed;},
+        observer:{close(){started.push('renderer');throw originalFailure;}},
+        sources:{close(){started.push('source');return sourcesClosed;},retireReferences(){started.push('source-references');}},
+        hooks:{finish(){started.push('diagnostics');}},
+        mark:async()=>{},deadline:100,
+    });
+    let settled=false;
+    void work.then(()=>{settled=true;},()=>{settled=true;});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(started,['clients','renderer','source']);
+    assert.equal(settled,false);
+    releaseClients();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(started,['clients','renderer','source','diagnostics']);
+    assert.equal(settled,false);
+    releaseSources();
+    await assert.rejects(work,error=>error===originalFailure);
+    assert.equal(started.at(-1),'source-references');
 });

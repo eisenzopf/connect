@@ -13,6 +13,9 @@ from .transport_capture import BUFFERED_MEDIA_CAPTURE
 from .transport_matrix import digest
 
 BROWSER_CAPTURE_PATH = Path("packet-capture/browser.pcap")
+# Linux libpcap uses fixed-size TPACKET_V2 slots in immediate mode. Keep
+# block batching enabled so a burst of small datagrams can fill the ring.
+LINUX_BROWSER_CAPTURE = ("-B", "65536")
 
 
 class BrowserCapture:
@@ -31,10 +34,12 @@ class BrowserCapture:
     def start(self):
         self.directory.mkdir(mode=0o700)
         self.path, self.log = self.directory / BROWSER_CAPTURE_PATH.name, self.directory / "capture.log"
-        self.binary = "/usr/bin/tcpdump" if platform.system() == "Linux" else "/usr/sbin/tcpdump"
+        linux = platform.system() == "Linux"
+        self.binary = "/usr/bin/tcpdump" if linux else "/usr/sbin/tcpdump"
+        capture_buffer = LINUX_BROWSER_CAPTURE if linux else BUFFERED_MEDIA_CAPTURE
         self.binary_hash = digest(self.binary)
         self.stream = self.log.open("xb")
-        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, *BUFFERED_MEDIA_CAPTURE, "-s", "262144",
+        self.process = subprocess.Popen([self.binary, "-p", "-n", "-i", self.interface, *capture_buffer, "-s", "262144",
             "-c", str(self.packet_limit), "-w", str(self.path), self.filter], env=self.env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=self.stream, start_new_session=True)
         cutoff = time.monotonic() + 5

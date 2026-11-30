@@ -269,7 +269,7 @@ pub struct AuthorityGuardSet {
     // in normal operation; this owns no resource, permission or extra reader.
     _timing: Option<AuthorityTiming>,
     // Ends notification only after original resource guards have released.
-    _media_writer: Option<crate::media_authorization::WriterNotice>,
+    _media_writers: Vec<crate::media_authorization::WriterNotice>,
 }
 struct AuthorityTiming {
     started: Instant,
@@ -651,26 +651,17 @@ impl Manager {
                 .or_insert(scope.mode);
         }
         diagnostic.total = ordered.len();
-        // Notify before any scope acquisition can wait behind a cached media
-        // resource. The notice also excludes publication until this exact
-        // writer's original resource guards and SQL outcome have ended.
-        let writes = scopes
-            .iter()
-            .filter(|scope| scope.mode == AuthorityMode::Write)
-            .cloned()
-            .collect::<Vec<_>>();
-        let media_writer = if writes.is_empty() {
-            None
-        } else {
-            let registry = self
-                .media_snapshots
+        let registry = if ordered.values().any(|mode| *mode == AuthorityMode::Write) {
+            self.media_snapshots
                 .lock()
                 .map_err(|_| Error::storage())?
-                .upgrade();
-            registry
-                .map(|registry| registry.before_write(&writes))
-                .transpose()?
+                .upgrade()
+        } else {
+            None
         };
+        // Drop acquired file guards before their publication exclusions, also
+        // when a later scope fails to acquire.
+        let mut media_writers = Vec::new();
         let mut held = Vec::with_capacity(ordered.len());
         for (key, mode) in &ordered {
             diagnostic.scope(key.0, *mode);
@@ -686,6 +677,16 @@ impl Manager {
             lock_admission(admission.file(), *mode, wait)
                 .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelAdmission, error))?;
             if *mode == AuthorityMode::Write {
+                // Only withdraw this scope after the writer has reserved its
+                // admission. A writer parked at an earlier signaling scope
+                // must leave subsequent media publications usable.
+                if let Some(registry) = &registry {
+                    media_writers.push(registry.before_write(&[AuthorityScope {
+                        kind: key.0,
+                        id: key.1.clone(),
+                        mode: AuthorityMode::Write,
+                    }])?);
+                }
                 diagnostic.stage = "open-resource";
                 // The metadata LRU may have evicted this name while its
                 // original shared description is still live. Bind this open
@@ -731,7 +732,7 @@ impl Manager {
             scopes: ordered,
             _held: held,
             _timing: AuthorityTiming::capture(wait.is_some()),
-            _media_writer: media_writer,
+            _media_writers: media_writers,
         }))
     }
     // The caller owns this scope's shared admission description. A writer

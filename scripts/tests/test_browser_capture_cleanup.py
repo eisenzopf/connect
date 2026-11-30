@@ -77,27 +77,31 @@ def pcap(transport, *, empty=False, truncated=False, foreign=False):
 
 class CaptureCleanup(unittest.TestCase):
     def test_browser_media_capture_uses_buffered_writes_with_prompt_kernel_delivery(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            capture = BrowserCapture(Path(temporary) / "packet-capture",
-                interface="lo0", server_ip="127.0.0.1", native=4433,
-                wss=8443, media_start=40000, transport="chrome-wss-webrtc", env={})
+        for system, binary, interface, buffering in (
+            ("Darwin", "/usr/sbin/tcpdump", "lo0", ["-B", "4096", "--immediate-mode"]),
+            ("Linux", "/usr/bin/tcpdump", "br-original", ["-B", "65536"]),
+        ):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as temporary:
+                capture = BrowserCapture(Path(temporary) / "packet-capture",
+                    interface=interface, server_ip="127.0.0.1", native=4433,
+                    wss=8443, media_start=40000, transport="chrome-wss-webrtc", env={})
 
-            def start(argv, *, stderr, **kwargs):
-                self.assertEqual(argv[:8], ["/usr/sbin/tcpdump", "-p", "-n", "-i", "lo0",
-                    "-B", "4096", "--immediate-mode"])
-                self.assertNotIn("-U", argv)
-                self.assertIn("tcp port 8443", argv[-1])
-                stderr.write(b"listening on lo0, link-type NULL\n")
-                stderr.flush()
-                return SimpleNamespace()
+                def start(argv, *, stderr, **kwargs):
+                    self.assertEqual(argv[:6 + len(buffering)], [binary, "-p", "-n", "-i", interface,
+                        *buffering, "-s"])
+                    self.assertNotIn("-U", argv)
+                    self.assertIn("tcp port 8443", argv[-1])
+                    stderr.write(f"listening on {interface}, link-type EN10MB\n".encode())
+                    stderr.flush()
+                    return SimpleNamespace()
 
-            with (patch("lib.matrix_browser_capture.platform.system", return_value="Darwin"),
-                  patch("lib.matrix_browser_capture.digest", return_value="a" * 64),
-                  patch("lib.matrix_browser_capture.subprocess.Popen", side_effect=start)):
-                try:
-                    capture.start()
-                finally:
-                    capture.stream.close()
+                with (patch("lib.matrix_browser_capture.platform.system", return_value=system),
+                      patch("lib.matrix_browser_capture.digest", return_value="a" * 64),
+                      patch("lib.matrix_browser_capture.subprocess.Popen", side_effect=start)):
+                    try:
+                        capture.start()
+                    finally:
+                        capture.stream.close()
 
     def execute(self, *, transport="chrome-webtransport", empty=False, dropped=0, truncated=False, started=True, resource_cycles=1, captured_pairs=1, foreign=False):
         with tempfile.TemporaryDirectory() as temporary:
