@@ -1,4 +1,5 @@
 //! Saved-model lookup cannot stage a call with lost authority or bad provider data.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/vapi_call_setup.rs"]
 mod call_setup;

@@ -1,4 +1,5 @@
 //! First callback binds from private nonce proof, including lost POST receipt.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/vapi_bootstrap.rs"]
 mod bootstrap;

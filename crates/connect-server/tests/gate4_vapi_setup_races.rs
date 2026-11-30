@@ -1,4 +1,5 @@
 //! The final issuance checks current authority after an explicitly paused lookup.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/mcp_fixture.rs"]
 mod fixture;
