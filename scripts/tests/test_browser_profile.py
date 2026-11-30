@@ -107,10 +107,10 @@ class ChromeProfileContract(unittest.TestCase):
                 mock.patch.object(PROFILE.subprocess, 'check_output', return_value=version + '\n'):
             return PROFILE.create_profile('chrome', self.binary, destination, self.root_der)
 
-    def test_approved_mac157_seeds_actual_chrome157_schema_and_preserves_trust_bytes(self):
-        fixture_path = Path(__file__).resolve().parents[1] / 'fixtures/browser-profile/chrome157-patch52-server-certificate-schema.json'
+    def test_approved_mac_chrome_seeds_observed_schema_and_preserves_trust_bytes(self):
+        fixture_path = Path(__file__).resolve().parents[1] / 'fixtures/browser-profile/chrome158-patch88-server-certificate-schema.json'
         original = json.loads(fixture_path.read_text())
-        self.assertIs(original['observation_complete'], True, 'Actual .52 schema observation is required; pending or relabeled .39 evidence cannot pass')
+        self.assertIs(original['observation_complete'], True, 'The approved runtime requires an original empty-profile schema observation')
         for field in ['browser_binary_sha256', 'observation_report_sha256', 'original_database_sha256',
                       'normal_ca_calibration_sha256', 'untrusted_summary_sha256', 'configured_summary_sha256']:
             self.assertRegex(original[field], r'^[0-9a-f]{64}$')

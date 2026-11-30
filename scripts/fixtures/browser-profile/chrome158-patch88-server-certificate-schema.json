@@ -1,0 +1,81 @@
+{
+  "format": "connect/chrome-isolated-certificate-schema/1",
+  "client_platform": "macos-arm64",
+  "browser_version": "Google Chrome 158.0.8127.88",
+  "observation_complete": true,
+  "schema_source": "Actual Chrome 158.0.8127.88 empty private profile with separate configured and unconfigured loopback TLS controls.",
+  "expected_browser_binary_sha256": "97128b3c13f17642cd8d02d248dce61b7187351c0b547d5107716609d98e6348",
+  "browser_binary_sha256": "97128b3c13f17642cd8d02d248dce61b7187351c0b547d5107716609d98e6348",
+  "observation_report_sha256": "6d867492e733f71e346508574bb1987353ea97ad9f041407f488ff6a087253c6",
+  "original_database_sha256": "bc9f245118d71ee193fb657cdfada3462ab90750761fc45101a0de13fec604a2",
+  "historical_schema_reference": {
+    "path": "scripts/fixtures/browser-profile/chrome157-patch52-server-certificate-schema.json",
+    "sha256": "7744149dbf299fd4e2ff241b7036501ad1f8aa5d1287fd0628cf002e3c784179",
+    "browser_version": "Google Chrome 157.0.8103.52"
+  },
+  "tables": {
+    "meta": [
+      [
+        0,
+        "key",
+        "LONGVARCHAR",
+        1,
+        null,
+        1
+      ],
+      [
+        1,
+        "value",
+        "LONGVARCHAR",
+        0,
+        null,
+        0
+      ]
+    ],
+    "certificates": [
+      [
+        0,
+        "sha256hash_hex",
+        "TEXT",
+        0,
+        null,
+        1
+      ],
+      [
+        1,
+        "der_cert",
+        "BLOB",
+        1,
+        null,
+        0
+      ],
+      [
+        2,
+        "trust_settings",
+        "BLOB",
+        1,
+        null,
+        0
+      ]
+    ]
+  },
+  "meta": [
+    [
+      "last_compatible_version",
+      "1"
+    ],
+    [
+      "mmap_status",
+      "-1"
+    ],
+    [
+      "version",
+      "1"
+    ]
+  ],
+  "actual_original_certificate_rows": 0,
+  "scope": "Isolated SQLite schema and loopback HTTPS/WSS calibration. Matrix runtime update requires approval.",
+  "normal_ca_calibration_sha256": "7c7520823960c141ff3db65aad21202f492447bbf58fb6d04b0b51de8578df77",
+  "untrusted_summary_sha256": "8ff311dfdd25ebf86eda92d41782e3d47954c6bc8b4c4e8ac00523f803f237b1",
+  "configured_summary_sha256": "b0d93192836f5c5d8039b3955d28b57d0685c7cd6495dbe8e447857ea9b49527"
+}

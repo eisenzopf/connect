@@ -14087,6 +14087,7 @@
             "node_helper_candidate": "278505e",
             "node_helper_and_sdk_admission_checks_passed": 18,
             "node_helper_live_rehearsal_started": true,
+            "integrated_server_and_rust_tests_compile": {"revision": "48ad287be2532a5c7bd9572e8c834b3d372fa8af", "exit_code": 0, "javascript_fixture_checks": 18, "python_runner_checks": 60, "same_snapshot_staged_on_local_arm_vm": true, "webrtc_lifecycle_tests_passed": 9},
             "node_helper_live_rehearsal": {
               "revision": "278505ec7753a3e247e548d273eab1128cb5afa4",
               "report_sha256": "22e1a3822380b062a1d4863a31fb36b1fb918cb9ff4011f1dfcc544be2752e40",
