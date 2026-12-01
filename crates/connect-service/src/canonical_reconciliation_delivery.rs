@@ -287,6 +287,9 @@ impl Runtime {
         origin: Arc<NativeRequestOrigin>,
         physical: &Physical,
     ) -> Result<Arc<Listener>> {
+        // WSS carries the installed WebRTC release. Only the native QUIC and
+        // WebTransport peers can own this Store-authorized journal writer.
+        self.native_adapter(physical.binding.transport())?;
         let listener = Arc::new(Listener {
             entry,
             origin,

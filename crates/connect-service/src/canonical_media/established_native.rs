@@ -36,6 +36,23 @@ struct InstalledRoute {
 
 type Route = Arc<InstalledRoute>;
 
+pub(crate) struct PublishedReceiverVideo {
+    edge: SelectedRtpEdge,
+    epoch: Arc<Epoch>,
+}
+
+impl PublishedReceiverVideo {
+    pub(crate) fn binding(&self) -> &ReadyMediaBinding {
+        &self.edge.target.binding
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.epoch.current()
+            && !self.edge.source.is_retired()
+            && !self.edge.target.is_retired()
+    }
+}
+
 pub(crate) struct NativeQuicCutPlan {
     candidate: Arc<Connection>,
     pairs: Vec<QuicCutRoute>,
@@ -817,6 +834,52 @@ impl NativeQuicBindings {
                     .as_ref()
                     .is_some_and(|route| !route.authority.is_terminal())
             })
+    }
+
+    pub(super) fn published_receiver_video(
+        &self,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &MediaSource,
+    ) -> Option<PublishedReceiverVideo> {
+        let cut = self.replacement_cut.load_full()?;
+        if !cut.publication.is_published() {
+            return None;
+        }
+        let routes = self.routes.snapshot().ok()?;
+        let mut matches = routes
+            .selected(Some(&source.connection), &target.transport_id)
+            .iter()
+            .filter_map(|route| {
+                if !route
+                    .lease
+                    .epoch
+                    .cut
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, &cut))
+                {
+                    return None;
+                }
+                let RtpRouteSelection::Receive(edges) = route.selection.as_ref() else {
+                    return None;
+                };
+                let edge = edges.iter().find(|edge| {
+                    let b = &edge.target.binding;
+                    edge.target.transport == Transport::WebRtc
+                        && edge.source.matches_source(source)
+                        && b.negotiated.requested.medium == Medium::Video
+                        && b.negotiated.requested.logical_id == target.logical_id
+                        && b.transport_id == target.transport_id
+                        && b.generation == target.stream_generation
+                        && b.connection_generation == target.connection_generation
+                })?;
+                let candidate = PublishedReceiverVideo {
+                    edge: edge.clone(),
+                    epoch: route.lease.epoch.clone(),
+                };
+                candidate.current().then_some(candidate)
+            });
+        let exact = matches.next()?;
+        matches.next().is_none().then_some(exact)
     }
 
     pub(super) fn finish_replacement(&self) {

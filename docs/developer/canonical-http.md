@@ -316,6 +316,10 @@ sent as a JSON number.
 
 HTTP `connection.offer` remains an explicit 501 unsupported command. HTTP status
 and cancellation grant no native readiness, current media or OLD restoration.
+The signed WSS `connection.ready` event can carry `receiver_video_release`
+for the exact installed receiver B before the durable operation receipt. That
+event reports physical publication on the original peer. The HTTP observation
+continues to report durable completion and its recorded release.
 `activated` is meaningful only with the original completed ready result and
 actual same owned installation; stopped/no-Activated settlement is nonrenderable.
 `discarded` records actual original whole-candidate joins; fresh OLD/source

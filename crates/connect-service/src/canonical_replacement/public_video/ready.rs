@@ -135,6 +135,16 @@ impl Runtime {
             .ok_or_else(|| Error::new("not-ready", "Original B transport is not started"))?;
         let historical = root.public_video.existing_ready(&marker)?;
         let requested = (!historical).then_some(root.deadline);
+        let release_origin = requested
+            .map(|until| {
+                a.receiver_video_release_origin(
+                    root.origin.record_id(),
+                    root.handle.prepared_binding().generation(),
+                    until,
+                )
+            })
+            .transpose()
+            .map_err(admission::authority_error)?;
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Original B Ready command remains aliased"))?;
         // Release BOTH original application and shared reply Readers before
@@ -225,6 +235,15 @@ impl Runtime {
         } else {
             ReadyCapture::Repeated
         };
+        if matches!(&capture, ReadyCapture::FirstCapture) {
+            root.public_video
+                .release_origin
+                .set(super::installation::ReleaseOrigin {
+                    physical: Arc::downgrade(&physical),
+                    dispatch: release_origin.ok_or_else(Error::forbidden)?,
+                })
+                .map_err(|_| Error::forbidden())?;
+        }
         // Only test support may suspend the FIRST handler while its actual
         // signed Readers are still held, to prove neither phase entry nor a
         // concurrent repeated marker can publish their release early.

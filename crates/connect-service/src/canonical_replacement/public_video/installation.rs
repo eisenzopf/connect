@@ -2,6 +2,12 @@
 use super::super::start::StartedReplacement;
 use super::*;
 use connect_store::{NativeReplacementInstallationGuard, NativeReplacementPublicVideoPublication};
+use rvoip_uctp::v2::auth_dispatch::{AuthorityLease, ReceiverVideoReleaseOrigin};
+
+pub(super) struct ReleaseOrigin {
+    pub(super) physical: std::sync::Weak<crate::canonical_runtime::Physical>,
+    pub(super) dispatch: Arc<ReceiverVideoReleaseOrigin>,
+}
 
 pub(in crate::canonical_replacement) struct Guard<'a> {
     pub inner: Box<dyn NativeReplacementInstallationGuard + 'a>,
@@ -35,6 +41,59 @@ impl Preparation {
         }
         self.require_native_keyframe_submission()?;
         self.require_final_keyframe_submission()
+    }
+
+    /// Send the actual installed public receive floor on the original signed
+    /// peer. The durable completion retains exactly the same release later.
+    /// No temporary scene Read or SQL owner enters this delivery.
+    pub(in crate::canonical_replacement) fn enqueue_receiver_video_release(
+        &self,
+        root: &PreparedReplacement,
+        adoption: &crate::canonical_media::replacement::ReplacementAdoption,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        self.require_published_current(root)?;
+        let owner = self.release_origin.get().ok_or_else(Error::forbidden)?;
+        let physical = owner.physical.upgrade().ok_or_else(Error::forbidden)?;
+        let release = self
+            .receiver_video_boundary(root, true)
+            .ok_or_else(Error::forbidden)?;
+        let warm = self.warm.get().ok_or_else(Error::forbidden)?;
+        let scopes = warm.scopes();
+        let [scope] = scopes.as_slice() else {
+            return Err(Error::forbidden());
+        };
+        let selected = adoption
+            .published_receiver_video(scope.target(), scope.source())
+            .map(Arc::new)
+            .ok_or_else(Error::forbidden)?;
+        let binding = selected.binding().clone();
+        let physical_stop = physical.lifetime.clone();
+        let stop = stop.clone();
+        let original_stop = root.handle.cancellation();
+        let valid = selected.clone();
+        let lease = AuthorityLease::checking(
+            selected,
+            owner.dispatch.deadline(),
+            move || {
+                valid.current()
+                    && !physical_stop.is_cancelled()
+                    && !stop.is_cancelled()
+                    && !original_stop.is_cancelled()
+            },
+        );
+        let delivery = owner
+            .dispatch
+            .delivery(
+                &binding,
+                serde_json::to_value(release).map_err(|_| Error::storage())?,
+                lease,
+            )
+            .map_err(super::super::readiness::admission::authority_error)?;
+        physical
+            .video_releases
+            .enqueue(delivery)
+            .map_err(super::super::readiness::admission::authority_error)
     }
 }
 impl NativeReplacementInstallationGuard for Guard<'_> {

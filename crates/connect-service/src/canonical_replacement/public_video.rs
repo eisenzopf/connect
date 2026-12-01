@@ -45,6 +45,7 @@ pub(super) struct Preparation {
         Arc<rvoip_core::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
     >,
     ready: OnceLock<wire::ReadyMarker>,
+    release_origin: OnceLock<installation::ReleaseOrigin>,
     // Release publication belongs ONLY to the original capture winner, after
     // that handler drops its actual admitted signed Readers. No media grant.
     ready_readers_released: AtomicBool,
@@ -83,6 +84,7 @@ impl Preparation {
             bridge: Bridge::default(),
             bridge_scope: OnceLock::new(),
             ready: OnceLock::new(),
+            release_origin: OnceLock::new(),
             ready_readers_released: AtomicBool::new(false),
             ready_signal: tokio::sync::Notify::new(),
             ready_recorded: AtomicBool::new(false),

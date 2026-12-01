@@ -772,6 +772,17 @@ impl ReplacementAdoption {
         &self.entry
     }
 
+    pub(crate) fn published_receiver_video(
+        &self,
+        target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
+        source: &rvoip_core::staged_streams::MediaSource,
+    ) -> Option<super::established_native::PublishedReceiverVideo> {
+        self.entry
+            .established_quic
+            .as_ref()?
+            .published_receiver_video(target, source)
+    }
+
     pub(crate) fn has_native_quic_candidate(&self) -> bool {
         self.entry.established_quic.is_some()
     }

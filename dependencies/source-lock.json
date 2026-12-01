@@ -3902,6 +3902,12 @@
       "path": "patches/rvoip/connect-prove-refusal-result-schema-denial.patch",
       "sha256": "cabdf0a89543f6becbf5fd67ec5d9313a93d8f87389e31e8a6614fcd8b06191d",
       "source": "G6-058 verify forged results on failed UCTP operation receipts are rejected by the real envelope decoder, while other structurally valid mismatches reach the exact reply authority checks."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-original-webrtc-receiver-release.patch",
+      "sha256": "a91b0949425ca7011cffb7be35dada0ba37199ecc3d05ba0faeef3eef3d6e910",
+      "source": "G6-058 sign the exact installed WebRTC public receive floor to the original physical peer before journal settlement, and revalidate its current installed route at the reliable write."
     }
   ]
 }

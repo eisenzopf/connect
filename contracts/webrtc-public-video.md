@@ -40,11 +40,16 @@ ID/binding/cut/challenge. State/shape alone cannot supply the required owners.
 During ordinary replacement, Core continues delivering media to OLD while B warms. Once the
 target reports decoded readiness, Core drains OLD and records its last exposed
 original-frame ordinal. The warmed writer must submit an entire keyframe beyond
-that ordinal. On `completed` / `activated`, the signed operation response includes
-the top-level `receiver_video_release` with the final old ordinal, new keyframe
-ordinal, physical writer incarnation, primary SSRC and first public RTP timestamp.
-The warmed renderer applies that floor on the original track. Both ordinary and
-opt-in bridge handoffs use this final release. Only opt-in bridge warmup exposes
+that ordinal. After actual Core publication, the original target WSS peer can
+receive a signed, uncorrelated `connection.ready` with one public receive-only B
+descriptor and `receiver_video_release`. Its envelope names the original scoped
+operation and the target Connection. The release binds the final old ordinal,
+new keyframe ordinal, physical writer incarnation, primary SSRC and first public
+RTP timestamp. The installed selected route remains current through delivery.
+The warmed renderer applies the floor on its original track. The original
+`completed` / `activated` response records the same release and settles the
+operation separately. Both ordinary and opt-in bridge handoffs use this final
+release. Only opt-in bridge warmup exposes
 `receiver_video_pre_cut_keyframes` and the provisional `receiver_video_post_cut`.
 
 Before negotiated B binding, terminal cleanup emits no wire Phase or invented

@@ -554,6 +554,33 @@ impl Runtime {
                     drop(turn_resources.take());
                     drop(route_resource);
                     drop(source_phone);
+                    if root.public_video.required() {
+                        #[cfg(feature = "test-support")]
+                        if let Err(error) = self
+                            .media
+                            .await_replacement_projection_for_test(
+                                &format!("receiver-video-release:{}", root.origin.record_id()),
+                                false,
+                                root.deadline,
+                                &self.stop,
+                            )
+                            .await
+                        {
+                            tracing::debug!(code = %error.code, "Original release test pause ended");
+                        }
+                        if let Err(error) = root.public_video.enqueue_receiver_video_release(
+                            root,
+                            &adoption,
+                            &self.stop,
+                        ) {
+                            tracing::debug!(
+                                target: "connect_service::canonical_replacement",
+                                operation = %root.origin.request().operation_id,
+                                code = %error.code,
+                                "Original published receiver video notice was not queued"
+                            );
+                        }
+                    }
                     // Publication already happened. All original transient
                     // resource owners are gone. Start metadata activation on
                     // the SAME turn alongside, not after, the existing cleanup
