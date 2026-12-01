@@ -396,6 +396,9 @@ impl MediaPolicy for Policy {
         }) {
             return Some(private);
         }
+        if let Some(programme) = self.selected_programme_packet(scope, transport, binding) {
+            return Some(programme);
+        }
         if !self.uses_installed_rtp() {
             return None;
         }
@@ -424,7 +427,7 @@ impl MediaPolicy for Policy {
     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         if !matches!(scope.purpose, MediaPurpose::Control) {
             if let Some(programme) = self.programme.load_full() {
-                return programme.telephone_packet(self, scope);
+                return programme.boxed_packet(scope);
             }
         }
         if self.established.get().is_some() {

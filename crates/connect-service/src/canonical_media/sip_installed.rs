@@ -333,7 +333,7 @@ impl<'a> Requested<'a> {
     }
 }
 
-pub(super) fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpFormat> {
+pub(crate) fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpFormat> {
     let negotiated = &port.binding.negotiated;
     if negotiated.requested.medium != Medium::Audio {
         return Err(connect_protocol::Error::forbidden());
@@ -790,15 +790,21 @@ impl Policy {
             Err(error) => return Some(Err(error)),
         }
         match self.telephone_target(id) {
-            Ok(Some(leg)) if leg.uses_installed_rtp() => {
-                Some(leg.installed_routes().and_then(|routes| {
-                    if routes.private_audio_is_retired() {
-                        return Err(StreamControlError::Authority);
-                    }
-                    leg.installed_rtp(direction, scope, transport, binding)
-                }))
+            Ok(Some(leg)) => {
+                if let Some(programme) = leg.selected_programme_packet(scope, transport, binding) {
+                    return Some(programme);
+                }
+                if leg.uses_installed_rtp() {
+                    return Some(leg.installed_routes().and_then(|routes| {
+                        if routes.private_audio_is_retired() {
+                            return Err(StreamControlError::Authority);
+                        }
+                        leg.installed_rtp(direction, scope, transport, binding)
+                    }));
+                }
+                None
             }
-            Ok(_) => None,
+            Ok(None) => None,
             Err(error) => Some(Err(error)),
         }
     }

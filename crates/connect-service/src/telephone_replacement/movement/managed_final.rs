@@ -105,7 +105,7 @@ impl Runtime {
                 let mut requirements = prepared
                     .as_ref()
                     .expect("same linear cut")
-                    .try_final_replacement_audio_requirements()
+                    .try_final_replacement_packet_requirements()
                     .map_err(|e| {
                         if matches!(
                             e,
@@ -128,10 +128,19 @@ impl Runtime {
                     )
                     .map_err(|_| Error::forbidden())?;
                 let edges = std::mem::take(&mut requirements.replacement_audio_edges);
+                let selected_ports = std::mem::take(&mut requirements.replacement_rtp_edges);
+                let selected_publisher =
+                    std::mem::take(&mut requirements.replacement_rtp_publishers);
+                let selected_publisher = match selected_publisher.as_slice() {
+                    [] => None,
+                    [port] => Some(port.clone()),
+                    _ => return Err(Error::forbidden()),
+                };
                 let selected = super::super::programme::selected_peers(
                     &started.policy.pending.intent().replacement,
                     &started.policy.pending.intent().source,
                     &edges,
+                    &selected_ports,
                     &entries,
                 )?;
                 let bank = FinalResourceBank::capture(requirements, |id| {
@@ -228,16 +237,42 @@ impl Runtime {
                             .iter()
                             .map(|peer| peer.request())
                             .collect::<Vec<_>>();
-                        store
-                            .stage_telephone_programme(&original, &peers, &stage_wait, cut)
+                        store.stage_telephone_programme(&original, &peers, &stage_wait, cut)
                     })
                     .await?;
-                    staged_programme = Some((edges.clone(), programme));
+                    staged_programme = Some((
+                        edges.clone(),
+                        selected_publisher.clone(),
+                        selected_ports.clone(),
+                        programme,
+                    ));
                 }
-                let (original_edges, programme) = staged_programme
-                    .as_ref()
-                    .expect("sealed original programme");
-                if original_edges != &edges {
+                let (original_edges, original_publisher, original_ports, programme) =
+                    staged_programme
+                        .as_ref()
+                        .expect("sealed original programme");
+                let same_port =
+                    |left: &rvoip_core::staged_streams::SelectedRtpPort,
+                     right: &rvoip_core::staged_streams::SelectedRtpPort| {
+                        left.connection == right.connection
+                            && left.matches(right.transport, &right.binding)
+                    };
+                let same_publisher =
+                    match (original_publisher.as_ref(), selected_publisher.as_ref()) {
+                        (None, None) => true,
+                        (Some(old), Some(new)) => same_port(old, new),
+                        _ => false,
+                    };
+                if original_edges != &edges
+                    || !same_publisher
+                    || original_ports.len() != selected_ports.len()
+                    || original_ports.iter().any(|old| {
+                        !selected_ports.iter().any(|new| {
+                            same_port(&old.target, &new.target)
+                                && same_port(&old.source, &new.source)
+                        })
+                    })
+                {
                     return Err(Error::forbidden());
                 }
                 let programme = programme.clone();
@@ -328,8 +363,15 @@ impl Runtime {
                         // publishes. Its sealed admission still rejects every
                         // packet until the exact handle reaches COMMITTED.
                         let routes = super::super::programme::Programme::bind(
-                            &started.policy, programme.clone(), owner.clone(), binding,
-                        ).map_err(|_| Error::forbidden())?;
+                            &started.policy,
+                            programme.clone(),
+                            owner.clone(),
+                            binding,
+                            selected_publisher.clone(),
+                            &selected_ports,
+                            entries,
+                        )
+                        .map_err(|_| Error::forbidden())?;
                         started.policy.programme.store(Some(routes));
                         match self.core.try_commit_prepared_managed_cut(
                             prepared.take().expect("one linear cut"),
