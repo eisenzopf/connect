@@ -60,11 +60,15 @@ fn prepared(subscribe: bool) -> EpochFixture {
     }
 }
 
+fn fixture_scene_write(s: &EpochFixture) -> crate::NativeReplacementSceneRead {
+    super::super::commit::fixture_scene_write_until(
+        &s.f.store, &s.origin, &s.sources,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)), None,
+    ).unwrap()
+}
+
 fn apply(s: &EpochFixture, phase: Phase) {
-    let read =
-        s.f.store
-            .try_native_replacement_scene_write(&s.origin, &s.sources)
-            .unwrap();
+    let read = fixture_scene_write(s);
     let attempt =
         s.f.store
             .begin_native_replacement_media_phase(s.origin.clone(), phase, read.media())
@@ -151,12 +155,7 @@ fn private_receiver_epoch_eligibility_observes_current_authority_and_original_ro
         "cancel",
     ] {
         let s = activated(true);
-        assert!(s
-            .f
-            .store
-            .try_native_replacement_receiver_epoch_read(&s.origin)
-            .unwrap()
-            .current());
+        assert!(receiver_eligibility(&s).unwrap().current());
         let foreign = Fixture::new();
         assert!(foreign
             .store
@@ -239,16 +238,8 @@ fn private_receiver_epoch_eligibility_observes_current_authority_and_original_ro
 fn private_receiver_epoch_eligibility_ends_when_the_same_movement_commit_starts() {
     let s = activated(true);
     apply(&s, Phase::Readiness);
-    assert!(s
-        .f
-        .store
-        .try_native_replacement_receiver_epoch_read(&s.origin)
-        .unwrap()
-        .current());
-    let scene =
-        s.f.store
-            .try_native_replacement_scene_write(&s.origin, &s.sources)
-            .unwrap();
+    assert!(receiver_eligibility(&s).unwrap().current());
+    let scene = fixture_scene_write(&s);
     let _attempt =
         s.f.store
             .begin_native_replacement_commit(s.origin.clone(), &scene)

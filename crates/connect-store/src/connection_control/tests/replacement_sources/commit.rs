@@ -518,7 +518,7 @@ fn assert_resource_peer_dependencies(
 
 // Fixture setup may defer the SAME metadata-only scene admission under one
 // fixed budget. No begin/applied/record call is inside this retry boundary.
-fn fixture_scene_write_until(
+pub(super) fn fixture_scene_write_until(
     store: &Store,
     origin: &NativeReplacementMediaOrigin,
     sources: &[Arc<NativeMediaOrigin>],
