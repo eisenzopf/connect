@@ -32,12 +32,23 @@ code{overflow-wrap:anywhere}.receipt{font-size:.9rem;color:var(--muted)}
 <h1>Give admitted media its own route lifetime</h1>
 <p class="summary">Keep one Connect control contract. Authorize at admission and on relevant changes. Let each media worker own its installed routes and let the old route keep playing until its authorized successor proves it can take over.</p>
 <p>The last complete G6-058 run recorded <strong>6 passed, 5 failed, 21 blocked</strong>. The strongest product evidence places several stalls at the boundary between control-owned authorization and realtime delivery. A separate storage failure and archive cascade prevented most cells from running. Both problems need closure.</p>
-<p>Implementation and tests are paused for review. Current qualification starts on the Mac Studio. A later full matrix remains subject to owner authorization and includes the local ARM guest required by the original acceptance scope.</p>
+<p>Implementation was authorized on December 1, 2026. Current qualification starts on the Mac Studio. A later full matrix remains subject to owner authorization and includes the local ARM guest required by the original acceptance scope.</p>
 <nav aria-label="Sections">
-<a href="#assessment">Assessment and receipts</a><a href="#parley">Parley</a><a href="#architecture">Proposed design</a><a href="#fix-order">Fix plan</a><a href="#qualification">Qualification</a><a href="#scale">Carrier scale</a>
+<a href="#progress">Implementation progress</a><a href="#assessment">Assessment and receipts</a><a href="#parley">Parley</a><a href="#architecture">Proposed design</a><a href="#fix-order">Fix plan</a><a href="#qualification">Qualification</a><a href="#scale">Carrier scale</a>
 </nav>
 </header>
 
+<section id="progress">
+<h2>Implementation progress</h2>
+<p>The coordinator owns <code>codex/g6058-route-architecture</code> on LaCie and integrates reviewed changes from isolated branches. Mac media tests run serially. Each item below remains open until its required normal-entry-point evidence is recorded.</p>
+<div class="ledger">
+<article id="RA-01"><h3>RA-01 · Mac fixture readiness · In progress</h3><p>Coordinator. The sealed physical peer has an application-entry probe before timed media setup, and pre-programme failure can be archived only after its exact owner joins. Twenty fixture, 19 archive and 14 matrix-wiring tests passed on <code>75dd0ba6</code>. Actual release peer rebuild and repeated sealed launch proof are running. Original media thresholds and deadlines still apply.</p></article>
+<article id="RA-02"><h3>RA-02 · Established route lifetime · In progress</h3><p>Store agent. Remove the dependence of established Native QUIC packet lifetimes on temporary writer intent. Preserve exact authorization at initial publication and stop affected routes at actual rights reduction or expiry. Required tests cover held no-op control, matching real revoke, disjoint route continuity and stale egress.</p></article>
+<article id="RA-03"><h3>RA-03 · Installed Service packet binding · In progress</h3><p>Service and Core agent. Publish one validated established source/receiver binding at admission and cutover. Remove packet-time fallback construction and phase reclassification for that installed path. Verify the signed public SDK and actual adapter pump, including the interval between candidate readiness and committed cut.</p></article>
+<article id="RA-04"><h3>RA-04 · Transport media ownership · In progress</h3><p>SIP and rvoip agent. Complete per-dialog codec, direction, receive generation and RTP-writer installation. Verify exact RTP/RTCP behavior and preserve protocol timing during signaling holds. The coordinator is integrating the previously verified immutable Native and WebRTC registries and readiness witness into the same candidate.</p></article>
+<article id="RA-05"><h3>RA-05 · Integrated handoff and qualification · Pending dependencies</h3><p>Coordinator and SDK owner. After RA-02 and RA-03, require the signed two-Session Native QUIC programme to survive control holds and execute all original handoffs. Then qualify Chrome, Firefox, WebTransport and SIP through normal entry points, run all eight Mac-local cells serially and publish their actual verdicts. The original 32-cell qualification remains a later owner-authorized run.</p></article>
+</div>
+</section>
 <section id="assessment">
 <h2>What failed and what the evidence proves</h2>
 <p>The sealed run used <code>987533112339e562ce32948e7a371beb4302f50e</code>. Of 432 requirements, 128 passed, five failed and 299 were blocked. Both Mac local Native QUIC signing cohorts and local Chrome and Firefox WebRTC ES256 failed the aggregate duplex-quality requirement. The remote Chrome WebTransport EdDSA failure was at topology entry and evidence attribution. The 21 blocked cells consist of one additional storage preflight refusal and 20 archive-backpressure blocks. Their behavior verdicts are unknown.</p>
