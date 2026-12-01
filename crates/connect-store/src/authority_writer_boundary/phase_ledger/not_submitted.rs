@@ -108,6 +108,21 @@ impl State {
         })
     }
 
+    pub(crate) fn native_offer_ready_ledger<'a>(
+        self: &Arc<Self>,
+        store: &Store,
+        c: &'a Connection,
+        proof: &crate::PeerAuthorityGuard,
+        lease: &crate::NativeOfferLease,
+        details: &str,
+        now: i64,
+    ) -> Result<Permit<'a>> {
+        let scopes = Store::peer_scopes(proof);
+        self.original_row_ledger(store, c, scopes, || {
+            scoped::native_offer_ready_capture(store, c, scopes, lease, details, now)
+        })
+    }
+
     fn original_row_ledger<'a>(
         self: &Arc<Self>,
         store: &Store,

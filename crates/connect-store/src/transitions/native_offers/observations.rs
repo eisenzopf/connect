@@ -182,7 +182,12 @@ impl Store {
             ready.stream_revision,
             &readiness,
         )?;
-        let changed=tx.execute("UPDATE connections SET state='ready',revision=revision+1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1 AND state='preparing' AND generation=?5 AND observed_runtime_id IS NULL",params![lease.connection,self.runtime_epoch(),crate::now(),details.to_string(),lease.generation]).map_err(|_|Error::storage())?;
+        let now = crate::now();
+        let details = details.to_string();
+        let permit = self
+            .authority_writer_boundary
+            .native_offer_ready_ledger(self, &tx, proof, lease, &details, now)?;
+        let changed=tx.execute("UPDATE connections SET state='ready',revision=revision+1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1 AND state='preparing' AND generation=?5 AND observed_runtime_id IS NULL",params![lease.connection,self.runtime_epoch(),now,details,lease.generation]).map_err(|_|Error::storage())?;
         if changed != 1 {
             return Err(Error::forbidden());
         }
@@ -193,7 +198,7 @@ impl Store {
         .map_err(|_| Error::storage())?;
         // Release pending reservations and replace them with active cleanup room
         // before inserting the completed fact and ready audience fanout.
-        tx.execute("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1",params![lease.record,crate::now(),details.to_string()]).map_err(|_|Error::storage())?;
+        tx.execute("UPDATE operations SET state='completed',revision=revision+1,updated_at=?2,result_json=?3 WHERE record_id=?1",params![lease.record,now,details]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record,lease.connection,self.runtime_epoch(),lease.generation]).map_err(|_|Error::storage())?;
         rows::event(&tx, &lease.record, "operation_updated", self)?;
         fact(&tx, self, &row, "connection_ready")?;
@@ -202,6 +207,7 @@ impl Store {
         }
         self.require_peer_source(&tx, proof, credential)?;
         workers::invalidate(&tx, &lease.record)?;
+        drop(permit);
         let result = rows::view(&tx, &actor, rows::by_record(&tx, &lease.record)?)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(result)

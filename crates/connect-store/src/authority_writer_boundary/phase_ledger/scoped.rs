@@ -7,10 +7,12 @@ use rusqlite::types::Value;
 use std::collections::BTreeMap;
 mod retirement;
 pub(crate) use retirement::retire_plan;
+mod initial_receive;
+mod native_offer;
 mod strict_validation;
 mod telephone_programme;
-mod initial_receive;
 pub(super) use initial_receive::capture as initial_receive_capture;
+pub(super) use native_offer::capture as native_offer_ready_capture;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Table {
