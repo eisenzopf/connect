@@ -693,6 +693,29 @@ impl Runner {
                 Err(error) => return Err(error),
             }
         }
+        if !private {
+            loop {
+                match runtime.media.enroll_selected_route(
+                    &runtime.core,
+                    &sid,
+                    &leg.connection(),
+                    None,
+                ) {
+                    Ok(()) => break,
+                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy)
+                        if tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::select! { biased;
+                            _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
+                            _ = cancel.cancelled() => return Err(Error::forbidden()),
+                            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+                            _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+                        }
+                    }
+                    Err(_) => return Err(Error::forbidden()),
+                }
+            }
+        }
         writer
             .media
             .set(origin.clone())

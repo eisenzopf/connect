@@ -585,6 +585,12 @@ async fn initial_selected_signal_case(
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
+    let held_writer_observation = if signal == Some("matching-store-writer") {
+        subscriptions::scoped_writer_case(&f, &room.id, &peer, &mut native[0]).await
+    } else {
+        Ok(())
+    };
+    #[cfg(feature = "test-support")]
     if let Some(((release, holder), runtime_id, before, started)) = registration {
         let after = f
             .server
@@ -663,6 +669,7 @@ async fn initial_selected_signal_case(
             "subscription-binding-busy"
                 | "subscription-rehearsal"
                 | "registration-held"
+                | "matching-store-writer"
                 | "received-custody"
                 | "received-rejected-timing"
                 | "received-authority"
@@ -743,6 +750,10 @@ async fn initial_selected_signal_case(
     native[0].client.close();
 
     f.server.shutdown().await.unwrap();
+    #[cfg(feature = "test-support")]
+    if let Err(failure) = held_writer_observation {
+        std::panic::resume_unwind(failure);
+    }
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
     assert_eq!(
         db.query_row(

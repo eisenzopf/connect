@@ -376,6 +376,24 @@ impl MediaAuthorityLease for Fresh {
     }
 }
 impl MediaPolicy for Policy {
+    fn current_established_rtp_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: rvoip_core::Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        use crate::canonical_media::sip_installed::Direction;
+        if !self.uses_installed_rtp() {
+            return None;
+        }
+        let direction = match scope.purpose {
+            MediaPurpose::Publish => Direction::Publish,
+            MediaPurpose::Receive { .. } => Direction::IntoSip,
+            MediaPurpose::Control => return None,
+        };
+        Some(self.installed_rtp(direction, scope, transport, binding))
+    }
+
     fn current_audio_preparation(
         &self,
         scope: &MediaScope<'_>,

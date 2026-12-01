@@ -2,6 +2,7 @@
 //! refresh job, never a packet grant. Packets can only read published handles.
 use super::*;
 use crate::canonical_runtime::Runtime;
+use super::sip_installed::Requested;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Owned by one physical endpoint. Credential successors start unenrolled.
@@ -65,7 +66,7 @@ impl Policy {
         Ok(Endpoint::Native(self.entry(id)?, None))
     }
 
-    pub(super) fn enroll_selected_route(
+    pub(crate) fn enroll_selected_route(
         &self,
         core: &rvoip_core::Orchestrator,
         session: &SessionId,
@@ -74,9 +75,32 @@ impl Policy {
     ) -> ControlResult<()> {
         use Endpoint::*;
         let target_id = target;
+        let source_id = source;
         let target = self.enrollment_endpoint(target)?;
         let source = source.map(|id| self.enrollment_endpoint(id)).transpose()?;
         match (target, source) {
+            (Initial(leg), None) if leg.uses_installed_rtp() => {
+                let ports = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                if ports.is_empty() {
+                    return Err(StreamControlError::NotReady);
+                }
+                for port in &ports {
+                    leg.enroll_installed_rtp(&self.store, Requested::publish(port))?;
+                }
+                Ok(())
+            }
+            (Telephone(leg), None) if leg.established_origin().is_some() => {
+                let ports = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                if ports.is_empty() {
+                    return Err(StreamControlError::NotReady);
+                }
+                for port in &ports {
+                    leg.enroll_installed_rtp(&self.store, Requested::publish(port))?;
+                }
+                Ok(())
+            }
             (Native(target, None), None) if target.has_ordinary_established_rtp() => {
                 let publishers = core.try_selected_rtp_publishers(session, target_id)
                     .map_err(super::established_native::core_rtp_metadata_error)?;
@@ -110,6 +134,28 @@ impl Policy {
                 .map_err(packet_authority_error),
             (Initial(leg), None) => leg.enroll_snapshot_route(&self.store, None),
             (Telephone(leg), None) => leg.enroll_snapshot_route(&self.store, None),
+            (Initial(leg), Some(Native(native, None)))
+            | (Native(native, None), Some(Initial(leg)))
+                if leg.uses_installed_rtp() && native.has_ordinary_established_rtp() =>
+            {
+                let edges = core.try_selected_rtp_pair(session, target_id, source_id.ok_or(StreamControlError::Authority)?)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                for edge in &edges {
+                    leg.enroll_installed_rtp(&self.store, Requested::pair(&native, edge))?;
+                }
+                Ok(())
+            }
+            (Telephone(leg), Some(Native(native, None)))
+            | (Native(native, None), Some(Telephone(leg)))
+                if leg.established_origin().is_some() && native.has_ordinary_established_rtp() =>
+            {
+                let edges = core.try_selected_rtp_pair(session, target_id, source_id.ok_or(StreamControlError::Authority)?)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                for edge in &edges {
+                    leg.enroll_installed_rtp(&self.store, Requested::pair(&native, edge))?;
+                }
+                Ok(())
+            }
             (Initial(leg), Some(Native(native, _))) | (Native(native, _), Some(Initial(leg))) => {
                 leg.enroll_snapshot_route(&self.store, Some(&native))
             }

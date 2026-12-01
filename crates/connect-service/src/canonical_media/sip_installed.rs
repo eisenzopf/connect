@@ -1,0 +1,476 @@
+//! Exact SIP Audio ports with one retained, revocable packet lease per route.
+use super::*;
+use connect_store::{EstablishedRtpFormat, SipEstablishedMedia, SipEstablishedPacketEpoch};
+use rvoip_core::{
+    relationships::{BindingState, ConnectionBinding, Membership},
+    staged_streams::{PacketEpoch, SelectedRtpEdge, SelectedRtpPort},
+    stream_lifecycle::{MediaFormat, ReadyMediaBinding},
+    Transport,
+};
+use tokio_util::sync::CancellationToken;
+
+type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
+type Route = Arc<Installed>;
+
+pub(crate) struct Sides {
+    target: MediaOwner,
+    source: Option<MediaOwner>,
+    phone_role: String,
+}
+struct Installed {
+    permit: SipEstablishedMedia<Sides>,
+    target: SelectedRtpPort,
+    source: Option<SelectedRtpPort>,
+    source_member: Option<Membership>,
+    lease: Arc<Lease>,
+}
+struct Lease {
+    owner: MediaOwner,
+    principal: AuthenticatedPrincipal,
+    expires: chrono::DateTime<chrono::Utc>,
+    epoch: Arc<Epoch>,
+}
+struct Epoch {
+    authority: SipEstablishedPacketEpoch,
+    target: ConnectionBinding,
+    source: Option<ConnectionBinding>,
+    target_port: SelectedRtpPort,
+    source_port: Option<SelectedRtpPort>,
+    stop: CancellationToken,
+}
+
+impl PacketEpoch for Epoch {
+    fn current(&self) -> bool {
+        !self.stop.is_cancelled()
+            && self.target.state() == BindingState::Active
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|source| source.state() == BindingState::Active)
+            && !self.target_port.is_retired()
+            && self
+                .source_port
+                .as_ref()
+                .is_none_or(|source| !source.is_retired())
+            && self.authority.current()
+    }
+}
+
+impl MediaAuthorityLease for Lease {
+    fn authority(&self) -> &MediaOwner {
+        &self.owner
+    }
+    fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        Some(self.expires)
+    }
+    fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
+        Some(self.epoch.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Paths {
+    publish: Vec<Route>,
+    into_sip: BTreeMap<ConnectionId, Vec<Route>>,
+    out_of_sip: BTreeMap<ConnectionId, Vec<Route>>,
+}
+
+#[derive(Default)]
+pub(crate) struct PacketRoutes {
+    paths: Published<Paths>,
+}
+
+pub(crate) struct Requested<'a> {
+    pub(crate) native: Option<&'a Arc<Connection>>,
+    pub(crate) direction: Direction,
+    pub(crate) target: &'a SelectedRtpPort,
+    pub(crate) source: Option<&'a SelectedRtpPort>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Publish,
+    IntoSip,
+    OutOfSip,
+}
+
+impl<'a> Requested<'a> {
+    pub(crate) fn publish(port: &'a SelectedRtpPort) -> Self {
+        Self {
+            native: None,
+            direction: Direction::Publish,
+            target: port,
+            source: None,
+        }
+    }
+
+    pub(crate) fn pair(native: &'a Arc<Connection>, edge: &'a SelectedRtpEdge) -> Self {
+        Self {
+            native: Some(native),
+            direction: if edge.target.transport == Transport::Sip {
+                Direction::IntoSip
+            } else {
+                Direction::OutOfSip
+            },
+            target: &edge.target,
+            source: Some(&edge.source),
+        }
+    }
+
+    fn key(&self) -> Option<&ConnectionId> {
+        match self.direction {
+            Direction::Publish => None,
+            Direction::IntoSip => self.source.map(|port| &port.connection),
+            Direction::OutOfSip => Some(&self.target.connection),
+        }
+    }
+}
+
+fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpFormat> {
+    let negotiated = &port.binding.negotiated;
+    if negotiated.requested.medium != Medium::Audio {
+        return Err(connect_protocol::Error::forbidden());
+    }
+    let MediaFormat::Encoded { name, .. } = &negotiated.format else {
+        return Err(connect_protocol::Error::forbidden());
+    };
+    EstablishedRtpFormat::new("audio", name)
+}
+
+impl PacketRoutes {
+    pub(crate) fn install(
+        &self,
+        request: Requested<'_>,
+        stop: CancellationToken,
+        sip_principal: &AuthenticatedPrincipal,
+        authorize: impl FnOnce(
+            Option<(&Arc<NativeMediaOrigin>, &EstablishedRtpFormat)>,
+            &mut dyn FnMut(
+                MediaOwner,
+                &str,
+                Option<&NativeMediaRead>,
+            ) -> connect_protocol::Result<Sides>,
+        ) -> connect_protocol::Result<SipEstablishedMedia<Sides>>,
+    ) -> connect_protocol::Result<()> {
+        let key = request.key();
+        let current = self
+            .paths
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        if current
+            .routes(request.direction, key)
+            .iter()
+            .any(|route| route.matches_request(&request))
+        {
+            return Ok(());
+        }
+        let target_format = audio(request.target)?;
+        let source_format = request.source.map(audio).transpose()?;
+        let selected = match request.direction {
+            Direction::Publish => None,
+            Direction::IntoSip => source_format.as_ref(),
+            Direction::OutOfSip => Some(&target_format),
+        };
+        let native_origin = request.native.map(|native| &native.origin);
+        let mut compose = |mut phone: MediaOwner, role: &str, read: Option<&NativeMediaRead>| {
+            let sip_port = if request.direction == Direction::OutOfSip {
+                request
+                    .source
+                    .ok_or_else(connect_protocol::Error::forbidden)?
+            } else {
+                request.target
+            };
+            if sip_port.transport != Transport::Sip
+                || phone.connection.connection() != &sip_port.connection
+                || phone.connection.generation() != sip_port.binding.connection_generation
+            {
+                return Err(connect_protocol::Error::forbidden());
+            }
+            phone.may_control = false;
+            match (request.direction, request.native, read) {
+                (Direction::Publish, None, None) => Ok(Sides {
+                    target: phone,
+                    source: None,
+                    phone_role: role.into(),
+                }),
+                (direction, Some(entry), Some(read)) => {
+                    let (port, receiving) = if direction == Direction::OutOfSip {
+                        if !read.permits_subscriptions() {
+                            return Err(connect_protocol::Error::forbidden());
+                        }
+                        (request.target, true)
+                    } else {
+                        (
+                            request
+                                .source
+                                .ok_or_else(connect_protocol::Error::forbidden)?,
+                            false,
+                        )
+                    };
+                    if port.connection.as_str() != entry.origin.runtime_connection_id()
+                        || port.binding.connection_generation != entry.origin.generation()
+                    {
+                        return Err(connect_protocol::Error::forbidden());
+                    }
+                    let native = entry
+                        .owner(read.target(), &entry.principal, receiving)
+                        .and_then(|owner| {
+                            entry
+                                .activation()?
+                                .ok_or(StreamControlError::NotReady)?
+                                .current(owner)
+                        })
+                        .map_err(packet_prepare_error)?;
+                    if receiving {
+                        Ok(Sides {
+                            target: native,
+                            source: Some(phone),
+                            phone_role: role.into(),
+                        })
+                    } else {
+                        phone.may_route_source = true;
+                        if !phone.send_media.contains(&Medium::Audio) {
+                            return Err(connect_protocol::Error::forbidden());
+                        }
+                        Ok(Sides {
+                            target: phone,
+                            source: Some(native),
+                            phone_role: role.into(),
+                        })
+                    }
+                }
+                _ => Err(connect_protocol::Error::forbidden()),
+            }
+        };
+        let permit = authorize(native_origin.zip(selected), &mut compose)?;
+        let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        let sides = permit.admit()?;
+        let lease = Arc::new(Lease {
+            owner: sides.target.clone(),
+            principal: if request.direction == Direction::OutOfSip {
+                request
+                    .native
+                    .ok_or_else(connect_protocol::Error::forbidden)?
+                    .principal
+                    .clone()
+            } else {
+                sip_principal.clone()
+            },
+            expires,
+            epoch: Arc::new(Epoch {
+                authority: permit.packet_epoch(),
+                target: sides.target.connection.clone(),
+                source: sides
+                    .source
+                    .as_ref()
+                    .map(|source| source.connection.clone()),
+                target_port: request.target.clone(),
+                source_port: request.source.cloned(),
+                stop,
+            }),
+        });
+        let installed = Arc::new(Installed {
+            source_member: sides.source.as_ref().map(|source| source.member.clone()),
+            permit,
+            target: request.target.clone(),
+            source: request.source.cloned(),
+            lease,
+        });
+        let mut paths = self.paths.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                packet_prepare_error(StreamControlError::NotReady)
+            }
+            std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::storage(),
+        })?;
+        paths.prune();
+        if paths.publish.len()
+            + paths.into_sip.values().map(Vec::len).sum::<usize>()
+            + paths.out_of_sip.values().map(Vec::len).sum::<usize>()
+            >= 1024
+        {
+            return Err(connect_protocol::Error::new(
+                "capacity-exceeded",
+                "Installed SIP route capacity exhausted",
+            ));
+        }
+        let routes = paths.routes_mut(request.direction, key);
+        if routes.iter().any(|route| route.matches_request(&request)) {
+            return Ok(());
+        }
+        routes.push(installed);
+        Ok(())
+    }
+
+    pub(crate) fn admit(
+        &self,
+        direction: Direction,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Admit {
+        let (key, source) = match (direction, scope.purpose) {
+            (Direction::Publish, MediaPurpose::Publish) => (None, None),
+            (Direction::IntoSip, MediaPurpose::Receive { source }) => {
+                (Some(&source.connection), Some(source))
+            }
+            (Direction::OutOfSip, MediaPurpose::Receive { source }) => {
+                (Some(scope.connection), Some(source))
+            }
+            _ => return Err(StreamControlError::Authority),
+        };
+        let paths = self.paths.snapshot().map_err(denied)?;
+        let route = paths
+            .routes(direction, key)
+            .iter()
+            .find(|route| {
+                let owner = &route.lease.owner;
+                owner.connection.connection() == scope.connection
+                    && owner.member.conversation() == scope.conversation
+                    && owner.presence.session() == scope.session
+                    && rvoip_core::staged_streams::reliable_data::same_credential(
+                        &route.lease.principal,
+                        scope.principal,
+                    )
+                    && route.target.matches(transport, binding)
+                    && match (route.source.as_ref(), route.source_member.as_ref(), source) {
+                        (None, None, None) => true,
+                        (Some(port), Some(member), Some(source)) => {
+                            port.matches_source(source)
+                                && source.conversation == *member.conversation()
+                                && source.session == *route.lease.owner.presence.session()
+                                && source.participant == *member.participant()
+                                && source.membership_epoch == member.epoch()
+                        }
+                        _ => false,
+                    }
+                    && route.lease.epoch.current()
+            })
+            .ok_or(StreamControlError::Authority)?;
+        Ok(route.lease.clone())
+    }
+
+    pub(crate) fn current_publish_role(&self) -> Option<String> {
+        self.paths
+            .snapshot()
+            .ok()?
+            .publish
+            .iter()
+            .find_map(|route| {
+                route
+                    .lease
+                    .epoch
+                    .current()
+                    .then(|| {
+                        route
+                            .permit
+                            .admit()
+                            .ok()
+                            .map(|facts| facts.phone_role.clone())
+                    })
+                    .flatten()
+            })
+    }
+}
+
+impl Installed {
+    fn matches_request(&self, request: &Requested<'_>) -> bool {
+        !self.permit.is_terminal()
+            && self
+                .target
+                .matches(request.target.transport, &request.target.binding)
+            && match (self.source.as_ref(), request.source) {
+                (None, None) => true,
+                (Some(actual), Some(request)) => {
+                    actual.matches(request.transport, &request.binding)
+                }
+                _ => false,
+            }
+    }
+}
+
+impl Paths {
+    fn prune(&mut self) {
+        let retain = |routes: &mut Vec<Route>| {
+            routes.retain(|route| {
+                !route.permit.is_terminal()
+                    && !route.target.is_retired()
+                    && !route
+                        .source
+                        .as_ref()
+                        .is_some_and(SelectedRtpPort::is_retired)
+            });
+            !routes.is_empty()
+        };
+        retain(&mut self.publish);
+        self.into_sip.retain(|_, routes| retain(routes));
+        self.out_of_sip.retain(|_, routes| retain(routes));
+    }
+
+    fn routes(&self, direction: Direction, key: Option<&ConnectionId>) -> &[Route] {
+        match direction {
+            Direction::Publish => &self.publish,
+            Direction::IntoSip => key
+                .and_then(|id| self.into_sip.get(id))
+                .map_or(&[], Vec::as_slice),
+            Direction::OutOfSip => key
+                .and_then(|id| self.out_of_sip.get(id))
+                .map_or(&[], Vec::as_slice),
+        }
+    }
+
+    fn routes_mut(&mut self, direction: Direction, key: Option<&ConnectionId>) -> &mut Vec<Route> {
+        match direction {
+            Direction::Publish => &mut self.publish,
+            Direction::IntoSip => self
+                .into_sip
+                .entry(key.expect("checked SIP input").clone())
+                .or_default(),
+            Direction::OutOfSip => self
+                .out_of_sip
+                .entry(key.expect("checked SIP output").clone())
+                .or_default(),
+        }
+    }
+}
+
+impl Policy {
+    pub(super) fn current_sip_rtp_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<Admit> {
+        let (id, direction) = match (transport, scope.purpose) {
+            (Transport::Sip, MediaPurpose::Publish) => (scope.connection, Direction::Publish),
+            (Transport::Sip, MediaPurpose::Receive { .. }) => {
+                (scope.connection, Direction::IntoSip)
+            }
+            (_, MediaPurpose::Receive { source }) => (&source.connection, Direction::OutOfSip),
+            _ => return None,
+        };
+        match self.initial_target(id) {
+            Ok(Some(leg)) if leg.uses_installed_rtp() => {
+                return Some(leg.installed_rtp(direction, scope, transport, binding))
+            }
+            Ok(_) => {}
+            Err(error) => return Some(Err(error)),
+        }
+        match self.telephone_target(id) {
+            Ok(Some(leg)) if leg.uses_installed_rtp() => {
+                Some(leg.installed_rtp(direction, scope, transport, binding))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        }
+    }
+}
+
+pub(crate) fn packet_prepare_error(error: StreamControlError) -> connect_protocol::Error {
+    match error {
+        StreamControlError::NotReady | StreamControlError::MetadataBusy => {
+            connect_protocol::Error::new("authority-busy", "Installed SIP RTP binding is not ready")
+        }
+        _ => connect_protocol::Error::forbidden(),
+    }
+}

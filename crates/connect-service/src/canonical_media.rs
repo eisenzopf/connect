@@ -26,6 +26,7 @@ pub(crate) mod replacement;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod source_binding_witness;
+pub(crate) mod sip_installed;
 mod sources;
 #[cfg(feature = "test-support")]
 pub(crate) mod video_preparation_fixture;
@@ -1251,7 +1252,11 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        if transport == Transport::Sip {
+            return self.current_sip_rtp_packet(scope, transport, binding);
+        }
         self.current_native_quic_packet(scope, transport, binding)
+            .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
     }
     fn current_original_old_video_restore(
         &self,

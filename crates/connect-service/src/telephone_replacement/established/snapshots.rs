@@ -1,5 +1,6 @@
 //! Bounded routing metadata only. Real IO authority belongs to the Store lease.
 use super::*;
+use crate::canonical_media::sip_installed::{self, Direction, PacketRoutes, Requested};
 use crate::canonical_media::weak_identity::WeakIdentity;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use connect_store::{TelephoneMediaSnapshot, TelephoneMediaSnapshotStamp};
@@ -42,12 +43,14 @@ impl Route {
 pub(super) struct Routes {
     published: ArcSwap<BTreeMap<Option<Key>, Arc<Route>>>,
     registration: Mutex<()>,
+    installed: PacketRoutes,
 }
 impl Default for Routes {
     fn default() -> Self {
         Self {
             published: ArcSwap::from_pointee(BTreeMap::new()),
             registration: Mutex::new(()),
+            installed: PacketRoutes::default(),
         }
     }
 }
@@ -61,6 +64,61 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl media::Policy {
+    pub(crate) fn uses_installed_rtp(&self) -> bool {
+        self.established.get().is_some() && self.programme.load().is_none()
+    }
+
+    pub(crate) fn enroll_installed_rtp(
+        &self,
+        store: &connect_store::Store,
+        requested: Requested<'_>,
+    ) -> ControlResult<()> {
+        let established = self.established.get().ok_or(StreamControlError::NotReady)?;
+        let runtime = self
+            .runtime
+            .upgrade()
+            .ok_or(StreamControlError::Cancelled)?;
+        established
+            .snapshots
+            .installed
+            .install(
+                requested,
+                runtime.stop.clone(),
+                &self.principal()?,
+                |peer, compose| {
+                    store.try_install_replacement_sip_established(
+                        established.origin.clone(),
+                        peer,
+                        |read, native| {
+                            let owner = self
+                                .established_owner(read)
+                                .map_err(sip_installed::packet_prepare_error)?;
+                            compose(owner, read.role(), native)
+                        },
+                    )
+                },
+            )
+            .map_err(error)
+    }
+
+    pub(crate) fn installed_rtp(
+        &self,
+        direction: Direction,
+        scope: &MediaScope<'_>,
+        transport: rvoip_core::Transport,
+        binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
+        if direction != Direction::OutOfSip {
+            self.established_scope(scope)?;
+        }
+        self.established
+            .get()
+            .ok_or(StreamControlError::NotReady)?
+            .snapshots
+            .installed
+            .admit(direction, scope, transport, binding)
+    }
+
     /// Control-only liveness and role observation. Reuse the already enrolled
     /// original unary epoch while valid. A miss cannot prove revocation; the
     /// durable fallback distinguishes real loss from refreshed or busy metadata.
@@ -68,10 +126,12 @@ impl media::Policy {
         &self,
         fallback: impl FnOnce() -> connect_protocol::Result<Option<String>>,
     ) -> connect_protocol::Result<Option<String>> {
-        if let Ok((_, read)) = self.snapshot_read(None) {
-            if read.current() {
-                return Ok(Some(read.telephone().role().to_owned()));
-            }
+        if let Some(role) = self
+            .established
+            .get()
+            .and_then(|established| established.snapshots.installed.current_publish_role())
+        {
+            return Ok(Some(role));
         }
         fallback()
     }
@@ -94,7 +154,10 @@ impl media::Policy {
         // owner even when cold registration is held and no SQL fallback is available.
         self.control_role_or(|| Err(connect_protocol::Error::storage()))?
             .ok_or_else(connect_protocol::Error::forbidden)?;
-        let leg = self.leg.upgrade().ok_or_else(connect_protocol::Error::forbidden)?;
+        let leg = self
+            .leg
+            .upgrade()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
         if !leg.context.with_mapping_writer_for_test(hold) {
             return Err(connect_protocol::Error::forbidden());
         }
