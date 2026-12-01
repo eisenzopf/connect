@@ -311,4 +311,3 @@ fn settled_handoff_adopts_only_its_applied_same_device_credential() {
     assert!(!installed.packet_epoch().current());
     assert!(unaffected.packet_epoch().current());
 }
-

@@ -424,6 +424,7 @@ fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_
 fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confirmation() {
     let s = Scene::with_controller(Some("private-installed-checked-pair"));
     let store = &s.f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
     let plan = s.plan();
     let (attempt, read) = s.start(plan.clone());
     let seal = store
