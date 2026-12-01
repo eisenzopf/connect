@@ -15,7 +15,7 @@ index 2ad9690..575f95c 100644
 +        Ok(())
 +    }).await.unwrap();
 +    for owner in ["alice", "bob"] {
-+        let epoch = bank[owner].epoch.load_full();
++        let epoch = bank[owner].lease.load_full().epoch.clone();
 +        epoch.0.store(false, Ordering::Release);
 +        assert!(matches!(feedback.dispatch_current(deadline(), |_, _| async {
 +            panic!("revoked original sender or receiver reached feedback IO")
