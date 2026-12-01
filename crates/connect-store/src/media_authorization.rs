@@ -428,10 +428,13 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // Only control-plane callers remove publication. A media miss must not
         // unexpectedly become the last cached fence destructor on the hot path.
         let withdrawn = self.publication.swap(None);
-        if let Some(generation) = &withdrawn {
-            trace_snapshot::<T>(self.id, generation.number, "withdraw", reason, scope);
+        let had_publication = withdrawn.is_some();
+        if let Some(generation) = withdrawn {
+            let number = generation.number;
+            drop(generation);
+            trace_snapshot::<T>(self.id, number, "withdraw", reason, scope);
         }
-        if withdrawn.is_some() || refused.is_some() {
+        if had_publication || refused.is_some() {
             if let Ok(mut attempt) = self.attempt.lock() {
                 attempt.sequence = None;
             }
