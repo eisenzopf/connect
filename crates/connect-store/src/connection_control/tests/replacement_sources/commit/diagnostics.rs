@@ -105,21 +105,26 @@ fn captured_projection_drains_brief_primary_sql_exclusion_within_original_admiss
     let (first, phases) = std::thread::scope(|workers| {
         let (locked, ready) = std::sync::mpsc::sync_channel(0);
         let (release, released) = std::sync::mpsc::sync_channel(0);
+        let (unlocked, observed_unlock) = std::sync::mpsc::sync_channel(0);
         let store = &m.f.store;
         let holder = workers.spawn(move || {
             let sql = store.connection().unwrap();
             locked.send(()).unwrap();
             released.recv().unwrap();
-            // Short-lived real command SQL contention. No authority writer is
-            // held by this owner, and no physical operation is manufactured.
-            std::thread::sleep(std::time::Duration::from_millis(2));
             drop(sql);
+            unlocked.send(()).unwrap();
         });
         ready.recv().unwrap();
-        release.send(()).unwrap();
         let (result, phases) = crate::scoped_phase_timing::collect(|| {
-            m.f.store
-                .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+            crate::authority_admission::with_primary_sql_wait_probe(
+                move || {
+                    release.send(()).unwrap();
+                    observed_unlock.recv().unwrap();
+                },
+                || m.f.store.project_native_replacement_committed(
+                    &capture, &MetadataOnlyInstalled,
+                ),
+            )
         });
         holder.join().unwrap();
         (result, phases)

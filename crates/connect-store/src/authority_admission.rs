@@ -336,3 +336,39 @@ pub(crate) fn with_passive_admission_probe<T>(
     let _reset = Reset;
     call()
 }
+
+
+// One actual primary SQL contention observation for deterministic Store
+// fixtures. The original wait budget remains in the production caller.
+#[cfg(test)]
+thread_local! {
+    static PRIMARY_SQL_WAIT_PROBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) fn observe_primary_sql_wait() {
+    let probe = PRIMARY_SQL_WAIT_PROBE.with(|slot| slot.borrow_mut().take());
+    if let Some(probe) = probe {
+        probe();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_primary_sql_wait_probe<T>(
+    probe: impl FnOnce() + 'static,
+    call: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PRIMARY_SQL_WAIT_PROBE.with(|slot| slot.borrow_mut().take());
+        }
+    }
+    PRIMARY_SQL_WAIT_PROBE.with(|slot| {
+        assert!(slot.borrow().is_none(), "nested primary SQL wait probe");
+        *slot.borrow_mut() = Some(Box::new(probe));
+    });
+    let _reset = Reset;
+    call()
+}

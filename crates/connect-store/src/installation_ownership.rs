@@ -763,6 +763,8 @@ impl Store {
                     return Ok(connection);
                 }
                 Err(error) if error.code == "authority-busy" => {
+                    #[cfg(test)]
+                    crate::authority_admission::observe_primary_sql_wait();
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 Err(error) => return Err(error),
