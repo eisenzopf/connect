@@ -7,6 +7,8 @@ use std::panic::AssertUnwindSafe;
 use tokio::sync::oneshot;
 #[path = "initial_av/revocation.rs"]
 mod revocation;
+#[path = "initial_av/established.rs"]
+mod established;
 const OPERATION: &str = "representative-initial-av-select-3-with-contention";
 const TARGET: usize = 3;
 const OLD: [usize; 2] = [0, 2];
@@ -101,6 +103,7 @@ async fn faults(
     scene: Arc<std::sync::atomic::AtomicUsize>,
     progress: &[SharedProgress],
     masters: &[programme::Source],
+    require_established_continuity: bool,
     until: Instant,
 ) -> TestResult<()> {
     let mut release = None;
@@ -119,14 +122,17 @@ async fn faults(
                 &[AuthorityScope::conversation(&cid, AuthorityMode::Write)?],
                 &AuthorityWait::new(until.saturating_duration_since(Instant::now())),
             )?;
-            let _ = entered_tx.send(());
+            let _ = entered_tx.send(Instant::now());
             let _ = release_rx.blocking_recv();
             drop(guard);
             connect_protocol::Result::Ok(())
         }));
-        timeout_at(until, entered_rx).await??;
+        let writer_entered = timeout_at(until, entered_rx).await??;
         admission.store(2, Ordering::Release);
         reached(&admission, 3, until).await?;
+        if require_established_continuity {
+            established::verify_held_matching_writer(progress, masters, writer_entered, until).await;
+        }
         release
             .take()
             .unwrap()
@@ -271,15 +277,31 @@ async fn ephemeral_signed_initial_six_source_av_revokes_only_the_affected_route(
     initial_six_source_av(Scenario::EphemeralRevocation).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn durable_established_av_keeps_decoding_while_matching_writer_and_sql_are_held() {
+    initial_six_source_av(Scenario::DurableEstablished).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn ephemeral_established_av_keeps_decoding_while_matching_writer_and_sql_are_held() {
+    initial_six_source_av(Scenario::EphemeralEstablished).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Durable,
     EphemeralIsolation,
     EphemeralRevocation,
+    DurableEstablished,
+    EphemeralEstablished,
 }
 
 async fn initial_six_source_av(scenario: Scenario) {
-    let ephemeral = scenario != Scenario::Durable;
+    let ephemeral = !matches!(scenario, Scenario::Durable | Scenario::DurableEstablished);
+    let established = matches!(
+        scenario,
+        Scenario::DurableEstablished | Scenario::EphemeralEstablished
+    );
     let revoke = scenario == Scenario::EphemeralRevocation;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     if std::env::var_os("RUST_LOG").is_some() {
@@ -548,7 +570,7 @@ async fn initial_six_source_av(scenario: Scenario) {
         };
         let(control,held)=tokio::join!(AssertUnwindSafe(original).catch_unwind(),AssertUnwindSafe(faults(
             &f, room.id().as_str(), unrelated.as_ref().map(|other| other.id().as_str()),
-            admission.clone(), scene.clone(), &progress, &masters, until,
+            admission.clone(), scene.clone(), &progress, &masters, established, until,
         )).catch_unwind());
         let done=match control {Ok(done)=>done,Err(p)=>std::panic::resume_unwind(p)};
         let held=match held {Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)};held.unwrap();
