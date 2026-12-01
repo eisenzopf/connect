@@ -25,6 +25,7 @@ thead th {font-weight: 650}
 <nav aria-label="Plan navigation">
 <a href="#fixes">Fixes and verification</a>
 <a href="#cell-coverage">All 32 cells</a>
+<a href="#media-lanes">Media and signaling isolation</a>
 <a href="#authority-stalls">Shared authority stalls</a>
 <a href="#memory">Ephemeral Store</a>
 <a href="#qualification">Rerun criteria</a>
@@ -77,13 +78,37 @@ thead th {font-weight: 650}
 </article>
 <article id="receive-refresh">
 <h3>6. Identify and fix receive snapshot withdrawal after a completed move</h3>
-<p><strong>Refusal path proven. Trigger and fix open.</strong> In Firefox cycle 3, four receivers recorded 22 authorization-refresh refusals each after both moves committed. All six senders maintained cadence. The archived per-packet reason could be an absent or stale snapshot. The receipt lacks the generating withdrawal event.</p>
+<p><strong>Expiry trigger identified. Focused verification pending.</strong> In Firefox cycle 3, four receivers recorded 22 authorization-refresh refusals each after both moves committed. They included one moved receiver and one retained receiver from each conversation. The sealed Store independently records the original candidate reservations expiring at 16:02:19 UTC, matching the first refusal at 16:02:19.001 UTC. The durable established rights remained valid. The commit path kept the original preparation handle and its provisional deadline in ordinary routing. A fresh ordinary snapshot must carry only the established generation and current route facts. The old preparation remains bounded by its original deadline, and a genuine revocation still stops the affected route.</p>
 <p><strong>Store and browser fixture.</strong> The optional <code>--trace-snapshot-lifecycle</code> trace correlates the source and receiver route with publication and withdrawal by generation and identifies expiry, local and external writer scope, registry failure and fact changes. It records on the control side and keeps the packet path unchanged. Reproduce the original Firefox programme with the trace, packet capture and receiver decode timing. If unrelated work withdraws the receive snapshot, narrow the writer or invalidate only the changed route. If a lease expires despite stable authorization, repair publication before expiry and keep genuine expiry and revocation enforced. Verify both the measured trigger and revocation under held signaling, then require the original sender and receiver frame witnesses and the original thresholds in all three cycles.</p>
 </article>
 <article id="retained-context">
 <h3>7. Separate terminal record expiry from media and retained provider context</h3>
 <p><strong>Scope audit in progress.</strong> Terminal record retention still uses conversation/member Write scopes. Narrowing the writer requires exact record custody for provider effects that use retained context across I/O. The provider Store and Service paths must hold the selected record and revision through effect settlement. Treat private/native provider delivery and the Vapi message path as separate entry points. Only switch retention to exact record writes after each lookup, recheck and transport lifetime is wired and tested.</p>
 <p><strong>Verification.</strong> Hold a matching record writer and prove protected effect dispatch waits or returns bounded busy. Hold an unrelated writer and prove it can proceed. Run expiry while media and signaling are independently held. Require strict expiry of eligible terminal data, retained context protected through its effect, continuous decoded audio and video, and immediate stop on a real media authorization change. Use local fakes for provider I/O.</p>
+</article>
+</section>
+<section id="media-lanes">
+<h2>Media continuity while signaling is held</h2>
+<p>Admission and route preparation belong to control. Once admitted, a packet uses its installed transport, codec, queue and current generation. Signaling publishes route changes. Withdrawal and retirement close the affected route immediately through its local lifetime flag. Completing an offer, status read, unrelated move or Store maintenance never gates packet delivery. During a handoff the old route keeps playing while the new receiver prepares and proves readiness.</p>
+<article>
+<h3>Transport diagnostics and the shared UDP driver</h3>
+<p><strong>Reproduced and verified at the driver.</strong> A held diagnostic output blocked real sibling wire egress during Quinn retirement. The server now sends enabled diagnostics from its QUIC, WebRTC and native media executors through a bounded nonblocking writer. The six focused Mac checks passed, including the before-and-after loopback and one held-sink proof per executor. Integrated three-cycle media qualification is pending. <a href="file:///Volumes/LaCie/Connect-G6-058/media-diagnostics-unit-tests.log">Driver and writer test log</a></p>
+</article>
+<article>
+<h3>Native QUIC and WebTransport receive lookups</h3>
+<p><strong>Direct wait confirmed by code audit. Patch and regression prepared.</strong> RTP, RTCP and feedback all used the same router mutex as control-side reservation and retirement, even on their independent executor. The adapter owner publishes immutable stream bindings on state change. Media keeps the original generation and local stop state. The regression holds the actual writer across marked sibling traffic, retires one route and checks both precise refusal and uninterrupted sibling delivery.</p>
+</article>
+<article>
+<h3>WebRTC audio and video fanout</h3>
+<p><strong>Direct wait confirmed by code audit. Patch and regression prepared.</strong> The source pump iterated a sharded registry whose write guards came from signaling registration and cleanup. The adapter owner publishes immutable port membership and keeps each port's local readiness and stop check. Picture feedback uses nonwaiting route lookup. The regression uses the real fanout and Core port workers with the actual registry writer held. Check exact audio and video originals, a real local stop, retained sibling media and cleanup. Live browser decode remains part of qualification.</p>
+</article>
+<article>
+<h3>SIP audio send and receive</h3>
+<p><strong>Direct waits confirmed by code audit. Fix open.</strong> The bound SIP writer still resolves shared RTP and codec maps per frame and then awaits the dialog RTP mutex to obtain a sender. Signaling can hold that mutex while updating the remote RTP peer. The receive callback also reads shared direction and subscriber maps. The SIP owner must bind codec, RTP sender and callback lifetime to the prepared generation, publish direction and mute changes locally, and retain generation closure on BYE and re-INVITE. Verify PCMU and PCMA in both directions under real controller and map writer holds, then exercise a targeted stop and a sibling call.</p>
+</article>
+<article>
+<h3>Store writer isolation</h3>
+<p><strong>End-to-end decode proof pending.</strong> The Store owner tests the original in-memory runtime under an exclusive SQLite transaction and a disjoint conversation Write. Keep decoded Opus and VP8 flowing on both admitted sides, then prove targeted revocation stops the affected route. The coordinator requires that proof alongside the adapter regressions before asking to rerun the 32-cell matrix.</p>
 </article>
 </section>
 <section id="cell-coverage">
