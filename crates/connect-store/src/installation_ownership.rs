@@ -677,9 +677,25 @@ impl Store {
     }
     #[track_caller]
     pub(crate) fn connection(&self) -> Result<ConnectionGuard<'_>> {
+        self.connection_with_owner(self.runtime_ownership.permit(&self.path)?)
+    }
+    /// Local bookkeeping still needs the actual installation lease, even where
+    /// the schema does not require a writer for an existing authority subject.
+    #[track_caller]
+    pub(crate) fn connection_for_local_mutation(&self) -> Result<ConnectionGuard<'_>> {
+        let owner = match self.runtime_ownership.permit(&self.path)? {
+            Some(owner) => owner,
+            None => InstallationOwnership::for_store(&self.path)?,
+        };
+        self.connection_with_owner(Some(owner))
+    }
+    #[track_caller]
+    fn connection_with_owner(
+        &self,
+        owner: Option<Arc<InstallationOwnership>>,
+    ) -> Result<ConnectionGuard<'_>> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_sql();
-        let owner = self.runtime_ownership.permit(&self.path)?;
         let connection = self.connection.lock().map_err(|_| Error::storage())?;
         let timing = SqlCustodyTiming::capture();
         // Retirement can happen while this caller is waiting for SQLite.

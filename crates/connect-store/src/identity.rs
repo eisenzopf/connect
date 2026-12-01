@@ -129,7 +129,7 @@ pub struct IssuedCredential {
 }
 impl Store {
     pub fn create_identity(&self, alias: &str) -> Result<Identity> {
-        let connection = self.connection()?;
+        let connection = self.connection_for_local_mutation()?;
         create_identity_on_connection(&connection, alias)
     }
     /// Protected local provisioning with one atomic creation receipt. Current
