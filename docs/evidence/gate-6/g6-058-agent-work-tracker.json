@@ -14197,5 +14197,34 @@
         "controlled-clock retention soak"
       ]
     }
+  },
+  "failure_recovery_98753311_integrated_store_checkpoint": {
+    "observed_at": "2026-12-01T16:03:57+00:00",
+    "source_revision": "8ea30bf022718b5c698d6bbe3b1dc10419b70d22",
+    "counts_by_filter": {
+      "retention": 13,
+      "ephemeral_": 8,
+      "bounded_peer": 2,
+      "purge_batches_skip_unsettled": 1
+    },
+    "worker_retention_test": {
+      "scope": "unit Store, includes SQLite reader contention and rollback",
+      "waves": 6,
+      "rows_per_wave": 256,
+      "sqlite_pages_after_every_wave": 1255,
+      "process_peak_rss_bytes": 59080704
+    },
+    "browser": {
+      "source": "37767185",
+      "firefox": "First two cycles failed all six A/V routes simultaneously before a move could commit. Cycle 1 aligned 1679 publishing authority refusals over 592ms with receiver loss. Candidate-only cleanup writer under investigation."
+    },
+    "open": [
+      "Chrome live admission",
+      "Firefox exact cleanup writer and original committed sender-switch reproduction",
+      "both native signing cohorts",
+      "original VM and macOS remote focused producers and drainage",
+      "normal server startup and Live SDK plus A/V proof"
+    ],
+    "full_matrix_authorized": false
   }
 }
