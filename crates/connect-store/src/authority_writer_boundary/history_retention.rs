@@ -10,6 +10,18 @@ mod artifact;
 
 pub(super) const FUNCTION: &str = "connect_store_history_retention_v1";
 pub(crate) const MINIMUM_AGE: i64 = 3600;
+pub(crate) fn sql_error(error: rusqlite::Error) -> Error {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    if matches!(
+        error.sqlite_error_code(),
+        Some(DatabaseBusy | DatabaseLocked)
+    ) {
+        Error::new("authority-busy", "Runtime history Store is busy")
+    } else {
+        Error::storage()
+    }
+}
+
 pub(crate) const PURGEABLE_TRANSITION: &str = "o.ledger_version=1 AND o.tombstoned=0
      AND o.state IN ('completed','cancelled','failed') AND o.updated_at<=?2
      AND EXISTS(SELECT 1 FROM conversations v
@@ -91,7 +103,7 @@ impl State {
             || limit == 0
             || limit > MAX_ROWS
             || c.transaction_state(Some(DatabaseName::Main))
-                .map_err(|_| Error::storage())?
+                .map_err(sql_error)?
                 != TransactionState::Write
         {
             return Err(Error::forbidden());
@@ -120,11 +132,11 @@ impl State {
                      AND NOT EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id)
                    ORDER BY j.observed_at,j.sequence LIMIT ?2",
             )
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .query_map(params![cutoff, limit], |r| r.get(0))
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .collect::<rusqlite::Result<Vec<i64>>>()
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let permit =
             self.install_history_batch(c, Rows::Journal(rows.iter().copied().collect()))?;
         Ok((rows, permit))

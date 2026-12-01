@@ -1,5 +1,6 @@
 //! Payload retention only. Existing references and artifact metadata remain
 //! resolvable; existing expiry checks already refuse use of the bytes.
+use crate::authority_writer_boundary::history_retention::sql_error;
 use crate::Store;
 use connect_protocol::{Error, Result};
 use rusqlite::TransactionBehavior;
@@ -28,7 +29,7 @@ impl Store {
         let mut connection = self.try_connection()?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let (rows, permit) = self
             .authority_writer_boundary
             .capture_artifact_retention(self, &tx, limit)?;
@@ -36,9 +37,9 @@ impl Store {
         {
             let mut clear = tx
                 .prepare_cached("UPDATE artifacts SET content=X'' WHERE id=?1")
-                .map_err(|_| Error::storage())?;
+                .map_err(sql_error)?;
             for id in rows {
-                if clear.execute([id]).map_err(|_| Error::storage())? != 1 {
+                if clear.execute([id]).map_err(sql_error)? != 1 {
                     return Err(Error::storage());
                 }
                 count += 1;
@@ -46,7 +47,7 @@ impl Store {
         }
         permit.artifact_rows_complete()?;
         drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit().map_err(sql_error)?;
         Ok(count)
     }
 }

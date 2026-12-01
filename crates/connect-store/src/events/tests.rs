@@ -527,6 +527,25 @@ fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
             .sweep_runtime_history_at(&mut history, timestamp - 1, PAGE_SIZE)
             .unwrap();
         assert_eq!(count(), ROWS_PER_WAVE);
+        if wave == 0 {
+            let reader = f.store.session_readers.lifecycle().unwrap();
+            reader.execute_batch("BEGIN").unwrap();
+            let snapshot_count: u32 = reader
+                .query_row(
+                    "SELECT COUNT(*) FROM journal WHERE observed_at=?1",
+                    [timestamp],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(snapshot_count, ROWS_PER_WAVE);
+            let refusal = f
+                .store
+                .sweep_runtime_history_at(&mut history, timestamp, PAGE_SIZE)
+                .unwrap_err();
+            assert_eq!(refusal.code, "authority-busy");
+            reader.execute_batch("ROLLBACK").unwrap();
+            assert_eq!(count(), ROWS_PER_WAVE);
+        }
         f.store
             .sweep_runtime_history_at(&mut history, timestamp, PAGE_SIZE)
             .unwrap();

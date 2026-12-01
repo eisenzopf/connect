@@ -28,7 +28,7 @@ impl Store {
         let mut connection = self.try_connection()?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let boundary = &self.authority_writer_boundary;
         boundary.require_history_transaction(self, &tx, limit)?;
         if cutoff > crate::now() - MINIMUM_AGE {
@@ -50,7 +50,7 @@ impl Store {
                     AND NOT EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id)
                  FROM candidate j ORDER BY j.observed_at,j.sequence",
             )
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .query_map(params![journal_time, sequence, cutoff, limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -58,9 +58,9 @@ impl Store {
                     r.get::<_, bool>(2)?,
                 ))
             })
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let journal_rows: BTreeSet<_> = journal
             .iter()
             .filter_map(|(_, sequence, eligible)| eligible.then_some(*sequence))
@@ -70,9 +70,9 @@ impl Store {
                 boundary.install_history_batch(&tx, Rows::Journal(journal_rows.clone()))?;
             let mut delete = tx
                 .prepare_cached("DELETE FROM journal WHERE sequence=?1")
-                .map_err(|_| Error::storage())?;
+                .map_err(sql_error)?;
             for sequence in journal_rows {
-                if delete.execute([sequence]).map_err(|_| Error::storage())? != 1 {
+                if delete.execute([sequence]).map_err(sql_error)? != 1 {
                     return Err(Error::storage());
                 }
             }
@@ -97,7 +97,7 @@ impl Store {
         );
         let operations = tx
             .prepare_cached(&sql)
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .query_map(params![operation_time, cutoff, record, limit], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -105,9 +105,9 @@ impl Store {
                     r.get::<_, bool>(2)?,
                 ))
             })
-            .map_err(|_| Error::storage())?
+            .map_err(sql_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let operation_rows: BTreeSet<_> = operations
             .iter()
             .filter_map(|(_, record, eligible)| eligible.then_some(record.clone()))
@@ -120,16 +120,16 @@ impl Store {
                     "UPDATE operations SET intent_json=NULL,result_json=NULL,problem_json=NULL,tombstoned=1
                      WHERE record_id=?1",
                 )
-                .map_err(|_| Error::storage())?;
+                .map_err(sql_error)?;
             for record in operation_rows {
-                if update.execute([record]).map_err(|_| Error::storage())? != 1 {
+                if update.execute([record]).map_err(sql_error)? != 1 {
                     return Err(Error::storage());
                 }
             }
             drop(permit);
         }
 
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit().map_err(sql_error)?;
         cursor.journal = journal
             .last()
             .filter(|_| journal.len() == limit as usize)

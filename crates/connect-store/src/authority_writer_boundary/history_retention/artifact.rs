@@ -62,23 +62,19 @@ impl State {
                  WHERE expires_at IS NOT NULL AND expires_at<=?1 AND length(content)>0
                  ORDER BY expires_at,id LIMIT ?2",
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let mut candidates = query
             .query(params![crate::now(), limit])
-            .map_err(|_| Error::storage())?;
+            .map_err(sql_error)?;
         let mut rows = Vec::new();
         let mut bytes = 0u64;
-        while let Some(candidate) = candidates.next().map_err(|_| Error::storage())? {
-            let size: u64 = candidate.get(1).map_err(|_| Error::storage())?;
+        while let Some(candidate) = candidates.next().map_err(sql_error)? {
+            let size: u64 = candidate.get(1).map_err(sql_error)?;
             bytes = bytes.saturating_add(size);
             if !rows.is_empty() && bytes > BATCH_BYTES {
                 break;
             }
-            rows.push(
-                candidate
-                    .get::<_, String>(0)
-                    .map_err(|_| Error::storage())?,
-            );
+            rows.push(candidate.get::<_, String>(0).map_err(sql_error)?);
         }
         let batch = Batch(
             rows.iter()
