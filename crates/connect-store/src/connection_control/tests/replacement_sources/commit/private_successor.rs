@@ -138,6 +138,7 @@ fn installed_private_successor_survives_recording_and_refuses_public_and_retired
                 .unwrap()
         });
     let (m, parent) = finish_private_scene(private);
+    let _watcher = m.f.store.start_media_authorization_watcher().unwrap();
     let (captured, epochs) = {
         let read =
             m.f.store

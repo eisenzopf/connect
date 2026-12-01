@@ -309,8 +309,9 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         target: formats.clone(),
         source: Some(formats),
     };
-    let ((f, sources, candidate, origin, controller, receipt), (seal, original)) =
+    let ((f, sources, candidate, origin, controller, receipt), (seal, original, _watcher)) =
         capture_started_fixture(true, |f, sources, candidate, attempt, read| {
+            let watcher = f.store.start_media_authorization_watcher().unwrap();
             let seal = f
                 .store
                 .seal_native_private_consultation(attempt, read)
@@ -349,7 +350,7 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
                     |_| Ok(()),
                 )
                 .is_err());
-            (seal, provisional)
+            (seal, provisional, watcher)
         });
 
     let original_epoch = original.packet_epoch();

@@ -200,6 +200,7 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
     let mut actual = m.sources[1..].to_vec();
     actual.push(primary.clone());
     let store = &m.f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
     let plan = consultation_returns::return_plan(&m.f, &origin, &actual);
     let read = store.try_native_return_read(&origin, &actual, &[]).unwrap();
     let lease = store
