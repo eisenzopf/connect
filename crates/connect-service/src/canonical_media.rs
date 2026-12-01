@@ -5,6 +5,7 @@ pub(crate) mod credential_refresh;
 pub(crate) mod data;
 pub(crate) mod data_writes;
 mod established_native;
+pub(crate) use established_native::NativeQuicCut;
 pub(crate) mod handoff;
 pub(crate) mod ice;
 mod lifetime;

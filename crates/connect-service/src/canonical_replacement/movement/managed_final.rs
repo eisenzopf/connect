@@ -136,11 +136,14 @@ impl Runtime {
                     }
                     observed?;
                 }
-                let requirements = prepared
-                    .as_ref()
-                    .expect("same linear cut")
-                    .try_final_resource_requirements()
-                    .map_err(|e| {
+                let cut = prepared.as_ref().expect("same linear cut");
+                let native_quic = adoption.has_native_quic_candidate() && source_phone.is_none();
+                let mut requirements = if native_quic {
+                    cut.try_final_replacement_packet_requirements()
+                } else {
+                    cut.try_final_resource_requirements()
+                }
+                .map_err(|e| {
                         if matches!(
                             e,
                             StreamControlError::MetadataBusy | StreamControlError::Backpressure
@@ -150,6 +153,8 @@ impl Runtime {
                             Error::forbidden()
                         }
                     })?;
+                let mut edges = std::mem::take(&mut requirements.replacement_audio_edges);
+                edges.append(&mut requirements.replacement_direct_edges);
                 let entries = self
                     .media
                     .scene_entries(&root.origin.request().session_id)
@@ -320,6 +325,11 @@ impl Runtime {
                     );
                 }
                 let original = attempt.as_ref().expect("same actual started attempt");
+                let installed = if native_quic {
+                    adoption.stage_native_quic_cut(entries, &edges, original, &i.read)?
+                } else {
+                    None
+                };
                 let binding = original.attempt_binding();
                 let conversation =
                     ConversationId::from_string(root.origin.request().conversation_id.clone());
@@ -335,7 +345,7 @@ impl Runtime {
                         phase: ReplacementPhase::Commit,
                         plan: Some(plan.media()),
                     };
-                    let current = final_current::Current::capture(i, binding, bank, sip).map_err(
+                    let current = final_current::Current::capture(i, binding, bank, sip, installed.as_ref()).map_err(
                         |error| {
                             if matches!(
                                 error,
@@ -471,6 +481,7 @@ impl Runtime {
                 };
                 // Drops ALL returned callback leases through sync Core return,
                 // then actual Invocation/authority/role before bank/controller Arcs.
+                drop(installed);
                 drop(i);
                 drop(roles);
                 result

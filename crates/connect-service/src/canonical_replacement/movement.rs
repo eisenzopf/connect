@@ -104,6 +104,39 @@ impl Runtime {
         }
     }
 
+    /// After exact physical publication, retry only the same historical work.
+    /// Retaining the already-selected route lends no further movement or Ready
+    /// authority. Temporary SQL/role exclusion can outlast preparation.
+    async fn reconcile_native_cut_metadata<T, F, Fut>(
+        &self,
+        adoption: &crate::canonical_media::replacement::ReplacementAdoption,
+        admitted: &rvoip_core::ids::ConnectionId,
+        mut call: F,
+    ) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        loop {
+            let error = match call().await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            if !matches!(
+                error.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) || !adoption.retains_published_native_quic_cut()
+                || !self.native_connection_live(admitted)
+            {
+                return Err(error);
+            }
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            }
+        }
+    }
+
     pub(super) async fn move_native_replacement(
         self: &Arc<Self>,
         root: &Arc<PreparedReplacement>,
@@ -347,29 +380,32 @@ impl Runtime {
             && captured_public_native
             && capture.value.supports_native_quic_successor_projection();
         let preserve_successor_snapshot = video_cutover || prefer_pending_unary;
-        let recording = super::diagnostics::metadata(
-            &self.stop,
-            &capture.value,
-            super::diagnostics::Phase::Capture,
-            Some(&capture.recording),
-            video_cutover,
-            || {
-                let store = self.media.store.clone();
-                let capture = capture.value.clone();
-                move || {
-                    if preserve_successor_snapshot {
-                        store
-                            .record_native_replacement_with_successor_projection(capture)
-                            .map(Some)
-                    } else {
-                        store
-                            .record_native_replacement_committed(&capture)
-                            .map(|_| None)
-                    }
-                }
-            },
-        )
-        .await;
+        let recording = self
+            .reconcile_native_cut_metadata(&adoption, &outcome.admitted, || {
+                super::diagnostics::metadata(
+                    &self.stop,
+                    &capture.value,
+                    super::diagnostics::Phase::Capture,
+                    Some(&capture.recording),
+                    video_cutover,
+                    || {
+                        let store = self.media.store.clone();
+                        let capture = capture.value.clone();
+                        move || {
+                            if preserve_successor_snapshot {
+                                store
+                                    .record_native_replacement_with_successor_projection(capture)
+                                    .map(Some)
+                            } else {
+                                store
+                                    .record_native_replacement_committed(&capture)
+                                    .map(|_| None)
+                            }
+                        }
+                    },
+                )
+            })
+            .await;
         let successor_projection = match recording {
             Ok(projection) => projection,
             Err(error) => {
@@ -386,83 +422,92 @@ impl Runtime {
         tracing::debug!(target:"connect_service::canonical_replacement", connection=%outcome.admitted,
             stage="capture-recorded", elapsed_us=commit_began.elapsed().as_micros() as u64,
             "Replacement commit phase observed");
-        // Install metadata under the role coordinator, with no Store reader or
-        // writer. The candidate's ordinary origin remains unusable until the
-        // following exact completion transaction commits.
-        let installed = super::projection::read(
-            &self.role_projection,
-            &self.stop,
-            root.deadline
-                .min(tokio::time::Instant::now() + Duration::from_secs(5)),
-            || async {
-                if let Some(projection) = &successor_projection {
-                    adoption
-                        .capture_committed_projection(projection.clone(), prefer_pending_unary)
-                        .map_err(|error| match error {
-                            StreamControlError::MetadataBusy | StreamControlError::NotReady => {
-                                Error::new(
-                                    "authority-busy",
-                                    "Committed successor physical metadata busy",
-                                )
-                            }
-                            _ => Error::forbidden(),
-                        })?;
-                }
-                // Install only the actual committed private successor. Repeated
-                // metadata observation can recognize that same capability;
-                // neither an ID nor a historical receipt can substitute for it.
-                if let Some(successor) = handle.private_successor() {
-                    let mut audiences = self
-                        .consultation_audiences
-                        .lock()
-                        .map_err(|_| Error::storage())?;
-                    let original = audiences
-                        .get_mut(successor.audience().operation_id())
-                        .ok_or_else(Error::forbidden)?;
-                    if original.session != root.origin.request().session_id {
-                        return Err(Error::forbidden());
+        // Install control metadata under the role coordinator with no Store
+        // guard. The exact Core-selected Native packet route is already live;
+        // this installs the registry and lifecycle state for the Ready receipt.
+        let installed = self
+            .reconcile_native_cut_metadata(&adoption, &outcome.admitted, || {
+                let until = tokio::time::Instant::now() + Duration::from_secs(5);
+                let until = if adoption.has_published_native_quic_cut() {
+                    until
+                } else {
+                    root.deadline.min(until)
+                };
+                super::projection::read(&self.role_projection, &self.stop, until, || async {
+                    if let Some(projection) = &successor_projection {
+                        adoption
+                            .capture_committed_projection(projection.clone(), prefer_pending_unary)
+                            .map_err(|error| match error {
+                                StreamControlError::MetadataBusy | StreamControlError::NotReady => {
+                                    Error::new(
+                                        "authority-busy",
+                                        "Committed successor physical metadata busy",
+                                    )
+                                }
+                                _ => Error::forbidden(),
+                            })?;
                     }
-                    if !successor.same_restoration(&original.handle) {
-                        if !successor.succeeds(&original.handle) {
+                    // Install only the actual committed private successor. Repeated
+                    // metadata observation can recognize that same capability;
+                    // neither an ID nor a historical receipt can substitute for it.
+                    if let Some(successor) = handle.private_successor() {
+                        let mut audiences = self
+                            .consultation_audiences
+                            .lock()
+                            .map_err(|_| Error::storage())?;
+                        let original = audiences
+                            .get_mut(successor.audience().operation_id())
+                            .ok_or_else(Error::forbidden)?;
+                        if original.session != root.origin.request().session_id {
                             return Err(Error::forbidden());
                         }
-                        original.handle = successor.clone();
-                        if original
-                            .original_receivers
-                            .remove(outcome.replaced.as_str())
-                        {
-                            original
+                        if !successor.same_restoration(&original.handle) {
+                            if !successor.succeeds(&original.handle) {
+                                return Err(Error::forbidden());
+                            }
+                            original.handle = successor.clone();
+                            if original
                                 .original_receivers
-                                .insert(outcome.admitted.as_str().into());
+                                .remove(outcome.replaced.as_str())
+                            {
+                                original
+                                    .original_receivers
+                                    .insert(outcome.admitted.as_str().into());
+                            }
                         }
                     }
-                }
-                for id in handle.audience().commit().connections() {
-                    if id != &outcome.replaced
-                        && self.native_connection_live(id)
-                        && self
-                            .observe_native_audio_audience_commit(id, handle.audience().commit())
-                            .is_err()
-                    {
-                        return Err(Error::new(
-                            "reconciliation-required",
-                            "Known movement lost native audience confirmation",
-                        ));
+                    for id in handle.audience().commit().connections() {
+                        if id != &outcome.replaced
+                            && self.native_connection_live(id)
+                            && self
+                                .observe_native_audio_audience_commit(
+                                    id,
+                                    handle.audience().commit(),
+                                )
+                                .is_err()
+                        {
+                            return Err(Error::new(
+                                "reconciliation-required",
+                                "Known movement lost native audience confirmation",
+                            ));
+                        }
                     }
-                }
-                if !self.native_connection_live(&outcome.admitted) {
-                    return Err(Error::forbidden());
-                }
-                adoption.install().map_err(|error| match error {
-                    rvoip_core::staged_streams::StreamControlError::NotReady => Error::new(
-                        "authority-busy",
-                        "Replacement installation metadata is busy",
-                    ),
-                    _ => Error::forbidden(),
+                    if !self.native_connection_live(&outcome.admitted) {
+                        return Err(Error::forbidden());
+                    }
+                    adoption.install().map_err(|error| match error {
+                        rvoip_core::staged_streams::StreamControlError::NotReady
+                        | rvoip_core::staged_streams::StreamControlError::MetadataBusy => {
+                            Error::new(
+                                "authority-busy",
+                                "Replacement installation metadata is busy",
+                            )
+                        }
+                        _ => Error::forbidden(),
+                    })
                 })
-            },
-        )
-        .await;
+            })
+            .await;
         match installed {
             Ok((roles, ())) => drop(roles),
             Err(error) => {
@@ -488,20 +533,25 @@ impl Runtime {
                 &self.stop,
             )
             .await?;
-        let projected = super::diagnostics::metadata(
-            &self.stop,
-            &capture.value,
-            super::diagnostics::Phase::Activation,
-            None,
-            root.public_video.required(),
-            || {
-                let store = self.media.store.clone();
-                let capture = capture.value.clone();
-                let installed = installed.clone();
-                move || store.project_native_replacement_committed(&capture, installed.as_ref())
-            },
-        )
-        .await;
+        let projected = self
+            .reconcile_native_cut_metadata(&installed.adoption, &outcome.admitted, || {
+                super::diagnostics::metadata(
+                    &self.stop,
+                    &capture.value,
+                    super::diagnostics::Phase::Activation,
+                    None,
+                    root.public_video.required(),
+                    || {
+                        let store = self.media.store.clone();
+                        let capture = capture.value.clone();
+                        let installed = installed.clone();
+                        move || {
+                            store.project_native_replacement_committed(&capture, installed.as_ref())
+                        }
+                    },
+                )
+            })
+            .await;
         let origin = match projected {
             Ok(origin) => origin,
             Err(error) => {

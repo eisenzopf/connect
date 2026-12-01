@@ -1,11 +1,16 @@
 //! Installed Native QUIC packet authority. The control side constructs the
 //! owner and source projection once. Packets only load the published route.
 use super::*;
+use arc_swap::ArcSwapOption;
 use connect_protocol::provisioning::EndpointTransport;
 use connect_store::{
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeMediaSnapshotEpoch,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedRouteRequest,
+    NativeMediaSnapshotEpoch, NativeReplacementCommitAttempt, NativeReplacementSceneRead,
 };
-use rvoip_core::{ids::StreamId, staged_streams::PacketEpoch};
+use rvoip_core::{
+    ids::StreamId, orchestrator::participant_control::PeerCutPublication,
+    staged_streams::PacketEpoch,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct NativeQuicBindings {
@@ -13,6 +18,7 @@ pub(super) struct NativeQuicBindings {
     credential_successor: bool,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
+    replacement_cut: ArcSwapOption<CutVisibility>,
 }
 
 struct InstalledRoute {
@@ -31,6 +37,42 @@ pub(crate) struct NativeQuicCutPlan {
 struct QuicCutRoute {
     target: Arc<Connection>,
     source: Option<Arc<Connection>>,
+}
+
+struct CutVisibility {
+    publication: PeerCutPublication,
+    staged: AtomicBool,
+}
+
+/// Owns all privately staged bindings for one exact Core final turn. A
+/// definite unpublished return discards the attempt's leases; a physical
+/// publication transfers visibility to the installed packet routes.
+pub(crate) struct NativeQuicCut {
+    visibility: Arc<CutVisibility>,
+    routes: Vec<Route>,
+}
+
+impl NativeQuicCut {
+    pub(crate) fn publication(&self) -> PeerCutPublication {
+        self.visibility.publication.clone()
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.routes
+            .iter()
+            .all(|route| route.epoch.live() && route.epoch.store.current())
+    }
+}
+
+impl Drop for NativeQuicCut {
+    fn drop(&mut self) {
+        if !self.visibility.publication.is_published() {
+            self.visibility.staged.store(false, Ordering::Release);
+            for route in &self.routes {
+                route.authority.retire();
+            }
+        }
+    }
 }
 
 impl NativeQuicCutPlan {
@@ -53,27 +95,44 @@ impl NativeQuicCutPlan {
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        let eligible = |entry: &Connection| {
-            entry.established_quic.as_ref().is_some_and(|binding| {
-                entry.origin.runtime_connection_id() == id.as_str() || binding.is_ordinary()
-            })
+        Self::select(
+            candidate,
+            &entries,
+            routes
+                .iter()
+                .filter_map(|(target, source)| Some((target, source.as_ref()?))),
+        )
+        .map(Some)
+    }
+
+    fn select<'a>(
+        candidate: Arc<Connection>,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        routes: impl IntoIterator<Item = (&'a ConnectionId, &'a ConnectionId)>,
+    ) -> connect_protocol::Result<Self> {
+        let id = ConnectionId::from_string(candidate.origin.runtime_connection_id());
+        let resolve = |connection: &ConnectionId| {
+            if connection == &id {
+                Some(&candidate)
+            } else {
+                entries.get(connection).filter(|entry| {
+                    entry
+                        .established_quic
+                        .as_ref()
+                        .is_some_and(|route| route.is_ordinary())
+                })
+            }
         };
-        let mut pairs = Vec::with_capacity(routes.len().saturating_add(1));
-        pairs.push(QuicCutRoute {
+        let mut pairs = vec![QuicCutRoute {
             target: candidate.clone(),
             source: None,
-        });
+        }];
         for (target, source) in routes {
-            let Some(source) = source else {
-                continue;
-            };
             if target != &id && source != &id {
                 continue;
             }
-            let Some(target) = entries.get(target).filter(|entry| eligible(entry)) else {
-                continue;
-            };
-            let Some(source) = entries.get(source).filter(|entry| eligible(entry)) else {
+            let (Some(target), Some(source)) = (resolve(target), resolve(source)) else {
+                // WebRTC and SIP still use their own physical packet policy.
                 continue;
             };
             pairs.push(QuicCutRoute {
@@ -87,7 +146,88 @@ impl NativeQuicCutPlan {
                 "Native QUIC cut route capacity exceeded",
             ));
         }
-        Ok(Some(Self { candidate, pairs }))
+        Ok(Self { candidate, pairs })
+    }
+
+    pub(super) fn stage_replacement(
+        store: &Store,
+        candidate: Arc<Connection>,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+        attempt: &NativeReplacementCommitAttempt,
+        read: &NativeReplacementSceneRead,
+    ) -> connect_protocol::Result<Option<NativeQuicCut>> {
+        if candidate.established_quic.is_none() || !read.supports_native_quic_established_cut() {
+            return Ok(None);
+        }
+        let plan = Self::select(
+            candidate,
+            entries,
+            edges.iter().map(|(target, source)| (target, source)),
+        )?;
+        let requests = plan
+            .pairs
+            .iter()
+            .map(|pair| NativeEstablishedRouteRequest {
+                target: pair.target.origin.clone(),
+                source: pair.source.as_ref().map(|source| source.origin.clone()),
+            })
+            .collect();
+        let permits = store.stage_native_quic_replacement_cut(attempt, read, requests)?;
+        if permits.len() != plan.pairs.len() {
+            return Err(connect_protocol::Error::storage());
+        }
+        let mut cut = NativeQuicCut {
+            visibility: Arc::new(CutVisibility {
+                publication: PeerCutPublication::default(),
+                staged: AtomicBool::new(true),
+            }),
+            routes: Vec::with_capacity(permits.len()),
+        };
+        for (pair, permit) in plan.pairs.into_iter().zip(permits) {
+            let target = pair
+                .target
+                .established_quic
+                .as_ref()
+                .ok_or_else(connect_protocol::Error::forbidden)?;
+            let source = pair
+                .source
+                .as_deref()
+                .map(|entry| {
+                    entry
+                        .established_quic
+                        .as_ref()
+                        .map(|state| (entry, state))
+                        .ok_or_else(connect_protocol::Error::forbidden)
+                })
+                .transpose()?;
+            let payload = target.prepare(&pair.target, source, &permit.facts())?;
+            let route = target.bind(
+                permit.into_binding(payload),
+                source.map(|(_, state)| state),
+                Some(cut.visibility.clone()),
+            )?;
+            cut.routes.push(route.clone());
+            target.publish_route(
+                source.map(|(entry, _)| {
+                    ConnectionId::from_string(entry.origin.runtime_connection_id())
+                }),
+                route,
+                true,
+            )?;
+        }
+        let candidate = plan
+            .candidate
+            .established_quic
+            .as_ref()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        if candidate.is_ordinary() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        candidate
+            .replacement_cut
+            .store(Some(cut.visibility.clone()));
+        Ok(Some(cut))
     }
 
     pub(super) fn prepare_credential_routes(&self, store: &Store) -> connect_protocol::Result<()> {
@@ -162,11 +302,12 @@ struct Epoch {
     store: NativeMediaSnapshotEpoch,
     target: Arc<AtomicBool>,
     source: Option<Arc<AtomicBool>>,
+    cut: Option<Arc<CutVisibility>>,
 }
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
-        self.live() && self.store.current()
+        self.live() && self.visible() && self.store.current()
     }
 }
 
@@ -177,6 +318,16 @@ impl Epoch {
                 .source
                 .as_ref()
                 .is_none_or(|a| a.load(Ordering::Acquire))
+            && self
+                .cut
+                .as_ref()
+                .is_none_or(|cut| cut.staged.load(Ordering::Acquire))
+    }
+
+    fn visible(&self) -> bool {
+        self.cut
+            .as_ref()
+            .is_none_or(|cut| cut.publication.is_published())
     }
 }
 
@@ -249,6 +400,7 @@ impl NativeQuicBindings {
             credential_successor,
             alive: Arc::new(AtomicBool::new(true)),
             routes: Default::default(),
+            replacement_cut: ArcSwapOption::empty(),
         }
     }
 
@@ -260,6 +412,35 @@ impl NativeQuicBindings {
 
     pub(super) fn is_ordinary(&self) -> bool {
         self.ordinary.load(Ordering::Acquire)
+            || self
+                .replacement_cut
+                .load()
+                .as_ref()
+                .is_some_and(|cut| cut.publication.is_published())
+    }
+
+    pub(super) fn has_published_cut(&self) -> bool {
+        self.replacement_cut
+            .load()
+            .as_ref()
+            .is_some_and(|cut| cut.publication.is_published())
+    }
+
+    pub(super) fn retains_published_cut(&self) -> bool {
+        self.has_published_cut()
+            && self.alive.load(Ordering::Acquire)
+            && self.routes.snapshot().is_ok_and(|routes| {
+                routes
+                    .publish
+                    .as_ref()
+                    .is_some_and(|route| !route.authority.is_terminal())
+            })
+    }
+
+    pub(super) fn finish_replacement(&self) {
+        if self.is_ordinary() {
+            self.ordinary.store(true, Ordering::Release);
+        }
     }
 
     pub(super) fn awaiting_credential_routes(&self) -> bool {
@@ -350,7 +531,16 @@ impl NativeQuicBindings {
                 store.try_install_native_established_media(&target.origin, source_origin, prepare)
             }
         }?;
-        let binding = self.bind(authority, source.map(|(_, state)| state))?;
+        let binding = self.bind(authority, source.map(|(_, state)| state), None)?;
+        self.publish_route(key, binding, false)
+    }
+
+    fn publish_route(
+        &self,
+        key: Option<ConnectionId>,
+        binding: Route,
+        staged: bool,
+    ) -> connect_protocol::Result<()> {
         let mut routes = self.routes.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => {
                 established_preparation_error(StreamControlError::MetadataBusy)
@@ -361,12 +551,15 @@ impl NativeQuicBindings {
             binding.authority.retire();
             return Err(connect_protocol::Error::forbidden());
         }
-        if routes
-            .get(key.as_ref())
-            .is_some_and(|route| route.epoch.current())
-        {
+        if routes.get(key.as_ref()).is_some_and(|route| {
+            route.epoch.current() || (!route.epoch.visible() && route.epoch.live())
+        }) {
             binding.authority.retire();
-            return Ok(());
+            return if staged {
+                Err(connect_protocol::Error::forbidden())
+            } else {
+                Ok(())
+            };
         }
         let now = chrono::Utc::now();
         routes
@@ -395,6 +588,7 @@ impl NativeQuicBindings {
         &self,
         authority: NativeEstablishedMedia<PacketBinding>,
         source: Option<&NativeQuicBindings>,
+        cut: Option<Arc<CutVisibility>>,
     ) -> connect_protocol::Result<Route> {
         let expires_at = chrono::DateTime::from_timestamp(authority.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
@@ -402,6 +596,7 @@ impl NativeQuicBindings {
             store: authority.packet_epoch(),
             target: self.alive.clone(),
             source: source.map(|source| source.alive.clone()),
+            cut,
         });
         Ok(Arc::new(InstalledRoute {
             authority,
@@ -415,7 +610,7 @@ impl NativeQuicBindings {
         let route = routes
             .get(source.map(|source| &source.connection))
             .ok_or(StreamControlError::NotReady)?;
-        if !route.epoch.live() {
+        if !route.epoch.live() || !route.epoch.visible() {
             return Err(StreamControlError::Authority);
         }
         let binding = route.authority.admit().map_err(|error| {
@@ -497,6 +692,27 @@ impl Policy {
                 .is_some_and(|target| !target.packet_publication_is_ordinary()))
     }
 
+    fn published_replacement_quic_entry(
+        &self,
+        id: &ConnectionId,
+    ) -> ControlResult<Option<Arc<Connection>>> {
+        let replacements = self.replacement_targets.snapshot().map_err(denied)?;
+        let Some(target) = replacements.get(id).and_then(Weak::upgrade) else {
+            return Ok(None);
+        };
+        Ok(target
+            .public_continuation
+            .get()
+            .map(|continuation| &continuation.entry)
+            .filter(|entry| {
+                entry
+                    .established_quic
+                    .as_ref()
+                    .is_some_and(NativeQuicBindings::is_ordinary)
+            })
+            .cloned())
+    }
+
     /// `None` means a different transport or preparation lane. A missing or
     /// revoked established binding is authoritative for this packet attempt.
     pub(super) fn current_native_quic_packet(
@@ -512,18 +728,39 @@ impl Policy {
             Ok(entries) => entries,
             Err(error) => return Some(Err(error)),
         };
-        let target = entries.get(scope.connection)?;
+        let provisional;
+        let target = match entries.get(scope.connection) {
+            Some(target) => target,
+            None => {
+                provisional = match self.published_replacement_quic_entry(scope.connection) {
+                    Ok(provisional) => provisional,
+                    Err(error) => return Some(Err(error)),
+                };
+                provisional.as_ref()?
+            }
+        };
         let established = target
             .established_quic
             .as_ref()
             .filter(|route| route.is_ordinary())?;
         if let Some(source) = source {
-            let Some(source_entry) = entries.get(&source.connection) else {
-                return match self.legacy_packet_source(&source.connection) {
-                    Ok(true) => None,
-                    Ok(false) => Some(Err(StreamControlError::Authority)),
-                    Err(error) => Some(Err(error)),
-                };
+            let provisional;
+            let source_entry = match entries.get(&source.connection) {
+                Some(entry) => entry,
+                None => {
+                    provisional = match self.published_replacement_quic_entry(&source.connection) {
+                        Ok(provisional) => provisional,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    let Some(entry) = provisional.as_ref() else {
+                        return match self.legacy_packet_source(&source.connection) {
+                            Ok(true) => None,
+                            Ok(false) => Some(Err(StreamControlError::Authority)),
+                            Err(error) => Some(Err(error)),
+                        };
+                    };
+                    entry
+                }
             };
             source_entry
                 .established_quic
