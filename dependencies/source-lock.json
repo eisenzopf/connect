@@ -3878,6 +3878,12 @@
       "path": "patches/rvoip/connect-keep-rollback-witness-on-unspent-srtp-index.patch",
       "sha256": "85d1196296f94652646137b20d73bea39401c15d07c71703df8a5aa453cd3f50",
       "source": "G6-058 joint peer/key rollback witness rejects reuse of old-context index0 consumed by a refused destination, then authenticates fresh index1 across the original ROC boundary; test fixture only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-release-native-refusal-authority.patch",
+      "sha256": "72f6299ad15973dc37faf43a8a024bf9016717a77ab9fc41f5bb99c6791bf16b",
+      "source": "G6-058 release both original domain readers for one dormant native offer refusal, retain original caller cutoff and cancellation, and admit only exact failed replies under fresh current same-instance authority."
     }
   ]
 }

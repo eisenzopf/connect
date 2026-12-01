@@ -1,4 +1,5 @@
 //! One owned native exchange, real engine observations and isolated cleanup.
+mod refusal;
 mod retirement;
 pub(crate) mod workers;
 use crate::{
@@ -656,18 +657,14 @@ impl Runtime {
         }
         let base = base_profile()?;
         if crate::canonical_media::offer_plan(&projection, &base, a.principal()).is_err() {
-            let record = self
-                .media
-                .store
-                .refuse_native_offer_before_effect_with_peer(
+            return self
+                .refuse_native_offer(
+                    a,
+                    &physical,
                     credential,
-                    proof(&a)?,
                     NativeOfferPreflightRefusal::UnsupportedProfile,
-                )?;
-            return Ok(Reply {
-                record,
-                answered: false,
-            });
+                )
+                .await;
         }
         *stage = "begin";
         let Some((lease, _)) = self

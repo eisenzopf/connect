@@ -190,3 +190,101 @@ async fn production_native_initial_codec_selection_uses_offered_fallback_within_
         f.server.shutdown().await.unwrap();
     }
 }
+
+/// Actual signed handler entry, Store writer and replay; no media is prepared.
+#[tokio::test]
+async fn production_native_preflight_refusal_retires_dormant_slot_and_replays_exact_failure() {
+    let f = Fixture::with_native_stream_scope("EdDSA", 12).await;
+    ready_endpoint(&f).await;
+    let mut client = CanonicalClient::open(f.client.clone()).await.unwrap();
+    let cid = session_with_media(&f, &mut client, "voice", json!({"audio":["g.711-mu"]})).await;
+    let room = client
+        .list_conversations(Default::default())
+        .await
+        .unwrap()
+        .conversations
+        .into_iter()
+        .find(|room| room.id == cid)
+        .unwrap();
+    let participant = room
+        .participants
+        .iter()
+        .find(|member| member.identity_id == f.client.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    // Store accepts the Session PCMU preference and creates a dormant row;
+    // actual peer format advertisement has only PCMA, so native planning refuses.
+    let offered = json!({"by_participant":participant,"substrate":"quic",
+        "capabilities":{"audio_codecs":[{"name":"pcma","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
+        "streams_offered":[{"id":"refused-pcma","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
+    let scope = CommandScope {
+        conversation_id: Some(cid.clone()),
+        session_id: Some("native-session".into()),
+        connection_id: Some("preflight-refused".into()),
+        operation_id: Some("preflight-refused".into()),
+        expected_revision: Some(0),
+    };
+    let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+    let mut original = None;
+    let mut generation = None;
+    for _ in 0..2 {
+        let request = client
+            .send_value("connection.offer", offered.clone(), scope.clone())
+            .await
+            .unwrap();
+        let failed = client.receive_control().await.unwrap();
+        assert_eq!(
+            failed.kind(),
+            "operation.updated",
+            "{:?}",
+            failed.original()
+        );
+        assert_eq!(failed.original()["in_reply_to"], request);
+        let payload = &failed.original()["payload"];
+        assert_eq!(payload["state"], "failed");
+        assert_eq!(payload["problem"]["code"], "unsupported-media-profile");
+        assert!(payload.get("result").is_none());
+        let ack = client.receive_control().await.unwrap();
+        assert_eq!(ack.kind(), "ack");
+        assert_eq!(ack.original()["in_reply_to"], request);
+        assert_eq!(ack.original()["payload"]["details"]["reply_complete"], true);
+        if let Some(original) = &original {
+            assert_eq!(payload, original);
+        } else {
+            original = Some(payload.clone());
+        }
+        let row = sql.query_row("SELECT state,generation,observed_runtime_id,readiness_json FROM connections WHERE id='preflight-refused'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
+        assert_eq!(row.0, "retired");
+        assert!(
+            row.2.is_none() && row.3.is_none(),
+            "refusal cannot invent a physical observation"
+        );
+        if let Some(generation) = generation {
+            assert_eq!(row.1, generation);
+        } else {
+            generation = Some(row.1);
+        }
+        assert_eq!(sql.query_row("SELECT COUNT(*) FROM operation_effects e JOIN operations o ON o.record_id=e.operation_record_id WHERE o.operation_id='preflight-refused'", [], |r|r.get::<_,u64>(0)).unwrap(),0);
+        assert_eq!(sql.query_row("SELECT effect_started FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.operation_id='preflight-refused'", [], |r|r.get::<_,bool>(0)).unwrap(),false);
+        assert_eq!(
+            f.server
+                .service
+                .canonical_runtime_snapshot()
+                .unwrap()
+                .connections,
+            0
+        );
+    }
+    assert_eq!(
+        sql.query_row(
+            "SELECT COUNT(*) FROM operations WHERE operation_id='preflight-refused'",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    client.close();
+    f.server.shutdown().await.unwrap();
+}

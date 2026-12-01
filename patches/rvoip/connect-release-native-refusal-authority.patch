@@ -1,0 +1,400 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+new file mode 100644
+index 00000000..536807a5
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/offer_refusal.rs
+@@ -0,0 +1,123 @@
++//! Same-original refusal metadata: neither negotiation nor application authority.
++use super::*;
++
++impl AuthorizedEnvelope {
++    pub(in crate::v2::auth_dispatch) fn native_offer_refusal_waiting(&self) -> bool {
++        self._lease
++            .authority::<ResourcePreparation>()
++            .is_some_and(|resource| resource.kind == PreparationKind::InitialOfferRefusal)
++    }
++
++    /// Release both original domain Readers before recording a dormant refusal.
++    /// This retains the original invocation, signature, cancellation and cutoff;
++    /// it permits no exchange, activation or terminal application result.
++    pub fn into_native_offer_refusal_wait(
++        mut self,
++        requested: Instant,
++    ) -> Result<(Self, Instant), DispatchError> {
++        if !self.supports_native_negotiation()
++            || self.envelope.kind() != "connection.offer"
++            || self.envelope.scope(Scope::Reply).is_some()
++            || self.envelope.original()["payload"]
++                .get("replacement_preparation")
++                .is_some()
++            || [
++                Scope::Conversation,
++                Scope::Session,
++                Scope::Connection,
++                Scope::Operation,
++            ]
++            .iter()
++            .any(|scope| self.envelope.scope(*scope).is_none())
++            || self._lease.authority::<ResourcePreparation>().is_some()
++        {
++            return Err(DispatchError::Authority);
++        }
++        let deadline = self.resource_preparation_cutoff(requested);
++        if deadline <= Instant::now() {
++            return Err(DispatchError::Closed);
++        }
++        let resource = ResourcePreparation {
++            kind: PreparationKind::InitialOfferRefusal,
++            marker: Arc::new(()),
++            original: self.envelope.clone(),
++            participant: String::new(),
++            streams: BTreeSet::new(),
++            cancellation: self.invocation.child_token(),
++            deadline,
++        };
++        let mut reply = resource.clone();
++        reply.cancellation = self.origin.lifetime.child_token();
++        let reply_current = reply.cancellation.clone();
++        let current = resource.cancellation.clone();
++        self.reply_authority.note_resource_preparation();
++        self.reply_authority
++            .replace(AuthorityLease::checking(reply, deadline, move || {
++                !reply_current.is_cancelled()
++            }));
++        self._lease = AuthorityLease::checking(resource, deadline, move || !current.is_cancelled());
++        Ok((self, deadline))
++    }
++
++    /// Only fresh current policy for this exact wait may publish its retained
++    /// failed receipt. The Store record itself supplies no future authority.
++    pub fn install_native_offer_refusal_reply_authority(
++        &self,
++        authority: &Arc<ResourceActivationAuthority>,
++        record_id: &str,
++    ) -> Result<(), DispatchError> {
++        let resource = self
++            ._lease
++            .authority::<ResourcePreparation>()
++            .ok_or(DispatchError::Authority)?;
++        if resource.kind != PreparationKind::InitialOfferRefusal
++            || record_id.is_empty()
++            || !self.resource_activation_current(authority)
++        {
++            return Err(DispatchError::Authority);
++        }
++        *self.reply_authority.2.lock() = Some((resource.original.clone(), record_id.to_owned()));
++        let current = authority.clone();
++        self.reply_authority.replace(AuthorityLease {
++            _guard: authority.lease._guard.clone(),
++            validity: Some(Arc::new(move || current.reply_current())),
++            deadline: Some(authority.deadline),
++        });
++        Ok(())
++    }
++}
++
++pub(super) fn check_reply(
++    original: &Envelope,
++    record: &str,
++    reply: &Envelope,
++) -> Result<(), DispatchError> {
++    if reply.scope(Scope::Reply) != Some(original.id())
++        || [
++            Scope::Conversation,
++            Scope::Session,
++            Scope::Connection,
++            Scope::Operation,
++        ]
++        .iter()
++        .any(|scope| original.scope(*scope) != reply.scope(*scope))
++    {
++        return Err(DispatchError::ReplyMismatch);
++    }
++    let payload = &reply.original()["payload"];
++    match reply.kind() {
++        "error" => Ok(()),
++        "ack" if payload["details"]["reply_complete"] == true => Ok(()),
++        "operation.updated"
++            if payload["state"] == "failed"
++                && payload["command_type"] == "connection.offer"
++                && payload["record_id"].as_str() == Some(record)
++                && payload["operation_id"].as_str() == original.scope(Scope::Operation)
++                && payload["expected_revision"].as_u64() == original.expected_revision()
++                && payload.get("result").is_none() =>
++        {
++            Ok(())
++        }
++        _ => Err(DispatchError::ReplyMismatch),
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+new file mode 100644
+index 00000000..12380954
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+@@ -0,0 +1,173 @@
++//! Actual original-reader, replay, cancellation and exact reply ownership.
++use super::*;
++
++async fn refusal_with_policy() -> (
++    AuthorizedEnvelope,
++    Arc<OriginalPolicy>,
++    Arc<tokio::sync::RwLock<bool>>,
++    Arc<crate::v2::replay::ReplayFence>,
++) {
++    let mut a = initial_authorized();
++    let mut v = a.envelope.original().clone();
++    v["payload"]
++        .as_object_mut()
++        .unwrap()
++        .remove("replacement_preparation");
++    a.envelope = Envelope::from_value(v).unwrap();
++    let grants = Arc::new(tokio::sync::RwLock::new(false));
++    let lease =
++        AuthorityLease::checking(grants.clone().read_owned().await, a.origin.deadline, || {
++            true
++        });
++    a.reply_authority.replace(lease.retained());
++    a._lease = lease;
++    let policy = Arc::new(OriginalPolicy {
++        expected: a.envelope.original().clone(),
++        grants: grants.clone(),
++        calls: std::sync::atomic::AtomicUsize::new(0),
++        deadline: a.origin.deadline,
++    });
++    let (context, replay) = crate::v2::auth_peer::exchange::resource_test_context(
++        policy.clone(),
++        a.principal.clone(),
++        a.origin.lifetime.clone(),
++        a.origin.deadline,
++    );
++    replay.consume(a.envelope.id()).unwrap();
++    a.exchange = Some(context);
++    (a, policy, grants, replay)
++}
++fn terminal(a: &AuthorizedEnvelope) -> Envelope {
++    let mut v = result(a).original().clone();
++    v["payload"] = json!({"operation_id":a.envelope.scope(Scope::Operation),"record_id":"failed-record","command_type":"connection.offer","expected_revision":0,"state":"failed","revision":null,"problem":{"code":"unsupported-media-profile"}});
++    Envelope::from_value(v).unwrap()
++}
++fn completed(a: &AuthorizedEnvelope) -> Envelope {
++    let mut v = envelope("ack", json!({"details":{"reply_complete":true}}))
++        .original()
++        .clone();
++    v["in_reply_to"] = json!(a.envelope.id());
++    Envelope::from_value(v).unwrap()
++}
++
++#[tokio::test]
++async fn refusal_wait_releases_both_readers_and_reauthorizes_only_original_failed_receipt() {
++    let (a, policy, grants, replay) = refusal_with_policy().await;
++    let original = a.envelope.original().clone();
++    let until = a.origin.deadline - Duration::from_millis(100);
++    let child = a.invocation_cancellation();
++    assert!(grants.clone().try_write_owned().is_err());
++    let (a, cutoff) = a.into_native_offer_refusal_wait(until).unwrap();
++    assert_eq!(cutoff, until);
++    assert_eq!(a.envelope.original(), &original);
++    assert!(!child.is_cancelled());
++    assert!(!a.supports_native_negotiation());
++    assert!(a
++        .native_exchange_context(CancellationToken::new(), cutoff)
++        .is_err());
++    drop(
++        grants
++            .clone()
++            .try_write_owned()
++            .expect("both application and dispatcher reply Readers must end"),
++    );
++    assert!(a
++        .authority::<tokio::sync::OwnedRwLockReadGuard<bool>>()
++        .is_none());
++    assert!(a.resource_preparation_lease(a.envelope()).unwrap().is_err());
++    assert!(a.reply_authority.for_replies(&[terminal(&a)]).is_err());
++    assert!(a.reply_authority.for_replies(&[completed(&a)]).is_err());
++    let fresh = a.reauthorize_resource_preparation().await.unwrap();
++    assert!(a.install_resource_reply_authority(&fresh).is_err());
++    a.install_native_offer_refusal_reply_authority(&fresh, "failed-record")
++        .unwrap();
++    assert_eq!(policy.calls.load(Ordering::Acquire), 1);
++    assert_eq!(
++        replay.usage().0,
++        1,
++        "same consumed signature is never resubmitted"
++    );
++    assert!(a
++        .reply_authority
++        .for_replies(&[terminal(&a), completed(&a)])
++        .is_ok());
++    for (field, value) in [
++        ("state", json!("completed")),
++        ("record_id", json!("foreign")),
++        ("operation_id", json!("foreign")),
++        ("command_type", json!("connection.end")),
++        ("expected_revision", json!(2)),
++        ("result", json!({})),
++    ] {
++        let mut v = terminal(&a).original().clone();
++        v["payload"][field] = value;
++        assert!(
++            a.reply_authority
++                .for_replies(&[Envelope::from_value(v).unwrap()])
++                .is_err(),
++            "{field}"
++        );
++    }
++    let replies = a.reply_authority.clone();
++    let failed = terminal(&a);
++    let physical = a.origin.lifetime.clone();
++    drop(a);
++    assert!(child.is_cancelled());
++    assert!(
++        replies.for_replies(&[failed.clone()]).is_ok(),
++        "final reply custody survives handler completion"
++    );
++    physical.cancel();
++    assert!(replies.for_replies(&[failed]).is_err());
++}
++
++#[tokio::test]
++async fn refusal_wait_rejects_wrong_kind_reconversion_and_foreign_fresh_instance() {
++    let (mut a, _, _, _) = refusal_with_policy().await;
++    a.envelope = authorized().envelope.clone();
++    assert!(a
++        .into_native_offer_refusal_wait(Instant::now() + Duration::from_secs(1))
++        .is_err());
++    let (mut a, _, _, _) = refusal_with_policy().await;
++    let mut v = a.envelope.original().clone();
++    v["payload"]["replacement_preparation"] =
++        json!({"profile":"connect-replacement-media-v1","operation_record_id":"record"});
++    a.envelope = Envelope::from_value(v).unwrap();
++    assert!(a
++        .into_native_offer_refusal_wait(Instant::now() + Duration::from_secs(1))
++        .is_err());
++    let (a, _, _, _) = refusal_with_policy().await;
++    let (a, until) = a
++        .into_native_offer_refusal_wait(Instant::now() + Duration::from_secs(1))
++        .unwrap();
++    let fresh = a.reauthorize_resource_preparation().await.unwrap();
++    let (other, _, _, _) = refusal_with_policy().await;
++    let (other, _) = other.into_native_offer_refusal_wait(until).unwrap();
++    assert!(other
++        .install_native_offer_refusal_reply_authority(&fresh, "failed-record")
++        .is_err());
++    assert!(a.into_native_offer_refusal_wait(until).is_err());
++}
++
++#[tokio::test]
++async fn refusal_wait_cancellation_expiry_and_revocation_never_restore_reply_authority() {
++    for fault in 0..3 {
++        let (a, policy, grants, replay) = refusal_with_policy().await;
++        let (a, _) = a
++            .into_native_offer_refusal_wait(Instant::now() + Duration::from_secs(1))
++            .unwrap();
++        match fault {
++            0 => a.invocation.cancel(),
++            1 => a.origin.lifetime.cancel(),
++            _ => *grants.write().await = true,
++        }
++        assert!(a.reauthorize_resource_preparation().await.is_err());
++        assert!(a.reply_authority.for_replies(&[terminal(&a)]).is_err());
++        assert_eq!(replay.usage().0, 1);
++        if fault == 0 {
++            assert_eq!(policy.calls.load(Ordering::Acquire), 0);
++        }
++    }
++    let (a, _, _, _) = refusal_with_policy().await;
++    assert!(a.into_native_offer_refusal_wait(Instant::now()).is_err());
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+index a4a57d80..0456c338 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/subscription_tests.rs
+@@ -939,3 +939,6 @@ async fn prepared_subscription_retry_rejects_non_subscription_preparation_marker
+ 
+ #[path = "ready_tests.rs"]
+ mod ready_wait;
++
++#[path = "refusal_tests.rs"]
++mod refusal_wait;
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+index 1f6e27aa..dee093f4 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation.rs
+@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ enum PreparationKind {
+     InitialOffer,
++    InitialOfferRefusal,
+     Subscription,
+     ReplacementAllocation,
+     ReplacementReady,
+@@ -29,7 +30,9 @@ impl ResourcePreparation {
+         }
+         if matches!(
+             self.kind,
+-            PreparationKind::ReplacementAllocation | PreparationKind::ReplacementReady
++            PreparationKind::ReplacementAllocation
++                | PreparationKind::ReplacementReady
++                | PreparationKind::InitialOfferRefusal
+         ) {
+             // Same-original coordinator/Ready metadata waits grant neither
+             // parameter exchange, media nor application-result permission.
+@@ -742,9 +745,16 @@ impl ReplyAuthority {
+                 }
+             }
+         }
++        if let Some((original, record)) = self.2.lock().as_ref() {
++            for reply in replies {
++                offer_refusal::check_reply(original, record, reply)?;
++            }
++        }
+         Ok(lease.retained())
+     }
+ }
+ 
++mod offer_refusal;
++
+ #[cfg(test)]
+ mod subscription_tests;
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+index 6c8d8560..e18100a9 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+@@ -225,12 +225,15 @@ pub(super) struct ReplyAuthority(
+     // Sticky only for this control invocation: replacing resource reply rights
+     // with a fresh guard must not bypass resumed step-up publication checks.
+     std::sync::atomic::AtomicBool,
++    // A refused offer can disclose only its exact terminal receipt.
++    Mutex<Option<(Envelope, String)>>,
+ );
+ impl ReplyAuthority {
+     pub(super) fn new(lease: AuthorityLease) -> Arc<Self> {
+         Arc::new(Self(
+             Mutex::new(lease),
+             std::sync::atomic::AtomicBool::new(false),
++            Mutex::new(None),
+         ))
+     }
+     fn note_resource_preparation(&self) {
+@@ -270,13 +273,19 @@ impl AuthorizedEnvelope {
+         lifetime: CancellationToken,
+         deadline: Instant,
+     ) -> Result<super::auth_peer::exchange::ExchangeContext, DispatchError> {
++        if self.native_offer_refusal_waiting() {
++            return Err(DispatchError::Unsupported);
++        }
+         self.exchange
+             .as_ref()
+             .map(|context| context.for_origin(lifetime, deadline))
+             .ok_or(DispatchError::Unsupported)
+     }
+     pub(super) fn supports_native_negotiation(&self) -> bool {
+-        self.exchange.is_some() && !self.invocation.is_cancelled() && self._lease.current()
++        self.exchange.is_some()
++            && !self.native_offer_refusal_waiting()
++            && !self.invocation.is_cancelled()
++            && self._lease.current()
+     }
+     pub(super) fn claim_answer(&self) -> bool {
+         self.answer_state
