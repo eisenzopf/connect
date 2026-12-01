@@ -290,6 +290,39 @@ class OriginalArchiveCreation(unittest.TestCase):
             sidecar = json.loads(destination.with_suffix('.archive.json').read_text())
             self.assertEqual(sidecar['archive_sha256'], receipt['sha256'])
 
+    def test_native_scratch_archives_enrollment_abort_only_after_original_server_joins(self):
+        from lib import matrix_archive
+        for outcome in ('joined', 'started-programme', 'started-capture', 'forced-server',
+                        'missing-server-join', 'late-failure'):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
+                directory, destination, original = self.scratch(temp)
+                report = json.loads(original)
+                del report['conversation_control'], report['native_process_profile']
+                if outcome != 'started-capture':
+                    report.pop('packet_capture', None)
+                report.update(passed=False, native_programme_started=outcome == 'started-programme',
+                              source_inputs_unchanged=True, executables_unchanged=True,
+                              failure=dict(phase='public-sdk-conversation-control' if outcome == 'late-failure'
+                                           else 'actor-enrollment'))
+                report['servers'] = [dict(original_pid=40+i, original_exit_code=0, original_forced=False,
+                                          original_process_group_joined=True) for i in range(2)]
+                if outcome == 'forced-server':
+                    report['servers'][1]['original_forced'] = True
+                if outcome == 'missing-server-join':
+                    report['servers'][1]['original_process_group_joined'] = False
+                path = directory / 'evidence/media/rehearsal.json'
+                path.write_text(json.dumps(report))
+                spool = dict(device=directory.stat().st_dev+1, free_bytes=50*1024**3, available_inodes=10000)
+                with patch.object(matrix_archive, 'volume', return_value=spool):
+                    if outcome == 'joined':
+                        receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(receipt['verified_before_removal'])
+                        self.assertFalse(directory.exists())
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'original owner joins required'):
+                            matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(path.exists())
+
     def test_native_scratch_keeps_exact_original_on_unjoined_storage_and_publish_failure(self):
         from lib import matrix_archive
         for outcome in ('unjoined','wrong-candidate','same-device','no-space','archive-sidecar'):

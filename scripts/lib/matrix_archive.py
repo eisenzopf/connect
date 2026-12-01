@@ -105,6 +105,27 @@ def publish_archive_receipt(directory, archive, sidecar, original, sync_root):
                 original_entries=len(original), verified_before_removal=True)
 
 
+def _actor_enrollment_abort_joined(report):
+    from .vm_workload_lease import cleanup_evidence
+
+    # These phases precede both the capture and the programme. The stopped
+    # fixture still needs exact natural joins for the two started servers.
+    servers = report.get('servers', [])
+    return (report.get('passed') is False
+            and report.get('native_programme_started') is False
+            and report.get('failure', {}).get('phase') in {
+                'actor-enrollment', 'actor-original-resume', 'changed-actor-issuer-refusal'}
+            and report.get('source_inputs_unchanged') is True
+            and report.get('executables_unchanged') is True
+            and all(key not in report for key in (
+                'native_process_profile', 'conversation_control', 'packet_capture', 'current_authority'))
+            and len(servers) == 2
+            and all(row.get('original_process_group_joined') is True
+                    and row.get('original_forced') is False
+                    and row.get('original_exit_code') == 0 for row in servers)
+            and cleanup_evidence(report)['confirmed'] is True)
+
+
 def archive_native_scratch(directory, destination, revision, *, report_sha256=None):
     """Move one sealed Mac native rehearsal to its admitted evidence volume."""
     from .matrix_archive_drain import original_owners_joined
@@ -136,7 +157,7 @@ def archive_native_scratch(directory, destination, revision, *, report_sha256=No
     if (report.get('source_revision') != revision or report.get('network_profile') != 'local'
             or report.get('host', {}).get('platform') != 'macos-arm64'
             or report.get('mac_local_scratch', {}).get('directory') != str(directory)
-            or not original_owners_joined(report)):
+            or not (original_owners_joined(report) or _actor_enrollment_abort_joined(report))):
         raise ValueError('Matching native rehearsal and original owner joins required')
 
     original = inventory(directory)
