@@ -547,7 +547,10 @@ impl Policy {
     ) -> ControlResult<Staged> {
         let mut registered = self.private_rtp.try_lock().map_err(metadata_contention)?;
         registered.retain(|_, choices| {
-            choices.retain(|group| group.cut.staged.load(Ordering::Acquire) && !group.restored());
+            // The exact exit owner publishes terminal per-endpoint
+            // exclusion before unlinking its aliases. Only unpublished,
+            // already-aborted stages may be pruned by an unrelated writer.
+            choices.retain(|group| group.cut.staged.load(Ordering::Acquire));
             !choices.is_empty()
         });
         let additions = group
