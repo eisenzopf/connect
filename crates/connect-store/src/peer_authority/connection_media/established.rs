@@ -1,0 +1,468 @@
+//! Bind the signed ordinary Native QUIC route to its process-owned epoch.
+use super::*;
+mod replacement_cut;
+use crate::media_authorization::established::{Key, Route};
+use connect_protocol::provisioning::EndpointTransport;
+pub(crate) use replacement_cut::CutRoutes;
+pub use replacement_cut::{NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest};
+use std::{collections::BTreeSet, time::Instant};
+
+/// One installed native route. Retaining packet epochs never pins the SQL,
+/// authority scopes or process lock that originally admitted this route.
+pub struct NativeEstablishedMedia<T> {
+    route: Arc<Route>,
+    payload: T,
+    expires_at: i64,
+}
+impl<T> NativeEstablishedMedia<T> {
+    pub fn admit(&self) -> Result<&T> {
+        if self.route.epoch.current() {
+            Ok(&self.payload)
+        } else {
+            Err(Error::forbidden())
+        }
+    }
+    /// Distinguish definitive stop from an exact write awaiting reconciliation.
+    pub fn is_terminal(&self) -> bool {
+        self.route.epoch.is_terminal()
+    }
+    pub fn packet_epoch(&self) -> NativeMediaSnapshotEpoch {
+        NativeMediaSnapshotEpoch {
+            route: self.route.epoch.clone(),
+            source: None,
+        }
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+    /// Retire the exact public binding before the physical route is closed or
+    /// replaced. Previously queued holders observe the same final stop.
+    pub fn retire(&self) {
+        self.route.epoch.revoke();
+    }
+}
+
+/// Immutable control-time facts without the scoped Read owner that validated them.
+pub struct NativeEstablishedMediaFacts<'a> {
+    target: &'a PeerConnectionProjection,
+    source: Option<&'a PeerConnectionProjection>,
+    expires_at: i64,
+    may_subscribe: bool,
+}
+impl NativeEstablishedMediaFacts<'_> {
+    pub fn target(&self) -> &PeerConnectionProjection {
+        self.target
+    }
+    pub fn source(&self) -> Option<&PeerConnectionProjection> {
+        self.source
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+    pub fn permits_subscriptions(&self) -> bool {
+        self.may_subscribe
+    }
+}
+
+#[derive(PartialEq)]
+struct Rights {
+    role: String,
+    endpoint_address: String,
+    media_formats: BTreeSet<(String, String)>,
+    offer: serde_json::Value,
+}
+impl Rights {
+    fn covered_by(&self, current: &Self) -> bool {
+        self.role == current.role
+            && self.endpoint_address == current.endpoint_address
+            && self.media_formats.is_subset(&current.media_formats)
+            && self.offer == current.offer
+    }
+    fn capture(view: &PeerConnectionProjection) -> Result<Self> {
+        if view.endpoint_transport != EndpointTransport::Quic
+            || !matches!(view.connection.state.as_str(), "ready" | "active")
+            || view.private_consultation.is_some()
+            || view.handoff_preparation
+            || view.publication_suspended
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Self {
+            role: view.presence_role.clone(),
+            endpoint_address: view.endpoint_address.clone(),
+            media_formats: session_media_formats(view),
+            offer: view.offer.clone(),
+        })
+    }
+}
+
+// Native Service permits a format only in the intersection of the endpoint,
+// enabled Session media, Session offer and this participant's acceptance.
+fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, String)> {
+    let codec_names = |values: &serde_json::Value| {
+        values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|codec| codec.as_str())
+            .map(|codec| match codec.to_ascii_lowercase().as_str() {
+                "pcmu" => "g.711-mu".to_owned(),
+                "pcma" => "g.711-a".to_owned(),
+                codec => codec.to_owned(),
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let session = &view.session.session;
+    let Some(offered) = &session.capabilities_offer else {
+        return BTreeSet::new();
+    };
+    let mut enabled = BTreeSet::new();
+    for medium in &session.media {
+        if !view.endpoint_capabilities.contains(medium) {
+            continue;
+        }
+        let offered = codec_names(&offered[medium]);
+        let accepted = codec_names(&view.accepted_capabilities[medium]);
+        enabled.extend(
+            offered
+                .intersection(&accepted)
+                .map(|codec| (medium.clone(), codec.clone())),
+        );
+    }
+    enabled
+}
+
+fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {
+    if origin.attempt.current(c, store)?.is_some()
+        || handoff_lifetime::current(store, c, origin)?.is_some()
+        || crate::connection_control::private_consultation::private_partner(
+            c,
+            origin.connection_id(),
+        )?
+        .is_some()
+    {
+        return Err(Error::forbidden());
+    }
+    let alive: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life
+                        JOIN connections route ON route.id=life.connection_id
+                        WHERE life.operation_record_id=?1 AND life.connection_id=?2
+                          AND life.generation=?3 AND life.runtime_epoch=?4 AND life.retired=0
+                          AND route.generation=life.generation
+                          AND route.observed_runtime_id=life.runtime_epoch
+                          AND route.state IN ('ready','active'))",
+            params![
+                origin.offer_record_id(),
+                origin.connection_id(),
+                origin.generation(),
+                store.runtime_epoch()
+            ],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if !alive {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+fn attach_keys(
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    for (relation, id) in [
+        ("identity", view.session.actor.identity_id.as_str()),
+        ("signing-key", origin.binding.key_id.as_str()),
+        ("device", origin.binding.device.id.as_str()),
+        ("endpoint", origin.endpoint_id.as_str()),
+        ("conversation", origin.conversation_id()),
+        ("participant", origin.participant_id()),
+        ("session", origin.session_id()),
+        ("connection", origin.connection_id()),
+        ("offer", origin.offer_record_id()),
+    ] {
+        keys.insert(Key::new(relation, id, None));
+    }
+    keys.insert(Key::new(
+        "session-participant",
+        origin.session_id(),
+        Some(origin.participant_id()),
+    ));
+    for id in &origin.binding.credentials {
+        keys.insert(Key::new("credential", id, None));
+        let delegation: Option<(String, String)> = c
+            .query_row(
+                "SELECT issuer_credential_id,user_identity_id FROM user_delegations WHERE credential_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        if let Some((issuer, identity)) = delegation {
+            keys.insert(Key::new("credential", &issuer, None));
+            keys.insert(Key::new("identity", &identity, None));
+        }
+        let enrollment: Option<(String, String)> = c
+            .query_row(
+                "SELECT e.id,o.record_id FROM client_enrollments e JOIN operations o
+                 ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id
+                 AND o.operation_id=e.complete_operation_id WHERE e.credential_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        if let Some((enrollment, record)) = enrollment {
+            keys.insert(Key::new("enrollment", &enrollment, None));
+            keys.insert(Key::new("offer", &record, None));
+        }
+    }
+    if !subscription_actor(c, origin)?.permits_recipient("*") {
+        keys.insert(Key::new("session-audience", origin.session_id(), None));
+    }
+    Ok(())
+}
+
+struct Capture {
+    target: Rights,
+    source: Option<Rights>,
+    may_subscribe: bool,
+    expires_at: i64,
+}
+struct CheckedFacts {
+    captured: Capture,
+    target: PeerConnectionProjection,
+    source: Option<PeerConnectionProjection>,
+    scopes: Vec<AuthorityScope>,
+    keys: BTreeSet<Key>,
+    may_subscribe: bool,
+}
+
+impl Capture {
+    fn checked(
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        ordinary_origin(store, c, target)?;
+        let may_subscribe = subscription_permission(c, target)?;
+        if let Some(source) = source {
+            ordinary_origin(store, c, source)?;
+            if !may_subscribe {
+                return Err(Error::forbidden());
+            }
+        }
+        let (target_view, source_view, scopes, expires_at) =
+            views_for_with_runtime(store, c, target, source, ReadPurpose::Media, Some(owner))?;
+        let mut keys = BTreeSet::new();
+        attach_keys(c, target, &target_view, &mut keys)?;
+        if let Some((source, view)) = source.zip(source_view.as_ref()) {
+            attach_keys(c, source, view, &mut keys)?;
+        }
+        Ok(CheckedFacts {
+            captured: Self {
+                target: Rights::capture(&target_view)?,
+                source: source_view.as_ref().map(Rights::capture).transpose()?,
+                may_subscribe,
+                expires_at,
+            },
+            target: target_view,
+            source: source_view,
+            scopes,
+            keys,
+            may_subscribe,
+        })
+    }
+}
+
+pub(super) struct Seal {
+    captured: Capture,
+    target: NativeMediaOrigin,
+    source: Option<NativeMediaOrigin>,
+    keys: BTreeSet<Key>,
+    replacement: Option<Arc<NativeReplacementActivation>>,
+}
+impl Seal {
+    fn checked(
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &NativeMediaRead,
+    ) -> Result<Arc<Self>> {
+        let CheckedFacts {
+            captured,
+            scopes,
+            keys,
+            ..
+        } = Capture::checked(store, c, target, source, &read.owner)?;
+        if !store.authority_covers(read.interval(), &scopes)
+            || captured.target != Rights::capture(read.target())?
+            || captured.source != read.source().map(Rights::capture).transpose()?
+            || captured.expires_at < read.expires_at()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Arc::new(Self {
+            captured,
+            target: target.clone(),
+            source: source.cloned(),
+            keys,
+            replacement: None,
+        }))
+    }
+    fn names(&self, target: &NativeMediaOrigin, source: Option<&NativeMediaOrigin>) -> bool {
+        Arc::ptr_eq(&self.target.metadata, &target.metadata)
+            && match (source, self.source.as_ref()) {
+                (None, None) => true,
+                (Some(source), Some(sealed)) => Arc::ptr_eq(&source.metadata, &sealed.metadata),
+                _ => false,
+            }
+    }
+    fn recheck(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<()> {
+        let CheckedFacts {
+            captured: current,
+            keys: current_keys,
+            ..
+        } = if let Some(activation) = &self.replacement {
+            replacement_cut::check_route(
+                store,
+                c,
+                activation,
+                &self.target,
+                self.source.as_ref(),
+                owner,
+            )?
+        } else {
+            Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?
+        };
+        if current_keys.is_subset(&self.keys)
+            && (!self.captured.may_subscribe || current.may_subscribe)
+            && self.captured.target.covered_by(&current.target)
+            && match (&self.captured.source, &current.source) {
+                (None, None) => true,
+                (Some(original), Some(current)) => original.covered_by(current),
+                _ => false,
+            }
+            && current.expires_at >= self.captured.expires_at
+        {
+            return Ok(());
+        }
+        Err(Error::forbidden())
+    }
+}
+
+impl Store {
+    /// Control-plane publication only. `install` receives exact immutable facts.
+    /// A caller builds new resources on a new epoch after a relevant change.
+    pub fn try_install_native_established_media<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let read = self.try_native_media_read(target, source)?;
+        let c = self.try_connection()?;
+        let seal = Seal::checked(self, &c, target, source, &read)?;
+        drop(c);
+        self.publish_native_established(&read, seal, install)
+    }
+
+    /// Publish from the exact original signed preflight. Only that capture can
+    /// supply the uncapped ordinary media expiry. This performs no SQL or file
+    /// admission, and an ordinary temporary Read cannot become a stable grant.
+    pub fn try_install_native_established_media_with_read<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &NativeMediaRead,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let seal = read
+            .established
+            .as_ref()
+            .filter(|seal| seal.names(target, source))
+            .ok_or_else(Error::forbidden)?;
+        self.publish_native_established(read, seal.clone(), install)
+    }
+
+    pub(super) fn seal_native_establishment(
+        &self,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &mut NativeMediaRead,
+    ) -> Result<()> {
+        match Seal::checked(self, c, target, source, read) {
+            Ok(seal) => read.established = Some(seal),
+            // Existing preparation, private and non-QUIC reads retain their
+            // original temporary custody without obtaining this publication.
+            Err(error) if error.code == "forbidden" => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn publish_native_established<T: Send + Sync + 'static>(
+        &self,
+        read: &NativeMediaRead,
+        seal: Arc<Seal>,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        if !read.current()
+            || read._live.is_some()
+            || read._source_live.is_some()
+            || !self.authority.owns(read.interval())
+        {
+            return Err(Error::forbidden());
+        }
+        let expires_at = seal.captured.expires_at;
+        let payload = install(&NativeEstablishedMediaFacts {
+            target: read.target(),
+            source: read.source(),
+            expires_at,
+            may_subscribe: read.may_subscribe,
+        })?;
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        let route = self.build_established_route(seal, &read.owner)?;
+        Ok(NativeEstablishedMedia {
+            route,
+            payload,
+            expires_at,
+        })
+    }
+    fn build_established_route(
+        &self,
+        seal: Arc<Seal>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<Arc<Route>> {
+        let expiry = chrono::DateTime::from_timestamp(seal.captured.expires_at, 0)
+            .ok_or_else(Error::forbidden)?;
+        let remaining = (expiry - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| Error::forbidden())?;
+        let until = Instant::now()
+            .checked_add(remaining)
+            .ok_or_else(Error::forbidden)?;
+        let registry = self.media_authorization_registry();
+        let recheck = seal.clone();
+        let route = Route::new(
+            registry.established_epoch(until, owner.media_retirement_flag())?,
+            move |store, c, owner| recheck.recheck(store, c, owner),
+        );
+        registry.established.insert(seal.keys.clone(), &route)?;
+        Ok(route)
+    }
+}

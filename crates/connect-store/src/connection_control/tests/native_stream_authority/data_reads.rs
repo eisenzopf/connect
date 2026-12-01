@@ -1,13 +1,13 @@
 //! Controlled source/target states qualify Store authority, not native IO.
 use super::*;
 use std::sync::Arc;
-struct Data {
-    f: Fixture,
+pub(super) struct Data {
+    pub(super) f: Fixture,
     request: PeerAuthorityRequest,
-    source: Arc<crate::NativeMediaOrigin>,
-    target: Arc<crate::NativeMediaOrigin>,
+    pub(super) source: Arc<crate::NativeMediaOrigin>,
+    pub(super) target: Arc<crate::NativeMediaOrigin>,
 }
-fn fixture(actor: usize, receive: bool) -> Data {
+pub(super) fn fixture(actor: usize, receive: bool) -> Data {
     let (mut f, mut request, _, source) = parent_permissions_origin(false, true, false, true, true);
     if receive {
         let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;

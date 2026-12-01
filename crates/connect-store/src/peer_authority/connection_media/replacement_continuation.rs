@@ -399,6 +399,7 @@ impl Store {
         Ok(NativeMediaRead {
             _live: None,
             _source_live: None,
+            established: None,
             target: target_view,
             source: source_view,
             _scopes: interval,

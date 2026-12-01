@@ -1,0 +1,171 @@
+//! Control-plane index for established routes. Packet owners retain the epoch,
+//! not an entry in this index or a read guard from the initial authorization.
+use super::{Epoch, MAX_PUBLICATIONS};
+use crate::{InstallationOwnership, Store};
+use connect_protocol::{Error, Result};
+use rusqlite::Connection;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Key {
+    relation: String,
+    id: String,
+    subject: Option<String>,
+}
+impl Key {
+    pub(crate) fn new(relation: &str, id: &str, subject: Option<&str>) -> Self {
+        Self {
+            relation: relation.into(),
+            id: id.into(),
+            subject: subject.map(str::to_owned),
+        }
+    }
+}
+
+type Recheck = dyn Fn(&Store, &Connection, &Arc<InstallationOwnership>) -> Result<()> + Send + Sync;
+
+pub(crate) struct Route {
+    pub(crate) epoch: Epoch,
+    recheck: Box<Recheck>,
+}
+impl Route {
+    pub(crate) fn new(
+        epoch: Epoch,
+        recheck: impl Fn(&Store, &Connection, &Arc<InstallationOwnership>) -> Result<()>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            epoch,
+            recheck: Box::new(recheck),
+        })
+    }
+    pub(crate) fn reconcile(
+        &self,
+        store: &Store,
+        connection: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) {
+        match (self.recheck)(store, connection, owner) {
+            Ok(()) => self.epoch.resume(),
+            Err(_) => self.epoch.revoke(),
+        }
+    }
+}
+impl Drop for Route {
+    fn drop(&mut self) {
+        self.epoch.revoke();
+    }
+}
+#[derive(Default)]
+struct Entries {
+    routes: Vec<Weak<Route>>,
+    by_key: BTreeMap<Key, Vec<Weak<Route>>>,
+}
+#[derive(Default)]
+pub(crate) struct Index(Mutex<Entries>);
+fn retains_authority(route: &Weak<Route>) -> bool {
+    route
+        .upgrade()
+        .is_some_and(|route| !route.epoch.is_terminal())
+}
+
+impl Index {
+    pub(crate) fn insert(&self, keys: BTreeSet<Key>, route: &Arc<Route>) -> Result<()> {
+        let mut entries = self.0.lock().map_err(|_| Error::storage())?;
+        entries.routes.retain(retains_authority);
+        if entries.routes.len() >= MAX_PUBLICATIONS {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Established media capacity exceeded",
+            ));
+        }
+        // Run cleanup at the existing route capacity, off packet execution.
+        if entries.by_key.len() >= MAX_PUBLICATIONS * 8 {
+            entries.by_key.retain(|_, routes| {
+                routes.retain(retains_authority);
+                !routes.is_empty()
+            });
+        }
+        let route = Arc::downgrade(route);
+        entries.routes.push(route.clone());
+        for key in keys {
+            let registered = entries.by_key.entry(key).or_default();
+            registered.retain(retains_authority);
+            registered.push(route.clone());
+        }
+        Ok(())
+    }
+    pub(crate) fn suspend(
+        &self,
+        keys: &BTreeSet<Key>,
+        suspended: &mut Vec<Arc<Route>>,
+    ) -> Result<()> {
+        let entries = self.0.lock().map_err(|_| Error::storage())?;
+        let mut seen = BTreeSet::new();
+        for key in keys {
+            for route in entries
+                .by_key
+                .get(key)
+                .into_iter()
+                .flatten()
+                .filter_map(Weak::upgrade)
+            {
+                if seen.insert(Arc::as_ptr(&route) as usize) && route.epoch.suspend() {
+                    suspended.push(route);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media_authorization::{
+        AtomicU64, AtomicU8, Availability, Instant, AVAILABLE, OPEN_EPOCH,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn route_index_prunes_retired_rcu_entries_without_erasing_suspended_authority() {
+        let index = Index::default();
+        let key = Key::new("connection", "same-route", None);
+        let new_route = || {
+            Route::new(
+                Epoch {
+                    state: Arc::new(AtomicU64::new(OPEN_EPOCH)),
+                    owner_retired: None,
+                    availability: Arc::new(Availability(AtomicU8::new(AVAILABLE))),
+                    until: Instant::now() + Duration::from_secs(60),
+                    first_revocation: Arc::new(Default::default()),
+                },
+                |_, _, _| Ok(()),
+            )
+        };
+        let retired = new_route();
+        let suspended = new_route();
+        for route in [&retired, &suspended] {
+            index.insert(BTreeSet::from([key.clone()]), route).unwrap();
+        }
+        retired.epoch.revoke();
+        assert!(suspended.epoch.suspend());
+        let replacement = new_route();
+        index
+            .insert(BTreeSet::from([key.clone()]), &replacement)
+            .unwrap();
+        let entries = index.0.lock().unwrap();
+        assert_eq!(entries.routes.len(), 2);
+        let registered = &entries.by_key[&key];
+        assert_eq!(registered.len(), 2);
+        assert!(registered
+            .iter()
+            .any(|route| route.ptr_eq(&Arc::downgrade(&suspended))));
+        assert!(!registered
+            .iter()
+            .any(|route| route.ptr_eq(&Arc::downgrade(&retired))));
+    }
+}

@@ -1,0 +1,283 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index dd20113..d6f0857 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -408,7 +408,7 @@ pub trait MediaPolicy: Send + Sync {
+     fn current_established_packet(
+         &self,
+         _scope: &MediaScope<'_>,
+-    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
++    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+         None
+     }
+     /// Fresh current authorization for an already retained realtime packet
+@@ -1528,11 +1528,33 @@ enum AdmissionOwner<'a> {
+     // Actual managed encoded audio or PCM remains owned across a refused attempt.
+     RetainedAudio,
+ }
++// A packet can retain the installed immutable lease without allocating or
++// borrowing a Store read. All existing special-purpose grants remain owned.
++enum PacketLease {
++    Established(Arc<dyn MediaAuthorityLease + Sync>),
++    Current(Box<dyn MediaAuthorityLease>),
++}
++impl std::ops::Deref for PacketLease {
++    type Target = dyn MediaAuthorityLease;
++
++    fn deref(&self) -> &Self::Target {
++        match self {
++            Self::Established(lease) => lease.as_ref(),
++            Self::Current(lease) => lease.as_ref(),
++        }
++    }
++}
++impl AsRef<dyn MediaAuthorityLease> for PacketLease {
++    fn as_ref(&self) -> &(dyn MediaAuthorityLease + 'static) {
++        self
++    }
++}
++
+ struct QueuedMediaAdmission {
+     target: Arc<StreamController>,
+     tokens: Vec<CancellationToken>,
+     deadline: tokio::time::Instant,
+-    _leases: Vec<Box<dyn MediaAuthorityLease>>,
++    _leases: Vec<PacketLease>,
+     _subscriptions: Vec<audio_subscriptions::SubscriptionDelivery>,
+     _admissions: Vec<audio_consumer::MediaAdmission>,
+ }
+@@ -3177,7 +3199,7 @@ impl StreamController {
+         direct: Option<&direct_subscriptions::DirectStamp>,
+         scene: scene_consumer::SceneCheck<'_>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3193,7 +3215,7 @@ impl StreamController {
+         scene: Option<&scene_consumer::SceneStamp>,
+         custody: &PacketCustody,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3208,7 +3230,7 @@ impl StreamController {
+         custody: &PacketCustody,
+         deadline: Option<&mut tokio::time::Instant>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3232,7 +3254,7 @@ impl StreamController {
+         deadline: Option<&mut tokio::time::Instant>,
+         owner: AdmissionOwner<'_>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3272,7 +3294,7 @@ impl StreamController {
+         scene: scene_consumer::SceneCheck<'_>,
+         packet_context: Option<&(dyn Any + Send + Sync)>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3302,7 +3324,7 @@ impl StreamController {
+         held: Option<&(dyn Any + Send + Sync)>,
+         packet_context: Option<&(dyn Any + Send + Sync)>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3334,7 +3356,7 @@ impl StreamController {
+         packet_context: Option<&(dyn Any + Send + Sync)>,
+         queued_deadline: Option<&mut tokio::time::Instant>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3368,7 +3390,7 @@ impl StreamController {
+         mut queued_deadline: Option<&mut tokio::time::Instant>,
+         owner: AdmissionOwner<'_>,
+     ) -> ControlResult<(
+-        Box<dyn MediaAuthorityLease>,
++        PacketLease,
+         audio_consumer::MediaAdmission,
+         tokio::time::Instant,
+     )> {
+@@ -3585,15 +3607,15 @@ impl StreamController {
+             let bridge=direct.and_then(|stamp|stamp.bridge.as_ref()).map(|weak|weak.upgrade().ok_or(StreamControlError::Cancelled)).transpose()?;
+             let policy_result = if let Some(bridge)=&bridge {
+                 if !sending || source.is_none() || data.is_some() || !bridge.is_current() {return Err(StreamControlError::Authority);}
+-                self.policy.current_pre_cut_public_video_bridge(&scope,bridge,held)
++                self.policy.current_pre_cut_public_video_bridge(&scope,bridge,held).map(PacketLease::Current)
+             } else if let Some(warm)=direct.and_then(|stamp|stamp.post_cut.as_ref()).filter(|warm|!warm.is_published()) {
+                 if !sending || source.is_none() || data.is_some() || !warm.is_current() {return Err(StreamControlError::Authority);}
+-                self.policy.current_public_video_warm(&scope,warm,held)
++                self.policy.current_public_video_warm(&scope,warm,held).map(PacketLease::Current)
+             } else if let Some(installed) = (published && data.is_none())
+                 .then(|| self.policy.current_established_packet(&scope))
+                 .flatten()
+             {
+-                installed
++                installed.map(PacketLease::Established)
+             } else { match (data, packet_context) {
+                 (None, None) if original.is_some() => self.policy.current_original_ingress(&scope),
+                 (Some(data), None) => self.policy.current_data(&scope, data, held),
+@@ -3607,7 +3629,7 @@ impl StreamController {
+                 }
+                 (None, None) => self.policy.current(&scope),
+                 _ => Err(StreamControlError::Authority),
+-            }};
++            }.map(PacketLease::Current)};
+             if let Some(counters) = &delivery {
+                 counters.record(
+                     direct_subscriptions::delivery::Phase::TargetPolicy,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+index 1c3ed40..ab53f77 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio.rs
+@@ -1281,7 +1281,7 @@ impl AudioMember {
+     fn take(
+         &mut self,
+         size: usize,
+-        leases: &mut Vec<Box<dyn MediaAuthorityLease>>,
++        leases: &mut Vec<PacketLease>,
+         admissions: &mut Vec<audio_consumer::MediaAdmission>,
+     ) -> Vec<Segment> {
+         let mut segments = Vec::new();
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+index 2ad7918..8ee2530 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/guarded_audio/pending_target.rs
+@@ -71,7 +71,7 @@ pub(super) struct PendingAudioQuantum {
+ // Transient guards exist only inside one synchronous attempt. Neither a
+ // pending quantum nor its queued output owns this type across a wait.
+ struct CurrentTarget {
+-    _leases: Vec<Box<dyn MediaAuthorityLease>>,
++    _leases: Vec<PacketLease>,
+     _admissions: Vec<audio_consumer::MediaAdmission>,
+     _subscriptions: Vec<SubscriptionDelivery>,
+ }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs b/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs
+index 6e59e33..28f2c63 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/reliable_data.rs
+@@ -81,7 +81,7 @@ impl AdapterMediaPort {
+     }
+ }
+ struct OwnedGuards {
+-    _leases: Vec<Box<dyn MediaAuthorityLease>>,
++    _leases: Vec<PacketLease>,
+     _admissions: Vec<audio_consumer::MediaAdmission>,
+ }
+ #[derive(Clone, Copy, PartialEq, Eq)]
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+index 7d45c81..e272a6c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -167,8 +167,17 @@ async fn queued_video_recipient_epoch_is_not_renewed_after_revocation_and_restor
+ }
+
+ struct InstalledOwner {
+-    owner: Arc<MediaOwner>,
+-    epoch: Arc<arc_swap::ArcSwap<Epoch>>,
++    lease: arc_swap::ArcSwap<InstalledLease>,
++}
++impl InstalledOwner {
++    fn revoke_and_restore(&self) {
++        let original = self.lease.load_full();
++        original.epoch.0.store(false, Ordering::Release);
++        self.lease.store(Arc::new(InstalledLease {
++            owner: original.owner.clone(),
++            epoch: Arc::new(Epoch(AtomicBool::new(true))),
++        }));
++    }
+ }
+
+ struct InstalledLease {
+@@ -202,20 +211,17 @@ impl MediaPolicy for InstalledPolicy {
+     fn current_established_packet(
+         &self,
+         scope: &MediaScope<'_>,
+-    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
++    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+         let routes = self.installed.load_full()?;
+         Some((|| {
+             let route = routes
+                 .get(scope.connection.as_str())
+                 .ok_or(StreamControlError::Authority)?;
+-            let epoch = route.epoch.load_full();
+-            if !epoch.current() {
++            let lease = route.lease.load_full();
++            if !lease.epoch.current() {
+                 return Err(StreamControlError::Authority);
+             }
+-            Ok(Box::new(InstalledLease {
+-                owner: route.owner.clone(),
+-                epoch,
+-            }) as Box<dyn MediaAuthorityLease>)
++            Ok(lease as Arc<dyn MediaAuthorityLease + Sync>)
+         })())
+     }
+
+@@ -258,10 +264,10 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+                 (
+                     id.clone(),
+                     InstalledOwner {
+-                        owner: Arc::new(owner.clone()),
+-                        epoch: Arc::new(arc_swap::ArcSwap::from_pointee(Epoch(AtomicBool::new(
+-                            true,
+-                        )))),
++                        lease: arc_swap::ArcSwap::from_pointee(InstalledLease {
++                            owner: Arc::new(owner.clone()),
++                            epoch: Arc::new(Epoch(AtomicBool::new(true))),
++                        }),
+                     },
+                 )
+             })
+@@ -285,6 +291,13 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+     let before = legacy_packets.load(Ordering::Relaxed);
+     assert!(before > 0, "old engine dispatch must enter the held policy");
+     installed.store(Some(bank.clone()));
++    let credential = f.a.credential_snapshot();
++    let scope = f.a.scope(&credential.principal, MediaPurpose::Publish);
++    let cached = f.a.policy.current_established_packet(&scope).unwrap().unwrap();
++    assert!(Arc::ptr_eq(
++        &cached,
++        &f.a.policy.current_established_packet(&scope).unwrap().unwrap(),
++    ));
+     let source_signaling = f.a.state.lock().unwrap();
+     let target_signaling = f.b.state.lock().unwrap();
+
+@@ -312,14 +325,15 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+         .try_forward_to(&f.b, &desired(Medium::Video).logical_id)
+         .unwrap();
+     let original = outgoing(&mut video_out).await;
+-    revoke_and_restore(&bank["bob"].epoch);
++    bank["bob"].revoke_and_restore();
+     let result = original
+         .deliver(|_| async { panic!("retired destination generation reached IO") })
+         .await;
+     assert!(matches!(result, Err(StreamControlError::Authority)));
+     audio.try_publish(&frame(&audio, 4)).unwrap();
+     let original = receive(&mut audio_in).await;
+-    revoke_and_restore(&bank["alice"].epoch);
++    bank["alice"].revoke_and_restore();
++    assert!(!cached.packet_epoch().unwrap().current());
+     assert!(matches!(
+         original.try_forward_to(&f.b, &desired(Medium::Audio).logical_id),
+         Err(StreamControlError::Authority)

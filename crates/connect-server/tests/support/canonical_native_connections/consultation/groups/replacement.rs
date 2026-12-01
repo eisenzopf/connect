@@ -1053,7 +1053,7 @@ async fn exercise_replacement_with_av_transfer(
                 assert!(!deferred_projection && !candidate_target && !observer);
                 let record = status(&f, &key.id, &command.operation_id).await;
                 let service = &f.server.service;
-                let pause = if matches!(case, activation::continuation::Case::OrdinaryAlias) {
+                let pause = if matches!(case, activation::continuation::Case::OrdinaryAlias | activation::continuation::Case::Writer | activation::continuation::Case::Revoke) {
                     service
                         .pause_canonical_replacement_ordinary_promotion_for_test(&record.record_id)
                 } else {

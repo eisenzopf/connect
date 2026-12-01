@@ -797,7 +797,18 @@ fn scoped_handoff(table: &str, action: &str) -> Option<String> {
         f = phase_ledger::FUNCTION
     ))
 }
-fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriterPrograms {
+    Legacy,
+    EstablishedRoutes,
+    RecordRetention,
+    Current,
+}
+
+fn definitions(
+    connection: &Connection,
+    programs: WriterPrograms,
+) -> Result<Vec<(String, String, String)>> {
     let map: Map =
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
     let actual = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|_| Error::storage())?
@@ -841,6 +852,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
         for action in ["insert", "update", "delete"] {
             let name = format!("connect_writer_{table}_{action}");
             let mut body = format!("SELECT {};", guard("bookkeeping", "NULL"));
+            let mut replacement_victims = None;
             if let Some(policy) = policy {
                 let skip = if table == "journal" && action == "insert" {
                     "1".into()
@@ -851,6 +863,30 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                     )
                 } else {
                     let mut ordinary = dormant(&table, action, &collisions);
+                    if matches!(programs, WriterPrograms::RecordRetention | WriterPrograms::Current)
+                        && table == "session_records"
+                        && action == "update"
+                    {
+                        // A frozen expiry worker owns the exact Record Write.
+                        // Birth, another record and ownership changes still
+                        // require the original Conversation mutation proof.
+                        let reservation = guard("owned-record-reservation", "OLD.uuid");
+                        ordinary = format!(
+                            "({ordinary}) OR (OLD.uuid IS NEW.uuid
+                             AND OLD.tenant_id IS NEW.tenant_id
+                             AND OLD.conversation_id IS NEW.conversation_id
+                             AND OLD.session_id IS NEW.session_id
+                             AND OLD.location IS NEW.location
+                             AND EXISTS(SELECT 1 FROM record_retention_jobs j
+                               WHERE j.uuid=OLD.uuid AND j.state='pending'
+                                 AND ((j.expected_revision=OLD.revision AND NEW.revision=OLD.revision+1)
+                                  OR (j.expected_revision=OLD.revision-1 AND NEW.revision=OLD.revision
+                                    AND OLD.body IS NEW.body AND OLD.manifest IS NEW.manifest
+                                    AND OLD.body_hash IS NEW.body_hash AND OLD.manifest_hash IS NEW.manifest_hash
+                                    AND OLD.deleted IS NEW.deleted)))
+                             AND {reservation})"
+                        );
+                    }
                     if table == "artifacts" && action == "update" {
                         ordinary = format!("({ordinary}) OR ({})", artifact_retention(&columns)?);
                     }
@@ -910,6 +946,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                     // Correlated scalar aggregates visit every old collision's
                     // entire dependency footprint, before REPLACE can erase it.
                     let old = footprint(policy, "existing", "0")?;
+                    replacement_victims = Some(collision_rows.clone());
                     for statement in old.split(';').filter(|s| !s.is_empty()) {
                         body.push_str(&format!(
                             "SELECT ({statement}) FROM {quoted} existing WHERE {collision_rows};"
@@ -935,6 +972,14 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                 // This table is otherwise registered-Unit bookkeeping.
                 let collisions = collision_predicate(connection, &table)?;
                 body.push_str(&format!("SELECT RAISE(ABORT,'native replacement media phase binding conflicts') FROM {quoted} existing WHERE {collisions};"));
+            }
+            if programs != WriterPrograms::Legacy {
+                body.push_str(&super::route_changes::sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                    programs == WriterPrograms::Current,
+                ));
             }
             let sql = format!(
                 "CREATE TRIGGER {} BEFORE {} ON {quoted} BEGIN {body} END",
@@ -967,7 +1012,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
     Ok(definitions)
 }
 pub(crate) fn install(connection: &Connection) -> Result<()> {
-    for (_, _, sql) in definitions(connection)? {
+    for (_, _, sql) in definitions(connection, WriterPrograms::Current)? {
         connection
             .execute_batch(&sql)
             .map_err(|_| Error::storage())?;
@@ -975,11 +1020,14 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     validate(connection)
 }
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    for (name, table, expected) in definitions(connection)? {
+    validate_programs(connection, &definitions(connection, WriterPrograms::Current)?)
+}
+fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
+    for (name, table, expected) in programs {
         let actual: Option<String> = connection
             .query_row(
                 "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
-                [&name, &table],
+                [name, table],
                 |r| r.get(0),
             )
             .optional()
@@ -991,5 +1039,70 @@ pub(crate) fn validate(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Existing or restored databases may bear the previous exact writer programs.
+/// Only the actual installation owner can change that boundary. New media is
+/// published after the complete new programs are installed and verified.
+pub(crate) fn validate_or_upgrade(
+    connection: &Connection,
+    acquire_owner: impl FnOnce() -> Result<Arc<InstallationOwnership>>,
+) -> Result<()> {
+    let current = definitions(connection, WriterPrograms::Current)?;
+    if validate_programs(connection, &current).is_ok() {
+        return Ok(());
+    }
+    let previous = recognized_previous(connection)?;
+    let owner = acquire_owner()?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let tx =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+    // Another connection of this owner can finish the bounded upgrade while
+    // this connection takes SQLite. Verify the exact winner before proceeding.
+    if validate_programs(&tx, &current).is_err() {
+        validate_programs(&tx, &previous)?;
+        replace_changed(&tx, &previous, &current)?;
+        validate_programs(&tx, &current)?;
+    }
+    tx.commit().map_err(|_| Error::storage())
+}
+fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
+    for programs in [
+        WriterPrograms::RecordRetention,
+        WriterPrograms::EstablishedRoutes,
+        WriterPrograms::Legacy,
+    ] {
+        let previous = definitions(connection, programs)?;
+        if validate_programs(connection, &previous).is_ok() {
+            return Ok(previous);
+        }
+    }
+    Err(Error::storage())
+}
+
+fn replace_changed(
+    connection: &Connection,
+    previous: &[(String, String, String)],
+    current: &[(String, String, String)],
+) -> Result<()> {
+    if previous.len() != current.len() {
+        return Err(Error::storage());
+    }
+    for ((old_name, old_table, old_sql), (name, table, sql)) in previous.iter().zip(current) {
+        if old_name != name || old_table != table {
+            return Err(Error::storage());
+        }
+        if old_sql != sql {
+            connection
+                .execute_batch(&format!("DROP TRIGGER {}; {sql}", identifier(name)?))
+                .map_err(|_| Error::storage())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod established_upgrade_tests;
 #[cfg(test)]
 mod footprint_tests;

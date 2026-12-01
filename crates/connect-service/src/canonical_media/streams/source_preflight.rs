@@ -181,6 +181,15 @@ impl Policy {
             _ => Error::forbidden(),
         })?;
         for source in selected.into_inner() {
+            if let Some(StreamSource::Native(entry, read)) = preflight.sources.get(&source) {
+                if preflight.connection.install_established_receive_with_read(
+                    &self.store,
+                    entry,
+                    Some(read),
+                )? {
+                    continue;
+                }
+            }
             self.enroll_selected_route(id, Some(&source))
                 .map_err(|error| match error {
                     StreamControlError::MetadataBusy | StreamControlError::NotReady => {

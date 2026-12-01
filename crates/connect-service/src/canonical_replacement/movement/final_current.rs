@@ -2,7 +2,7 @@
 use super::super::continuation::{Invocation, Phase};
 use super::*;
 use rvoip_core::orchestrator::participant_control::{
-    ManagedAttemptBinding, ParticipantReplacementScope, ReplacementFinalCurrent,
+    ManagedAttemptBinding, ParticipantReplacementScope, PeerCutPublication, ReplacementFinalCurrent,
 };
 use rvoip_core::staged_streams::{
     MediaControlIntent, MediaOwner, MediaParticipantSource, MediaPurpose, MediaScope, MediaSource,
@@ -15,6 +15,7 @@ pub(super) struct Current<'a> {
     attempt: (&'a str, &'a str, &'a str),
     resources: &'a crate::canonical_media::FinalResourceBank,
     sip: Option<&'a rvoip_sip::adapter::SipCurrentMediaRoute<'a>>,
+    native_quic: Option<&'a crate::canonical_media::NativeQuicCut>,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, rvoip_core::AuthenticatedPrincipal>,
 }
@@ -26,6 +27,7 @@ impl<'a> Current<'a> {
         attempt: (&'a str, &'a str, &'a str),
         resources: &'a crate::canonical_media::FinalResourceBank,
         sip: Option<&'a rvoip_sip::adapter::SipCurrentMediaRoute<'a>>,
+        native_quic: Option<&'a crate::canonical_media::NativeQuicCut>,
     ) -> rvoip_core::staged_streams::ControlResult<Self> {
         let mut owners = BTreeMap::new();
         let mut principals = BTreeMap::new();
@@ -38,6 +40,7 @@ impl<'a> Current<'a> {
             attempt,
             resources,
             sip,
+            native_quic,
             owners,
             principals,
         })
@@ -67,6 +70,20 @@ impl<'a> Current<'a> {
     }
 }
 impl ReplacementFinalCurrent for Current<'_> {
+    fn peer_cut_publication(
+        &self,
+    ) -> rvoip_core::staged_streams::ControlResult<Option<PeerCutPublication>> {
+        self.native_quic
+            .map(|cut| {
+                if cut.is_current() {
+                    Ok(cut.publication())
+                } else {
+                    Err(StreamControlError::Authority)
+                }
+            })
+            .transpose()
+    }
+
     fn is_current(
         &self,
         scope: &ParticipantReplacementScope<'_>,

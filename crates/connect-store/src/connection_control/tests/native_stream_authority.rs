@@ -5,6 +5,7 @@ use crate::{AuthorityWait, PeerAuthorityRequest, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
 mod dtmf_gateways;
+mod established_route;
 mod flow_facts;
 mod media_clock;
 mod media_snapshot;

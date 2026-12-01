@@ -12,13 +12,16 @@
 //! exact operation Record Writer, consuming complete typed row deltas once. Its
 //! descriptor recovery is nongrant metadata; it never changes AV permissions.
 //! These permits acquire no fences and read no SQL inside SQLite callbacks.
-use crate::{AuthorityGuardSet, AuthorityMode, AuthorityScope, Store};
+use crate::media_authorization::established;
+use crate::{AuthorityGuardSet, AuthorityMode, AuthorityScope, InstallationOwnership, Store};
 use connect_protocol::{Error, Result};
 use rusqlite::{functions::FunctionFlags, Connection};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
+mod route_changes;
 pub(crate) mod schema;
 
 pub(crate) const FUNCTION: &str = "connect_store_writer_guard_v1";
@@ -54,6 +57,9 @@ struct Slot {
     birth: Option<BirthKey>,
     phase_ledger: Option<phase_ledger::Active>,
     history: Option<history_retention::Batch>,
+    owner: Option<Arc<InstallationOwnership>>,
+    established_changes: BTreeSet<established::Key>,
+    established_suspended: Vec<Arc<established::Route>>,
 }
 
 /// One state for the sole primary SQL connection, never packet observers.
@@ -85,6 +91,9 @@ impl State {
             .create_scalar_function(FUNCTION, 2, FunctionFlags::SQLITE_UTF8, move |context| {
                 let kind = context.get::<String>(0)?;
                 let id = context.get::<Option<String>>(1)?;
+                if kind == "owned-record-reservation" {
+                    return Ok(i64::from(state.permits("record", id.as_deref())));
+                }
                 if !state.permits(&kind, id.as_deref()) {
                     return Err(rusqlite::Error::UserFunctionError(Box::new(
                         std::io::Error::new(
@@ -137,19 +146,17 @@ impl State {
             .map_err(|_| Error::storage())?;
         self.register_phase_ledger(connection)?;
         self.register_history_retention(connection)?;
+        self.register_established_changes(connection)?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
-        connection.commit_hook(Some(move || {
-            state.slot.lock().map_or(true, |slot| {
-                slot.birth.is_some() || slot.phase_ledger.is_some() || slot.history.is_some()
-            })
-        }));
+        connection.commit_hook(Some(move || state.before_commit()));
         let state = self.clone();
         connection.rollback_hook(Some(move || {
             let previous = if let Ok(mut slot) = state.slot.lock() {
                 slot.birth = None;
                 slot.history = None;
+                slot.established_changes.clear();
                 slot.phase_ledger.take()
             } else {
                 if let Some(registry) = state.registry.upgrade() {
@@ -345,7 +352,11 @@ impl State {
 
     /// Called only after the primary SQL mutex is owned. No permit survives a
     /// connection unit or can be inherited by its next caller.
-    pub(crate) fn enter(self: &Arc<Self>, connection: &Connection) -> Result<Unit> {
+    pub(crate) fn enter(
+        self: &Arc<Self>,
+        connection: &Connection,
+        owner: Option<&Arc<InstallationOwnership>>,
+    ) -> Result<Unit> {
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
         if slot.active
             || slot.failed
@@ -359,6 +370,7 @@ impl State {
             return Err(Error::storage());
         }
         slot.active = true;
+        slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
         Ok(Unit {
             state: self.clone(),
@@ -413,6 +425,16 @@ impl Unit {
         if !slot.active || slot.failed {
             return Err(Error::storage());
         }
+        if slot.owner.is_none() {
+            // Do not acquire a physical installation lock from a SQLite callback.
+            drop(slot);
+            let owner = InstallationOwnership::for_store(store.path())?;
+            slot = self.state.slot.lock().map_err(|_| Error::storage())?;
+            if !slot.active || slot.failed {
+                return Err(Error::storage());
+            }
+            slot.owner = Some(owner);
+        }
         if !slot.proofs.iter().any(|old| Arc::ptr_eq(old, proof)) {
             if slot.proofs.len() >= 32 {
                 return Err(Error::new(
@@ -427,7 +449,7 @@ impl Unit {
 
     /// The SQL mutex is still held. Complete or roll back SQL before dropping
     /// pinned Write guards and their publication-exclusion notices.
-    pub(crate) fn finish(&self, connection: &Connection) {
+    pub(crate) fn finish(&self, store: &Store, connection: &Connection) {
         let clean = connection.is_autocommit()
             || (connection.execute_batch("ROLLBACK").is_ok() && connection.is_autocommit());
         if !clean {
@@ -435,7 +457,7 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase) = if let Ok(mut slot) = self.state.slot.lock() {
+        let (proofs, phase, owner, established) = if let Ok(mut slot) = self.state.slot.lock() {
             slot.failed |= !clean
                 || slot.birth.is_some()
                 || slot.phase_ledger.is_some()
@@ -443,15 +465,27 @@ impl Unit {
             slot.birth = None;
             slot.history = None;
             let phase = slot.phase_ledger.take();
+            let owner = slot.owner.take();
+            slot.established_changes.clear();
+            let established = std::mem::take(&mut slot.established_suspended);
             slot.connection = 0;
             slot.active = false;
-            (std::mem::take(&mut slot.proofs), phase)
+            (std::mem::take(&mut slot.proofs), phase, owner, established)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, None, Vec::new())
         };
-        // A WriterNotice may lock its registry on Drop. Do not hold slot here.
+        // Reconcile exact facts while the original writer and sole SQL Unit
+        // still own custody. No callback runs on a packet executor.
+        for route in established {
+            if let Some(owner) = owner.as_ref().filter(|owner| clean && owner.current()) {
+                route.reconcile(store, connection, owner);
+            } else {
+                route.epoch.revoke();
+            }
+        }
         drop(phase);
         drop(proofs);
+        drop(owner);
     }
 }
 

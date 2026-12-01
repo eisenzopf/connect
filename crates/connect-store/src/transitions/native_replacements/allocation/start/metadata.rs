@@ -273,6 +273,7 @@ fn scene_with_final_hook(
                 source.require_checked_runtime(store, &checked)?;
             }
             Ok(NativeReplacementSceneRead {
+                cut_routes: None,
                 media,
                 reads: store.native_scene_reads_checked(facts.reads.clone(), held, expiry, &checked)?,
                 audience_sources: facts.audience.clone(),

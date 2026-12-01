@@ -590,6 +590,7 @@ impl Runtime {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         let mut capability = None;
         let mut response_error = None;
+        let changed_routes = (!ending && !quality).then(|| id.clone());
         let captured = 'captured: {
             let mut preparation_stage = "stream-invocation";
             let ready = self
@@ -826,6 +827,7 @@ impl Runtime {
             };
             CapturedStreamOutcome::Committed(receipt)
         };
+        let refresh_routes = changed_routes.filter(|_| matches!(&captured, CapturedStreamOutcome::Committed(_)));
         let first = captured.record(store);
         match first {
             Ok(record) => {
@@ -842,6 +844,9 @@ impl Runtime {
                 drop(a);
                 drop(physical);
                 drop(credential);
+                if let Some(id) = &refresh_routes {
+                    self.refresh_native_quic_routes(id);
+                }
                 if let Some((declaration, entry, record)) = capability.take() {
                     self.publish_capability(declaration, entry, record).await;
                 }
@@ -874,6 +879,9 @@ impl Runtime {
             outcome => outcome.settle(store, &self.stop).await,
         };
         if recorded {
+            if let Some(id) = &refresh_routes {
+                self.refresh_native_quic_routes(id);
+            }
             if let Some((declaration, entry, record)) = capability.take() {
                 self.publish_capability(declaration, entry, record).await;
             }

@@ -658,6 +658,7 @@ impl super::Policy {
             plan: target.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            established_quic: super::established_native::NativeQuicBindings::for_view(metadata.target(), false),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),
             activation: super::Published::new(Some(activation)),
@@ -766,6 +767,32 @@ fn prepare_armed_routes<T>(
 }
 
 impl ReplacementAdoption {
+    pub(crate) fn has_native_quic_candidate(&self) -> bool {
+        self.entry.established_quic.is_some()
+    }
+
+    pub(crate) fn has_published_native_quic_cut(&self) -> bool {
+        self.entry.established_quic.as_ref()
+            .is_some_and(super::established_native::NativeQuicBindings::has_published_cut)
+    }
+
+    pub(crate) fn retains_published_native_quic_cut(&self) -> bool {
+        self.entry.established_quic.as_ref()
+            .is_some_and(super::established_native::NativeQuicBindings::retains_published_cut)
+    }
+
+    pub(crate) fn stage_native_quic_cut(
+        &self,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+        attempt: &connect_store::NativeReplacementCommitAttempt,
+        read: &connect_store::NativeReplacementSceneRead,
+    ) -> connect_protocol::Result<Option<super::NativeQuicCut>> {
+        super::established_native::NativeQuicCutPlan::stage_replacement(
+            &self.target.base.store, self.entry.clone(), entries, edges, attempt, read,
+        )
+    }
+
     pub(crate) fn capture_committed_projection(
         &self,
         projection: Arc<connect_store::NativeCommittedSuccessorProjection>,
@@ -1121,7 +1148,11 @@ impl ReplacementAdoption {
         }
         // No fallible operation follows the registry changes. The original
         // physical source has already gone; its slot transfers exactly once.
-        entries.remove(&target.pending.intent().source);
+        if let Some(old) = entries.remove(&target.pending.intent().source) {
+            if let Some(binding) = &old.established_quic {
+                binding.retire();
+            }
+        }
         entries.insert(id.clone(), self.entry.clone());
         // Keep exact continuation dispatch until the final SQL commit and
         // ordinary-mode publication are ordered under these same registries.
@@ -1276,9 +1307,11 @@ impl connect_store::NativeReplacementInstallationGuard for InstalledEntry<'_> {
                 }
             }
             commit()?;
-            // The installed ordinary entry and SQL Ready are both committed
-            // before any packet lookup may choose the ordinary policy. Existing
-            // pending reads crossing this edge refuse/retry; they never fall back.
+            // Selected Native QUIC RTP/RTCP already use the physical cut's
+            // published binding. SQL Ready advances the remaining dispatch.
+            if let Some(binding) = &self.continuation.entry.established_quic {
+                binding.finish_replacement();
+            }
             self.continuation.publish_ordinary();
             Ok(())
         });

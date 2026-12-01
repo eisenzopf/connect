@@ -91,8 +91,22 @@ async fn production_native_replacement_reuses_pending_audio_snapshot_at_ordinary
 }
 
 #[tokio::test]
-async fn production_paused_replacement_projection_writer_drains_and_fresh_authority_recovers() {
-    exercise(Case::Writer).await;
+async fn production_paused_replacement_projection_writer_preserves_native_duplex() {
+    exercise_replacement_with_av_transfer(
+        true,
+        true,
+        false,
+        true,
+        false,
+        Some("EdDSA"),
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::Continuation(Case::Writer),
+        true,
+    )
+    .await;
 }
 #[tokio::test]
 async fn production_paused_replacement_projection_target_revocation_refuses_without_old_revival() {
@@ -265,30 +279,65 @@ pub(in super::super) async fn paused(
         .await
         .unwrap()
         .unwrap();
-        probe(
-            peers,
-            0,
-            &[],
-            "paused-current-writer-withdraws-all-media-readers",
+        let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+        sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // Release the real final Ready worker into the held SQL/authority.
+        // Assert on the same physical routes after its old metadata retry
+        // allowance and the original preparation reservation both elapse.
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        let remaining = projection_expiry.saturating_sub(chrono::Utc::now().timestamp());
+        assert!((0..=35).contains(&remaining));
+        tokio::time::sleep(Duration::from_secs((remaining as u64 + 1).max(6))).await;
+        assert!(chrono::Utc::now().timestamp() >= projection_expiry);
+        probe(peers, 0, &[2], "held-writer-retained-to-selected-target").await;
+        probe(peers, 2, &[0], "held-writer-selected-publisher-to-retained").await;
+        let (original_publisher, replacement_publisher, retained_receiver, replacement_receiver) =
+            video.expect("the focused writer witness requires actual signed video transfer");
+        av::drain_exercised_video(&mut peers[0], retained_receiver).await;
+        av::drain_exercised_video(&mut peers[2], replacement_receiver).await;
+        let (retained, rest) = peers.split_at_mut(1);
+        let outbound = assert_vp8_routes_from(
+            &rest[1].client,
+            &mut retained[0].client,
+            replacement_publisher,
+            retained_receiver,
+            20,
         )
         .await;
+        let inbound = assert_vp8_routes_from(
+            &retained[0].client,
+            &mut rest[1].client,
+            original_publisher,
+            replacement_receiver,
+            *original_video_sequence,
+        )
+        .await;
+        decoded_readiness::verify_received_fixture_pixels(&outbound).await;
+        decoded_readiness::verify_received_fixture_pixels(&inbound).await;
+        *original_video_sequence = original_video_sequence.wrapping_add(29);
+        unpublished(f, candidate, &current.record_id);
+        sql.execute_batch("ROLLBACK").unwrap();
         drop(held);
+    }
+    if matches!(case, Case::Revoke) {
+        let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+        sql.execute_batch("CREATE TRIGGER fixture_delayed_ready BEFORE INSERT ON native_replacement_lifetimes WHEN NEW.operation_record_id IN (SELECT record_id FROM operations WHERE operation_id='actual-managed-replacement') BEGIN SELECT RAISE(ABORT,'controlled Ready receipt outage'); END;").unwrap();
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        unpublished(f, candidate, &current.record_id);
         probe(
             peers,
             0,
             &[2],
-            "paused-current-writer-release-reacquires-target",
+            "receipt-outage-duplex-before-explicit-revoke",
         )
         .await;
-        probe(
-            peers,
-            2,
-            &[0],
-            "paused-current-writer-release-reacquires-source",
-        )
-        .await;
-    }
-    if matches!(case, Case::Revoke) {
         let admin = f.server.store.authenticate(&f.admin).unwrap();
         let key = f
             .server
@@ -300,6 +349,8 @@ pub(in super::super) async fn paused(
         tokio::task::spawn_blocking(move || store.revoke(&admin, &key))
             .await
             .unwrap()
+            .unwrap();
+        sql.execute_batch("DROP TRIGGER fixture_delayed_ready")
             .unwrap();
         // The live sender has no new target authority. Both endpoints may close;
         // original generation retirement is independently verified after resume.
@@ -352,8 +403,10 @@ pub(in super::super) async fn paused(
             "the expiry witness must precede the unchanged projection-pause deadline"
         );
     }
-    unpublished(f, candidate, &current.record_id);
-    if !matches!(case, Case::Expire) {
+    if !matches!(case, Case::Writer | Case::Revoke) {
+        unpublished(f, candidate, &current.record_id);
+    }
+    if !matches!(case, Case::Expire | Case::Writer | Case::Revoke) {
         assert_eq!(
             status(f, credential, &command.operation_id).await.effects,
             effects,

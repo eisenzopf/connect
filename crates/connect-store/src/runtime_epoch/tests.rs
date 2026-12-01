@@ -27,8 +27,11 @@ impl Fixture {
             tx.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('epoch-endpoint',?1,'tnt_default','epoch-device','webrtc','fixture-address','[\"audio\",\"video\"]','verified','fixture-proof',?2)", params![identity,crate::now()]).unwrap();
             tx.commit().unwrap();
         }
-        for index in (0..count).step_by(60) {
-            let rows = index..(index + 60).min(count);
+        // Bound synthetic seeding work separately from actual startup's
+        // production admission. This fixture still writes all 1,030 rows.
+        const FIXTURE_SEED_BATCH: usize = 16;
+        for index in (0..count).step_by(FIXTURE_SEED_BATCH) {
+            let rows = index..(index + FIXTURE_SEED_BATCH).min(count);
             let scopes = Self::conversations(rows.clone());
             let mut c = Self::writer(&store, &scopes);
             let tx = c.transaction().unwrap();
@@ -67,9 +70,14 @@ impl Fixture {
         store: &'a Store,
         scopes: &[AuthorityScope],
     ) -> crate::installation_ownership::ConnectionGuard<'a> {
+        // Synthetic setup creates cold scope files, independently of the
+        // production startup operation and its unchanged admission deadline.
+        let began = std::time::Instant::now();
         let guard = store
-            .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+            .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(10)))
+            .unwrap_or_else(|error| {
+                panic!("fixture writer for {} scopes after {:?}: {error}", scopes.len(), began.elapsed())
+            });
         store.connection_with_authority(&guard).unwrap()
     }
     fn change(&self, rows: Range<usize>) -> crate::installation_ownership::ConnectionGuard<'_> {

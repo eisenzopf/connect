@@ -4,6 +4,8 @@ pub(crate) mod continuation_fixture;
 pub(crate) mod credential_refresh;
 pub(crate) mod data;
 pub(crate) mod data_writes;
+mod established_native;
+pub(crate) use established_native::NativeQuicCut;
 pub(crate) mod handoff;
 pub(crate) mod ice;
 mod lifetime;
@@ -83,6 +85,7 @@ pub(crate) struct Connection {
     // Declarations alone never remove rights from an existing usable binding.
     pub(crate) enrollment: route_enrollment::EnrollmentGeneration,
     snapshots: Published<native_snapshots::Routes>,
+    established_quic: Option<established_native::NativeQuicBindings>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
     activation: Published<Option<Arc<crate::canonical_replacement::Activation>>>,
@@ -968,6 +971,7 @@ impl Policy {
             plan,
             enrollment: Default::default(),
             snapshots: Default::default(),
+            established_quic: established_native::NativeQuicBindings::for_view(read.target(), true),
             lifetime: Default::default(),
             negotiated_remote,
             activation: Published::new(None),
@@ -1015,10 +1019,11 @@ impl Policy {
             "initial_weak_entries_and_with_strong_owner": initial})
     }
     pub(crate) fn remove(&self, id: &ConnectionId) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(id);
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(binding) = entries.get(id).and_then(|entry| entry.established_quic.as_ref()) {
+            binding.retire();
+        }
+        entries.remove(id);
     }
     pub(crate) fn assistant_source(
         &self,
@@ -1240,6 +1245,12 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
+    fn current_established_packet(
+        &self,
+        scope: &MediaScope<'_>,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        self.current_native_quic_packet(scope)
+    }
     fn current_original_old_video_restore(
         &self,
         scope: &MediaScope<'_>,

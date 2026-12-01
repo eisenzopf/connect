@@ -133,17 +133,19 @@ pub use peer_authority::{
     NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
     NativeCredentialRefreshTarget, NativeDataProjection, NativeDataRead, NativeDataWriter,
-    NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
-    NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
-    NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
-    NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
-    NativeSignalRead, NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard,
-    PeerAuthorityRequest, PeerCommand, PeerConnectionProjection, PeerConversationCommand,
-    PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand,
-    PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource,
-    SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin,
+    NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
+    NativeMediaSnapshotStamp, NativeReconciliationRead, NativeReplacementActivation,
+    NativeReplacementInstallationGuard, NativeReplacementInstallationObservation,
+    NativeReplacementPacketProjection, NativeReplacementPreparationRead,
+    NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
+    NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
+    NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard, PeerAuthorityRequest,
+    PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand,
+    PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand, PeerSessionProjection,
+    PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
+    SipAudienceOrigin, SipAudienceRead,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
@@ -876,7 +878,12 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
-        authority_writer_boundary::schema::validate(&connection)?;
+        authority_writer_boundary::schema::validate_or_upgrade(&connection, || {
+            match runtime_ownership.permit(path)? {
+                Some(owner) => Ok(owner),
+                None => InstallationOwnership::for_store(path),
+            }
+        })?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),

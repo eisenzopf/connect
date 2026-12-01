@@ -113,7 +113,7 @@ fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics()
         .sources(&f.credential)
         .unwrap()
         .contains("session.capture"));
-    let c = f.store.connection().unwrap();
+    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
     let raw: Vec<u8> = c
         .query_row(
             "SELECT body FROM session_records WHERE uuid=?1",
@@ -138,7 +138,7 @@ fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics()
 #[test]
 fn rejoined_membership_and_foreign_scope_cannot_borrow_original_record_epoch() {
     let f = Fixture::new(false);
-    let c = f.store.connection().unwrap();
+    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
     c.execute_batch("UPDATE participants SET active=0 WHERE participant_id='part_a';UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_a';").unwrap();
     drop(c);
     assert!(f.sources(&f.credential).is_err());
@@ -257,7 +257,7 @@ fn cached_discovery_rechecks_deletion_and_fresh_snapshot_explains_unavailability
 #[test]
 fn discovery_disappears_after_rejoined_membership() {
     let f = Fixture::new(false);
-    let c = f.store.connection().unwrap();
+    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
     let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
     assert!(availability(&c, &actor, "conv_record", "sess_record")
         .unwrap()
@@ -478,7 +478,7 @@ fn tenant_role_cas_replay_revocation_recovery_and_cross_tenant_refusal() {
         )
         .is_ok());
     assert!(!f.sources(&key.id).unwrap().contains("connection.0"));
-    let c = f.store.connection().unwrap();
+    let c = crate::records::record_fixture_writer(&f.store, "conv_other", &["id_other"]);
     c.execute_batch("INSERT INTO tenants(id) VALUES('tnt_other'); INSERT INTO identities(id,alias,capabilities,tenant_id) VALUES('id_other','other-tenant','[]','tnt_other');INSERT INTO conversations(id,tenant_id) VALUES('conv_other','tnt_other');INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('sess_other','conv_other','id_other','id_other','invited','[]',100,100);").unwrap();
     let actor = crate::identity::actor_from_connection(&c, &key.id).unwrap();
     let mut foreign = f.query();
@@ -677,7 +677,7 @@ fn readiness_captures_original_epochs_and_current_record_policy_without_bytes_or
 #[test]
 fn readiness_refuses_removed_and_readmitted_recipient_and_retains_original_epoch() {
     let f = Fixture::new(false);
-    let c = f.store.connection().unwrap();
+    let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
     c.execute(
         "UPDATE participants SET active=0 WHERE participant_id='part_a'",
         [],
@@ -700,7 +700,7 @@ fn readiness_refuses_removed_and_readmitted_recipient_and_retains_original_epoch
 fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailable_sources() {
     for change in 0..4 {
         let f = Fixture::new(false);
-        let c = f.store.connection().unwrap();
+        let c = crate::records::record_fixture_writer(&f.store, "conv_record", &[]);
         let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
         let mut query = f.query();
         match change {

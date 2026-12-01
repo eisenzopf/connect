@@ -14,6 +14,12 @@ impl Default for EnrollmentGeneration {
     }
 }
 
+impl EnrollmentGeneration {
+    pub(crate) fn invalidate(&self) {
+        self.0.store(u64::MAX, Ordering::Release);
+    }
+}
+
 enum Endpoint {
     Native(
         Arc<Connection>,
@@ -48,6 +54,9 @@ impl Policy {
             return Ok(Endpoint::Telephone(leg));
         }
         if let Some(target) = self.replacement_target(id)? {
+            if target.packet_publication_is_ordinary() {
+                return Ok(Endpoint::Native(self.entry(id)?, None));
+            }
             let phase = target
                 .current_continuation()?
                 .ok_or(StreamControlError::NotReady)?;
@@ -65,6 +74,9 @@ impl Policy {
         let target = self.enrollment_endpoint(target)?;
         let source = source.map(|id| self.enrollment_endpoint(id)).transpose()?;
         match (target, source) {
+            (Native(target, None), None) if target.install_established_unary(&self.store).map_err(packet_authority_error)? => Ok(()),
+            (Native(target, None), Some(Native(source, None)))
+                if target.install_established_receive(&self.store, &source).map_err(packet_authority_error)? => Ok(()),
             (Native(target, phase), None) => target
                 .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
                 .map_err(packet_authority_error),
@@ -92,6 +104,19 @@ impl Policy {
 }
 
 impl Runtime {
+    pub(crate) fn refresh_native_quic_routes(&self, id: &ConnectionId) {
+        if let Ok(entry) = self.media.entry(id) {
+            if entry.established_quic.is_some() {
+                entry.enrollment.invalidate();
+                self.enroll_selected_media_routes(
+                    &SessionId::from_string(entry.origin.session_id()),
+                    id,
+                    &entry.enrollment,
+                );
+            }
+        }
+    }
+
     pub(crate) fn enroll_selected_media_routes(
         &self,
         session: &SessionId,
@@ -116,6 +141,17 @@ impl Runtime {
         let mut routes = self.core.staged_media_route_preparation_hints(session, id)
             .map_err(crate::canonical_runtime::participant_observation_error)?;
         routes.insert((id.clone(), None));
+        if let Ok(entry) = self.media.entry(id) {
+            if entry.established_quic.as_ref().is_some_and(|mode| mode.awaiting_credential_routes()) {
+                if let Some(prepared) = super::established_native::NativeQuicCutPlan::prepare(&self.media, entry, &routes)? {
+                    prepared.prepare_credential_routes(&self.media.store)?;
+                    if clock.generation() != observed {
+                        return Err(connect_protocol::Error::new("authority-busy", "The selected media routes changed during credential enrollment"));
+                    }
+                    prepared.finish();
+                }
+            }
+        }
         let mut incomplete = None;
         for (target, source) in routes {
             if let Err(error) = self.media.enroll_selected_route(&target, source.as_ref()) {
