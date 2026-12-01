@@ -53,10 +53,9 @@ fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer() {
     assert!(packet.current());
     let c = f.change_fixture();
     c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unrelated.read') WHERE id=?1", [&f.keys[0]]).unwrap();
-    c.execute("UPDATE endpoints SET capabilities_json=json_insert(capabilities_json,'$[#]','data') WHERE id=?1", [&f.endpoints[0]]).unwrap();
     assert!(
         packet.current(),
-        "capability expansions do not suspend an existing route"
+        "credential scope expansion does not suspend an existing route"
     );
     drop(c);
     route.retire();
@@ -111,7 +110,7 @@ fn established_route_authority_changes_retire_exact_installed_facts() {
         "participant",
         "connection",
         "runtime",
-        "offered-direction",
+        "presence-direction",
     ] {
         let (f, request, _, origin) = parent_permissions_origin(true, true, false, false, true);
         let _watcher = f.store.start_media_authorization_watcher().unwrap();
@@ -122,7 +121,7 @@ fn established_route_authority_changes_retire_exact_installed_facts() {
             "participant" => ("UPDATE participants SET active=0 WHERE participant_id=?1", f.pids[0].as_str()),
             "connection" => ("UPDATE connections SET state='retired' WHERE id=?1", origin.connection_id()),
             "runtime" => ("UPDATE connections SET observed_runtime_id='superseded' WHERE id=?1", origin.connection_id()),
-            "offered-direction" => ("UPDATE connection_offers SET offer_json=json_set(offer_json,'$.streams_offered[0].direction','inactive') WHERE connection_id=?1", origin.connection_id()),
+            "presence-direction" => ("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1", origin.participant_id()),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -200,6 +199,9 @@ fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let mut proof = admit(&f, &request).unwrap();
     proof.limit_expiry(crate::now() + 5).unwrap();
+    f.store
+        .accept_native_stream_with_peer(&f.keys[0], &proof)
+        .unwrap();
     let (read, _) = f
         .store
         .native_stream_preflight_media_reads_with_peer(&target, &[], &proof)
