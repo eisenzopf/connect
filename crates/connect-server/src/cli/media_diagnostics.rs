@@ -100,6 +100,24 @@ pub fn stderr() -> (Output, Option<Reporter>) {
     }
 }
 
+/// Exercise the production mailbox with its unchanged capacity and sink worker.
+#[cfg(feature = "test-support")]
+pub fn buffered_for_test(
+    sink: impl Write + Send + 'static,
+) -> io::Result<(Output, Reporter, usize)> {
+    let (output, reporter) = buffered(sink, QUEUE_DEPTH)?;
+    Ok((output, reporter, QUEUE_DEPTH))
+}
+
+#[cfg(feature = "test-support")]
+impl Output {
+    pub fn dropped_events_for_test(&self) -> usize {
+        self.0
+            .as_ref()
+            .map_or(0, |mailbox| mailbox.dropped.load(Ordering::Relaxed))
+    }
+}
+
 pub(crate) fn buffered(
     mut sink: impl Write + Send + 'static,
     queue_depth: usize,

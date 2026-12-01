@@ -9,6 +9,9 @@ use tokio::sync::oneshot;
 mod revocation;
 #[path = "initial_av/established.rs"]
 mod established;
+#[cfg(all(unix, feature = "test-support"))]
+#[path = "initial_av/diagnostic_pressure.rs"]
+mod diagnostic_pressure;
 const OPERATION: &str = "representative-initial-av-select-3-with-contention";
 const TARGET: usize = 3;
 const OLD: [usize; 2] = [0, 2];
