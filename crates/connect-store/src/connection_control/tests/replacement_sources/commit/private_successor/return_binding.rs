@@ -276,12 +276,16 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
     assert!(installed.iter().all(|route| route.packet_epoch().current()));
-    let c = m.f.change_fixture();
+    let writer = m.f.controlled_conversation_writer(0);
+    let c = store.connection_with_authority(&writer).unwrap();
     c.execute(
         "UPDATE credentials SET revoked=1 WHERE id=?1",
         [&m.target_request.credentials[0]],
     )
     .unwrap();
+    assert!(installed.iter().all(|route| !route.packet_epoch().current()));
+    assert!(installed.iter().all(|route| !route.is_terminal()));
+    drop(c);
     assert!(installed.iter().all(|route| route.is_terminal()));
 }
 

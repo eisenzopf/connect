@@ -229,6 +229,9 @@ fn installed_private_successor_survives_recording_and_refuses_public_and_retired
         [&m.f.keys[2]],
     )
     .unwrap();
+    assert!(epochs.iter().all(|route| !route.packet_epoch().current()));
+    assert!(epochs.iter().all(|route| !route.is_terminal()));
+    drop(c);
     assert!(epochs.iter().all(|route| route.is_terminal()));
 }
 

@@ -411,6 +411,8 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
         c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
             .unwrap();
         assert!(!installed_epoch.current());
+        assert!(!established.is_terminal());
+        drop(c);
         assert!(established.is_terminal());
     }
 }
