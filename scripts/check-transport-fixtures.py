@@ -149,6 +149,8 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     sdk_helper_timing_trace = media_workload or native_replacement_metadata_trace
     if sdk_helper_timing_trace:
         env["CONNECT_SDK_HELPER_TIMING"] = "1"
+    if native_replacement_commit_trace and network_profile == "local":
+        env["CONNECT_G6_TARGET_SETUP_TRACE"] = "1"
     if target == "aarch64-apple-darwin":
         env.update(MACOSX_DEPLOYMENT_TARGET="15.0", OPUS_STATIC="1",
             LIBOPUS_NO_PKG="1", CMAKE_POLICY_VERSION_MINIMUM="3.5")
@@ -161,6 +163,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     report["arm64_component_only"] = arm64_component
     report["native_replacement_metadata_trace_requested"] = native_replacement_metadata_trace
     report["native_replacement_commit_trace_requested"] = native_replacement_commit_trace or native_replacement_metadata_trace
+    report["physical_target_setup_trace_requested"] = "CONNECT_G6_TARGET_SETUP_TRACE" in env
     report["native_authority_summary_requested"] = native_authority_summary
     report["native_packet_policy_trace_requested"] = native_packet_policy_trace
     report["sdk_helper_timing_trace_requested"] = sdk_helper_timing_trace
