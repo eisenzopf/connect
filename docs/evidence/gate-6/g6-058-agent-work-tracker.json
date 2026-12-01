@@ -14135,5 +14135,67 @@
       }
       },
     "full_matrix_authorized": false
+  },
+  "failure_recovery_98753311_checkpoint": {
+    "plan": "docs/developer/g6-058-failure-recovery-plan.html",
+    "verified_at": "2026-12-01T15:41:03+00:00",
+    "coordinator": "/root",
+    "archive_source": "98753311",
+    "archive_verdicts": {
+      "passed": 6,
+      "failed": 5,
+      "blocked": 21
+    },
+    "candidate": "codex/g6058-failure-recovery",
+    "full_matrix_authorized": false,
+    "storage": {
+      "owner_agent": "/root/vm_storage",
+      "reviewed_by": "/root",
+      "fix": "94492aac",
+      "status": "component-and-live-admission-verified",
+      "focus_checks": {
+        "storage": 31,
+        "scheduler": 13,
+        "mac_linux_fixture": 35
+      },
+      "live_provenance": "storage-recovery/.local/owned-vm-storage-after-relocation.json",
+      "backing_free_bytes": 32012668928,
+      "backing_required_bytes": 27330417876,
+      "pending": [
+        "cold-build and drain headroom",
+        "original Mac remote WebTransport EdDSA",
+        "original ARM local native QUIC EdDSA"
+      ]
+    },
+    "media": {
+      "source": "37767185",
+      "status": "live-focused-verification-in-progress",
+      "pending": [
+        "Chrome ES256 startup quality",
+        "Firefox ES256 sender switch",
+        "native QUIC ES256 retirement",
+        "integrated native QUIC EdDSA retirement"
+      ]
+    },
+    "runtime_store": {
+      "owners": [
+        "/root",
+        "/root/ephemeral_store",
+        "/root/integration_audit"
+      ],
+      "status": "implementation-and-build-verification-in-progress",
+      "history_fix": "8808cd9a",
+      "profile_fix": "959e465a",
+      "validation_fix": "278b8a9a",
+      "history_control_proof": "b9d0bbb9 journal stale cursor, task FK preservation, rollback boundary and operation replays verified in focused tests",
+      "runtime_scan_validation": "SQL EXPLAIN confirmed indexed journal and transition scans with one-row pages past protected candidates",
+      "pending": [
+        "bundled Store and worker regression",
+        "expired artifact bytes",
+        "normal signed provisioning",
+        "decoded duplex A/V with SQLite held",
+        "controlled-clock retention soak"
+      ]
+    }
   }
 }
