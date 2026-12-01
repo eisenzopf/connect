@@ -344,7 +344,7 @@ impl<T: SnapshotFacts> Drop for Handle<T> {
         // application handle must still revoke independently retained packet
         // metadata now, before that temporary worker ownership disappears.
         if self.slot.handles.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.slot.revoke();
+            self.slot.revoke("last-handle", None);
         }
     }
 }
@@ -407,9 +407,9 @@ fn intersects(left: &[AuthorityScope], right: &[AuthorityScope]) -> bool {
     left.iter().any(|a| right.contains(a))
 }
 trait ErasedSlot: Send + Sync {
-    fn revoke(&self);
+    fn revoke(&self, reason: &'static str, scope: Option<&'static str>);
     fn revoke_refusal(&self);
-    fn revoke_for(&self, scopes: &[AuthorityScope]);
+    fn revoke_for(&self, scopes: &[AuthorityScope], reason: &'static str);
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>>;
     fn refresh_if_missing(&self, registry: &Registry);
     // Off-media scheduling metadata only. The caller owns registry.control;
@@ -417,7 +417,7 @@ trait ErasedSlot: Send + Sync {
     fn refresh_ready(&self, state: &Control) -> bool;
 }
 impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
-    fn revoke(&self) {
+    fn revoke(&self, reason: &'static str, scope: Option<&'static str>) {
         let refused = self.refusal.swap(None);
         if let Some(refused) = &refused {
             refused.active.store(false, Ordering::Release);
@@ -427,7 +427,11 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         }
         // Only control-plane callers remove publication. A media miss must not
         // unexpectedly become the last cached fence destructor on the hot path.
-        if self.publication.swap(None).is_some() || refused.is_some() {
+        let withdrawn = self.publication.swap(None);
+        if let Some(generation) = &withdrawn {
+            trace_snapshot::<T>(self.id, generation.number, "withdraw", reason, scope);
+        }
+        if withdrawn.is_some() || refused.is_some() {
             if let Ok(mut attempt) = self.attempt.lock() {
                 attempt.sequence = None;
             }
@@ -444,22 +448,28 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             }
         }
     }
-    fn revoke_for(&self, scopes: &[AuthorityScope]) {
-        let affected = self
-            .scope_hint
-            .load_full()
-            .is_some_and(|hint| intersects(&hint, scopes));
-        if affected {
-            self.revoke();
+    fn revoke_for(&self, scopes: &[AuthorityScope], reason: &'static str) {
+        if let Some(hint) = self.scope_hint.load_full() {
+            if let Some(cause) = scopes.iter().find(|scope| hint.contains(scope)) {
+                self.revoke(reason, Some(cause.diagnostic_class()));
+            }
         }
     }
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>> {
         if let Some(current) = self.publication.load_full() {
-            let valid = current.current();
-            // Do not pin the resource while revoking publication.
-            drop(current);
-            if !valid {
-                self.revoke();
+            if !current.current() {
+                let reason = if Instant::now() >= current.epoch.until {
+                    "deadline"
+                } else if !current.epoch.availability.current() {
+                    "runtime-unavailable"
+                } else if current.epoch.revoked.load(Ordering::Acquire) {
+                    "already-invalidated"
+                } else {
+                    "facts-no-longer-current"
+                };
+                // Do not pin the resource while revoking publication.
+                drop(current);
+                self.revoke(reason, None);
             }
         }
         // Names only, with no file/SQL/authority owner: keep watching an old
@@ -623,11 +633,38 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // these fenced facts stale; unknown-footprint failures stay global.
         self.publication.store(Some(next));
         drop(state);
+        if previous > 0 {
+            trace_snapshot::<T>(self.id, previous + 1, "publish", "refreshed", None);
+        }
     }
 }
 impl<T: SnapshotFacts> Drop for Slot<T> {
     fn drop(&mut self) {
-        self.revoke();
+        self.revoke("slot-drop", None);
+    }
+}
+
+// This trace runs only on the publication and withdrawal paths. Packet
+// admission performs no formatting, timing, locking or extra lookup for it.
+fn trace_snapshot<T>(
+    slot: u64,
+    generation: u64,
+    event: &'static str,
+    reason: &'static str,
+    scope_class: Option<&'static str>,
+) {
+    const MAX_EVENTS: usize = 8192;
+    static TRACED: AtomicUsize = AtomicUsize::new(0);
+    if tracing::enabled!(target: "connect_store::snapshot_lifecycle", tracing::Level::DEBUG)
+        && TRACED
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |events| {
+                (events < MAX_EVENTS).then_some(events + 1)
+            })
+            .is_ok()
+    {
+        tracing::debug!(target: "connect_store::snapshot_lifecycle",
+            slot, generation, event, reason, scope_class = scope_class.unwrap_or("none"),
+            facts_type = std::any::type_name::<T>(), "Media authorization publication");
     }
 }
 struct Pending {
@@ -892,7 +929,7 @@ impl Registry {
         state.slots.retain(|s| s.strong_count() > 0);
         for slot in state.slots.iter().filter_map(Weak::upgrade) {
             slot.revoke_refusal();
-            slot.revoke_for(&scopes);
+            slot.revoke_for(&scopes, "local-writer");
         }
         state.writers.push(Pending { id, scopes });
         drop(state);
@@ -907,7 +944,7 @@ impl Registry {
         if let Ok(mut state) = self.control.lock() {
             state.sequence = state.sequence.saturating_add(1);
             for slot in state.slots.iter().filter_map(Weak::upgrade) {
-                slot.revoke();
+                slot.revoke("registry-invalidated", None);
             }
         }
         self.changed.notify_all();
@@ -1005,7 +1042,7 @@ impl Registry {
                     match &blocked {
                         Ok(Some(scopes)) if !scopes.is_empty() => {
                             for slot in &slots {
-                                slot.revoke_for(scopes);
+                                slot.revoke_for(scopes, "external-writer");
                             }
                         }
                         Ok(_) => {}
@@ -1013,7 +1050,7 @@ impl Registry {
                             // Namespace/storage/owner failure is not a narrow
                             // busy scope. Preserve the original global refusal.
                             for slot in &slots {
-                                slot.revoke();
+                                slot.revoke("external-probe-failed", None);
                             }
                         }
                     }
@@ -1100,7 +1137,7 @@ impl Drop for Registry {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for slot in state.slots.iter().filter_map(Weak::upgrade) {
-            slot.revoke();
+            slot.revoke("registry-drop", None);
         }
     }
 }

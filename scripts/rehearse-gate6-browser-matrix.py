@@ -256,6 +256,8 @@ def main():
                         help="Record original commit and mixer choice for local WSS audio cuts")
     parser.add_argument("--original-completion-deferral-ms", type=int, choices=(0, 250),
                         help="Diagnostic-only first actual WSS completion delivery barrier; default off")
+    parser.add_argument("--trace-snapshot-lifecycle", action="store_true",
+                        help="Bounded server diagnostic for exact media snapshot publication and withdrawal")
     args = parser.parse_args()
     if args.original_completion_deferral_ms is not None and not (
             args.stage == "quality" and args.resource_cycles == 1 and args.network == "local"
@@ -312,6 +314,8 @@ def main():
         env["RUST_LOG"] += ",connect_service::original_replacement_terminal=debug"
     if args.trace_peer_read_admission:
         env["RUST_LOG"] += ",connect_store::peer_admission=debug"
+    if args.trace_snapshot_lifecycle:
+        env["RUST_LOG"] += ",connect_store::snapshot_lifecycle=debug"
     if args.trace_managed_audio_cut:
         env["RUST_LOG"] += ",rvoip_core::managed_audio_cut_timing=trace"
     if args.rtc_source_frame_witness:
@@ -340,6 +344,7 @@ def main():
             original_completion_deferral_ms=args.original_completion_deferral_ms,
             replacement_terminal_trace=args.trace_replacement_terminal,
             peer_read_admission_trace=args.trace_peer_read_admission,
+            snapshot_lifecycle_trace=args.trace_snapshot_lifecycle,
             managed_audio_cut_trace=args.trace_managed_audio_cut),
         diagnostic_counter_only=args.original_completion_deferral_ms is not None,
         signing_algorithm=args.signing, transport=args.transport, browser_image_id=args.image,

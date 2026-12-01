@@ -61,6 +61,14 @@ impl AuthorityScope {
             mode: AuthorityMode::Read,
         }
     }
+    pub(crate) fn diagnostic_class(&self) -> &'static str {
+        match self.kind {
+            Kind::Identity => "identity",
+            Kind::Conversation => "conversation",
+            Kind::Record => "record",
+            Kind::Connection => "connection",
+        }
+    }
     pub(crate) fn write_scope(&self) -> Self {
         Self {
             kind: self.kind,

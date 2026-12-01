@@ -722,7 +722,7 @@ fn discovered_dependency_writer_prevents_publication_and_drains_prepared_read() 
     let acquired_after_read_drop = acquired_rx.recv_timeout(Duration::from_secs(1));
     // Even an unsafe counterfactual publication must release its original
     // Read before joining the same actual writer; retain the failed criteria.
-    handle.slot.revoke();
+    handle.slot.revoke("test-withdraw", None);
     let _ = finish_tx.send(());
     writer.join().unwrap();
     handle.slot.refresh_if_missing(&f.registry);
