@@ -1,0 +1,33 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -607,17 +607,22 @@
+         .send_rtp(&ownership_packet(0, 800), new_addr)
+         .await
+         .is_err());
+-    transport
++    // Restored keys retain the index consumed by the refused destination
++    // too; exact rollback cannot rewind sequence 0 at the ROC boundary.
++    assert!(transport
+         .send_rtp(&ownership_packet(0, 800), old_addr)
+         .await
++        .is_err());
++    transport
++        .send_rtp(&ownership_packet(1, 800), old_addr)
++        .await
++        .unwrap();
++    let restored = old_receiver
++        .unprotect(&ownership_wire(&old_peer).await)
+         .unwrap();
+     assert_eq!(
+-        old_receiver
+-            .unprotect(&ownership_wire(&old_peer).await)
+-            .unwrap()
+-            .header
+-            .timestamp,
+-        800
++        (restored.header.sequence_number, restored.header.timestamp),
++        (1, 800)
+     );
+     transport.close().await.unwrap();
+ }

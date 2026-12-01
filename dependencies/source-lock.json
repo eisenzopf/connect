@@ -3762,6 +3762,12 @@
       "path": "patches/rvoip/connect-witness-same-peer-srtcp-latch-and-rebind.patch",
       "sha256": "2def341bc9df327ecd6947e196a46dda0a6ad934ad4ff309130083a8e91aa9d1",
       "source": "G6-058 actual authenticated SRTCP before RTP remains admitted on initial same-peer latch; a bounded real RTP/RTCP rebind retires that original queue owner and admits only a fresh successor report."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-rollback-witness-on-unspent-srtp-index.patch",
+      "sha256": "85d1196296f94652646137b20d73bea39401c15d07c71703df8a5aa453cd3f50",
+      "source": "G6-058 joint peer/key rollback witness rejects reuse of old-context index0 consumed by a refused destination, then authenticates fresh index1 across the original ROC boundary; test fixture only."
     }
   ]
 }
