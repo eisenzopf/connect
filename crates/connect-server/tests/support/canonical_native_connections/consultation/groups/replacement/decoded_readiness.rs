@@ -24,6 +24,14 @@ mod video;
 mod video_tail;
 pub(crate) use video_tail::VideoTail;
 
+#[cfg(feature = "test-support")]
+pub(super) async fn verify_received_fixture_pixels(frame: &connect_client::NativeVideoFrame) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    video::decode(frame, deadline)
+        .await
+        .expect("received VP8 must decode in the selected physical direction");
+}
+
 pub(super) struct Prepared {
     cutoff: Instant,
     readiness: NativeReplacementReadiness,
