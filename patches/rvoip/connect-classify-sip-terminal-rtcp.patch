@@ -1,0 +1,26 @@
+diff --git a/crates/sip/rvoip-sip/src/session_registry.rs b/crates/sip/rvoip-sip/src/session_registry.rs
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -1947,6 +1947,22 @@
+             .send(AudioFrame::new(payload(0), 8000, 1, 960))
+             .await
+             .is_err());
++        // The negotiated successor must receive the original allocation's
++        // protocol teardown, even when its lifecycle rejects stale audio.
++        use rvoip_rtp_core::packet::rtcp::{RtcpCompoundPacket, RtcpPacket};
++        let (n, _) = tokio::time::timeout(Duration::from_secs(2), successor.recv_from(&mut bytes))
++            .await
++            .expect("stopped SIP allocation did not send an RTCP BYE")
++            .unwrap();
++        let closed = RtcpCompoundPacket::parse(&bytes[..n]).expect("received media after retirement");
++        match closed.packets.as_slice() {
++            [RtcpPacket::ReceiverReport(report), RtcpPacket::Goodbye(bye)] => {
++                assert_eq!(report.ssrc, muted.header.ssrc);
++                assert_eq!(bye.sources, [muted.header.ssrc]);
++                assert_eq!(bye.reason.as_deref(), Some("Session closed"));
++            }
++            packets => panic!("expected compound RR and BYE after retirement, got {packets:?}"),
++        }
+         assert!(successor.try_recv_from(&mut bytes).is_err());
+     }
+ 

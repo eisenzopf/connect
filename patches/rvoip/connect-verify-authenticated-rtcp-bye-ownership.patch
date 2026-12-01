@@ -1,0 +1,126 @@
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index 14d943d..7791821 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -3089,7 +3089,7 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn queued_authenticated_rtcp_owner_cannot_reattach_after_joint_rollback() {
+-        use crate::packet::rtcp::{RtcpCompoundPacket, RtcpSenderReport};
++        use crate::packet::rtcp::{RtcpCompoundPacket, RtcpGoodbye, RtcpSenderReport};
+         use crate::srtp::{SrtpContext, SrtpCryptoKey, SRTP_AES128_CM_SHA1_80};
+ 
+         fn context(key: u8) -> SrtpContext {
+@@ -3126,33 +3126,43 @@ mod tests {
+             .unwrap();
+         let mut transport_events = session.transport().subscribe();
+         let mut session_events = session.subscribe();
++        let mut ingress_witness = session.subscribe();
+         let mut sender = context(0x20);
+         let ssrc = 0x1234_5678;
+-        let report = RtcpCompoundPacket::new_with_sr(RtcpSenderReport::new(ssrc))
+-            .serialize()
+-            .unwrap();
++        let mut compound = RtcpCompoundPacket::new_with_sr(RtcpSenderReport::new(ssrc));
++        compound
++            .packets
++            .push(RtcpPacket::Goodbye(RtcpGoodbye::new_for_source(ssrc)));
++        let report = compound.serialize().unwrap();
+         let old = sender.protect_rtcp(&report).unwrap();
+         active
+             .send_to(&old, session.local_addr().unwrap())
+             .await
+             .unwrap();
+ 
+-        // Both real broadcast queues retain the original event. The actual
+-        // session worker indicates receipt via its original SR cache.
+-        tokio::time::timeout(Duration::from_secs(1), async {
+-            loop {
+-                if session
+-                    .received_sender_reports
+-                    .get(&ssrc)
+-                    .is_some_and(|report| report.current())
+-                {
+-                    break;
+-                }
+-                tokio::task::yield_now().await;
+-            }
+-        })
+-        .await
+-        .unwrap();
++        // Observe both members in a separate receiver before moving, without
++        // removing either original event from the actual Session queue.
++        async fn read_pair(
++            rx: &mut broadcast::Receiver<RtpSessionEvent>,
++            ssrc: RtpSsrc,
++        ) -> [RtpSessionEvent; 2] {
++            let events = tokio::time::timeout(Duration::from_secs(1), async {
++                [rx.recv().await.unwrap(), rx.recv().await.unwrap()]
++            })
++            .await
++            .unwrap();
++            assert!(
++                matches!(events[0], RtpSessionEvent::RtcpSenderReport { ssrc: observed, .. } if observed == ssrc)
++            );
++            assert!(
++                matches!(events[1], RtpSessionEvent::Bye { ssrc: observed, .. } if observed == ssrc)
++            );
++            events
++        }
++        let witness = read_pair(&mut ingress_witness, ssrc).await;
++        assert!(witness.iter().all(|event| event
++            .rtcp_owner()
++            .is_some_and(TransportPacketOwner::current)));
+         let replacement = session
+             .replace_secure_remote_media_peers(
+                 target_addr,
+@@ -3181,18 +3191,12 @@ mod tests {
+         };
+         assert!(!transport_owner.current());
+         assert!(transport_owner.try_admit().is_none());
+-        let original = tokio::time::timeout(Duration::from_secs(1), session_events.recv())
+-            .await
+-            .unwrap()
+-            .unwrap();
+-        assert!(
+-            matches!(&original, RtpSessionEvent::RtcpSenderReport { ssrc: original, .. } if *original == ssrc)
+-        );
+-        let original_owner = original
+-            .rtcp_owner()
+-            .expect("session lost the original owner");
+-        assert!(!original_owner.current());
+-        assert!(original_owner.try_admit().is_none());
++        let original = read_pair(&mut session_events, ssrc).await;
++        for event in &original {
++            let owner = event.rtcp_owner().expect("session lost original ownership");
++            assert!(!owner.current());
++            assert!(owner.try_admit().is_none());
++        }
+         assert!(session
+             .received_sender_reports
+             .get(&ssrc)
+@@ -3205,15 +3209,15 @@ mod tests {
+             .send_to(&next, session.local_addr().unwrap())
+             .await
+             .unwrap();
+-        let fresh = tokio::time::timeout(Duration::from_secs(1), session_events.recv())
+-            .await
+-            .unwrap()
+-            .unwrap();
+-        assert!(fresh
+-            .rtcp_owner()
+-            .is_some_and(TransportPacketOwner::current));
+-        assert!(fresh.rtcp_owner().unwrap().try_admit().is_some());
+-        assert!(!original_owner.current());
++        let fresh = read_pair(&mut session_events, ssrc).await;
++        for event in &fresh {
++            let owner = event.rtcp_owner().expect("session lost fresh ownership");
++            assert!(owner.current());
++            assert!(owner.try_admit().is_some());
++        }
++        assert!(original
++            .iter()
++            .all(|event| !event.rtcp_owner().unwrap().current()));
+         session.close().await.unwrap();
+     }
+ 

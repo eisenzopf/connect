@@ -1,0 +1,352 @@
+diff --git a/crates/media/rtp-core/examples/rtcp_app.rs b/crates/media/rtp-core/examples/rtcp_app.rs
+index 9a8459b..7789d53 100644
+--- a/crates/media/rtp-core/examples/rtcp_app.rs
++++ b/crates/media/rtp-core/examples/rtcp_app.rs
+@@ -72,28 +72,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+
+         while let Ok(event) = receiver_transport_events.recv().await {
+             match event {
+-                RtpEvent::RtcpReceived { data, source: _ } => match RtcpPacket::parse(&data) {
+-                    Ok(packet) => match packet {
+-                        RtcpPacket::ApplicationDefined(app) => {
+-                            info!("Received APP packet:");
+-                            info!("  SSRC: {:08x}", app.ssrc);
+-                            info!("  Name: {}", app.name_str());
+-                            info!("  Data length: {} bytes", app.data.len());
+-
+-                            if let Ok(text) = std::str::from_utf8(&app.data) {
+-                                info!("  Data: {}", text);
++                RtpEvent::RtcpReceived { data, owner, .. }
++                    if owner.as_ref().is_none_or(|owner| owner.current()) =>
++                {
++                    match RtcpPacket::parse(&data) {
++                        Ok(packet) => match packet {
++                            RtcpPacket::ApplicationDefined(app) => {
++                                info!("Received APP packet:");
++                                info!("  SSRC: {:08x}", app.ssrc);
++                                info!("  Name: {}", app.name_str());
++                                info!("  Data length: {} bytes", app.data.len());
++
++                                if let Ok(text) = std::str::from_utf8(&app.data) {
++                                    info!("  Data: {}", text);
++                                }
++
++                                break;
+                             }
+-
+-                            break;
+-                        }
+-                        _ => {
+-                            debug!("Received non-APP RTCP packet: {:?}", packet);
++                            _ => {
++                                debug!("Received non-APP RTCP packet: {:?}", packet);
++                            }
++                        },
++                        Err(e) => {
++                            error!("Failed to parse RTCP packet: {}", e);
+                         }
+-                    },
+-                    Err(e) => {
+-                        error!("Failed to parse RTCP packet: {}", e);
+                     }
+-                },
++                }
+                 _ => {
+                     // Ignore other events
+                 }
+diff --git a/crates/media/rtp-core/examples/rtcp_bye.rs b/crates/media/rtp-core/examples/rtcp_bye.rs
+index a4fc95f..a0a740a 100644
+--- a/crates/media/rtp-core/examples/rtcp_bye.rs
++++ b/crates/media/rtp-core/examples/rtcp_bye.rs
+@@ -93,6 +93,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+         info!("Receiver waiting for session-level BYE events");
+
+         while let Ok(event) = receiver_events.recv().await {
++            if event.rtcp_owner().is_some_and(|owner| !owner.current()) {
++                continue;
++            }
+             match event {
+                 RtpSessionEvent::PacketReceived(packet) => {
+                     info!(
+@@ -105,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 RtpSessionEvent::Error(e) => {
+                     error!("Receiver error: {}", e);
+                 }
+-                RtpSessionEvent::Bye { ssrc, reason } => {
++                RtpSessionEvent::Bye { ssrc, reason, .. } => {
+                     info!(
+                         "Receiver got BYE event from SSRC={:08x}, reason: {:?}",
+                         ssrc, reason
+@@ -122,12 +125,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                     packet_count: _,
+                     octet_count: _,
+                     report_blocks: _,
++                    ..
+                 } => {
+                     debug!("Receiver got RTCP SR from SSRC={:08x}", ssrc);
+                 }
+                 RtpSessionEvent::RtcpReceiverReport {
+                     ssrc,
+                     report_blocks: _,
++                    ..
+                 } => {
+                     debug!("Receiver got RTCP RR from SSRC={:08x}", ssrc);
+                 }
+@@ -149,7 +154,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+
+         while let Ok(event) = receiver_transport_events.recv().await {
+             match event {
+-                RtpEvent::RtcpReceived { data, source } => {
++                RtpEvent::RtcpReceived {
++                    data,
++                    source,
++                    owner,
++                } if owner.as_ref().is_none_or(|owner| owner.current()) => {
+                     info!("Receiver got RTCP packet from {}", source);
+
+                     // Try to parse RTCP packet
+@@ -185,6 +194,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+     // Create a task to listen for events on the sender side
+     let _sender_task = tokio::spawn(async move {
+         while let Ok(event) = sender_events.recv().await {
++            if event.rtcp_owner().is_some_and(|owner| !owner.current()) {
++                continue;
++            }
+             match event {
+                 RtpSessionEvent::PacketReceived(packet) => {
+                     info!(
+@@ -197,7 +209,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 RtpSessionEvent::Error(e) => {
+                     error!("Sender error: {}", e);
+                 }
+-                RtpSessionEvent::Bye { ssrc, reason } => {
++                RtpSessionEvent::Bye { ssrc, reason, .. } => {
+                     info!(
+                         "Sender got BYE from SSRC={:08x}, reason: {:?}",
+                         ssrc, reason
+@@ -213,12 +225,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                     packet_count: _,
+                     octet_count: _,
+                     report_blocks: _,
++                    ..
+                 } => {
+                     debug!("Sender got RTCP SR from SSRC={:08x}", ssrc);
+                 }
+                 RtpSessionEvent::RtcpReceiverReport {
+                     ssrc,
+                     report_blocks: _,
++                    ..
+                 } => {
+                     debug!("Sender got RTCP RR from SSRC={:08x}", ssrc);
+                 }
+diff --git a/crates/media/rtp-core/examples/rtcp_reports.rs b/crates/media/rtp-core/examples/rtcp_reports.rs
+index daf090d..e934bf9 100644
+--- a/crates/media/rtp-core/examples/rtcp_reports.rs
++++ b/crates/media/rtp-core/examples/rtcp_reports.rs
+@@ -67,6 +67,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+     // Spawn a task to monitor sender events
+     let sender_monitor = tokio::spawn(async move {
+         while let Ok(event) = sender_events.recv().await {
++            if event.rtcp_owner().is_some_and(|owner| !owner.current()) {
++                continue;
++            }
+             match event {
+                 RtpSessionEvent::PacketReceived(packet) => {
+                     info!(
+@@ -83,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                     packet_count,
+                     octet_count,
+                     report_blocks,
++                    ..
+                 } => {
+                     info!("Sender received SR from SSRC={:08x}", ssrc);
+                     info!(
+@@ -106,6 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 RtpSessionEvent::RtcpReceiverReport {
+                     ssrc,
+                     report_blocks,
++                    ..
+                 } => {
+                     info!("Sender received RR from SSRC={:08x}", ssrc);
+                     info!("  Report blocks: {}", report_blocks.len());
+@@ -129,6 +134,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+     // Spawn a task to monitor receiver events
+     let receiver_monitor = tokio::spawn(async move {
+         while let Ok(event) = receiver_events.recv().await {
++            if event.rtcp_owner().is_some_and(|owner| !owner.current()) {
++                continue;
++            }
+             match event {
+                 RtpSessionEvent::PacketReceived(packet) => {
+                     info!(
+@@ -145,6 +153,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                     packet_count,
+                     octet_count,
+                     report_blocks,
++                    ..
+                 } => {
+                     info!("Receiver received SR from SSRC={:08x}", ssrc);
+                     info!(
+@@ -168,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                 RtpSessionEvent::RtcpReceiverReport {
+                     ssrc,
+                     report_blocks,
++                    ..
+                 } => {
+                     info!("Receiver received RR from SSRC={:08x}", ssrc);
+                     info!("  Report blocks: {}", report_blocks.len());
+diff --git a/crates/media/rtp-core/examples/ssrc_demultiplexing.rs b/crates/media/rtp-core/examples/ssrc_demultiplexing.rs
+index 24a1786..fa587c8 100644
+--- a/crates/media/rtp-core/examples/ssrc_demultiplexing.rs
++++ b/crates/media/rtp-core/examples/ssrc_demultiplexing.rs
+@@ -149,7 +149,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+                         Ok(RtpSessionEvent::Error(e)) => {
+                             info!("Session error: {}", e);
+                         },
+-                        Ok(RtpSessionEvent::Bye { ssrc, reason }) => {
++                        Ok(RtpSessionEvent::Bye { ssrc, reason, owner })
++                            if owner.as_ref().is_none_or(|owner| owner.current()) => {
+                             info!("Received BYE from SSRC={:08x}, reason: {:?}", ssrc, reason);
+                         },
+                         Ok(RtpSessionEvent::RtcpSenderReport { ssrc, .. }) => {
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index d711390..14d943d 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -3087,6 +3087,136 @@ mod tests {
+         session.close().await.unwrap();
+     }
+
++    #[tokio::test]
++    async fn queued_authenticated_rtcp_owner_cannot_reattach_after_joint_rollback() {
++        use crate::packet::rtcp::{RtcpCompoundPacket, RtcpSenderReport};
++        use crate::srtp::{SrtpContext, SrtpCryptoKey, SRTP_AES128_CM_SHA1_80};
++
++        fn context(key: u8) -> SrtpContext {
++            SrtpContext::new(
++                SRTP_AES128_CM_SHA1_80,
++                SrtpCryptoKey::new(vec![key; 16], vec![key.wrapping_add(1); 14]),
++            )
++            .unwrap()
++        }
++        let active = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let active_addr = active.local_addr().unwrap();
++        let target_addr = target.local_addr().unwrap();
++        let mut session = RtpSession::new_event_driven_with_rtcp_pair(
++            RtpSessionConfig {
++                local_addr: "127.0.0.1:0".parse().unwrap(),
++                ..RtpSessionConfig::default()
++            },
++            SymmetricRtpPolicy::default(),
++            "127.0.0.1:0".parse().unwrap(),
++        )
++        .await
++        .unwrap();
++        session
++            .replace_secure_remote_media_peers(
++                active_addr,
++                active_addr,
++                true,
++                context(0x10),
++                context(0x20),
++                || {},
++            )
++            .await
++            .unwrap();
++        let mut transport_events = session.transport().subscribe();
++        let mut session_events = session.subscribe();
++        let mut sender = context(0x20);
++        let ssrc = 0x1234_5678;
++        let report = RtcpCompoundPacket::new_with_sr(RtcpSenderReport::new(ssrc))
++            .serialize()
++            .unwrap();
++        let old = sender.protect_rtcp(&report).unwrap();
++        active
++            .send_to(&old, session.local_addr().unwrap())
++            .await
++            .unwrap();
++
++        // Both real broadcast queues retain the original event. The actual
++        // session worker indicates receipt via its original SR cache.
++        tokio::time::timeout(Duration::from_secs(1), async {
++            loop {
++                if session
++                    .received_sender_reports
++                    .get(&ssrc)
++                    .is_some_and(|report| report.current())
++                {
++                    break;
++                }
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .unwrap();
++        let replacement = session
++            .replace_secure_remote_media_peers(
++                target_addr,
++                target_addr,
++                true,
++                context(0x30),
++                context(0x40),
++                || {},
++            )
++            .await
++            .unwrap();
++        session
++            .rollback_secure_remote_media_peers(replacement, Some(active_addr), || {})
++            .await
++            .unwrap();
++
++        let transport = transport_events
++            .try_recv()
++            .expect("original SRTCP event was queued");
++        let crate::traits::RtpEvent::RtcpReceived {
++            owner: Some(transport_owner),
++            ..
++        } = transport
++        else {
++            panic!("transport lost exact authenticated RTCP ownership");
++        };
++        assert!(!transport_owner.current());
++        assert!(transport_owner.try_admit().is_none());
++        let original = tokio::time::timeout(Duration::from_secs(1), session_events.recv())
++            .await
++            .unwrap()
++            .unwrap();
++        assert!(
++            matches!(&original, RtpSessionEvent::RtcpSenderReport { ssrc: original, .. } if *original == ssrc)
++        );
++        let original_owner = original
++            .rtcp_owner()
++            .expect("session lost the original owner");
++        assert!(!original_owner.current());
++        assert!(original_owner.try_admit().is_none());
++        assert!(session
++            .received_sender_reports
++            .get(&ssrc)
++            .is_some_and(|report| !report.current()));
++
++        // Restoring the original cryptographic state accepts only a fresh
++        // authenticated packet and assigns a fresh transport owner.
++        let next = sender.protect_rtcp(&report).unwrap();
++        active
++            .send_to(&next, session.local_addr().unwrap())
++            .await
++            .unwrap();
++        let fresh = tokio::time::timeout(Duration::from_secs(1), session_events.recv())
++            .await
++            .unwrap()
++            .unwrap();
++        assert!(fresh
++            .rtcp_owner()
++            .is_some_and(TransportPacketOwner::current));
++        assert!(fresh.rtcp_owner().unwrap().try_admit().is_some());
++        assert!(!original_owner.current());
++        session.close().await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn clock_change_resets_session_jitter_diagnostics() {
+         let mut session = RtpSession::new(RtpSessionConfig {

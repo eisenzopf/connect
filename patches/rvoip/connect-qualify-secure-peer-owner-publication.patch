@@ -1,0 +1,11 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -229,6 +229,7 @@
+ use crate::error::Error;
+ use crate::packet::rtcp::RtcpPacket;
+ use crate::packet::RtpPacket;
++use crate::srtp::SrtpContext;
+ use crate::traits::RtpEvent;
+ use crate::Result;
+ 

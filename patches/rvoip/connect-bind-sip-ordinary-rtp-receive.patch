@@ -1,0 +1,569 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -765,13 +765,22 @@
+     false
+ }
+ 
++#[derive(Default)]
++struct AudioCallbackSlot {
++    // The registry mutex for this entry only serializes control-side attach,
++    // subscribe and remove. The original RTP worker retains this slot.
++    bound: AtomicBool,
++    sender: arc_swap::ArcSwapOption<mpsc::Sender<AudioFrame>>,
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn deliver_due_audio_frame(
+     now: Instant,
+     decoded_playout: &mut DecodedPlayoutQueue,
+     dialog_id: &DialogId,
+-    media_directions: &DashMap<DialogId, MediaDirection>,
+-    audio_frame_callbacks: &DashMap<DialogId, mpsc::Sender<AudioFrame>>,
++    owner: &rtp_management::BoundRtpAudio,
++    epoch: &Arc<rtp_management::BoundAudioEpoch>,
++    callback: &AudioCallbackSlot,
+     collect_audio_quality: bool,
+     skip_audio_frame_delivery: bool,
+     state: &mut RtpDeliveryState,
+@@ -781,16 +790,7 @@
+     };
+     let decoded_len = audio_frame.samples.len();
+ 
+-    let receive_enabled = media_directions
+-        .get(dialog_id)
+-        .map(|direction| {
+-            matches!(
+-                *direction,
+-                MediaDirection::SendRecv | MediaDirection::RecvOnly
+-            )
+-        })
+-        .unwrap_or(true);
+-    if !receive_enabled {
++    if !owner.receive_current(epoch) {
+         debug!(
+             "Dropping received RTP audio for dialog {} due to media direction",
+             dialog_id
+@@ -810,16 +810,23 @@
+         return false;
+     }
+ 
+-    let sender = audio_frame_callbacks
+-        .get(dialog_id)
+-        .map(|entry| entry.value().clone());
+-    if let Some(sender) = sender {
++    let sender = callback.sender.load();
++    if let Some(sender) = sender.as_ref() {
+         state.decoded_audio_frame_count += 1;
+         record_transient_allocation(
+             "media_core.audio.rx.audio_frame.samples_vec",
+             audio_frame.samples.capacity() * std::mem::size_of::<i16>(),
+         );
+ 
++        if !owner.receive_current(epoch)
++            || !callback
++                .sender
++                .load()
++                .as_ref()
++                .is_some_and(|current| Arc::ptr_eq(sender, current))
++        {
++            return false;
++        }
+         match sender.try_send(audio_frame) {
+             Ok(()) => {
+                 if collect_audio_quality {
+@@ -934,7 +941,7 @@
+     /// `DashMap` so per-frame dispatch (called from the recv hot
+     /// path) doesn't acquire an outer async RwLock just to find the
+     /// per-dialog sender.
+-    pub(super) audio_frame_callbacks: Arc<DashMap<DialogId, mpsc::Sender<AudioFrame>>>,
++    audio_frame_callbacks: Arc<DashMap<DialogId, Arc<AudioCallbackSlot>>>,
+ 
+     /// RFC 4733 DTMF callbacks for sending decoded digits to
+     /// session-core. Fired once per digit (on the first observed
+@@ -1214,19 +1221,21 @@
+             }
+         }
+ 
+-        let audio_callback_queue_frames: usize = self
+-            .audio_frame_callbacks
+-            .iter()
+-            .map(|entry| {
+-                let sender = entry.value();
+-                sender.max_capacity().saturating_sub(sender.capacity())
+-            })
+-            .sum();
+-        let audio_callback_capacity_frames: usize = self
+-            .audio_frame_callbacks
+-            .iter()
+-            .map(|entry| entry.value().max_capacity())
+-            .sum();
++        let (audio_callback_queue_frames, audio_callback_capacity_frames, audio_frame_callbacks) =
++            self.audio_frame_callbacks
++                .iter()
++                .filter_map(|entry| entry.sender.load_full())
++                .fold(
++                    (0usize, 0usize, 0usize),
++                    |(queued, capacity, count), sender| {
++                        let max = sender.max_capacity();
++                        (
++                            queued + max.saturating_sub(sender.capacity()),
++                            capacity + max,
++                            count + 1,
++                        )
++                    },
++                );
+ 
+         #[cfg_attr(not(feature = "memory-diagnostics"), allow(unused_mut))]
+         let mut value = serde_json::json!({
+@@ -1241,7 +1250,7 @@
+             "rtp_sessions_locked_for_diag": rtp_sessions_locked_for_diag,
+             "session_to_media": self.session_to_media.len(),
+             "media_to_session": self.media_to_session.len(),
+-            "audio_frame_callbacks": self.audio_frame_callbacks.len(),
++            "audio_frame_callbacks": audio_frame_callbacks,
+             "audio_callback_queue_frames": audio_callback_queue_frames,
+             "audio_callback_capacity_frames": audio_callback_capacity_frames,
+             "dtmf_callbacks": self.dtmf_callbacks.len(),
+@@ -1635,7 +1644,7 @@
+             dtmf_origin: uuid::Uuid::new_v4(),
+ 
+             session: Arc::new(tokio::sync::Mutex::new(rtp_session)),
+-            bound_audio: Some(bound_audio),
++            bound_audio: Some(bound_audio.clone()),
+             update_lock: Arc::new(tokio::sync::Mutex::new(())),
+             local_addr: local_rtp_addr,
+             remote_addr: config.remote_addr,
+@@ -1685,7 +1694,15 @@
+ 
+         // Spawn task to handle RTP events for this session
+         let handler_started = Instant::now();
+-        self.spawn_rtp_event_handler(dialog_id.clone(), rtp_events, payload_type);
++        let callback = {
++            let slot = self
++                .audio_frame_callbacks
++                .entry(dialog_id.clone())
++                .or_default();
++            slot.bound.store(true, Ordering::Release);
++            slot.clone()
++        };
++        self.spawn_rtp_event_handler(dialog_id.clone(), rtp_events, bound_audio, callback);
+         diagnostics::record_rtp_event_handler_spawn(handler_started.elapsed());
+ 
+         info!(
+@@ -1925,7 +1942,9 @@
+     fn cleanup_per_dialog_side_state(&self, dialog_id: &DialogId) {
+         self.media_directions.remove(dialog_id);
+         self.advanced_processors.remove(dialog_id);
+-        self.audio_frame_callbacks.remove(dialog_id);
++        if let Some((_, callback)) = self.audio_frame_callbacks.remove(dialog_id) {
++            callback.sender.store(None);
++        }
+         self.dtmf_callbacks.remove(dialog_id);
+         self.cn_gate_state.remove(dialog_id);
+         self.codec_runtimes.remove(dialog_id);
+@@ -2301,15 +2320,27 @@
+         dialog_id: DialogId,
+         sender: mpsc::Sender<AudioFrame>,
+     ) -> Result<()> {
+-        self.audio_frame_callbacks.insert(dialog_id.clone(), sender);
++        self.audio_frame_callbacks
++            .entry(dialog_id.clone())
++            .or_default()
++            .sender
++            .store(Some(Arc::new(sender)));
+         info!("🔊 Set audio frame callback for dialog: {}", dialog_id);
+         Ok(())
+     }
+ 
+     /// Remove audio frame callback for a dialog
+     pub async fn remove_audio_frame_callback(&self, dialog_id: &DialogId) -> Result<()> {
+-        if self.audio_frame_callbacks.remove(dialog_id).is_some() {
+-            debug!("🔇 Removed audio frame callback for dialog: {}", dialog_id);
++        if let dashmap::mapref::entry::Entry::Occupied(slot) =
++            self.audio_frame_callbacks.entry(dialog_id.clone())
++        {
++            let removed = slot.get().sender.swap(None).is_some();
++            if !slot.get().bound.load(Ordering::Acquire) {
++                slot.remove();
++            }
++            if removed {
++                debug!("🔇 Removed audio frame callback for dialog: {}", dialog_id);
++            }
+         }
+         Ok(())
+     }
+@@ -2343,7 +2374,7 @@
+         let sender = self
+             .audio_frame_callbacks
+             .get(dialog_id)
+-            .map(|r| r.value().clone());
++            .and_then(|entry| entry.sender.load_full());
+         if let Some(sender) = sender {
+             if let Err(e) = sender.send(frame).await {
+                 warn!(
+@@ -2365,13 +2396,11 @@
+         &self,
+         dialog_id: DialogId,
+         mut rtp_events: tokio::sync::broadcast::Receiver<rtp_core::session::RtpSessionEvent>,
+-        _expected_payload_type: u8,
++        audio: Arc<rtp_management::BoundRtpAudio>,
++        callback: Arc<AudioCallbackSlot>,
+     ) {
+-        let audio_frame_callbacks = self.audio_frame_callbacks.clone();
+         let dtmf_callbacks = self.dtmf_callbacks.clone();
+         let dtmf_source_sessions = self.rtp_sessions.clone();
+-        let codec_runtimes = self.codec_runtimes.clone();
+-        let media_directions = self.media_directions.clone();
+ 
+         // RFC 4733 §2.5.1.3 retransmit dedup formerly lived here as a
+         // `(ssrc, rtp_timestamp)` seen-set. Sprint 2.5 P4 moved it
+@@ -2393,6 +2422,7 @@
+             let mut jitter_ns = 0.0_f64;
+             let mut rtp_playout = RtpPlayoutBuffer::new();
+             let mut decoded_playout = DecodedPlayoutQueue::new();
++            let mut playout_epoch = None;
+             let mut delivery_state = RtpDeliveryState::default();
+             let mut playout_tick = tokio::time::interval(Duration::from_millis(5));
+             playout_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+@@ -2402,33 +2432,47 @@
+                     event = rtp_events.recv() => Some(event),
+                     _ = playout_tick.tick() => None,
+                 };
++                let epoch = audio.receive_epoch();
++                let changed = match (&playout_epoch, &epoch) {
++                    (Some(previous), Some(next)) => !Arc::ptr_eq(previous, next),
++                    (None, None) => false,
++                    _ => true,
++                };
++                if changed {
++                    // A queued original must never use the successor codec
++                    // or callback after the negotiated peer or codec cut.
++                    rtp_playout = RtpPlayoutBuffer::new();
++                    decoded_playout = DecodedPlayoutQueue::new();
++                    playout_epoch = epoch;
++                    last_rtp_timestamp = None;
++                    last_rtp_arrival = None;
++                    last_sequence_number = None;
++                }
+                 if received.is_none() {
++                    let Some(epoch) = &playout_epoch else {
++                        continue;
++                    };
+                     let now = Instant::now();
+                     let items = rtp_playout.tick(now);
+-                    if !items.is_empty() {
+-                        if let Some(codec_runtime) = codec_runtimes
+-                            .get(&dialog_id)
+-                            .map(|entry| entry.value().clone())
+-                        {
+-                            if enqueue_rtp_playout_items(
+-                                items,
+-                                &codec_runtime,
+-                                &dialog_id,
+-                                &mut decoded_playout,
+-                                now,
+-                            )
+-                            .await
+-                            {
+-                                break 'events;
+-                            }
+-                        }
++                    if !items.is_empty()
++                        && enqueue_rtp_playout_items(
++                            items,
++                            &epoch.codec,
++                            &dialog_id,
++                            &mut decoded_playout,
++                            now,
++                        )
++                        .await
++                    {
++                        break 'events;
+                     }
+                     if deliver_due_audio_frame(
+                         now,
+                         &mut decoded_playout,
+                         &dialog_id,
+-                        &media_directions,
+-                        &audio_frame_callbacks,
++                        &audio,
++                        epoch,
++                        &callback,
+                         collect_audio_quality,
+                         skip_audio_frame_delivery,
+                         &mut delivery_state,
+@@ -2443,13 +2487,11 @@
+                             rtp_core::session::RtpSessionEvent::PacketReceived(packet) => {
+                                 rtp_count += 1;
+                                 let packet_arrival = collect_audio_quality.then(Instant::now);
+-                                let Some(codec_runtime) = codec_runtimes
+-                                    .get(&dialog_id)
+-                                    .map(|entry| entry.value().clone())
+-                                else {
++                                let Some(epoch) = &playout_epoch else {
+                                     debug!("No codec runtime for dialog {}", dialog_id);
+                                     continue;
+                                 };
++                                let codec_runtime = &epoch.codec;
+                                 if packet.header.payload_type != codec_runtime.format.payload_type {
+                                     debug!(
+                                         "Ignoring unnegotiated payload type {} for dialog {} (expected {})",
+@@ -2532,7 +2574,7 @@
+                                 let playout_items = rtp_playout.push(packet, arrived_at);
+                                 if enqueue_rtp_playout_items(
+                                     playout_items,
+-                                    &codec_runtime,
++                                    codec_runtime,
+                                     &dialog_id,
+                                     &mut decoded_playout,
+                                     arrived_at,
+@@ -2551,8 +2593,9 @@
+                                     arrived_at,
+                                     &mut decoded_playout,
+                                     &dialog_id,
+-                                    &media_directions,
+-                                    &audio_frame_callbacks,
++                                    &audio,
++                                    epoch,
++                                    &callback,
+                                     collect_audio_quality,
+                                     skip_audio_frame_delivery,
+                                     &mut delivery_state,
+diff --git a/crates/media/media-core/src/relay/controller/rtp_management.rs b/crates/media/media-core/src/relay/controller/rtp_management.rs
+--- a/crates/media/media-core/src/relay/controller/rtp_management.rs
++++ b/crates/media/media-core/src/relay/controller/rtp_management.rs
+@@ -32,7 +32,7 @@
+ };
+ 
+ pub(super) struct BoundAudioEpoch {
+-    codec: Arc<DialogCodecRuntime>,
++    pub(super) codec: Arc<DialogCodecRuntime>,
+ }
+ 
+ /// Exact prepared ordinary RTP output for one media allocation. Its writer
+@@ -42,6 +42,7 @@
+     sender: RtpSendHandle,
+     epoch: arc_swap::ArcSwapOption<BoundAudioEpoch>,
+     enabled: AtomicBool,
++    receive_enabled: AtomicBool,
+     muted: AtomicBool,
+     retired: AtomicBool,
+ }
+@@ -57,6 +58,7 @@
+             sender,
+             epoch: arc_swap::ArcSwapOption::from(Some(Arc::new(BoundAudioEpoch { codec }))),
+             enabled: AtomicBool::new(true),
++            receive_enabled: AtomicBool::new(true),
+             muted: AtomicBool::new(false),
+             retired: AtomicBool::new(false),
+         }
+@@ -68,6 +70,20 @@
+ 
+     pub(super) fn set_muted(&self, muted: bool) {
+         self.muted.store(muted, Ordering::Release);
++    }
++
++    pub(super) fn receive_epoch(&self) -> Option<Arc<BoundAudioEpoch>> {
++        self.epoch.load_full()
++    }
++
++    pub(super) fn receive_current(&self, epoch: &Arc<BoundAudioEpoch>) -> bool {
++        !self.retired.load(Ordering::Acquire)
++            && self.receive_enabled.load(Ordering::Acquire)
++            && self
++                .epoch
++                .load()
++                .as_ref()
++                .is_some_and(|current| Arc::ptr_eq(current, epoch))
+     }
+ 
+     pub(super) fn begin_update(&self) -> Option<Arc<BoundAudioEpoch>> {
+@@ -189,7 +205,7 @@
+         // momentarily removes it from the wrapper so we can call its async
+         // methods without holding the DashMap guard, then puts it back (or its
+         // replacement) once we re-acquire the guard.
+-        let action = {
++        let (action, audio) = {
+             let mut entry = self
+                 .rtp_sessions
+                 .get_mut(dialog_id)
+@@ -201,7 +217,7 @@
+                 MediaDirection::SendRecv | MediaDirection::SendOnly
+             ));
+ 
+-            if !wrapper.transmission_enabled {
++            let action = if !wrapper.transmission_enabled {
+                 match wrapper.audio_transmitter.take() {
+                     Some(t) => Action::StopExisting(t),
+                     None => Action::None,
+@@ -214,7 +230,8 @@
+                     },
+                     None => Action::None,
+                 }
+-            }
++            };
++            (action, wrapper.bound_audio.clone())
+         };
+ 
+         match action {
+@@ -248,6 +265,15 @@
+         }
+ 
+         self.media_directions.insert(dialog_id.clone(), direction);
++        if let Some(audio) = audio {
++            audio.receive_enabled.store(
++                matches!(
++                    direction,
++                    MediaDirection::SendRecv | MediaDirection::RecvOnly
++                ),
++                Ordering::Release,
++            );
++        }
+         info!(
+             "🎚️ Applied media direction for dialog {}: {}",
+             dialog_id, direction
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -8,7 +8,6 @@
+     use crate::types::{DialogId, MediaDirection, MediaSessionId};
+     use bytes::Bytes;
+     use rvoip_rtp_core::packet::RtpPacket;
+-    use rvoip_rtp_core::session::RtpSessionEvent;
+     use rvoip_rtp_core::transport::{
+         AllocationStrategy, PairingStrategy, PortAllocator, PortAllocatorConfig,
+     };
+@@ -202,9 +201,9 @@
+         assert_eq!(controller.get_session_id(&old_media), None);
+     }
+ 
+-    #[tokio::test]
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+     async fn decoded_audio_callback_preserves_rtp_timestamp() {
+-        let controller = MediaSessionController::new();
++        let controller = Arc::new(MediaSessionController::new());
+         let dialog_id = DialogId::new("rtp-timestamp-dialog");
+         let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel(1);
+         controller
+@@ -212,38 +211,91 @@
+             .await
+             .expect("set audio callback");
+ 
+-        let codec = codec_runtime::resolve_codec(&MediaConfig {
+-            local_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+-            remote_addr: None,
+-            preferred_codec: Some("PCMU".to_string()),
+-            parameters: HashMap::new(),
+-        })
+-        .expect("resolve PCMU");
+-        controller.codec_runtimes.insert(
+-            dialog_id.clone(),
+-            Arc::new(codec_runtime::DialogCodecRuntime::new(codec).expect("create PCMU runtime")),
+-        );
+-
+-        let (rtp_tx, rtp_rx) = tokio::sync::broadcast::channel(1);
+-        controller.spawn_rtp_event_handler(dialog_id, rtp_rx, 0);
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        controller
++            .start_media(
++                dialog_id.clone(),
++                MediaConfig {
++                    local_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
++                    remote_addr: Some(peer.local_addr().unwrap()),
++                    preferred_codec: Some("PCMU".into()),
++                    parameters: HashMap::new(),
++                },
++            )
++            .await
++            .unwrap();
++        let port = controller
++            .get_session_info(&dialog_id)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let held_controller = controller.clone();
++        let held_dialog = dialog_id.clone();
++        let (entered, held) = tokio::sync::oneshot::channel();
++        let (release, released) = std::sync::mpsc::channel();
++        let holder = tokio::task::spawn_blocking(move || {
++            let _codec = held_controller
++                .codec_runtimes
++                .get_mut(&held_dialog)
++                .unwrap();
++            let _direction = held_controller
++                .media_directions
++                .get_mut(&held_dialog)
++                .unwrap();
++            let _callback = held_controller
++                .audio_frame_callbacks
++                .get_mut(&held_dialog)
++                .unwrap();
++            entered.send(()).unwrap();
++            released.recv_timeout(Duration::from_secs(3)).is_ok()
++        });
++        held.await.unwrap();
+         let timestamp = 0xf123_4567;
+-        rtp_tx
+-            .send(RtpSessionEvent::PacketReceived(
+-                RtpPacket::new_with_payload(
+-                    0,
+-                    7,
+-                    timestamp,
+-                    0x5256_4f49,
+-                    Bytes::from(vec![0xff; 160]),
++        let packet = |sequence, at| {
++            RtpPacket::new_with_payload(
++                0,
++                sequence,
++                at,
++                0x5256_4f49,
++                Bytes::from(
++                    (0..160)
++                        .map(|i| if i % 2 == 0 { 0x99 } else { 0x19 })
++                        .collect::<Vec<_>>(),
+                 ),
+-            ))
+-            .expect("send RTP event");
+-
+-        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), audio_rx.recv())
+-            .await
+-            .expect("decoded frame timeout")
+-            .expect("decoded frame");
++            )
++        };
++        peer.send_to(&packet(7, timestamp).serialize().unwrap(), destination)
++            .await
++            .unwrap();
++        let observed = tokio::time::timeout(Duration::from_secs(2), audio_rx.recv()).await;
++        let _ = release.send(());
++        assert!(holder.await.unwrap());
++        let frame = observed
++            .expect("decoded frame stalled under the original control registries")
++            .unwrap();
+         assert_eq!(frame.timestamp, timestamp);
++        assert_ne!(frame.samples[0], frame.samples[1]);
++
++        let (next_tx, mut next_rx) = tokio::sync::mpsc::channel(1);
++        controller
++            .set_audio_frame_callback(dialog_id.clone(), next_tx)
++            .await
++            .unwrap();
++        peer.send_to(
++            &packet(8, timestamp.wrapping_add(160)).serialize().unwrap(),
++            destination,
++        )
++        .await
++        .unwrap();
++        let next = tokio::time::timeout(Duration::from_secs(2), next_rx.recv())
++            .await
++            .unwrap()
++            .unwrap();
++        assert_eq!(next.timestamp, timestamp.wrapping_add(160));
++        assert!(audio_rx.try_recv().is_err());
++        controller.stop_media(&dialog_id).await.unwrap();
+     }
+ 
+     #[tokio::test]

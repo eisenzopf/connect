@@ -1,0 +1,732 @@
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -352,6 +352,22 @@
+         marker: bool,
+         payload_type: u8,
+     ) -> Result<()> {
++        self.send_current_payload(timestamp, payload, marker, payload_type, &|| true)
++            .await
++            .map(|_| ())
++    }
++
++    async fn send_current_payload(
++        &self,
++        timestamp: RtpTimestamp,
++        payload: Bytes,
++        marker: bool,
++        payload_type: u8,
++        current: &(dyn Fn() -> bool + Sync),
++    ) -> Result<bool> {
++        if !current() {
++            return Ok(false);
++        }
+         if self.closed.load(Ordering::Acquire) {
+             return Err(Error::SessionError("RTP session is closed".to_string()));
+         }
+@@ -370,16 +386,23 @@
+             return Err(Error::SessionError("RTP session is closed".to_string()));
+         }
+ 
+-        let destination = if let Some(udp) =
+-            self.transport.as_any().downcast_ref::<UdpRtpTransport>()
+-        {
+-            udp.remote_rtp_addr()
+-                .await
+-                .or_else(|| *self.remote_addr.read())
+-        } else {
+-            *self.remote_addr.read()
+-        }
+-        .ok_or_else(|| Error::SessionError("No destination address for RTP packet".to_string()))?;
++        let destination =
++            if let Some(udp) = self.transport.as_any().downcast_ref::<UdpRtpTransport>() {
++                udp.remote_rtp_addr()
++                    .await
++                    .or_else(|| *self.remote_addr.read())
++            } else {
++                *self.remote_addr.read()
++            };
++        // Read the actual destination before checking the prepared epoch. An
++        // old payload therefore cannot be sent to a peer published by a newer
++        // negotiated epoch. An already accepted packet retains its old address.
++        if !current() {
++            return Ok(false);
++        }
++        let destination = destination.ok_or_else(|| {
++            Error::SessionError("No destination address for RTP packet".to_string())
++        })?;
+ 
+         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+         let mut header = RtpHeader::new(payload_type, sequence, timestamp, self.ssrc);
+@@ -406,7 +429,7 @@
+                 stats.bytes_sent += packet.size() as u64;
+                 self.sender_octets
+                     .fetch_add(packet.payload.len() as u64, Ordering::Relaxed);
+-                Ok(())
++                Ok(true)
+             }
+             Err(err) => {
+                 error!("Failed to send RTP packet: {}", err);
+@@ -468,6 +491,22 @@
+     ) -> Result<()> {
+         self.packet_sender
+             .send_payload(timestamp, payload, marker, payload_type)
++            .await
++    }
++
++    /// Send through the original wire-order owner and secure transport only
++    /// while the caller's already admitted media epoch is current. A false
++    /// result reserves no sequence number and performs no network write.
++    pub async fn send_packet_with_pt_if_current(
++        &self,
++        timestamp: RtpTimestamp,
++        payload: Bytes,
++        marker: bool,
++        payload_type: u8,
++        current: &(dyn Fn() -> bool + Sync),
++    ) -> Result<bool> {
++        self.packet_sender
++            .send_current_payload(timestamp, payload, marker, payload_type, current)
+             .await
+     }
+ 
+@@ -2279,6 +2318,66 @@
+ 
+         updater.join().unwrap();
+         assert_eq!(snapshot.join().unwrap(), (1, 5));
++    }
++
++    #[tokio::test]
++    async fn revoked_queued_rtp_cannot_use_the_successor_udp_destination() {
++        let original = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let successor = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let mut session = RtpSession::new(RtpSessionConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(original.local_addr().unwrap()),
++            ..Default::default()
++        })
++        .await
++        .unwrap();
++        let handle = session.send_handle().unwrap();
++        let original_sequence = handle.packet_sender.sequence.load(Ordering::Relaxed);
++        let ordered_owner = handle.packet_sender.state.lock().await;
++        let epoch = AtomicBool::new(true);
++        let current = || epoch.load(Ordering::Acquire);
++        let mut pending = Box::pin(handle.send_packet_with_pt_if_current(
++            320,
++            Bytes::from_static(b"old audio"),
++            false,
++            0,
++            &current,
++        ));
++        let queued = std::future::poll_fn(|cx| {
++            std::task::Poll::Ready(std::future::Future::poll(pending.as_mut(), cx).is_pending())
++        })
++        .await;
++        assert!(
++            queued,
++            "expected to be queued behind the actual ordered RTP writer"
++        );
++        epoch.store(false, Ordering::Release);
++        session
++            .set_remote_addr(successor.local_addr().unwrap())
++            .await;
++        drop(ordered_owner);
++        assert!(!pending.await.unwrap());
++        assert_eq!(
++            handle.packet_sender.sequence.load(Ordering::Relaxed),
++            original_sequence
++        );
++        let mut raw = [0u8; 1024];
++        assert!(original.try_recv_from(&mut raw).is_err());
++        assert!(successor.try_recv_from(&mut raw).is_err());
++
++        handle
++            .send_packet_with_pt(480, Bytes::from_static(b"new audio"), false, 8)
++            .await
++            .unwrap();
++        let (length, _) =
++            tokio::time::timeout(Duration::from_secs(1), successor.recv_from(&mut raw))
++                .await
++                .unwrap()
++                .unwrap();
++        let packet = RtpPacket::parse(&raw[..length]).unwrap();
++        assert_eq!(packet.header.payload_type, 8);
++        assert_eq!(packet.header.sequence_number, original_sequence);
++        assert_eq!(&packet.payload[..], b"new audio");
+     }
+ 
+     #[tokio::test]
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -1618,6 +1618,14 @@
+         let subscribe_started = Instant::now();
+         let rtp_events = rtp_session.subscribe();
+         diagnostics::record_rtp_event_subscription(subscribe_started.elapsed());
++        let sender = rtp_session
++            .send_handle()
++            .ok_or_else(|| Error::config("Owned RTP session has no ordered send handle"))?;
++        let bound_audio = Arc::new(rtp_management::BoundRtpAudio::new(
++            dialog_id.clone(),
++            sender,
++            codec_runtime.clone(),
++        ));
+ 
+         // Wrap RTP session
+         let rtp_wrapper = RtpSessionWrapper {
+@@ -1627,6 +1635,7 @@
+             dtmf_origin: uuid::Uuid::new_v4(),
+ 
+             session: Arc::new(tokio::sync::Mutex::new(rtp_session)),
++            bound_audio: Some(bound_audio),
+             update_lock: Arc::new(tokio::sync::Mutex::new(())),
+             local_addr: local_rtp_addr,
+             remote_addr: config.remote_addr,
+@@ -1987,6 +1996,9 @@
+         // shard, drop the guard, then close the underlying session
+         // outside the map's locking territory.
+         if let Some((_, mut rtp_wrapper)) = self.rtp_sessions.remove(dialog_id) {
++            if let Some(audio) = &rtp_wrapper.bound_audio {
++                audio.retire();
++            }
+             if let Some(transmitter) = rtp_wrapper.audio_transmitter.take() {
+                 transmitter.stop().await;
+             }
+@@ -2121,10 +2133,15 @@
+             .ok_or_else(|| Error::config("DTMF generation exhausted"))?;
+         dtmf_generation.store(next_dtmf_generation, std::sync::atomic::Ordering::Release);
+ 
+-        let rtp_session_arc = self
++        let (rtp_session_arc, bound_audio) = self
+             .rtp_sessions
+             .get(&dialog_id)
+-            .map(|entry| entry.value().session.clone())
++            .map(|entry| {
++                (
++                    entry.value().session.clone(),
++                    entry.value().bound_audio.clone(),
++                )
++            })
+             .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+ 
+         // A generated-audio task owns one codec generation. Stop it only
+@@ -2153,12 +2170,25 @@
+ 
+         {
+             let mut rtp_session = rtp_session_arc.lock().await;
++            // Stage codecs before entering this boundary. Waiting for the
++            // outer dialog session does not disturb the live packet epoch.
++            let cut = bound_audio
++                .as_ref()
++                .filter(|_| codec_changed || remote_changed);
++            let previous_epoch = cut.and_then(|audio| audio.begin_update());
+             if let Some(remote_addr) = config.remote_addr.filter(|_| remote_changed) {
+                 let (rtcp, mux) = rtcp_peer.expect("validated remote RTCP peer");
+-                rtp_session
++                if rtp_session
+                     .set_remote_media_peers(remote_addr, rtcp, mux)
+                     .await
+-                    .map_err(|_| Error::config("invalid RTCP media transport"))?;
++                    .is_err()
++                {
++                    // Peer validation failed before changing the transport.
++                    if let Some(audio) = cut {
++                        audio.restore(previous_epoch);
++                    }
++                    return Err(Error::config("invalid RTCP media transport"));
++                }
+             }
+             if codec_changed {
+                 rtp_session.set_payload_type(new_format.payload_type);
+@@ -2167,6 +2197,9 @@
+             rtp_session
+                 .set_telephone_event_codecs(&telephone_events)
+                 .map_err(|_| Error::config("invalid telephone-event mapping"))?;
++            if let Some(audio) = cut {
++                audio.publish(replacement_runtime.as_ref().unwrap_or(&old_runtime).clone());
++            }
+         }
+ 
+         // Commit the externally visible generation only after all validation
+diff --git a/crates/media/media-core/src/relay/controller/rtp_management.rs b/crates/media/media-core/src/relay/controller/rtp_management.rs
+--- a/crates/media/media-core/src/relay/controller/rtp_management.rs
++++ b/crates/media/media-core/src/relay/controller/rtp_management.rs
+@@ -17,19 +17,154 @@
+ 
+ use bytes::Bytes;
+ use std::net::SocketAddr;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Arc;
+ use tracing::{debug, info, warn};
+ 
+ use crate::error::{Error, Result};
+ use crate::types::{AudioFrame, DialogId, MediaDirection};
+-use rvoip_rtp_core::RtpSession;
++use rvoip_rtp_core::{RtpSendHandle, RtpSession};
+ 
+ use super::{
+     audio_generation::{AudioSource, AudioTransmitter, AudioTransmitterConfig},
++    codec_runtime::DialogCodecRuntime,
+     MediaSessionController,
+ };
+ 
++pub(super) struct BoundAudioEpoch {
++    codec: Arc<DialogCodecRuntime>,
++}
++
++/// Exact prepared ordinary RTP output for one media allocation. Its writer
++/// and packet ordering survive control inspection and negotiated epoch changes.
++pub struct BoundRtpAudio {
++    dialog_id: DialogId,
++    sender: RtpSendHandle,
++    epoch: arc_swap::ArcSwapOption<BoundAudioEpoch>,
++    enabled: AtomicBool,
++    muted: AtomicBool,
++    retired: AtomicBool,
++}
++
++impl BoundRtpAudio {
++    pub(super) fn new(
++        dialog_id: DialogId,
++        sender: RtpSendHandle,
++        codec: Arc<DialogCodecRuntime>,
++    ) -> Self {
++        Self {
++            dialog_id,
++            sender,
++            epoch: arc_swap::ArcSwapOption::from(Some(Arc::new(BoundAudioEpoch { codec }))),
++            enabled: AtomicBool::new(true),
++            muted: AtomicBool::new(false),
++            retired: AtomicBool::new(false),
++        }
++    }
++
++    pub(super) fn set_enabled(&self, enabled: bool) {
++        self.enabled.store(enabled, Ordering::Release);
++    }
++
++    pub(super) fn set_muted(&self, muted: bool) {
++        self.muted.store(muted, Ordering::Release);
++    }
++
++    pub(super) fn begin_update(&self) -> Option<Arc<BoundAudioEpoch>> {
++        self.epoch.swap(None)
++    }
++
++    pub(super) fn publish(&self, codec: Arc<DialogCodecRuntime>) {
++        self.epoch.store(Some(Arc::new(BoundAudioEpoch { codec })));
++    }
++
++    pub(super) fn restore(&self, epoch: Option<Arc<BoundAudioEpoch>>) {
++        self.epoch.store(epoch);
++    }
++
++    fn renew(&self, epoch: Option<Arc<BoundAudioEpoch>>) {
++        if let Some(epoch) = epoch {
++            self.publish(epoch.codec.clone());
++        }
++    }
++
++    pub(super) fn retire(&self) {
++        self.retired.store(true, Ordering::Release);
++        self.epoch.store(None);
++    }
++
++    fn current(&self, epoch: &Arc<BoundAudioEpoch>, muted: bool) -> bool {
++        !self.retired.load(Ordering::Acquire)
++            && self.enabled.load(Ordering::Acquire)
++            && self.muted.load(Ordering::Acquire) == muted
++            && self
++                .epoch
++                .load()
++                .as_ref()
++                .is_some_and(|current| Arc::ptr_eq(current, epoch))
++    }
++}
++
+ impl MediaSessionController {
++    /// Bind ordinary RTP output once, during adapter preparation.
++    pub fn bind_rtp_audio(&self, dialog_id: &DialogId) -> Result<Arc<BoundRtpAudio>> {
++        self.rtp_sessions
++            .get(dialog_id)
++            .and_then(|entry| entry.value().bound_audio.clone())
++            .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))
++    }
++
++    /// A retired original or negotiated cut can refuse before wire I/O.
++    /// Returning false spends no send decision when the first packet is refused.
++    pub async fn send_bound_rtp_audio(
++        &self,
++        target: &BoundRtpAudio,
++        mut audio_frame: AudioFrame,
++        owner_current: &(dyn Fn() -> bool + Sync),
++    ) -> Result<bool> {
++        let Some(epoch) = target.epoch.load_full() else {
++            return Ok(false);
++        };
++        let muted = target.muted.load(Ordering::Acquire);
++        let current = || owner_current() && target.current(&epoch, muted);
++        if !current() {
++            return Ok(false);
++        }
++        // Preserve the independently configured optional RFC 3389 generator.
++        // Its media-core gate has a separate runtime and is not prepared here.
++        if self.comfort_noise_enabled.load(Ordering::Relaxed)
++            && super::cn_gate::supports_rfc3389_comfort_noise(&epoch.codec.format.name)
++        {
++            self.encode_and_send_audio(&target.dialog_id, audio_frame)
++                .await?;
++            return Ok(true);
++        }
++        if muted {
++            audio_frame.samples.fill(0);
++        }
++        let packets = epoch.codec.encode_packets(&audio_frame).await?;
++        let mut submitted = false;
++        for packet in packets {
++            if !target
++                .sender
++                .send_packet_with_pt_if_current(
++                    packet.timestamp,
++                    Bytes::from(packet.payload),
++                    packet.marker,
++                    epoch.codec.format.payload_type,
++                    &current,
++                )
++                .await
++                .map_err(|e| Error::config(format!("Failed to send RTP packet: {e}")))?
++            {
++                return Ok(submitted);
++            }
++            submitted = true;
++        }
++        // A codec may intentionally suppress its DTX interval.
++        Ok(submitted || current())
++    }
++
+     /// Apply RTP/audio direction for SIP offer/answer changes.
+     pub async fn set_media_direction(
+         &self,
+@@ -61,10 +196,10 @@
+                 .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+             let wrapper = entry.value_mut();
+ 
+-            wrapper.transmission_enabled = matches!(
++            wrapper.set_transmission_enabled(matches!(
+                 direction,
+                 MediaDirection::SendRecv | MediaDirection::SendOnly
+-            );
++            ));
+ 
+             if !wrapper.transmission_enabled {
+                 match wrapper.audio_transmitter.take() {
+@@ -419,9 +554,10 @@
+         dialog_id: &DialogId,
+         remote_addr: SocketAddr,
+     ) -> Result<()> {
+-        let rtp_session = self
+-            .get_rtp_session(dialog_id)
+-            .await
++        let (rtp_session, bound_audio) = self
++            .rtp_sessions
++            .get(dialog_id)
++            .map(|entry| (entry.session.clone(), entry.bound_audio.clone()))
+             .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+ 
+         let info = self
+@@ -430,10 +566,20 @@
+             .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+         let (rtcp, mux) = info.config.rtcp_peer(remote_addr)?;
+         let mut session = rtp_session.lock().await;
+-        session
++        let previous_epoch = bound_audio.as_ref().and_then(|audio| audio.begin_update());
++        if session
+             .set_remote_media_peers(remote_addr, rtcp, mux)
+             .await
+-            .map_err(|_| Error::config("invalid RTCP media transport"))?;
++            .is_err()
++        {
++            if let Some(audio) = &bound_audio {
++                audio.restore(previous_epoch);
++            }
++            return Err(Error::config("invalid RTCP media transport"));
++        }
++        if let Some(audio) = &bound_audio {
++            audio.renew(previous_epoch);
++        }
+ 
+         // Update wrapper info (DashMap shard guard is synchronous,
+         // no .await held).
+@@ -546,7 +692,7 @@
+         if let Some(mut entry) = self.rtp_sessions.get_mut(dialog_id) {
+             let wrapper = entry.value_mut();
+             wrapper.audio_transmitter = Some(audio_transmitter);
+-            wrapper.transmission_enabled = true;
++            wrapper.set_transmission_enabled(true);
+         }
+ 
+         info!("✅ Audio transmission started for dialog: {}", dialog_id);
+@@ -566,7 +712,7 @@
+                 .get_mut(dialog_id)
+                 .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+             let wrapper = entry.value_mut();
+-            wrapper.transmission_enabled = true;
++            wrapper.set_transmission_enabled(true);
+             wrapper.audio_transmitter.take()
+         };
+ 
+@@ -594,7 +740,7 @@
+                 .get_mut(dialog_id)
+                 .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+             let wrapper = entry.value_mut();
+-            wrapper.transmission_enabled = false;
++            wrapper.set_transmission_enabled(false);
+             wrapper.audio_transmitter.take()
+         };
+ 
+@@ -645,7 +791,7 @@
+             .rtp_sessions
+             .get_mut(dialog_id)
+             .ok_or_else(|| Error::session_not_found(dialog_id.as_str()))?;
+-        entry.value_mut().is_muted = muted;
++        entry.value_mut().set_muted(muted);
+         drop(entry);
+ 
+         info!("✅ Audio muted={} set for dialog: {}", muted, dialog_id);
+diff --git a/crates/media/media-core/src/relay/controller/types.rs b/crates/media/media-core/src/relay/controller/types.rs
+--- a/crates/media/media-core/src/relay/controller/types.rs
++++ b/crates/media/media-core/src/relay/controller/types.rs
+@@ -444,6 +444,7 @@
+ 
+     /// The actual RTP session
+     pub session: Arc<tokio::sync::Mutex<RtpSession>>,
++    pub(super) bound_audio: Option<Arc<super::rtp_management::BoundRtpAudio>>,
+     /// Serializes media configuration generations for this dialog. The guard
+     /// is cloned out of the map before awaiting so no DashMap shard is held.
+     pub(super) update_lock: Arc<tokio::sync::Mutex<()>>,
+@@ -471,6 +472,22 @@
+     pub memory_guard: rvoip_infra_common::memory_diagnostics::ObjectGuard,
+ }
+ 
++impl RtpSessionWrapper {
++    pub(super) fn set_transmission_enabled(&mut self, enabled: bool) {
++        self.transmission_enabled = enabled;
++        if let Some(audio) = &self.bound_audio {
++            audio.set_enabled(enabled);
++        }
++    }
++
++    pub(super) fn set_muted(&mut self, muted: bool) {
++        self.is_muted = muted;
++        if let Some(audio) = &self.bound_audio {
++            audio.set_muted(muted);
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/media/media-core/src/relay/controller/dtmf_receive.rs b/crates/media/media-core/src/relay/controller/dtmf_receive.rs
+--- a/crates/media/media-core/src/relay/controller/dtmf_receive.rs
++++ b/crates/media/media-core/src/relay/controller/dtmf_receive.rs
+@@ -138,6 +138,7 @@
+             id.clone(),
+             RtpSessionWrapper {
+                 session: Arc::new(tokio::sync::Mutex::new(session)),
++                bound_audio: None,
+                 dtmf_changed_at: Arc::new(Mutex::new(std::time::Instant::now())),
+                 dtmf_origin: uuid::Uuid::new_v4(),
+                 dtmf_domain: Arc::new(tokio::sync::RwLock::new(())),
+diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -1258,6 +1258,7 @@
+ pub(crate) struct BoundAudioWriter {
+     route: crate::session_registry::PublishedAudioRoute,
+     resource: Arc<MediaSessionResource>,
++    media: Arc<rvoip_media_core::relay::controller::rtp_management::BoundRtpAudio>,
+     frames: Arc<AtomicU64>,
+     samples: Arc<AtomicU64>,
+ }
+@@ -1267,13 +1268,23 @@
+     }
+ 
+     pub(crate) async fn send(&self, frame: AudioFrame) -> Result<()> {
++        self.send_if_current(frame).await.map(|_| ())
++    }
++
++    pub(crate) async fn send_if_current(&self, frame: AudioFrame) -> Result<bool> {
+         if !self.is_current() {
+             return Err(SessionError::InvalidTransition("SIP audio route retired".into()));
+         }
+         self.frames.fetch_add(1, Ordering::Relaxed);
+-        self.samples.fetch_add(frame.samples.len() as u64, Ordering::Relaxed);
+-        self.resource.controller.encode_and_send_audio(&self.route.id, frame).await
+-            .map_err(|error| SessionError::MediaError(format!("Failed to send audio frame via RTP: {error}")))
++        self.samples
++            .fetch_add(frame.samples.len() as u64, Ordering::Relaxed);
++        self.resource
++            .controller
++            .send_bound_rtp_audio(&self.media, frame, &|| self.is_current())
++            .await
++            .map_err(|error| {
++                SessionError::MediaError(format!("Failed to send audio frame via RTP: {error}"))
++            })
+     }
+ }
+ 
+@@ -4152,7 +4163,19 @@
+         if resource.closing.load(Ordering::Acquire) || !route.is_current() {
+             return Err(SessionError::InvalidTransition("SIP audio route retired during preparation".into()));
+         }
+-        Ok(BoundAudioWriter {route, resource, frames: self.audio_send_frames_total.clone(), samples: self.audio_send_samples_total.clone()})
++        let media = resource
++            .controller
++            .bind_rtp_audio(&route.id)
++            .map_err(|error| {
++                SessionError::MediaError(format!("Failed to bind RTP audio writer: {error}"))
++            })?;
++        Ok(BoundAudioWriter {
++            route,
++            resource,
++            media,
++            frames: self.audio_send_frames_total.clone(),
++            samples: self.audio_send_samples_total.clone(),
++        })
+     }
+ 
+     /// Send one frame through the exact media lifetime retained by a
+diff --git a/crates/sip/rvoip-sip/src/session_registry.rs b/crates/sip/rvoip-sip/src/session_registry.rs
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -1822,8 +1822,13 @@
+             .config
+             .with_negotiated_audio_codec("PCMU", 0, 8000, 1);
+         config.remote_addr = Some(socket.local_addr().unwrap());
+-        controller.update_media(media, config).await.unwrap();
++        controller
++            .update_media(media.clone(), config)
++            .await
++            .unwrap();
+         let writer = adapter.bind_audio_writer(&handle).unwrap();
++        let dialog_rtp = controller.get_rtp_session(&media).await.unwrap();
++        let held_rtp = dialog_rtp.lock().await;
+         let registry = store.registry().clone();
+         let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+         let (release_tx, release_rx) = std::sync::mpsc::channel();
+@@ -1866,14 +1871,73 @@
+             }
+         })
+         .await;
++        drop(held_rtp);
+         let _ = release_tx.send(());
+         assert!(holder.await.unwrap(), "writer outlasted the registry hold");
+-        observed.expect("outbound RTP stalled while the SIP control registry was held");
++        observed.expect("outbound RTP stalled under the SIP registry and outer RTP dialog locks");
++
++        // The retained writer uses the newly negotiated codec and destination
++        // without taking the outer dialog lock on each subsequent frame.
++        let successor = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let mut config = controller
++            .get_session_info(&media)
++            .await
++            .unwrap()
++            .config
++            .with_negotiated_audio_codec("PCMA", 8, 8000, 1);
++        config.remote_addr = Some(successor.local_addr().unwrap());
++        controller
++            .update_media(media.clone(), config)
++            .await
++            .unwrap();
++        let held_rtp = dialog_rtp.lock().await;
++        let mut bytes = [0u8; 2048];
++        let n = tokio::time::timeout(Duration::from_secs(2), async {
++            writer
++                .send(AudioFrame::new(payload(0), 8000, 1, 480))
++                .await
++                .unwrap();
++            successor.recv_from(&mut bytes).await.unwrap().0
++        })
++        .await
++        .expect("bound writer stalled after negotiated peer and codec update");
++        drop(held_rtp);
++        let packet = rvoip_rtp_core::packet::RtpPacket::parse(&bytes[..n]).unwrap();
++        assert_eq!(packet.header.payload_type, 8);
++        assert_ne!(packet.payload[0], packet.payload[1]);
++        assert!(socket.try_recv_from(&mut bytes).is_err());
++
++        // The current mute and direction are read from the bound media owner.
++        controller.set_audio_muted(&media, true).await.unwrap();
++        writer
++            .send(AudioFrame::new(payload(1), 8000, 1, 640))
++            .await
++            .unwrap();
++        let (n, _) = tokio::time::timeout(Duration::from_secs(2), successor.recv_from(&mut bytes))
++            .await
++            .unwrap()
++            .unwrap();
++        let muted = rvoip_rtp_core::packet::RtpPacket::parse(&bytes[..n]).unwrap();
++        assert!(muted
++            .payload
++            .iter()
++            .all(|sample| *sample == muted.payload[0]));
++        controller
++            .set_media_direction(&media, rvoip_media_core::types::MediaDirection::RecvOnly)
++            .await
++            .unwrap();
++        assert!(!writer
++            .send_if_current(AudioFrame::new(payload(0), 8000, 1, 800))
++            .await
++            .unwrap());
++        assert!(successor.try_recv_from(&mut bytes).is_err());
++
+         store.remove_session_exact(&handle).await.unwrap();
+         assert!(writer
+-            .send(AudioFrame::new(payload(0), 8000, 1, 480))
++            .send(AudioFrame::new(payload(0), 8000, 1, 960))
+             .await
+             .is_err());
++        assert!(successor.try_recv_from(&mut bytes).is_err());
+     }
+ 
+     #[tokio::test]
+diff --git a/crates/sip/rvoip-sip/src/media_stream.rs b/crates/sip/rvoip-sip/src/media_stream.rs
+--- a/crates/sip/rvoip-sip/src/media_stream.rs
++++ b/crates/sip/rvoip-sip/src/media_stream.rs
+@@ -1471,7 +1471,11 @@
+         let samples = frame.samples.len() / usize::from(self.channels.max(1));
+         frame.timestamp =
+             advance_outbound_timestamp(&mut self.clock, samples, media_frame.timestamp_rtp);
+-        self.target.send(frame).await.map_err(|_| "sip-audio-send-failed")
++        match self.target.send_if_current(frame).await {
++            Ok(true) => Ok(()),
++            Ok(false) => Err("sip-audio-epoch-unavailable"),
++            Err(_) => Err("sip-audio-send-failed"),
++        }
+     }
+ }
+ async fn run_outbound_pump(
+diff --git a/crates/media/media-core/Cargo.toml b/crates/media/media-core/Cargo.toml
+--- a/crates/media/media-core/Cargo.toml
++++ b/crates/media/media-core/Cargo.toml
+@@ -19,6 +19,7 @@
+ [lints]
+ workspace = true
+ [dependencies]
++arc-swap = "1.7"
+ # 🎯 INTERNAL CRATES - Use workspace dependencies (no version needed!)
+ rvoip-rtp-core.workspace = true
+ rvoip-infra-common.workspace = true
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7169,6 +7169,7 @@
+ version = "0.3.12"
+ dependencies = [
+  "anyhow",
++ "arc-swap",
+  "apodize",
+  "async-trait",
+  "biquad",

@@ -1,0 +1,322 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+index 9f16b60..5909fb2 100644
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -2292,16 +2292,24 @@ impl MediaSessionController {
+                 .as_ref()
+                 .filter(|_| codec_changed || remote_changed || transport_changed);
+             let mut previous_epoch = None;
+-            let mut before_publish = || {
++            let before_publish = || {
+                 previous_epoch = cut.and_then(|audio| audio.begin_update());
+             };
+             let result = match transport_change {
+                 NegotiatedTransportChange::Ordinary => {
+-                    before_publish();
+                     if let Some(remote_addr) = config.remote_addr.filter(|_| remote_changed) {
+                         let (rtcp, mux) = rtcp_peer.expect("validated remote RTCP peer");
+                         rtp_session
+-                            .set_remote_media_peers(remote_addr, rtcp, mux)
++                            .set_remote_media_peers_with_hook(
++                                remote_addr,
++                                rtcp,
++                                mux,
++                                before_publish,
++                            )
++                            .await
++                    } else if codec_changed || remote_changed {
++                        rtp_session
++                            .republish_current_media_route_with_hook(before_publish)
+                             .await
+                     } else {
+                         Ok(())
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+index f255c27..96dfcbf 100644
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -486,6 +486,119 @@ mod tests {
+         controller.stop_media(&dialog).await.unwrap();
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn a_same_peer_codec_update_fences_old_outbound_rtp_without_rekeying() {
++        use rvoip_rtp_core::srtp::{SrtpContext, SrtpCryptoKey, SRTP_AES128_CM_SHA1_80};
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        fn context(key: u8) -> SrtpContext {
++            SrtpContext::new(
++                SRTP_AES128_CM_SHA1_80,
++                SrtpCryptoKey::new(vec![key; 16], vec![key.wrapping_add(1); 14]),
++            )
++            .unwrap()
++        }
++
++        let controller = MediaSessionController::new();
++        let dialog = DialogId::new("codec-only-same-secure-peer");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let config = MediaConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(peer.local_addr().unwrap()),
++            preferred_codec: None,
++            parameters: HashMap::new(),
++        }
++        .with_negotiated_audio_codec("PCMU", 0, 8000, 1);
++        controller
++            .start_media(dialog.clone(), config.clone())
++            .await
++            .unwrap();
++        controller
++            .install_srtp_contexts(&dialog, context(0x31), context(0x32))
++            .await
++            .unwrap();
++        let session = controller.get_rtp_session(&dialog).await.unwrap();
++        let send = session.lock().await.send_handle();
++
++        let entered = Arc::new(tokio::sync::Notify::new());
++        let observed = entered.clone();
++        let (release, held) = std::sync::mpsc::channel();
++        let old = send.clone();
++        let pending = tokio::spawn(async move {
++            let held = std::sync::Mutex::new(held);
++            let checks = AtomicUsize::new(0);
++            old.send_packet_with_pt_if_current(
++                160,
++                Bytes::from_static(b"incumbent codec"),
++                true,
++                0,
++                &|| {
++                    if checks.fetch_add(1, Ordering::Relaxed) == 1 {
++                        observed.notify_one();
++                        held.lock()
++                            .unwrap()
++                            .recv_timeout(Duration::from_secs(3))
++                            .unwrap();
++                    }
++                    true
++                },
++            )
++            .await
++        });
++        let holding = tokio::time::timeout(Duration::from_secs(1), entered.notified()).await;
++        let updated = if holding.is_ok() {
++            Some(
++                tokio::time::timeout(
++                    Duration::from_secs(1),
++                    controller.update_media(
++                        dialog.clone(),
++                        config.with_negotiated_audio_codec("PCMA", 8, 8000, 1),
++                    ),
++                )
++                .await,
++            )
++        } else {
++            None
++        };
++        let _ = release.send(());
++        let displaced = tokio::time::timeout(Duration::from_secs(2), pending).await;
++        holding.expect("old send must reach its held media admission");
++        updated
++            .expect("held old packets must allow the codec update to start")
++            .expect("codec update waited on the held RTP sender")
++            .unwrap();
++        assert!(
++            !displaced.unwrap().unwrap().unwrap(),
++            "an admitted old packet crossed the same-tuple codec cut"
++        );
++
++        let mut wire = [0; 2048];
++        assert!(
++            tokio::time::timeout(Duration::from_millis(100), peer.recv_from(&mut wire))
++                .await
++                .is_err(),
++            "an old payload was written to the unchanged peer"
++        );
++        assert!(send
++            .send_packet_with_pt_if_current(
++                320,
++                Bytes::from_static(b"successor codec"),
++                true,
++                8,
++                &|| true,
++            )
++            .await
++            .unwrap());
++        let (size, _) = tokio::time::timeout(Duration::from_secs(1), peer.recv_from(&mut wire))
++            .await
++            .unwrap()
++            .unwrap();
++        let packet = context(0x31).unprotect(&wire[..size]).unwrap();
++        assert_eq!(packet.header.payload_type, 8);
++        assert_eq!(packet.payload, Bytes::from_static(b"successor codec"));
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
+     #[cfg(feature = "opus")]
+     #[tokio::test]
+     async fn queued_mono_opus_cannot_enter_a_stereo_epoch_with_the_same_dynamic_payload() {
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index c440ce2..7383f3a 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -398,21 +398,26 @@ impl RtpPacketSender {
+ 
+         let udp = self.transport.as_any().downcast_ref::<UdpRtpTransport>();
+         let wire_owner = udp.map(|transport| transport.packet_owner(false));
+-        let destination = wire_owner
+-            .as_ref()
+-            .and_then(TransportPacketOwner::rtp_peer)
+-            .or_else(|| self.remote_addr.load().as_deref().copied());
++        let destination = match &wire_owner {
++            Some(owner) => owner.rtp_peer(),
++            None => self.remote_addr.load().as_deref().copied(),
++        };
+         // One immutable actual RTP tuple and directional key belongs to this
+         // guarded packet. A media cut after current() cannot reclassify it as
+         // a new-key packet, even when the two generations use the same peer.
+-        if !current() || wire_owner.as_ref().is_some_and(|owner| !owner.current()) {
++        let wire_current = || {
++            wire_owner
++                .as_ref()
++                .is_none_or(TransportPacketOwner::current_for_send)
++        };
++        if !current() || !wire_current() {
+             return Ok(false);
+         }
+         let destination = destination.ok_or_else(|| {
+             Error::SessionError("No destination address for RTP packet".to_string())
+         })?;
+ 
+-        let sequence = self.sequence.load(Ordering::Relaxed);
++        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+         let mut header = RtpHeader::new(payload_type, sequence, timestamp, self.ssrc);
+         header.marker = marker;
+         let packet = RtpPacket::new(header, payload);
+@@ -432,7 +437,6 @@ impl RtpPacketSender {
+ 
+         match send_result {
+             Ok(()) => {
+-                self.sequence.fetch_add(1, Ordering::Relaxed);
+                 let mut stats = self.stats.lock();
+                 stats.packets_sent += 1;
+                 stats.bytes_sent += packet.size() as u64;
+@@ -440,12 +444,10 @@ impl RtpPacketSender {
+                     .fetch_add(packet.payload.len() as u64, Ordering::Relaxed);
+                 Ok(true)
+             }
+-            // A definitive refusal before wire admission retains the same
+-            // sequence cursor even if the exact transport cut lands during
+-            // crypto or socket readiness. The old owner can never try again.
+-            Err(_) if wire_owner.as_ref().is_some_and(|owner| !owner.current()) => Ok(false),
++            // A late cut can discard the already protected packet. Keep the
++            // consumed sequence and SRTP ROC/index even if no bytes were sent.
++            Err(_) if !wire_current() => Ok(false),
+             Err(err) => {
+-                self.sequence.fetch_add(1, Ordering::Relaxed);
+                 error!("Failed to send RTP packet: {}", err);
+                 let _ = self.event_tx.send(RtpSessionEvent::Error(err.clone()));
+                 Err(err)
+@@ -511,7 +513,8 @@ impl RtpSendHandle {
+ 
+     /// Send through the original wire-order owner and secure transport only
+     /// while the caller's already admitted media epoch is current. A false
+-    /// result reserves no sequence number and performs no network write.
++    /// result performs no network write. Refusal before protection reserves
++    /// no sequence. A later cut may leave an already consumed SRTP index.
+     pub async fn send_packet_with_pt_if_current(
+         &self,
+         timestamp: RtpTimestamp,
+@@ -1609,20 +1612,55 @@ impl RtpSession {
+         rtcp: SocketAddr,
+         mux: bool,
+     ) -> Result<()> {
+-        let transport = self
++        self.set_remote_media_peers_with_hook(rtp, rtcp, mux, || {})
++            .await
++    }
++
++    /// Install the negotiated tuple and retire the old codec generation at
++    /// the same short UDP publication boundary, after all route validation.
++    pub async fn set_remote_media_peers_with_hook(
++        &mut self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        let udp = self
+             .transport
+             .as_any()
+             .downcast_ref::<UdpRtpTransport>()
+             .ok_or_else(|| {
+                 Error::InvalidState("negotiated RTCP requires the owned UDP transport".into())
+             })?;
+-        transport.set_remote_media_peers(rtp, rtcp, mux).await?;
++        let remote = Arc::new(rtp);
++        let packet_sender = self.packet_sender.clone();
++        udp.set_remote_media_peers_with_hook(rtp, rtcp, mux, move || {
++            before_publish();
++            packet_sender.remote_addr.store(Some(remote));
++        })
++        .await?;
+         self.config.remote_addr = Some(rtp);
+         self.stats.lock().remote_addr = Some(rtp);
+-        self.packet_sender.set_remote_addr(rtp);
+         Ok(())
+     }
+ 
++    /// Publish a codec-only generation while retaining the actual negotiated
++    /// and learned symmetric media destinations and directional cipher state.
++    pub async fn republish_current_media_route_with_hook(
++        &mut self,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        let udp = self
++            .transport
++            .as_any()
++            .downcast_ref::<UdpRtpTransport>()
++            .ok_or_else(|| {
++                Error::InvalidState("media generation cut requires the owned UDP transport".into())
++            })?;
++        udp.republish_current_media_route_with_hook(before_publish)
++            .await
++    }
++
+     /// Publish one negotiated secure RTP/RTCP tuple and both cipher owners.
+     pub async fn replace_secure_remote_media_peers(
+         &mut self,
+diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+index 95e35f5..5e8f4b4 100644
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -3599,20 +3599,17 @@ impl MediaAdapter {
+                 ));
+             }
+ 
+-            // Joint SDES publication already installed the exact peer. A
+-            // second address update would invalidate its joint rollback token.
+-            let flow = if lower.srtp_rollback.is_some() {
+-                self.controller.start_audio_transmission(&dialog_id).await
+-            } else {
+-                self.controller
+-                    .establish_media_flow(&dialog_id, remote_addr)
+-                    .await
+-            };
+-            flow.map_err(|error| {
+-                SessionError::MediaError(format!(
+-                    "Failed to establish negotiated media flow: {error}"
+-                ))
+-            })?;
++            // The lower negotiated publication already installed the
++            // exact peer or changed only the codec on the current route.
++            // Starting pass-through must not publish the destination again.
++            self.controller
++                .start_audio_transmission(&dialog_id)
++                .await
++                .map_err(|error| {
++                    SessionError::MediaError(format!(
++                        "Failed to establish negotiated media flow: {error}"
++                    ))
++                })?;
+             let media_direction = match staged.config.local_direction {
+                 crate::types::MediaDirection::SendRecv => {
+                     rvoip_media_core::types::MediaDirection::SendRecv

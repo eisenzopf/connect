@@ -1,0 +1,198 @@
+diff --git a/crates/media/media-core/src/relay/controller/codec_runtime.rs b/crates/media/media-core/src/relay/controller/codec_runtime.rs
+--- a/crates/media/media-core/src/relay/controller/codec_runtime.rs
++++ b/crates/media/media-core/src/relay/controller/codec_runtime.rs
+@@ -523,6 +523,11 @@
+     }
+ 
+     #[cfg(test)]
++    pub(super) async fn hold_decoder(&self) -> impl Drop + '_ {
++        self.decoder.lock().await
++    }
++
++    #[cfg(test)]
+     pub(super) async fn encode(&self, frame: &AudioFrame) -> Result<Vec<u8>> {
+         if frame.sample_rate != self.format.clock_rate || frame.channels != self.format.channels {
+             return Err(CodecError::InvalidParameters {
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -397,6 +397,179 @@
+     }
+ 
+     #[tokio::test]
++    async fn queued_original_rtp_cannot_enter_a_successor_peer_on_the_same_socket() {
++        use crate::types::AudioFrame;
++        use rvoip_rtp_core::session::RtpSessionEvent;
++
++        let controller = MediaSessionController::new();
++        let dialog = DialogId::new("same-socket-payload-reuse");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let successor = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let config = MediaConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(peer.local_addr().unwrap()),
++            preferred_codec: None,
++            parameters: HashMap::new(),
++        }
++        .with_negotiated_audio_codec("PCMU", 0, 8000, 1);
++        let (decoded, mut frames) = tokio::sync::mpsc::channel::<AudioFrame>(8);
++        controller
++            .set_audio_frame_callback(dialog.clone(), decoded)
++            .await
++            .unwrap();
++        controller
++            .start_media(dialog.clone(), config.clone())
++            .await
++            .unwrap();
++        let socket = controller.get_rtp_session(&dialog).await.unwrap();
++        let mut ingress = socket.lock().await.subscribe();
++        let port = controller
++            .get_session_info(&dialog)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let packet = |sequence, timestamp| {
++            let payload = (0..160)
++                .map(|i| if i % 2 == 0 { 0x99 } else { 0x19 })
++                .collect::<Vec<_>>();
++            RtpPacket::new_with_payload(0, sequence, timestamp, 0x257c_afac, Bytes::from(payload))
++                .serialize()
++                .unwrap()
++        };
++        let take_frame = |observed: Option<AudioFrame>, expected| {
++            let frame = observed.expect("audio callback closed");
++            assert_eq!(
++                frame.timestamp, expected,
++                "queued original decoded under a successor using the same RTP payload type"
++            );
++            assert_ne!(frame.samples[0], frame.samples[1]);
++        };
++
++        tokio::time::timeout(Duration::from_secs(2), async {
++            peer.send_to(&packet(1, 160), destination).await.unwrap();
++            take_frame(frames.recv().await, 160);
++
++            // Keep the old decoder's media worker from processing a queued
++            // incumbent burst while allowing the physical socket to admit it.
++            let target = controller.bind_rtp_audio(&dialog).unwrap();
++            let epoch = target.receive_epoch().unwrap();
++            let held = epoch.codec.hold_decoder().await;
++            peer.send_to(&packet(2, 320), destination).await.unwrap();
++            peer.send_to(&packet(3, 480), destination).await.unwrap();
++            loop {
++                if let RtpSessionEvent::PacketReceived(packet) = ingress.recv().await.unwrap() {
++                    if packet.header.timestamp == 480 {
++                        break;
++                    }
++                }
++            }
++
++            let mut replacement = config;
++            replacement.remote_addr = Some(successor.local_addr().unwrap());
++            controller
++                .update_media(dialog.clone(), replacement)
++                .await
++                .unwrap();
++            drop(held);
++            // The original and successor senders reuse the receiving socket,
++            // SSRC, PT and clock. Compare physical ingress before decoding.
++            successor
++                .send_to(&packet(4, 640), destination)
++                .await
++                .unwrap();
++            take_frame(frames.recv().await, 640);
++        })
++        .await
++        .expect("same-socket RTP receive and update must stay bounded");
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
++    #[cfg(feature = "opus")]
++    #[tokio::test]
++    async fn queued_mono_opus_cannot_enter_a_stereo_epoch_with_the_same_dynamic_payload() {
++        use crate::types::AudioFrame;
++        use rvoip_rtp_core::session::RtpSessionEvent;
++
++        let controller = MediaSessionController::new();
++        let dialog = DialogId::new("opus-dynamic-payload-reuse");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let config = MediaConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(peer.local_addr().unwrap()),
++            preferred_codec: None,
++            parameters: HashMap::new(),
++        }
++        .with_negotiated_audio_codec("opus", 110, 48_000, 1);
++        let stereo = config
++            .clone()
++            .with_negotiated_audio_codec("opus", 110, 48_000, 2);
++        let sender = |config: &MediaConfig| {
++            codec_runtime::DialogCodecRuntime::new(codec_runtime::resolve_codec(config).unwrap())
++                .unwrap()
++        };
++        let mono_encoder = sender(&config);
++        let stereo_encoder = sender(&stereo);
++        let (decoded, mut frames) = mpsc::channel(8);
++        controller
++            .set_audio_frame_callback(dialog.clone(), decoded)
++            .await
++            .unwrap();
++        controller
++            .start_media(dialog.clone(), config)
++            .await
++            .unwrap();
++        let socket = controller.get_rtp_session(&dialog).await.unwrap();
++        let mut ingress = socket.lock().await.subscribe();
++        let port = controller
++            .get_session_info(&dialog)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let packet = |sequence, timestamp, payload| {
++            RtpPacket::new_with_payload(110, sequence, timestamp, 0x4f505553, Bytes::from(payload))
++                .serialize()
++                .unwrap()
++        };
++        let pcm = |channels, timestamp| {
++            let wave = (0..960 * usize::from(channels))
++                .map(|i| if (i / 32) % 2 == 0 { 8_000 } else { -8_000 })
++                .collect();
++            AudioFrame::new(wave, 48_000, channels, timestamp)
++        };
++
++        tokio::time::timeout(Duration::from_secs(2), async {
++            let original = mono_encoder.encode(&pcm(1, 960)).await.unwrap();
++            peer.send_to(&packet(1, 960, original), destination).await.unwrap();
++            let first = frames.recv().await.unwrap();
++            assert_eq!((first.timestamp, first.channels), (960, 1));
++            let target = controller.bind_rtp_audio(&dialog).unwrap();
++            let previous = target.receive_epoch().unwrap();
++            let held = previous.codec.hold_decoder().await;
++            for sequence in 2..=3 {
++                let timestamp = u32::from(sequence) * 960;
++                let payload = mono_encoder.encode(&pcm(1, timestamp)).await.unwrap();
++                peer.send_to(&packet(sequence, timestamp, payload), destination).await.unwrap();
++            }
++            loop {
++                if matches!(ingress.recv().await.unwrap(), RtpSessionEvent::PacketReceived(packet) if packet.header.sequence_number == 3) {
++                    break;
++                }
++            }
++            controller.update_media(dialog.clone(), stereo).await.unwrap();
++            drop(held);
++            let replacement = stereo_encoder.encode(&pcm(2, 3840)).await.unwrap();
++            peer.send_to(&packet(4, 3840, replacement), destination).await.unwrap();
++            let next = frames.recv().await.unwrap();
++            assert_eq!((next.timestamp, next.channels), (3840, 2));
++        }).await.expect("a same-socket Opus reconfiguration must stay bounded");
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
++    #[tokio::test]
+     async fn test_dynamic_port_allocation() {
+         println!("🧪 Testing dynamic port allocation integration");
+ 

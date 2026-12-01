@@ -1,0 +1,516 @@
+diff --git a/crates/media/media-core/src/relay/controller/dtmf_receive.rs b/crates/media/media-core/src/relay/controller/dtmf_receive.rs
+--- a/crates/media/media-core/src/relay/controller/dtmf_receive.rs
++++ b/crates/media/media-core/src/relay/controller/dtmf_receive.rs
+@@ -85,7 +85,7 @@
+ ) -> Option<DtmfNotification> {
+     let entry = sessions.try_get(id).try_unwrap()?;
+     let _domain = entry.dtmf_domain.clone().try_read_owned().ok()?;
+-    let changed_at = *entry.dtmf_changed_at.lock().ok()?;
++    let changed_at = *entry.dtmf_changed_at.try_lock().ok()?;
+     if received.received_instant < changed_at
+         || received
+             .started_instant
+diff --git a/crates/media/media-core/src/relay/controller/dtmf_transmitter.rs b/crates/media/media-core/src/relay/controller/dtmf_transmitter.rs
+--- a/crates/media/media-core/src/relay/controller/dtmf_transmitter.rs
++++ b/crates/media/media-core/src/relay/controller/dtmf_transmitter.rs
+@@ -501,6 +501,82 @@
+     }
+ 
+     #[tokio::test]
++    async fn authorized_dtmf_policy_wait_does_not_reserve_primary_rtp_packet_order() {
++        use crate::dtmf_authority::DtmfWriteLease;
++
++        #[derive(Default)]
++        struct HeldPolicy {
++            entered: tokio::sync::Notify,
++            release: tokio::sync::Notify,
++        }
++
++        #[async_trait::async_trait]
++        impl DtmfWriteAuthority for HeldPolicy {
++            async fn acquire(
++                &self,
++                _: &DtmfWriteScope<'_>,
++            ) -> std::result::Result<DtmfWriteLease, DtmfWriteError> {
++                self.entered.notify_one();
++                self.release.notified().await;
++                Err(DtmfWriteError::Refused)
++            }
++        }
++
++        let (session, receiver, _) = pair().await;
++        let mut wire = receiver.subscribe();
++        let writer = session.lock().await.send_handle().unwrap();
++        let transmitter = DtmfTransmitter::new(session.clone());
++        let policy = Arc::new(HeldPolicy::default());
++        let pending = tokio::spawn({
++            let policy = policy.clone();
++            async move {
++                transmitter
++                    .send_sequence_authorized("5", 100, 0, &*policy)
++                    .await
++            }
++        });
++        tokio::time::timeout(DTMF_WRITE_DEADLINE, policy.entered.notified())
++            .await
++            .unwrap();
++        let receipt = tokio::time::timeout(DTMF_WRITE_DEADLINE, async {
++            writer
++                .send_packet(8000, Bytes::copy_from_slice(&[0x99; 160]), false)
++                .await
++                .unwrap();
++            while let Ok(event) = wire.recv().await {
++                if let TransportEvent::MediaReceived {
++                    payload_type,
++                    timestamp,
++                    payload,
++                    ..
++                } = event
++                {
++                    return (payload_type, timestamp, payload);
++                }
++            }
++            panic!("RTP wire subscription closed");
++        })
++        .await;
++        let still_pending = !pending.is_finished();
++        policy.release.notify_one();
++        let outcome = pending.await.unwrap();
++        assert!(
++            still_pending,
++            "primary audio waited until DTMF policy stopped blocking"
++        );
++        let (pt, timestamp, payload) = receipt.expect("primary audio stalled behind DTMF policy");
++        assert_eq!(pt, 0);
++        assert_eq!(timestamp, 8000);
++        assert_eq!(payload.as_ref(), &[0x99; 160]);
++        assert!(matches!(
++            outcome,
++            Err(Error::DtmfWrite(DtmfWriteError::Refused))
++        ));
++        session.lock().await.close().await.unwrap();
++        receiver.close().await.unwrap();
++    }
++
++    #[tokio::test]
+     async fn start_packet_carries_e0_and_initial_duration() {
+         let (session, _receiver_transport, mut rx) = pair().await;
+         let tx = DtmfTransmitter::new(session.clone());
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -766,13 +766,24 @@
+     false
+ }
+ 
+-#[derive(Default)]
+-struct AudioCallbackSlot {
++struct MediaCallbackSlot<T> {
+     // The registry mutex for this entry only serializes control-side attach,
+     // subscribe and remove. The original RTP worker retains this slot.
+     bound: AtomicBool,
+-    sender: arc_swap::ArcSwapOption<mpsc::Sender<AudioFrame>>,
++    sender: arc_swap::ArcSwapOption<mpsc::Sender<T>>,
+ }
++
++impl<T> Default for MediaCallbackSlot<T> {
++    fn default() -> Self {
++        Self {
++            bound: AtomicBool::new(false),
++            sender: Default::default(),
++        }
++    }
++}
++
++type AudioCallbackSlot = MediaCallbackSlot<AudioFrame>;
++type DtmfCallbackSlot = MediaCallbackSlot<DtmfNotification>;
+ 
+ #[allow(clippy::too_many_arguments)]
+ fn deliver_due_audio_frame(
+@@ -948,7 +959,7 @@
+     /// session-core. Fired once per digit (on the first observed
+     /// end-of-event frame), deduping the two extra RFC 4733 §2.5.1.3
+     /// retransmissions on the sender side.
+-    pub(super) dtmf_callbacks: Arc<DashMap<DialogId, mpsc::Sender<DtmfNotification>>>,
++    dtmf_callbacks: Arc<DashMap<DialogId, Arc<DtmfCallbackSlot>>>,
+ 
+     /// Codec mapper for payload type resolution
+     pub(super) codec_mapper: Arc<CodecMapper>,
+@@ -979,7 +990,7 @@
+     /// packet first. Wired from
+     /// `session-core::Config::comfort_noise_enabled` via
+     /// [`Self::set_comfort_noise_enabled`].
+-    pub(super) comfort_noise_enabled: Arc<cn_gate::ComfortNoiseMode>,
++    comfort_noise_enabled: Arc<cn_gate::ComfortNoiseMode>,
+ 
+     /// Per-dialog RTP/audio direction. This is the media-core enforcement
+     /// point for SIP hold/resume and remote direction changes.
+@@ -1701,7 +1712,18 @@
+             slot.bound.store(true, Ordering::Release);
+             slot.clone()
+         };
+-        self.spawn_rtp_event_handler(dialog_id.clone(), rtp_events, bound_audio, callback);
++        let dtmf_callback = {
++            let slot = self.dtmf_callbacks.entry(dialog_id.clone()).or_default();
++            slot.bound.store(true, Ordering::Release);
++            slot.clone()
++        };
++        self.spawn_rtp_event_handler(
++            dialog_id.clone(),
++            rtp_events,
++            bound_audio,
++            callback,
++            dtmf_callback,
++        );
+         diagnostics::record_rtp_event_handler_spawn(handler_started.elapsed());
+ 
+         info!(
+@@ -1944,7 +1966,9 @@
+         if let Some((_, callback)) = self.audio_frame_callbacks.remove(dialog_id) {
+             callback.sender.store(None);
+         }
+-        self.dtmf_callbacks.remove(dialog_id);
++        if let Some((_, callback)) = self.dtmf_callbacks.remove(dialog_id) {
++            callback.sender.store(None);
++        }
+         self.cn_gate_state.remove(dialog_id);
+         self.codec_runtimes.remove(dialog_id);
+ 
+@@ -2358,15 +2382,27 @@
+         dialog_id: DialogId,
+         sender: mpsc::Sender<DtmfNotification>,
+     ) -> Result<()> {
+-        self.dtmf_callbacks.insert(dialog_id.clone(), sender);
++        self.dtmf_callbacks
++            .entry(dialog_id.clone())
++            .or_default()
++            .sender
++            .store(Some(Arc::new(sender)));
+         info!("☎️  Set DTMF callback for dialog: {}", dialog_id);
+         Ok(())
+     }
+ 
+     /// Remove RFC 4733 DTMF callback for a dialog.
+     pub async fn remove_dtmf_callback(&self, dialog_id: &DialogId) -> Result<()> {
+-        if self.dtmf_callbacks.remove(dialog_id).is_some() {
+-            debug!("☎️  Removed DTMF callback for dialog: {}", dialog_id);
++        if let dashmap::mapref::entry::Entry::Occupied(slot) =
++            self.dtmf_callbacks.entry(dialog_id.clone())
++        {
++            let removed = slot.get().sender.swap(None).is_some();
++            if !slot.get().bound.load(Ordering::Acquire) {
++                slot.remove();
++            }
++            if removed {
++                debug!("☎️  Removed DTMF callback for dialog: {}", dialog_id);
++            }
+         }
+         Ok(())
+     }
+@@ -2403,8 +2439,8 @@
+         mut rtp_events: tokio::sync::broadcast::Receiver<rtp_core::session::RtpSessionEvent>,
+         audio: Arc<rtp_management::BoundRtpAudio>,
+         callback: Arc<AudioCallbackSlot>,
++        dtmf_callback: Arc<DtmfCallbackSlot>,
+     ) {
+-        let dtmf_callbacks = self.dtmf_callbacks.clone();
+         let dtmf_source_sessions = self.rtp_sessions.clone();
+ 
+         // RFC 4733 §2.5.1.3 retransmit dedup formerly lived here as a
+@@ -2626,9 +2662,16 @@
+                                 };
+                                 let digit = notification.digit;
+                                 let duration_ms = notification.duration_ms;
+-                                let sender =
+-                                    dtmf_callbacks.get(&dialog_id).map(|r| r.value().clone());
+-                                if let Some(sender) = sender {
++                                let sender = dtmf_callback.sender.load();
++                                if let Some(sender) = sender.as_ref() {
++                                    if !dtmf_callback
++                                        .sender
++                                        .load()
++                                        .as_ref()
++                                        .is_some_and(|current| Arc::ptr_eq(current, sender))
++                                    {
++                                        continue;
++                                    }
+                                     match sender.try_send(notification) {
+                                         Ok(_) => info!(
+                                             "☎️  Delivered DTMF '{}' (duration={}ms) for dialog {}",
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -569,6 +569,92 @@
+         controller.stop_media(&dialog).await.unwrap();
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn bound_dtmf_delivery_and_following_audio_ignore_the_callback_registry_lock() {
++        use rvoip_rtp_core::telephone_event::TelephoneEventCodec;
++
++        let controller = Arc::new(MediaSessionController::new());
++        let dialog = DialogId::new("bound-dtmf-callback-loopback");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let (digit_sender, mut digits) = tokio::sync::mpsc::channel(1);
++        let (audio_sender, mut audio) = tokio::sync::mpsc::channel(1);
++        controller
++            .set_dtmf_callback(dialog.clone(), digit_sender)
++            .await
++            .unwrap();
++        controller
++            .set_audio_frame_callback(dialog.clone(), audio_sender)
++            .await
++            .unwrap();
++        controller
++            .start_media(
++                dialog.clone(),
++                MediaConfig {
++                    local_addr: "127.0.0.1:0".parse().unwrap(),
++                    remote_addr: Some(peer.local_addr().unwrap()),
++                    preferred_codec: Some("PCMU".into()),
++                    parameters: HashMap::new(),
++                },
++            )
++            .await
++            .unwrap();
++        let outer = controller.get_rtp_session(&dialog).await.unwrap();
++        {
++            let rtp = outer.lock().await;
++            rtp.set_telephone_event_codecs(&[TelephoneEventCodec::new(110, 8000)])
++                .unwrap();
++        }
++        let port = controller
++            .get_session_info(&dialog)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let control = controller.clone();
++        let held_dialog = dialog.clone();
++        let (locked, entered) = tokio::sync::oneshot::channel();
++        let (release, released) = std::sync::mpsc::channel();
++        let holder = tokio::task::spawn_blocking(move || {
++            let _guard = control.dtmf_callbacks.get_mut(&held_dialog).unwrap();
++            locked.send(()).unwrap();
++            released.recv_timeout(Duration::from_secs(3)).is_ok()
++        });
++        entered.await.unwrap();
++        let held_rtp = outer.lock().await;
++        let send = |pt, sequence, timestamp, marker, payload| {
++            let peer = &peer;
++            async move {
++                let mut packet =
++                    RtpPacket::new_with_payload(pt, sequence, timestamp, 0x44544d46, payload);
++                packet.header.marker = marker;
++                peer.send_to(&packet.serialize().unwrap(), destination)
++                    .await
++                    .unwrap();
++            }
++        };
++        let observed = tokio::time::timeout(Duration::from_secs(2), async {
++            send(110, 1, 160, true, Bytes::from_static(&[5, 10, 0, 160])).await;
++            send(110, 2, 160, false, Bytes::from_static(&[5, 0x8a, 1, 64])).await;
++            let payload = (0..160)
++                .map(|i| if i % 2 == 0 { 0x99 } else { 0x19 })
++                .collect::<Vec<_>>();
++            send(0, 3, 480, false, Bytes::from(payload)).await;
++            (digits.recv().await.unwrap(), audio.recv().await.unwrap())
++        })
++        .await;
++        drop(held_rtp);
++        let _ = release.send(());
++        assert!(holder.await.unwrap());
++        let (notice, frame) =
++            observed.expect("exact DTMF or following audio stalled on callback publication");
++        assert_eq!(notice.digit, '5');
++        assert_eq!(notice.received().ssrc, 0x44544d46);
++        assert_eq!(frame.timestamp, 480);
++        assert_ne!(frame.samples[0], frame.samples[1]);
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn test_dynamic_port_allocation() {
+         println!("🧪 Testing dynamic port allocation integration");
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -24,6 +24,7 @@
+ 
+ use crate::error::Error;
+ use crate::packet::{RtpHeader, RtpPacket};
++use crate::telephone_event::{DtmfDecodeSnapshot, DtmfDecoder, TelephoneEventCodec};
+ use crate::transport::{
+     RtpTransport, RtpTransportBufferConfig, RtpTransportConfig, SymmetricRtpPolicy, UdpRtpTransport,
+ };
+@@ -595,6 +596,43 @@
+     DtmfReceived(crate::telephone_event::ReceivedDtmfEvent),
+ }
+ 
++/// An immutable, validated control publication for the receive worker.
++#[derive(Default)]
++struct TelephonePayloads {
++    codecs: Vec<TelephoneEventCodec>,
++    dynamic_types: u32,
++}
++
++impl TelephonePayloads {
++    fn prepare(primary: u8, codecs: &[TelephoneEventCodec]) -> Result<Self> {
++        let invalid =
++            || Error::InvalidParameter("invalid negotiated telephone-event mapping".into());
++        if codecs.len() > 32 {
++            return Err(invalid());
++        }
++        let mut dynamic_types = 0;
++        for codec in codecs {
++            if !codec.valid() || codec.payload_type == primary {
++                return Err(invalid());
++            }
++            let bit = 1u32 << (codec.payload_type - 96);
++            if dynamic_types & bit != 0 {
++                return Err(invalid());
++            }
++            dynamic_types |= bit;
++        }
++        Ok(Self {
++            codecs: codecs.to_vec(),
++            dynamic_types,
++        })
++    }
++
++    fn contains(&self, payload_type: u8) -> bool {
++        (96..=127).contains(&payload_type)
++            && self.dynamic_types & (1u32 << (payload_type - 96)) != 0
++    }
++}
++
+ /// RTP session for sending and receiving RTP packets
+ ///
+ /// This class manages an RTP session, including sending and receiving packets,
+@@ -621,7 +659,8 @@
+ /// This approach aligns with RFC 3550 Section 8.2, which describes how to handle
+ /// multiple sources in a single RTP session.
+ pub struct RtpSession {
+-    telephone_events: Arc<parking_lot::Mutex<crate::telephone_event::DtmfDecoder>>,
++    telephone_payloads: Arc<arc_swap::ArcSwap<TelephonePayloads>>,
++    telephone_diagnostics: Arc<arc_swap::ArcSwap<DtmfDecodeSnapshot>>,
+ 
+     /// Session configuration
+     config: RtpSessionConfig,
+@@ -708,29 +747,14 @@
+ impl RtpSession {
+     /// Install only committed negotiated telephone-event mappings. Empty means
+     /// unsupported. Reconfiguration retains physical source replay history.
+-    pub fn set_telephone_event_codecs(
+-        &self,
+-        codecs: &[crate::telephone_event::TelephoneEventCodec],
+-    ) -> Result<()> {
+-        let mut seen = std::collections::HashSet::new();
+-        if codecs.len() > 32
+-            || codecs.iter().any(|c| {
+-                !c.valid()
+-                    || c.payload_type == self.config.payload_type
+-                    || !seen.insert(c.payload_type)
+-            })
+-        {
+-            return Err(crate::error::Error::InvalidParameter(
+-                "invalid negotiated telephone-event mapping".into(),
+-            ));
+-        }
+-        self.telephone_events
+-            .lock()
+-            .replace_codecs(codecs.iter().copied());
++    pub fn set_telephone_event_codecs(&self, codecs: &[TelephoneEventCodec]) -> Result<()> {
++        let negotiated = TelephonePayloads::prepare(self.config.payload_type, codecs)?;
++        self.telephone_payloads.store(Arc::new(negotiated));
+         Ok(())
+     }
+-    pub fn telephone_event_snapshot(&self) -> crate::telephone_event::DtmfDecodeSnapshot {
+-        self.telephone_events.lock().snapshot()
++
++    pub fn telephone_event_snapshot(&self) -> DtmfDecodeSnapshot {
++        self.telephone_diagnostics.load().as_ref().clone()
+     }
+ 
+     /// Create a new RTP session
+@@ -880,9 +904,8 @@
+         let clock_rate = Arc::new(AtomicU32::new(config.clock_rate));
+         let mut session = Self {
+             primary_payload_type: Arc::new(AtomicU32::new(u32::from(config.payload_type))),
+-            telephone_events: Arc::new(parking_lot::Mutex::new(
+-                crate::telephone_event::DtmfDecoder::new([]),
+-            )),
++            telephone_payloads: Default::default(),
++            telephone_diagnostics: Default::default(),
+             config,
+             clock_rate,
+             ssrc,
+@@ -940,7 +963,8 @@
+ 
+         let transport = self.transport.clone();
+         let stats_recv = self.stats.clone();
+-        let telephone_events = self.telephone_events.clone();
++        let telephone_payloads = self.telephone_payloads.clone();
++        let telephone_diagnostics = self.telephone_diagnostics.clone();
+         let remote_addr = self.config.remote_addr;
+         let event_tx_recv = self.event_tx.clone();
+         let clock_rate = self.clock_rate.clone();
+@@ -988,6 +1012,10 @@
+         let mut transport_events = recv_transport.subscribe();
+ 
+         let recv_task = spawn_memory_tracked("rtp_core.rtp_session.recv_task", async move {
++            // Replay tracking belongs to this receive worker. Signaling publishes
++            // validated codec changes without touching the decoder.
++            let mut telephone_decoder = DtmfDecoder::new([]);
++            let mut applied_telephone_payloads = None;
+             // IMPORTANT: Only handle events from transport, no direct packet reception
+             // to avoid race conditions where two tasks read from the same socket
+             loop {
+@@ -1176,22 +1204,30 @@
+                         marker,
+                         ..
+                     }) => {
+-                        let dtmf_received_at = std::time::SystemTime::now();
+-                        let dtmf_received_instant = std::time::Instant::now();
+-                        let events = {
+-                            let mut decoder = telephone_events.lock();
+-                            decoder.accepts_payload_type(payload_type).then(|| {
+-                                decoder.decode_received_packet(
+-                                    ssrc_from_event,
+-                                    timestamp,
+-                                    payload_type,
+-                                    marker,
+-                                    &payload,
+-                                    dtmf_received_at,
+-                                    dtmf_received_instant,
+-                                )
+-                            })
+-                        };
++                        let telephone_profile = (96..=127)
++                            .contains(&payload_type)
++                            .then(|| telephone_payloads.load())
++                            .filter(|profile| profile.contains(payload_type));
++                        let events = telephone_profile.map(|profile| {
++                            if applied_telephone_payloads
++                                .as_ref()
++                                .is_none_or(|current| !Arc::ptr_eq(current, &profile))
++                            {
++                                telephone_decoder.replace_codecs(profile.codecs.iter().copied());
++                                applied_telephone_payloads = Some(Arc::clone(&profile));
++                            }
++                            let events = telephone_decoder.decode_received_packet(
++                                ssrc_from_event,
++                                timestamp,
++                                payload_type,
++                                marker,
++                                &payload,
++                                std::time::SystemTime::now(),
++                                Instant::now(),
++                            );
++                            telephone_diagnostics.store(Arc::new(telephone_decoder.snapshot()));
++                            events
++                        });
+ 
+                         // Handle RTP packets received via transport events
+                         // This is the ONLY path for RTP packets to avoid race conditions

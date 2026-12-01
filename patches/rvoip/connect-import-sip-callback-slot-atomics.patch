@@ -1,0 +1,11 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -18,6 +18,7 @@
+ 
+ use dashmap::DashMap;
+ use std::collections::{BTreeMap, VecDeque};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, OnceLock};
+ use std::time::{Duration, Instant};
+ use tokio::sync::{mpsc, RwLock};

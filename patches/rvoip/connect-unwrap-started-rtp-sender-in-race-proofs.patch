@@ -1,0 +1,24 @@
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -3157,7 +3157,7 @@
+         udp.set_srtp_contexts(context(0x11), context(0x12))
+             .await
+             .unwrap();
+-        let handle = session.send_handle();
++        let handle = session.send_handle().expect("started RTP sender");
+         let sequence = handle.packet_sender.sequence.load(Ordering::Relaxed);
+         let old = handle.clone();
+         let at_admission = Arc::new(tokio::sync::Notify::new());
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -518,7 +518,7 @@
+             .await
+             .unwrap();
+         let session = controller.get_rtp_session(&dialog).await.unwrap();
+-        let send = session.lock().await.send_handle();
++        let send = session.lock().await.send_handle().expect("started RTP sender");
+ 
+         let entered = Arc::new(tokio::sync::Notify::new());
+         let observed = entered.clone();

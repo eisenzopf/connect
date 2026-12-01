@@ -1,0 +1,113 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -298,6 +298,29 @@
+             runtime.spawn(async move {
+                 let _ = allocator.release_session(&session_id).await;
+             });
++        }
++    }
++}
++
++/// Hold final media admission only for the synchronous bounded enqueue.
++/// Subscriber inspection and diagnostics run outside the publication gate.
++fn enqueue_current_media_event(
++    ownership: &TransportPublication,
++    original: &Arc<TransportSnapshot>,
++    rtcp: bool,
++    event_tx: &broadcast::Sender<RtpEvent>,
++    event: RtpEvent,
++) {
++    let has_receivers = event_tx.receiver_count() > 0;
++    let outcome = {
++        let Ok(_admission) = ownership.admit(original, rtcp, false) else {
++            return;
++        };
++        event_tx.send(event)
++    };
++    if has_receivers {
++        if let Err(error) = outcome {
++            warn!("Failed to send admitted media event: {error}");
+         }
+     }
+ }
+@@ -683,24 +706,15 @@
+                                         continue;
+                                     }
+                                 };
+-                                let Ok(_admission) = ownership.admit(&ingress, true, false) else {
+-                                    continue;
+-                                };
+                                 let event = RtpEvent::RtcpReceived {
+                                     data: rtcp_data,
+                                     source: addr,
+                                     owner: Some(ownership.ticket(&ingress)),
+                                 };
+ 
+-                                // Only log errors if there are receivers
+-                                if event_tx.receiver_count() > 0 {
+-                                    if let Err(e) = event_tx.send(event) {
+-                                        warn!("Failed to send RTCP event: {}", e);
+-                                    }
+-                                } else {
+-                                    // Still send the event but ignore errors if no one is listening
+-                                    let _ = event_tx.send(event);
+-                                }
++                                enqueue_current_media_event(
++                                    &ownership, &ingress, true, &event_tx, event,
++                                );
+                             } else {
+                                 if srtp_diagnostics && !first_inbound_rtp_logged {
+                                     info!("SRTP_DIAG inbound_rtp_first local={:?} source={} size={} srtp_context={}",
+@@ -807,20 +821,9 @@
+                                             ssrc: packet.header.ssrc, // Include the SSRC from the parsed packet
+                                         };
+ 
+-                                        let Ok(_admission) =
+-                                            ownership.admit(&ingress, false, false)
+-                                        else {
+-                                            continue;
+-                                        };
+-                                        // Only log errors if there are receivers
+-                                        if event_tx.receiver_count() > 0 {
+-                                            if let Err(e) = event_tx.send(event) {
+-                                                warn!("Failed to send RTP event: {}", e);
+-                                            }
+-                                        } else {
+-                                            // Still send the event but ignore errors if no one is listening
+-                                            let _ = event_tx.send(event);
+-                                        }
++                                        enqueue_current_media_event(
++                                            &ownership, &ingress, false, &event_tx, event,
++                                        );
+                                     }
+                                     Err(e) => {
+                                         malformed_rtp_drop_count =
+@@ -899,24 +902,15 @@
+                                         continue;
+                                     }
+                                 };
+-                                let Ok(_admission) = ownership.admit(&ingress, true, false) else {
+-                                    continue;
+-                                };
+                                 let event = RtpEvent::RtcpReceived {
+                                     data: rtcp_data,
+                                     source: addr,
+                                     owner: Some(ownership.ticket(&ingress)),
+                                 };
+ 
+-                                // Only log errors if there are receivers
+-                                if event_tx.receiver_count() > 0 {
+-                                    if let Err(e) = event_tx.send(event) {
+-                                        warn!("Failed to send RTCP event: {}", e);
+-                                    }
+-                                } else {
+-                                    // Still send the event but ignore errors if no one is listening
+-                                    let _ = event_tx.send(event);
+-                                }
++                                enqueue_current_media_event(
++                                    &ownership, &ingress, true, &event_tx, event,
++                                );
+                             }
+                             Err(e) => {
+                                 error!("Error receiving RTCP packet: {}", e);

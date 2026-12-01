@@ -1,0 +1,41 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -709,4 +709,36 @@
+         .ticket(&ownership.snapshot())
+         .try_admit()
+         .is_some());
+-}
++    // Hold the actual publication write side. A media owner must refuse
++    // promptly, while cleanup releases and joins both exact original threads.
++    let publisher = ownership.clone();
++    let held = HeldCryptoOwner::hold(move |ready, release| {
++        let (send, recv) = make_srtp_ctx_pair();
++        publisher
++            .replace_secure_peers(
++                "127.0.0.1:13000".parse().unwrap(),
++                "127.0.0.1:13000".parse().unwrap(),
++                true,
++                send,
++                recv,
++                || {
++                    ready.send(()).unwrap();
++                    let _ = release.recv();
++                },
++            )
++            .unwrap();
++    });
++    let current = ownership.ticket(&ownership.snapshot());
++    let (result_tx, result_rx) = std::sync::mpsc::channel();
++    let media = std::thread::spawn(move || {
++        result_tx.send(current.try_admit().is_none()).unwrap();
++    });
++    let refused = result_rx.recv_timeout(Duration::from_millis(100));
++    drop(held);
++    media.join().unwrap();
++    assert_eq!(
++        refused.unwrap(),
++        true,
++        "media must not wait for publication control"
++    );
++}

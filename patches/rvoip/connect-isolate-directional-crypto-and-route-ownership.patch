@@ -1,0 +1,2626 @@
+diff --git a/crates/media/rtp-core/src/transport/mod.rs b/crates/media/rtp-core/src/transport/mod.rs
+--- a/crates/media/rtp-core/src/transport/mod.rs
++++ b/crates/media/rtp-core/src/transport/mod.rs
+@@ -163,7 +163,10 @@
+ pub use security_transport::SecurityRtpTransport;
+ pub use symmetric::{SymmetricRtpDiagnostics, SymmetricRtpPolicy};
+ pub use tcp::TcpRtpTransport;
+-pub use udp::{set_diagnostics as set_udp_diagnostics, SrtpContextRollback, UdpRtpTransport};
++pub use udp::{
++    set_diagnostics as set_udp_diagnostics, SrtpContextRollback, TransportPacketAdmission,
++    TransportPacketOwner, UdpRtpTransport,
++};
+ pub use validation::{PlatformSocketStrategy, PlatformType, RtpSocketValidator};
+ 
+ #[cfg(test)]
+diff --git a/crates/media/rtp-core/src/transport/security_transport.rs b/crates/media/rtp-core/src/transport/security_transport.rs
+--- a/crates/media/rtp-core/src/transport/security_transport.rs
++++ b/crates/media/rtp-core/src/transport/security_transport.rs
+@@ -70,6 +70,7 @@
+     /// Start the raw packet interception task that processes packets before RTP parsing
+     async fn start_raw_packet_task(&self) -> Result<()> {
+         let mut tasks = vec![Self::spawn_raw_receiver(
++            self.inner.clone(),
+             self.inner.get_socket(),
+             self.srtp_context.clone(),
+             self.event_tx.clone(),
+@@ -77,6 +78,7 @@
+         )];
+         if let Some(rtcp_socket) = self.inner.get_rtcp_socket() {
+             tasks.push(Self::spawn_raw_receiver(
++                self.inner.clone(),
+                 rtcp_socket,
+                 self.srtp_context.clone(),
+                 self.event_tx.clone(),
+@@ -90,6 +92,7 @@
+     }
+ 
+     fn spawn_raw_receiver(
++        inner: Arc<UdpRtpTransport>,
+         socket: Arc<tokio::net::UdpSocket>,
+         srtp_context: Arc<RwLock<Option<SrtpContext>>>,
+         event_tx: broadcast::Sender<RtpEvent>,
+@@ -103,6 +106,7 @@
+                         let received_at = std::time::Instant::now();
+                         let packet_data = &buffer[..size];
+                         let is_rtcp = super::udp::is_rtcp_packet(packet_data);
++                        let owner = inner.packet_owner(is_rtcp);
+                         if rtcp_only && !is_rtcp {
+                             trace!("Dropping non-RTCP datagram received on the secure RTCP socket");
+                             continue;
+@@ -116,7 +120,11 @@
+ 
+                         let event = if is_rtcp {
+                             match context.unprotect_rtcp(packet_data) {
+-                                Ok(data) => RtpEvent::RtcpReceived { data, source: addr },
++                                Ok(data) => RtpEvent::RtcpReceived {
++                                    data,
++                                    source: addr,
++                                    owner: Some(owner.clone()),
++                                },
+                                 Err(error) => {
+                                     trace!(
+                                         "Dropping packet that failed SRTCP authentication: {error}"
+@@ -146,6 +154,9 @@
+                             }
+                         };
+                         drop(guard);
++                        let Some(_admission) = owner.try_admit() else {
++                            continue;
++                        };
+                         let _ = event_tx.send(event);
+                     }
+                     Err(error) => {
+@@ -169,6 +180,8 @@
+         }
+         context.validate_for_secure_transport()?;
+         let mut srtp_guard = self.srtp_context.write().await;
++        // Retire tickets captured before this wrapper context publication.
++        self.inner.require_secure_media();
+         *srtp_guard = Some(context);
+         debug!("SRTP context set on security transport");
+         Ok(())
+@@ -215,12 +228,17 @@
+ 
+     async fn send_rtp(&self, packet: &RtpPacket, dest: SocketAddr) -> Result<()> {
+         if self.srtp_enabled {
++            let owner = self.inner.packet_owner(false);
+             let mut srtp_guard = self.srtp_context.write().await;
+             let context = srtp_guard.as_mut().ok_or_else(|| {
+                 Error::InvalidState("SRTP is enabled but no context is installed".to_string())
+             })?;
+             let protected = context.protect(packet)?.serialize()?;
+-            return self.inner.send_protected_rtp_bytes(&protected, dest).await;
++            drop(srtp_guard);
++            return self
++                .inner
++                .send_protected_rtp_owned(&owner, &protected, dest)
++                .await;
+         }
+         self.inner.send_rtp(packet, dest).await
+     }
+@@ -240,12 +258,17 @@
+ 
+     async fn send_rtcp_bytes(&self, bytes: &[u8], dest: SocketAddr) -> Result<()> {
+         if self.srtp_enabled {
++            let owner = self.inner.packet_owner(true);
+             let mut srtp_guard = self.srtp_context.write().await;
+             let context = srtp_guard.as_mut().ok_or_else(|| {
+                 Error::InvalidState("SRTCP is enabled but no context is installed".to_string())
+             })?;
+             let protected = context.protect_rtcp(bytes)?;
+-            return self.inner.send_protected_rtcp_bytes(&protected, dest).await;
++            drop(srtp_guard);
++            return self
++                .inner
++                .send_protected_rtcp_owned(&owner, &protected, dest)
++                .await;
+         }
+         self.inner.send_rtcp_bytes(bytes, dest).await
+     }
+diff --git a/crates/media/rtp-core/src/transport/symmetric.rs b/crates/media/rtp-core/src/transport/symmetric.rs
+--- a/crates/media/rtp-core/src/transport/symmetric.rs
++++ b/crates/media/rtp-core/src/transport/symmetric.rs
+@@ -111,6 +111,7 @@
+     started_at: Instant,
+ }
+ 
++#[derive(Clone)]
+ pub(crate) struct SymmetricRtpLearner {
+     policy: SymmetricRtpPolicy,
+     latched: Option<LatchedSource>,
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -10,9 +10,12 @@
+ use std::time::Duration;
+ use std::time::Instant;
+ 
+-use arc_swap::ArcSwapOption;
++#[path = "udp_ownership.rs"]
++mod ownership;
+ use async_trait::async_trait;
+ use bytes::{Bytes, BytesMut};
++pub use ownership::{SrtpContextRollback, TransportPacketAdmission, TransportPacketOwner};
++use ownership::{TransportPublication, TransportSnapshot};
+ use tokio::net::UdpSocket;
+ #[cfg(feature = "dtls-webrtc")]
+ use tokio::sync::mpsc;
+@@ -298,22 +301,6 @@
+     }
+ }
+ 
+-/// Move-only authority to restore the exact SRTP state replaced by one
+-/// successful context installation. Dropping it commits the replacement.
+-pub struct SrtpContextRollback {
+-    previous_send: Option<crate::srtp::SrtpContext>,
+-    previous_recv: Option<crate::srtp::SrtpContext>,
+-    previous_secure_media_required: bool,
+-    installed_generation: u64,
+-}
+-
+-#[derive(Clone)]
+-struct NegotiatedRtcpRoute {
+-    peer: SocketAddr,
+-    mux: bool,
+-    generation: u64,
+-}
+-
+ pub struct UdpRtpTransport {
+     /// RTP socket
+     rtp_socket: Arc<UdpSocket>,
+@@ -331,25 +318,11 @@
+     /// Aggregate-only symmetric-RTP diagnostics.
+     symmetric_rtp_counters: Arc<SymmetricRtpCounters>,
+ 
+-    /// Set before the receive task publishes an inbound-learned destination.
+-    /// Outbound sends may seed the destination before that first packet, but
+-    /// must never overwrite an established inbound latch.
+-    symmetric_rtp_latched: Arc<AtomicBool>,
+-
+-    /// Incremented by explicit signaling-driven destination changes so the
+-    /// receive task starts a fresh latch for a re-INVITE or ICE-less endpoint
+-    /// update.
+-    symmetric_rtp_generation: Arc<AtomicU64>,
+-
+-    /// Remote RTP address. `ArcSwapOption` so per-packet `send_rtp_bytes`
+-    /// can update the cached symmetric-RTP target with a single atomic
+-    /// store instead of an awaited `Mutex` guard.
+-    remote_rtp_addr: Arc<ArcSwapOption<SocketAddr>>,
+-
+-    /// Remote RTCP address — same lock-free swap discipline as
+-    /// [`Self::remote_rtp_addr`].
+-    remote_rtcp_addr: Arc<ArcSwapOption<SocketAddr>>,
+-    negotiated_rtcp: Arc<ArcSwapOption<NegotiatedRtcpRoute>>,
++    /// Exact pre-crypto route and directional cipher ownership.
++    ownership: Arc<TransportPublication>,
++
++    #[cfg(test)]
++    received_packets: Arc<AtomicU64>,
+ 
+     /// Event broadcaster
+     event_tx: broadcast::Sender<RtpEvent>,
+@@ -362,37 +335,10 @@
+     /// iteration, so an `AtomicBool` keeps that check off the
+     /// scheduler.
+     active: Arc<AtomicBool>,
+-
+-    /// Irreversible secure-media policy latch. Once set, every RTP and RTCP
+-    /// operation must pass through an installed SRTP/SRTCP context.
+-    secure_media_required: Arc<AtomicBool>,
+-
+-    /// Fences the move-only rollback token returned by a prepared context
+-    /// replacement so it cannot overwrite a later re-key.
+-    srtp_context_generation: Arc<AtomicU64>,
+-
+-    /// Serializes SRTP context replacement and rollback. The guard protects
+-    /// only CPU-local validation and pointer swaps and is never held across
+-    /// network I/O or an `.await` point.
+-    srtp_context_update: Arc<parking_lot::Mutex<()>>,
++    closed: AtomicBool,
+ 
+     /// Makes allocator release idempotent across explicit close and Drop.
+     allocator_release_started: AtomicBool,
+-
+-    /// Outbound SRTP context (RFC 4568 / RFC 3711). When `Some`, every
+-    /// outbound RTP packet is wrapped with `SrtpContext::protect`
+-    /// before being sent on the wire. When `None`, plain RTP — keeps
+-    /// the existing UDP path unchanged. `parking_lot::Mutex` because
+-    /// `protect()` is `&mut self` + CPU-only (AES/HMAC); the lock is
+-    /// never held across `.await`, so the tokio scheduler overhead
+-    /// would be pure tax.
+-    srtp_send: Arc<parking_lot::Mutex<Option<crate::srtp::SrtpContext>>>,
+-
+-    /// Inbound SRTP context. When `Some`, every received RTP datagram
+-    /// (non-RTCP) is fed through `SrtpContext::unprotect`; auth
+-    /// failures are silently dropped per RFC 3711 §3.4. Same
+-    /// `parking_lot::Mutex` rationale as [`Self::srtp_send`].
+-    srtp_recv: Arc<parking_lot::Mutex<Option<crate::srtp::SrtpContext>>>,
+ 
+     /// Sender half of the channel a DTLS-SRTP handshake reads from, when
+     /// one is in progress. `None` means datagrams classified as DTLS by
+@@ -559,20 +505,14 @@
+             config,
+             symmetric_rtp_policy: policy,
+             symmetric_rtp_counters: Arc::new(SymmetricRtpCounters::default()),
+-            symmetric_rtp_latched: Arc::new(AtomicBool::new(false)),
+-            symmetric_rtp_generation: Arc::new(AtomicU64::new(0)),
+-            remote_rtp_addr: Arc::new(ArcSwapOption::from(None)),
+-            remote_rtcp_addr: Arc::new(ArcSwapOption::from(None)),
+-            negotiated_rtcp: Arc::new(ArcSwapOption::from(None)),
++            ownership: Arc::new(TransportPublication::new()),
++            #[cfg(test)]
++            received_packets: Arc::new(AtomicU64::new(0)),
+             event_tx,
+             receiver_tasks: Arc::new(Mutex::new(Vec::with_capacity(2))),
+             active: Arc::new(AtomicBool::new(false)),
+-            secure_media_required: Arc::new(AtomicBool::new(false)),
+-            srtp_context_generation: Arc::new(AtomicU64::new(0)),
+-            srtp_context_update: Arc::new(parking_lot::Mutex::new(())),
++            closed: AtomicBool::new(false),
+             allocator_release_started: AtomicBool::new(false),
+-            srtp_send: Arc::new(parking_lot::Mutex::new(None)),
+-            srtp_recv: Arc::new(parking_lot::Mutex::new(None)),
+             #[cfg(feature = "dtls-webrtc")]
+             dtls_tx: Arc::new(parking_lot::Mutex::new(None)),
+             #[cfg(feature = "memory-diagnostics")]
+@@ -610,17 +550,13 @@
+         let rtp_socket = self.rtp_socket.clone();
+         let event_tx = self.event_tx.clone();
+         let active_state = self.active.clone();
+-        let srtp_recv = self.srtp_recv.clone();
+-        let secure_media_required = self.secure_media_required.clone();
++        let ownership = self.ownership.clone();
++        #[cfg(test)]
++        let received_packets = self.received_packets.clone();
+         let symmetric_rtp_policy = self.symmetric_rtp_policy;
+         let symmetric_rtp_counters = self.symmetric_rtp_counters.clone();
+-        let symmetric_rtp_latched = self.symmetric_rtp_latched.clone();
+-        let symmetric_rtp_generation = self.symmetric_rtp_generation.clone();
+-        let remote_rtp_addr = self.remote_rtp_addr.clone();
+-        let remote_rtcp_addr = self.remote_rtcp_addr.clone();
+         let default_rtcp_mux = self.config.rtcp_mux;
+         let pending_pair = self.config.rtcp_mux && self.rtcp_socket.is_some();
+-        let negotiated_rtcp = self.negotiated_rtcp.clone();
+         #[cfg(feature = "dtls-webrtc")]
+         let dtls_tx = self.dtls_tx.clone();
+         let srtp_diagnostics = srtp_diagnostics_enabled();
+@@ -636,8 +572,9 @@
+                 let mut non_rtp_drop_count = 0_u64;
+                 let mut malformed_rtp_drop_count = 0_u64;
+                 let mut symmetric_rtp = SymmetricRtpLearner::new(symmetric_rtp_policy);
+-                let mut observed_symmetric_generation =
+-                    symmetric_rtp_generation.load(Ordering::Acquire);
++                let initial = ownership.snapshot();
++                let mut observed_symmetric_epoch = initial.route.rtp_epoch.clone();
++                let mut observed_symmetric_crypto = initial.crypto.pair.clone();
+                 debug!("UDP receive loop started on {:?}", rtp_socket.local_addr());
+ 
+                 loop {
+@@ -652,6 +589,11 @@
+                     match rtp_socket.recv_from(&mut buffer).await {
+                         Ok((size, addr)) => {
+                             let received_at = Instant::now();
++                            // Capture both authorities at actual socket admission,
++                            // before any crypto wait, parsing or event queue.
++                            let ingress = ownership.snapshot();
++                            #[cfg(test)]
++                            received_packets.fetch_add(1, Ordering::Release);
+                             trace!("UDP recv_from returned {} bytes from {}", size, addr);
+ 
+                             let packet_class = classify_rtp_mux_packet(&buffer[..size]);
+@@ -715,59 +657,38 @@
+ 
+                             // Check if it's RTCP according to RFC 5761
+                             if packet_class == RtpMuxPacketClass::Rtcp {
+-                                let route = negotiated_rtcp.load_full();
++                                let route = ingress.route.negotiated_rtcp.as_ref();
+                                 if (pending_pair && route.is_none())
+-                                    || route.as_ref().is_some_and(|r| r.peer != addr)
++                                    || route.is_some_and(|route| route.peer != addr)
++                                    || !route.map_or(default_rtcp_mux, |route| route.mux)
+                                 {
+                                     continue;
+                                 }
+-                                let rtcp_mux = negotiated_rtcp
+-                                    .load()
+-                                    .as_ref()
+-                                    .map_or(default_rtcp_mux, |r| r.mux);
+-                                if !rtcp_mux {
+-                                    continue;
+-                                }
+-                                // Once an RTP tuple is latched, multiplexed
+-                                // RTCP must arrive on that tuple too. A new
+-                                // tuple earns trust through RTP probation,
+-                                // never through a single unauthenticated RTCP
+-                                // packet.
+-                                if rtcp_mux
+-                                    && symmetric_rtp_policy.enabled
+-                                    && symmetric_rtp_latched.load(Ordering::Acquire)
+-                                    && remote_rtp_addr
+-                                        .load()
+-                                        .as_deref()
+-                                        .is_some_and(|expected| *expected != addr)
++                                if symmetric_rtp_policy.enabled
++                                    && ingress.route.latched
++                                    && ingress.route.rtp.is_some_and(|expected| expected != addr)
+                                 {
+                                     symmetric_rtp_counters
+                                         .rejected_packets
+                                         .fetch_add(1, Ordering::Relaxed);
+                                     continue;
+                                 }
+-                                debug!("Received RTCP packet, type: {}", buffer[1] & 0x7F);
+-                                let rtcp_data = if secure_media_required.load(Ordering::Acquire) {
+-                                    let mut guard = srtp_recv.lock();
+-                                    let Some(context) = guard.as_mut() else {
+-                                        trace!("SRTCP is required but no receive context is installed; dropping packet");
++                                let rtcp_data = match ownership
++                                    .unprotect_rtcp(&ingress, &buffer[..size])
++                                {
++                                    Ok(data) => data,
++                                    Err(error) => {
++                                        trace!("SRTCP authentication or original owner refused: {error}");
+                                         continue;
+-                                    };
+-                                    match context.unprotect_rtcp(&buffer[..size]) {
+-                                        Ok(plaintext) => plaintext,
+-                                        Err(error) => {
+-                                            trace!(
+-                                                "SRTCP unprotect failed; dropping packet: {error}"
+-                                            );
+-                                            continue;
+-                                        }
+                                     }
+-                                } else {
+-                                    Bytes::copy_from_slice(&buffer[..size])
++                                };
++                                let Ok(_admission) = ownership.admit(&ingress, true, false) else {
++                                    continue;
+                                 };
+                                 let event = RtpEvent::RtcpReceived {
+                                     data: rtcp_data,
+                                     source: addr,
++                                    owner: Some(ownership.ticket(&ingress)),
+                                 };
+ 
+                                 // Only log errors if there are receivers
+@@ -780,129 +701,71 @@
+                                     let _ = event_tx.send(event);
+                                 }
+                             } else {
+-                                // SRTP unprotect (RFC 3711 §3.4) when an
+-                                // inbound SrtpContext is configured. Auth
+-                                // failures MUST be silently dropped — no
+-                                // event, no warn-level log — to avoid
+-                                // leaking timing or distinguishing failure
+-                                // modes to a network attacker.
+-                                let mut srtp_guard = srtp_recv.lock();
+                                 if srtp_diagnostics && !first_inbound_rtp_logged {
+-                                    info!(
+-                                    "SRTP_DIAG inbound_rtp_first local={:?} source={} size={} srtp_context={}",
+-                                    local_rtp_addr,
+-                                    addr,
+-                                    size,
+-                                    srtp_guard.is_some()
+-                                );
++                                    info!("SRTP_DIAG inbound_rtp_first local={:?} source={} size={} srtp_context={}",
++                                        local_rtp_addr, addr, size, ingress.crypto.pair.recv.is_some());
+                                     first_inbound_rtp_logged = true;
+                                 }
+-                                let parse_result: Result<RtpPacket> = if let Some(ctx) =
+-                                    srtp_guard.as_mut()
+-                                {
+-                                    match ctx.unprotect(&buffer[0..size]) {
+-                                        Ok(packet) => Ok(packet),
+-                                        Err(_) => {
+-                                            srtp_unprotect_failures += 1;
+-                                            if srtp_diagnostics
+-                                                && (srtp_unprotect_failures <= 5
+-                                                    || srtp_unprotect_failures % 50 == 0)
+-                                            {
+-                                                info!(
+-                                                    "SRTP_DIAG unprotect_failed local={:?} source={} size={} failures={}",
+-                                                    local_rtp_addr,
+-                                                    addr,
+-                                                    size,
+-                                                    srtp_unprotect_failures
+-                                                );
+-                                            }
+-                                            trace!("SRTP unprotect failed; dropping packet");
+-                                            drop(srtp_guard);
++                                let parse_result =
++                                    ownership.unprotect_rtp(&ingress, &buffer[..size]);
++                                if parse_result.is_err() && ingress.crypto.required {
++                                    srtp_unprotect_failures += 1;
++                                    if srtp_diagnostics
++                                        && (srtp_unprotect_failures <= 5
++                                            || srtp_unprotect_failures % 50 == 0)
++                                    {
++                                        info!("SRTP_DIAG unprotect_failed local={:?} source={} size={} failures={}",
++                                            local_rtp_addr, addr, size, srtp_unprotect_failures);
++                                    }
++                                    continue;
++                                }
++                                match parse_result {
++                                    Ok(packet) => {
++                                        if !ownership.current_rtp(&ingress) {
+                                             continue;
+                                         }
+-                                    }
+-                                } else if secure_media_required.load(Ordering::Acquire) {
+-                                    trace!("SRTP is required but no receive context is installed; dropping packet");
+-                                    drop(srtp_guard);
+-                                    continue;
+-                                } else {
+-                                    RtpPacket::parse(&buffer[..size])
+-                                };
+-                                drop(srtp_guard);
+-                                match parse_result {
+-                                    Ok(packet) => {
+-                                        let generation =
+-                                            symmetric_rtp_generation.load(Ordering::Acquire);
+-                                        if generation != observed_symmetric_generation {
++                                        if !Arc::ptr_eq(
++                                            &observed_symmetric_epoch,
++                                            &ingress.route.rtp_epoch,
++                                        ) || !Arc::ptr_eq(
++                                            &observed_symmetric_crypto,
++                                            &ingress.crypto.pair,
++                                        ) {
+                                             symmetric_rtp.reset();
+-                                            observed_symmetric_generation = generation;
++                                            observed_symmetric_epoch =
++                                                ingress.route.rtp_epoch.clone();
++                                            observed_symmetric_crypto = ingress.crypto.pair.clone();
+                                         }
+-                                        match symmetric_rtp.observe(
++                                        let before_learning = symmetric_rtp.clone();
++                                        let decision = symmetric_rtp.observe(
+                                             addr,
+                                             packet.header.ssrc,
+                                             packet.header.sequence_number,
+-                                            Instant::now(),
+-                                        ) {
++                                            received_at,
++                                        );
++                                        match decision {
+                                             SymmetricRtpDecision::Accept => {}
+-                                            SymmetricRtpDecision::LatchInitial => {
+-                                                // Publish the guard first so an
+-                                                // overlapping outbound send
+-                                                // cannot restore its stale SDP
+-                                                // destination after this store.
+-                                                symmetric_rtp_latched
+-                                                    .store(true, Ordering::Release);
+-                                                remote_rtp_addr.store(Some(Arc::new(addr)));
+-                                                if negotiated_rtcp
+-                                                    .load()
+-                                                    .as_ref()
+-                                                    .map_or(default_rtcp_mux, |r| r.mux)
+-                                                {
+-                                                    remote_rtcp_addr.store(Some(Arc::new(addr)));
+-                                                    negotiated_rtcp.rcu(|current| {
+-                                                        current.as_ref().map(|route| {
+-                                                            if route.mux
+-                                                                && route.generation == generation
+-                                                            {
+-                                                                Arc::new(NegotiatedRtcpRoute {
+-                                                                    peer: addr,
+-                                                                    ..(**route).clone()
+-                                                                })
+-                                                            } else {
+-                                                                route.clone()
+-                                                            }
+-                                                        })
+-                                                    });
++                                            SymmetricRtpDecision::LatchInitial
++                                            | SymmetricRtpDecision::Rebind => {
++                                                // One CAS includes the exact route AND cipher
++                                                // publication captured before the crypto wait.
++                                                if !ownership.learn(
++                                                    &ingress,
++                                                    addr,
++                                                    default_rtcp_mux,
++                                                ) {
++                                                    symmetric_rtp = before_learning;
++                                                    continue;
+                                                 }
+-                                                symmetric_rtp_counters
+-                                                    .destination_learned
+-                                                    .store(true, Ordering::Relaxed);
+-                                            }
+-                                            SymmetricRtpDecision::Rebind => {
+-                                                remote_rtp_addr.store(Some(Arc::new(addr)));
+-                                                if negotiated_rtcp
+-                                                    .load()
+-                                                    .as_ref()
+-                                                    .map_or(default_rtcp_mux, |r| r.mux)
+-                                                {
+-                                                    remote_rtcp_addr.store(Some(Arc::new(addr)));
+-                                                    negotiated_rtcp.rcu(|current| {
+-                                                        current.as_ref().map(|route| {
+-                                                            if route.mux
+-                                                                && route.generation == generation
+-                                                            {
+-                                                                Arc::new(NegotiatedRtcpRoute {
+-                                                                    peer: addr,
+-                                                                    ..(**route).clone()
+-                                                                })
+-                                                            } else {
+-                                                                route.clone()
+-                                                            }
+-                                                        })
+-                                                    });
++                                                if decision == SymmetricRtpDecision::LatchInitial {
++                                                    symmetric_rtp_counters
++                                                        .destination_learned
++                                                        .store(true, Ordering::Relaxed);
++                                                } else {
++                                                    symmetric_rtp_counters
++                                                        .accepted_rebindings
++                                                        .fetch_add(1, Ordering::Relaxed);
+                                                 }
+-                                                symmetric_rtp_counters
+-                                                    .accepted_rebindings
+-                                                    .fetch_add(1, Ordering::Relaxed);
+                                             }
+                                             SymmetricRtpDecision::Probation => {
+                                                 symmetric_rtp_counters
+@@ -943,6 +806,11 @@
+                                             ssrc: packet.header.ssrc, // Include the SSRC from the parsed packet
+                                         };
+ 
++                                        let Ok(_admission) =
++                                            ownership.admit(&ingress, false, false)
++                                        else {
++                                            continue;
++                                        };
+                                         // Only log errors if there are receivers
+                                         if event_tx.receiver_count() > 0 {
+                                             if let Err(e) = event_tx.send(event) {
+@@ -996,10 +864,8 @@
+             let rtcp_socket = rtcp_socket.clone();
+             let event_tx = self.event_tx.clone();
+             let active_state = self.active.clone();
+-            let srtp_recv = self.srtp_recv.clone();
+-            let secure_media_required = self.secure_media_required.clone();
++            let ownership = self.ownership.clone();
+             let rtcp_recv_buffer_size = self.config.buffer_config.rtcp_recv_buffer_size;
+-            let negotiated_rtcp = self.negotiated_rtcp.clone();
+             let default_rtcp_mux = self.config.rtcp_mux;
+ 
+             let rtcp_receiver = spawn_memory_tracked(
+@@ -1016,33 +882,29 @@
+                         // Receive packet
+                         match rtcp_socket.recv_from(&mut buffer).await {
+                             Ok((size, addr)) => {
+-                                let route = negotiated_rtcp.load_full();
+-                                if route.as_ref().map_or(default_rtcp_mux, |r| r.mux)
+-                                    || route.as_ref().is_some_and(|r| r.peer != addr)
++                                let ingress = ownership.snapshot();
++                                let route = ingress.route.negotiated_rtcp.as_ref();
++                                if route.map_or(default_rtcp_mux, |route| route.mux)
++                                    || route.is_some_and(|route| route.peer != addr)
+                                 {
+                                     continue;
+                                 }
+-                                let rtcp_data = if secure_media_required.load(Ordering::Acquire) {
+-                                    let mut guard = srtp_recv.lock();
+-                                    let Some(context) = guard.as_mut() else {
+-                                        trace!("SRTCP is required but no receive context is installed; dropping packet");
++                                let rtcp_data = match ownership
++                                    .unprotect_rtcp(&ingress, &buffer[..size])
++                                {
++                                    Ok(data) => data,
++                                    Err(error) => {
++                                        trace!("SRTCP authentication or original owner refused: {error}");
+                                         continue;
+-                                    };
+-                                    match context.unprotect_rtcp(&buffer[..size]) {
+-                                        Ok(plaintext) => plaintext,
+-                                        Err(error) => {
+-                                            trace!(
+-                                                "SRTCP unprotect failed; dropping packet: {error}"
+-                                            );
+-                                            continue;
+-                                        }
+                                     }
+-                                } else {
+-                                    Bytes::copy_from_slice(&buffer[..size])
++                                };
++                                let Ok(_admission) = ownership.admit(&ingress, true, false) else {
++                                    continue;
+                                 };
+                                 let event = RtpEvent::RtcpReceived {
+                                     data: rtcp_data,
+                                     source: addr,
++                                    owner: Some(ownership.ticket(&ingress)),
+                                 };
+ 
+                                 // Only log errors if there are receivers
+@@ -1099,14 +961,12 @@
+ 
+     /// Set the remote RTP address
+     pub async fn set_remote_rtp_addr(&self, addr: SocketAddr) {
+-        self.symmetric_rtp_latched.store(false, Ordering::Release);
+-        self.remote_rtp_addr.store(Some(Arc::new(addr)));
+-        self.symmetric_rtp_generation.fetch_add(1, Ordering::AcqRel);
++        self.ownership.set_rtp(addr);
+     }
+ 
+     /// Set the remote RTCP address
+     pub async fn set_remote_rtcp_addr(&self, addr: SocketAddr) {
+-        self.remote_rtcp_addr.store(Some(Arc::new(addr)));
++        self.ownership.set_rtcp(addr);
+     }
+ 
+     /// Apply an explicit negotiated peer to the original allocated sockets.
+@@ -1116,7 +976,13 @@
+         rtcp: SocketAddr,
+         mux: bool,
+     ) -> Result<()> {
+-        if !self.active.load(Ordering::Acquire)
++        self.validate_media_peers(rtp, rtcp, mux)?;
++        self.ownership.negotiate(rtp, rtcp, mux);
++        Ok(())
++    }
++
++    fn validate_media_peers(&self, rtp: SocketAddr, rtcp: SocketAddr, mux: bool) -> Result<()> {
++        if self.closed.load(Ordering::Acquire)
+             || rtp.port() == 0
+             || rtcp.port() == 0
+             || rtp.is_ipv4() != rtcp.is_ipv4()
+@@ -1129,19 +995,44 @@
+                 "invalid negotiated RTCP peer or missing original socket".into(),
+             ));
+         }
+-        self.set_remote_rtp_addr(rtp).await;
+-        self.negotiated_rtcp
+-            .store(Some(Arc::new(NegotiatedRtcpRoute {
+-                peer: rtcp,
+-                mux,
+-                generation: self.symmetric_rtp_generation.load(Ordering::Acquire),
+-            })));
+         Ok(())
++    }
++
++    /// Publish negotiated SDES keys and their exact RTP/RTCP tuple together.
++    /// `before_publish` must only withdraw an atomic media binding; it runs
++    /// once under final admission after all fallible validation, never crypto.
++    pub async fn replace_secure_media_peers(
++        &self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        send: SrtpContext,
++        recv: SrtpContext,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<SrtpContextRollback> {
++        self.validate_media_peers(rtp, rtcp, mux)?;
++        self.ownership
++            .replace_secure_peers(rtp, rtcp, mux, send, recv, before_publish)
++    }
++
++    /// Restore the exact joint tuple/key publication, or reject a superseded token.
++    pub async fn rollback_secure_media_peers(
++        &self,
++        token: SrtpContextRollback,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        self.ownership.rollback_with(token, before_publish)
++    }
++
++    pub(crate) fn packet_owner(&self, rtcp: bool) -> TransportPacketOwner {
++        let mut owner = self.ownership.ticket(&self.ownership.snapshot());
++        owner.rtcp = rtcp;
++        owner
+     }
+ 
+     /// Get the remote RTP address
+     pub async fn remote_rtp_addr(&self) -> Option<SocketAddr> {
+-        self.remote_rtp_addr.load().as_deref().copied()
++        self.ownership.snapshot().route.rtp
+     }
+ 
+     /// Build a [`Conn`](webrtc_util::conn::Conn) adapter for running a
+@@ -1157,16 +1048,11 @@
+     pub fn dtls_conn_adapter(
+         &self,
+     ) -> Result<Arc<crate::transport::dtls_bridge::DtlsUdpConnAdapter>> {
+-        let remote = self
+-            .remote_rtp_addr
+-            .load()
+-            .as_deref()
+-            .copied()
+-            .ok_or_else(|| {
+-                crate::error::Error::Transport(
+-                    "remote RTP address must be set before starting a DTLS handshake".to_string(),
+-                )
+-            })?;
++        let remote = self.ownership.snapshot().route.rtp.ok_or_else(|| {
++            crate::error::Error::Transport(
++                "remote RTP address must be set before starting a DTLS handshake".to_string(),
++            )
++        })?;
+ 
+         let (tx, rx) = mpsc::channel(64);
+         *self.dtls_tx.lock() = Some(tx);
+@@ -1182,11 +1068,13 @@
+ 
+     /// Get the remote RTCP address
+     pub async fn remote_rtcp_addr(&self) -> Option<SocketAddr> {
+-        self.negotiated_rtcp
+-            .load()
++        let snapshot = self.ownership.snapshot();
++        snapshot
++            .route
++            .negotiated_rtcp
+             .as_ref()
+-            .map(|r| r.peer)
+-            .or_else(|| self.remote_rtcp_addr.load().as_deref().copied())
++            .map(|route| route.peer)
++            .or(snapshot.route.rtcp)
+     }
+ 
+     /// Aggregate-only symmetric-RTP diagnostics. Peer addresses and SSRCs are
+@@ -1244,101 +1132,28 @@
+         send: crate::srtp::SrtpContext,
+         recv: crate::srtp::SrtpContext,
+     ) -> Result<SrtpContextRollback> {
+-        let _update_guard = self.srtp_context_update.lock();
+-        // Latch before inspecting caller-provided contexts. A rejected
+-        // installation must fail closed even when its error is ignored; the
+-        // exact rollback token may restore the previous policy only after a
+-        // fully validated pair has actually been installed.
+-        let previous_secure_media_required =
+-            self.secure_media_required.swap(true, Ordering::AcqRel);
+-        if let Err(error) = send
+-            .validate_for_secure_transport()
+-            .and_then(|()| recv.validate_for_secure_transport())
+-        {
+-            // A rejected secure-media installation is itself a newer policy
+-            // decision. Retire any earlier rollback token so it cannot later
+-            // reopen the plaintext path by restoring an older latch value.
+-            let current_generation = self.srtp_context_generation.load(Ordering::Acquire);
+-            self.srtp_context_generation
+-                .store(current_generation.saturating_add(1), Ordering::Release);
+-            return Err(error);
+-        }
+-        let (previous_send, previous_recv, installed_generation) = {
+-            let mut send_guard = self.srtp_send.lock();
+-            let mut recv_guard = self.srtp_recv.lock();
+-            let current_generation = self.srtp_context_generation.load(Ordering::Acquire);
+-            if current_generation.checked_add(2).is_none() {
+-                // As with validation failure, an exhausted replacement must
+-                // invalidate older rollback authority while remaining
+-                // permanently fail closed.
+-                self.srtp_context_generation
+-                    .store(current_generation.saturating_add(1), Ordering::Release);
+-                return Err(Error::InvalidState(
+-                    "SRTP context generation exhausted".to_string(),
+-                ));
+-            }
+-            let installed_generation = current_generation + 1;
+-            let previous_send = std::mem::replace(&mut *send_guard, Some(send));
+-            let previous_recv = std::mem::replace(&mut *recv_guard, Some(recv));
+-            self.srtp_context_generation
+-                .store(installed_generation, Ordering::Release);
+-            (previous_send, previous_recv, installed_generation)
+-        };
++        let rollback = self.ownership.replace(send, recv)?;
+         if srtp_diagnostics_enabled() {
+             info!(
+                 "SRTP_DIAG contexts_installed local={:?}",
+                 self.rtp_socket.local_addr().ok()
+             );
+         }
+-        Ok(SrtpContextRollback {
+-            previous_send,
+-            previous_recv,
+-            previous_secure_media_required,
+-            installed_generation,
+-        })
++        Ok(rollback)
+     }
+ 
+     /// Consume an exact replacement token and restore its former contexts.
+     /// A later replacement invalidates the token instead of allowing stale
+     /// rollback to overwrite newer keys.
+     pub async fn rollback_srtp_contexts(&self, rollback: SrtpContextRollback) -> Result<()> {
+-        let _update_guard = self.srtp_context_update.lock();
+-        let mut send_guard = self.srtp_send.lock();
+-        let mut recv_guard = self.srtp_recv.lock();
+-        if self.srtp_context_generation.load(Ordering::Acquire) != rollback.installed_generation {
+-            return Err(Error::InvalidState(
+-                "SRTP rollback token was superseded by a later context replacement".to_string(),
+-            ));
+-        }
+-        let retired_generation = rollback
+-            .installed_generation
+-            .checked_add(1)
+-            .ok_or_else(|| Error::InvalidState("SRTP context generation exhausted".to_string()))?;
+-        *send_guard = rollback.previous_send;
+-        *recv_guard = rollback.previous_recv;
+-        self.srtp_context_generation
+-            .store(retired_generation, Ordering::Release);
+-        self.secure_media_required
+-            .store(rollback.previous_secure_media_required, Ordering::Release);
+-        Ok(())
++        self.ownership.rollback(rollback)
+     }
+ 
+     /// Whether valid, enabled SRTP contexts are installed in both directions.
+     /// This remains false for a secure-media policy latch without ready
+     /// contexts, including after a rejected installation attempt.
+     pub async fn srtp_enabled(&self) -> bool {
+-        if !self.secure_media_required.load(Ordering::Acquire) {
+-            return false;
+-        }
+-        self.srtp_send
+-            .lock()
+-            .as_ref()
+-            .is_some_and(|context| context.validate_for_secure_transport().is_ok())
+-            && self
+-                .srtp_recv
+-                .lock()
+-                .as_ref()
+-                .is_some_and(|context| context.validate_for_secure_transport().is_ok())
++        self.ownership.enabled()
+     }
+ 
+     /// Irreversibly require authenticated RTP and RTCP on this transport.
+@@ -1346,7 +1161,7 @@
+     /// DTLS-SRTP callers use this before starting the handshake so media
+     /// cannot leak as plaintext while key agreement is still in flight.
+     pub fn require_secure_media(&self) {
+-        self.secure_media_required.store(true, Ordering::Release);
++        self.ownership.require();
+     }
+ 
+     pub(crate) fn require_srtp(&self) {
+@@ -1386,12 +1201,13 @@
+         bytes: &[u8],
+         dest: SocketAddr,
+     ) -> Result<()> {
+-        if !self.secure_media_required.load(Ordering::Acquire) {
++        let original = self.ownership.snapshot();
++        if !original.crypto.required {
+             return Err(Error::InvalidState(
+                 "protected RTP wire send requires secure media mode".to_string(),
+             ));
+         }
+-        self.send_rtp_wire_bytes_unchecked(bytes, dest).await
++        self.send_rtp_wire_bytes(&original, bytes, dest).await
+     }
+ 
+     /// Send an already protected SRTCP datagram from a crate-owned security
+@@ -1401,69 +1217,124 @@
+         bytes: &[u8],
+         dest: SocketAddr,
+     ) -> Result<()> {
+-        if !self.secure_media_required.load(Ordering::Acquire) {
++        let original = self.ownership.snapshot();
++        if !original.crypto.required {
+             return Err(Error::InvalidState(
+                 "protected SRTCP wire send requires secure media mode".to_string(),
+             ));
+         }
+-        self.send_rtcp_wire_bytes_unchecked(bytes, dest).await
+-    }
+-
+-    /// Lowest-level RTP datagram write. All public and crate-internal callers
+-    /// must enforce their security policy before reaching this helper.
+-    async fn send_rtp_wire_bytes_unchecked(&self, bytes: &[u8], dest: SocketAddr) -> Result<()> {
+-        if self.config.symmetric_rtp && !self.symmetric_rtp_latched.load(Ordering::Acquire) {
+-            // Seed the pre-latch target for callers that send before media is
+-            // received. Once a validated inbound tuple is latched, outbound
+-            // calls must not restore a stale SDP destination.
+-            self.remote_rtp_addr.store(Some(Arc::new(dest)));
+-        }
+-
+-        let sent_bytes = self
+-            .rtp_socket
+-            .send_to(bytes, dest)
++        self.send_rtcp_wire_bytes(&original, bytes, dest).await
++    }
++
++    pub(crate) async fn send_protected_rtp_owned(
++        &self,
++        owner: &TransportPacketOwner,
++        bytes: &[u8],
++        dest: SocketAddr,
++    ) -> Result<()> {
++        if owner.rtcp || !owner.original.crypto.required {
++            return Err(Error::InvalidState("invalid protected RTP owner".into()));
++        }
++        self.send_rtp_wire_bytes(&owner.original, bytes, dest).await
++    }
++    pub(crate) async fn send_protected_rtcp_owned(
++        &self,
++        owner: &TransportPacketOwner,
++        bytes: &[u8],
++        dest: SocketAddr,
++    ) -> Result<()> {
++        if !owner.rtcp || !owner.original.crypto.required {
++            return Err(Error::InvalidState("invalid protected RTCP owner".into()));
++        }
++        self.send_rtcp_wire_bytes(&owner.original, bytes, dest)
+             .await
+-            .map_err(|e| Error::Transport(format!("Failed to send RTP packet: {}", e)))?;
+-
+-        debug!("UDP send_to sent {} bytes to {}", sent_bytes, dest);
+-        Ok(())
+-    }
+-
+-    async fn send_rtcp_wire_bytes_unchecked(&self, bytes: &[u8], dest: SocketAddr) -> Result<()> {
+-        if !self.active.load(Ordering::Acquire) {
++    }
++
++    /// Bind a wire attempt to the pair and route that admitted protection.
++    /// No crypto/control lock spans socket readiness. The final owner check
++    /// and nonblocking syscall have no intervening suspension point.
++    async fn send_rtp_wire_bytes(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++        dest: SocketAddr,
++    ) -> Result<()> {
++        if (original.route.latched || original.route.negotiated_rtcp.is_some())
++            && original.route.rtp != Some(dest)
++        {
+             return Err(Error::InvalidState(
+-                "original RTCP transport is closed".into(),
++                "stale negotiated or latched RTP destination".into(),
+             ));
+         }
+-        let route = self.negotiated_rtcp.load_full();
++        if self.config.symmetric_rtp {
++            self.ownership.seed_rtp(original, dest);
++        }
++        self.send_owned_datagram(&self.rtp_socket, original, bytes, dest, false)
++            .await
++    }
++
++    async fn send_rtcp_wire_bytes(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++        dest: SocketAddr,
++    ) -> Result<()> {
++        let route = original.route.negotiated_rtcp.as_ref();
+         if route.is_none() && self.config.rtcp_mux && self.rtcp_socket.is_some() {
+             return Err(Error::InvalidState(
+                 "RTCP pair awaits negotiated peer".into(),
+             ));
+         }
+-        if route.as_ref().is_some_and(|r| r.peer != dest) {
++        if route.is_some_and(|r| r.peer != dest) {
+             return Err(Error::InvalidState(
+                 "stale negotiated RTCP destination".into(),
+             ));
+         }
+-        if route.is_none()
+-            && self.config.symmetric_rtp
+-            && !self.symmetric_rtp_latched.load(Ordering::Acquire)
+-        {
+-            self.remote_rtcp_addr.store(Some(Arc::new(dest)));
+-        }
+-        let socket = if route.as_ref().map_or(self.config.rtcp_mux, |r| r.mux) {
++        if self.config.symmetric_rtp {
++            self.ownership.seed_rtcp(original, dest);
++        }
++        let socket = if route.map_or(self.config.rtcp_mux, |r| r.mux) {
+             &self.rtp_socket
+         } else {
+             self.rtcp_socket
+                 .as_ref()
+                 .ok_or_else(|| Error::InvalidState("missing original RTCP socket".into()))?
+         };
+-        socket
+-            .send_to(bytes, dest)
++        self.send_owned_datagram(socket, original, bytes, dest, true)
+             .await
+-            .map_err(|e| Error::Transport(format!("Failed to send RTCP packet: {}", e)))?;
+-        Ok(())
++    }
++
++    async fn send_owned_datagram(
++        &self,
++        socket: &UdpSocket,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++        dest: SocketAddr,
++        rtcp: bool,
++    ) -> Result<()> {
++        loop {
++            socket.writable().await.map_err(|error| {
++                Error::Transport(format!("media socket readiness failed: {error}"))
++            })?;
++            let attempt = {
++                let _admission = self.ownership.admit(original, rtcp, true)?;
++                if self.closed.load(Ordering::Acquire) {
++                    return Err(Error::InvalidState(
++                        "original media transport is closed".into(),
++                    ));
++                }
++                socket.try_send_to(bytes, dest)
++            };
++            match attempt {
++                Ok(_) => return Ok(()),
++                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
++                Err(error) => {
++                    return Err(Error::Transport(format!(
++                        "media datagram send failed: {error}"
++                    )))
++                }
++            }
++        }
+     }
+ 
+     /// Send an RTP packet using caller-provided scratch storage for
+@@ -1476,26 +1347,14 @@
+         dest: SocketAddr,
+         buffer: &mut BytesMut,
+     ) -> Result<()> {
+-        let protected = {
+-            let mut srtp_guard = self.srtp_send.lock();
+-            if let Some(ctx) = srtp_guard.as_mut() {
+-                Some(ctx.protect(packet)?)
+-            } else {
+-                None
+-            }
+-        };
+-
+-        if let Some(protected) = protected {
++        let original = self.ownership.snapshot();
++        if let Some(protected) = self.ownership.protect_rtp(&original, packet)? {
+             let data = protected.serialize_into(buffer)?;
+-            self.send_rtp_wire_bytes_unchecked(&data, dest).await
+-        } else if self.secure_media_required.load(Ordering::Acquire) {
+-            Err(Error::InvalidState(
+-                "SRTP is required but no send context is installed".to_string(),
+-            ))
++            self.send_rtp_wire_bytes(&original, &data, dest).await
+         } else {
+             buffer.clear();
+             let data = packet.serialize_into(buffer)?;
+-            self.send_rtp_wire_bytes_unchecked(&data, dest).await
++            self.send_rtp_wire_bytes(&original, &data, dest).await
+         }
+     }
+ }
+@@ -1514,14 +1373,15 @@
+ 
+     /// Get the local RTCP address
+     fn local_rtcp_addr(&self) -> Result<Option<SocketAddr>> {
+-        if !self.active.load(Ordering::Acquire) {
++        if self.closed.load(Ordering::Acquire) {
+             return Ok(None);
+         }
+-        let route = self.negotiated_rtcp.load_full();
++        let original = self.ownership.snapshot();
++        let route = original.route.negotiated_rtcp.as_ref();
+         if route.is_none() && self.config.rtcp_mux && self.rtcp_socket.is_some() {
+             return Ok(None);
+         }
+-        let socket = if route.as_ref().map_or(self.config.rtcp_mux, |r| r.mux) {
++        let socket = if route.map_or(self.config.rtcp_mux, |r| r.mux) {
+             &self.rtp_socket
+         } else {
+             self.rtcp_socket
+@@ -1540,12 +1400,13 @@
+     }
+ 
+     async fn send_rtp_bytes(&self, bytes: &[u8], dest: SocketAddr) -> Result<()> {
+-        if self.secure_media_required.load(Ordering::Acquire) {
++        let original = self.ownership.snapshot();
++        if original.crypto.required {
+             return Err(Error::InvalidState(
+                 "raw RTP bytes cannot bypass a secure-media transport".to_string(),
+             ));
+         }
+-        self.send_rtp_wire_bytes_unchecked(bytes, dest).await
++        self.send_rtp_wire_bytes(&original, bytes, dest).await
+     }
+ 
+     async fn send_rtcp(&self, packet: &RtcpPacket, dest: SocketAddr) -> Result<()> {
+@@ -1557,19 +1418,9 @@
+     }
+ 
+     async fn send_rtcp_bytes(&self, bytes: &[u8], dest: SocketAddr) -> Result<()> {
+-        if self.secure_media_required.load(Ordering::Acquire) {
+-            let protected = {
+-                let mut guard = self.srtp_send.lock();
+-                let context = guard.as_mut().ok_or_else(|| {
+-                    Error::InvalidState(
+-                        "SRTCP is required but no send context is installed".to_string(),
+-                    )
+-                })?;
+-                context.protect_rtcp(bytes)?
+-            };
+-            return self.send_rtcp_wire_bytes_unchecked(&protected, dest).await;
+-        }
+-        self.send_rtcp_wire_bytes_unchecked(bytes, dest).await
++        let original = self.ownership.snapshot();
++        let protected = self.ownership.protect_rtcp(&original, bytes)?;
++        self.send_rtcp_wire_bytes(&original, &protected, dest).await
+     }
+ 
+     async fn receive_packet(&self, buffer: &mut [u8]) -> Result<(usize, SocketAddr)> {
+@@ -1580,42 +1431,54 @@
+             .await
+             .map_err(|e| Error::Transport(format!("Failed to receive packet: {}", e)))?;
+ 
+-        if !self.secure_media_required.load(Ordering::Acquire) {
++        let original = self.ownership.snapshot();
++        if !original.crypto.required {
++            if !self.ownership.current_rtp(&original) {
++                return Err(Error::InvalidState(
++                    "original media receive owner is retired".into(),
++                ));
++            }
+             return Ok((size, addr));
+         }
+-
+-        let plaintext = {
+-            let mut guard = self.srtp_recv.lock();
+-            let context = guard.as_mut().ok_or_else(|| {
+-                Error::InvalidState(
+-                    "secure media is required but no receive context is installed".to_string(),
+-                )
+-            })?;
+-            match classify_rtp_mux_packet(&buffer[..size]) {
+-                RtpMuxPacketClass::Rtcp => context.unprotect_rtcp(&buffer[..size])?,
+-                RtpMuxPacketClass::Rtp => context.unprotect(&buffer[..size])?.serialize()?,
+-                RtpMuxPacketClass::Stun => {
+-                    // ICE sits below SRTP: connectivity checks are never
+-                    // SRTP-wrapped, so a STUN datagram on a secured socket
+-                    // is forwarded to the agent, not treated as an attack.
+-                    drop(guard);
+-                    let _ = self.event_tx.send(RtpEvent::StunPacket {
+-                        local: self.local_rtp_addr()?,
+-                        source: addr,
+-                        payload: Bytes::copy_from_slice(&buffer[..size]),
+-                    });
+-                    return Err(Error::InvalidState(
+-                        "stun datagram forwarded; no media packet".to_string(),
+-                    ));
+-                }
+-                class => {
+-                    return Err(Error::InvalidPacket(format!(
+-                        "secure media receive rejected {} datagram",
+-                        class.as_str()
+-                    )))
+-                }
++        let (plaintext, rtcp) = match classify_rtp_mux_packet(&buffer[..size]) {
++            RtpMuxPacketClass::Rtcp => (
++                self.ownership.unprotect_rtcp(&original, &buffer[..size])?,
++                true,
++            ),
++            RtpMuxPacketClass::Rtp => (
++                self.ownership
++                    .unprotect_rtp(&original, &buffer[..size])?
++                    .serialize()?,
++                false,
++            ),
++            RtpMuxPacketClass::Stun => {
++                // Connectivity checks sit below SRTP and never return as media.
++                let _ = self.event_tx.send(RtpEvent::StunPacket {
++                    local: self.local_rtp_addr()?,
++                    source: addr,
++                    payload: Bytes::copy_from_slice(&buffer[..size]),
++                });
++                return Err(Error::InvalidState(
++                    "stun datagram forwarded; no media packet".into(),
++                ));
+             }
+-        };
++            class => {
++                return Err(Error::InvalidPacket(format!(
++                    "secure media receive rejected {} datagram",
++                    class.as_str()
++                )))
++            }
++        };
++        let current = if rtcp {
++            self.ownership.current_rtcp(&original)
++        } else {
++            self.ownership.current_rtp(&original)
++        };
++        if !current {
++            return Err(Error::InvalidState(
++                "original media receive owner is retired".into(),
++            ));
++        }
+         if plaintext.len() > buffer.len() {
+             return Err(Error::BufferTooSmall {
+                 required: plaintext.len(),
+@@ -1635,6 +1498,8 @@
+     }
+ 
+     async fn close(&self) -> Result<()> {
++        self.ownership.close();
++        self.closed.store(true, Ordering::Release);
+         // Stop the receiver task
+         self.stop_receiver().await?;
+ 
+@@ -1749,6 +1614,8 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    include!("udp_ownership_tests.rs");
++
+     use super::*;
+     use crate::packet::RtpHeader;
+     use bytes::Bytes;
+@@ -2351,7 +2218,7 @@
+             .expect("rtcp event");
+ 
+         match event {
+-            RtpEvent::RtcpReceived { data, source } => {
++            RtpEvent::RtcpReceived { data, source, .. } => {
+                 assert_eq!(data, packet);
+                 assert_eq!(source, sender.local_addr().unwrap());
+             }
+@@ -2574,16 +2441,14 @@
+             .await
+             .expect_err("a rejected replacement must retire older rollback authority");
+         assert!(matches!(rollback_error, Error::InvalidState(_)));
+-        assert!(transport.secure_media_required.load(Ordering::Acquire));
++        assert!(transport.ownership.required());
+         assert!(transport.srtp_enabled().await);
+     }
+ 
+     #[tokio::test]
+     async fn exhausted_srtp_context_generation_fails_without_mutating_security_state() {
+         let transport = make_srtp_rollback_transport("srtp-generation-exhaustion").await;
+-        transport
+-            .srtp_context_generation
+-            .store(u64::MAX - 1, Ordering::Release);
++        transport.ownership.exhaust_for_test();
+         let (send, recv) = make_srtp_ctx_pair();
+ 
+         let error = match transport.replace_srtp_contexts(send, recv).await {
+@@ -2592,8 +2457,8 @@
+         };
+         assert!(matches!(error, Error::InvalidState(_)));
+         assert!(!transport.srtp_enabled().await);
+-        assert!(transport.srtp_send.lock().is_none());
+-        assert!(transport.srtp_recv.lock().is_none());
++        assert!(transport.ownership.snapshot().crypto.pair.send.is_none());
++        assert!(transport.ownership.snapshot().crypto.pair.recv.is_none());
+     }
+ 
+     #[tokio::test]
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -0,0 +1,613 @@
++//! One atomic transport publication. Control owns topology/policy decisions;
++//! each cipher direction owns its mutable packet state. Neither direction
++//! takes the control serializer, and control never takes a cipher lock.
++use crate::{srtp::SrtpContext, Error, Result};
++use arc_swap::ArcSwap;
++use parking_lot::{Mutex, RwLock, RwLockReadGuard};
++use std::{
++    net::SocketAddr,
++    sync::{
++        atomic::{AtomicBool, Ordering},
++        Arc,
++    },
++};
++
++pub(super) struct DirectionalCrypto {
++    pub(super) send: Option<Arc<Mutex<SrtpContext>>>,
++    pub(super) recv: Option<Arc<Mutex<SrtpContext>>>,
++}
++impl DirectionalCrypto {
++    fn renewed(&self) -> Self {
++        Self {
++            send: self.send.clone(),
++            recv: self.recv.clone(),
++        }
++    }
++}
++
++pub(super) struct CryptoSnapshot {
++    pub(super) pair: Arc<DirectionalCrypto>,
++    pub(super) required: bool,
++    generation: u64,
++}
++
++/// Move-only authority for one successful installation on this transport.
++/// Original ROC/replay/SRTCP owners are retained, never copied or rewound.
++pub struct SrtpContextRollback {
++    previous: Arc<CryptoSnapshot>,
++    installed_pair: Arc<DirectionalCrypto>,
++    installed_generation: u64,
++    installed_control_epoch: Arc<()>,
++    previous_route: Option<Arc<RouteSnapshot>>,
++}
++
++#[derive(Clone)]
++pub(super) struct NegotiatedRtcpRoute {
++    pub(super) peer: SocketAddr,
++    pub(super) mux: bool,
++    rtp_epoch: Arc<()>,
++}
++#[derive(Clone)]
++pub(super) struct RouteSnapshot {
++    pub(super) rtp_epoch: Arc<()>,
++    rtcp_epoch: Arc<()>,
++    send_epoch: Arc<()>,
++    control_epoch: Arc<()>,
++    pub(super) rtp: Option<SocketAddr>,
++    pub(super) rtcp: Option<SocketAddr>,
++    pub(super) negotiated_rtcp: Option<NegotiatedRtcpRoute>,
++    pub(super) latched: bool,
++}
++
++pub(super) struct TransportSnapshot {
++    pub(super) crypto: Arc<CryptoSnapshot>,
++    pub(super) route: Arc<RouteSnapshot>,
++}
++
++pub(super) struct TransportPublication {
++    state: ArcSwap<TransportSnapshot>,
++    // Metadata control only. Packet protection/authentication never locks it.
++    pub(super) crypto_update: Mutex<()>,
++    // Media only tries the read side around synchronous wire/enqueue.
++    // Control waits for this short section, never for crypto or readiness.
++    admission: RwLock<()>,
++    closed: AtomicBool,
++}
++
++impl TransportPublication {
++    pub(super) fn new() -> Self {
++        Self {
++            state: ArcSwap::from_pointee(TransportSnapshot {
++                crypto: Arc::new(CryptoSnapshot {
++                    pair: Arc::new(DirectionalCrypto {
++                        send: None,
++                        recv: None,
++                    }),
++                    required: false,
++                    generation: 0,
++                }),
++                route: Arc::new(RouteSnapshot {
++                    rtp_epoch: Arc::new(()),
++                    rtcp_epoch: Arc::new(()),
++                    send_epoch: Arc::new(()),
++                    control_epoch: Arc::new(()),
++                    rtp: None,
++                    rtcp: None,
++                    negotiated_rtcp: None,
++                    latched: false,
++                }),
++            }),
++            crypto_update: Mutex::new(()),
++            admission: RwLock::new(()),
++            closed: AtomicBool::new(false),
++        }
++    }
++
++    pub(super) fn snapshot(&self) -> Arc<TransportSnapshot> {
++        self.state.load_full()
++    }
++
++    fn crypto_matches(current: &CryptoSnapshot, original: &CryptoSnapshot) -> bool {
++        Arc::ptr_eq(&current.pair, &original.pair) && (!current.required || original.required)
++    }
++
++    pub(super) fn current_rtp(&self, original: &Arc<TransportSnapshot>) -> bool {
++        let current = self.state.load();
++        !self.closed.load(Ordering::Acquire)
++            && Self::crypto_matches(&current.crypto, &original.crypto)
++            && Arc::ptr_eq(&current.route.rtp_epoch, &original.route.rtp_epoch)
++    }
++
++    pub(super) fn current_rtcp(&self, original: &Arc<TransportSnapshot>) -> bool {
++        let current = self.state.load();
++        !self.closed.load(Ordering::Acquire)
++            && Self::crypto_matches(&current.crypto, &original.crypto)
++            && Arc::ptr_eq(&current.route.rtcp_epoch, &original.route.rtcp_epoch)
++    }
++
++    pub(super) fn close(&self) {
++        let _publish = self.admission.write();
++        self.closed.store(true, Ordering::Release);
++    }
++
++    pub(super) fn required(&self) -> bool {
++        self.state.load().crypto.required
++    }
++
++    pub(super) fn enabled(&self) -> bool {
++        let state = self.state.load();
++        state.crypto.required
++            && state.crypto.pair.send.is_some()
++            && state.crypto.pair.recv.is_some()
++    }
++
++    fn publish_crypto(&self, crypto: Arc<CryptoSnapshot>) {
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto,
++            route: current.route.clone(),
++        }));
++    }
++
++    pub(super) fn admit<'a>(
++        &'a self,
++        original: &Arc<TransportSnapshot>,
++        rtcp: bool,
++        outbound: bool,
++    ) -> Result<RwLockReadGuard<'a, ()>> {
++        let admission = self.admission.try_read().ok_or_else(stale)?;
++        let current = if rtcp {
++            self.current_rtcp(original)
++        } else {
++            self.current_rtp(original)
++        };
++        if !current
++            || (outbound
++                && !rtcp
++                && !Arc::ptr_eq(
++                    &self.state.load().route.send_epoch,
++                    &original.route.send_epoch,
++                ))
++        {
++            return Err(stale());
++        }
++        Ok(admission)
++    }
++
++    pub(super) fn ticket(
++        self: &Arc<Self>,
++        original: &Arc<TransportSnapshot>,
++    ) -> TransportPacketOwner {
++        TransportPacketOwner {
++            publication: self.clone(),
++            original: original.clone(),
++            rtcp: true,
++        }
++    }
++
++    pub(super) fn require(&self) {
++        let _control = self.crypto_update.lock();
++        let previous = self.state.load_full().crypto.clone();
++        // Even a repeated requirement is a newer policy decision: an older
++        // token cannot subsequently restore its former plaintext mode.
++        self.publish_crypto(Arc::new(CryptoSnapshot {
++            pair: Arc::new(previous.pair.renewed()),
++            required: true,
++            generation: previous.generation.saturating_add(1),
++        }));
++    }
++
++    pub(super) fn replace(
++        &self,
++        send: SrtpContext,
++        recv: SrtpContext,
++    ) -> Result<SrtpContextRollback> {
++        self.replace_inner(send, recv, None, || {})
++    }
++
++    pub(super) fn replace_secure_peers(
++        &self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        send: SrtpContext,
++        recv: SrtpContext,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<SrtpContextRollback> {
++        self.replace_inner(
++            send,
++            recv,
++            Some(Self::negotiated_route(rtp, rtcp, mux)),
++            before_publish,
++        )
++    }
++
++    fn replace_inner(
++        &self,
++        send: SrtpContext,
++        recv: SrtpContext,
++        route: Option<Arc<RouteSnapshot>>,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<SrtpContextRollback> {
++        let _control = self.crypto_update.lock();
++        let original = self.state.load_full();
++        let previous = original.crypto.clone();
++        let installed_generation = previous.generation.saturating_add(1);
++        // A rejected secure install latches policy and retires earlier rollback
++        // authority, while retaining the current exact tuple and cipher state.
++        self.publish_crypto(Arc::new(CryptoSnapshot {
++            pair: previous.pair.clone(),
++            required: true,
++            generation: installed_generation,
++        }));
++        send.validate_for_secure_transport()?;
++        recv.validate_for_secure_transport()?;
++        if previous.generation.checked_add(2).is_none() {
++            return Err(Error::InvalidState(
++                "SRTP context generation exhausted".into(),
++            ));
++        }
++        let installed_pair = Arc::new(DirectionalCrypto {
++            send: Some(Arc::new(Mutex::new(send))),
++            recv: Some(Arc::new(Mutex::new(recv))),
++        });
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        let previous_route = route.as_ref().map(|_| current.route.clone());
++        let route = route.unwrap_or_else(|| current.route.clone());
++        let installed_control_epoch = route.control_epoch.clone();
++        before_publish();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: Arc::new(CryptoSnapshot {
++                pair: installed_pair.clone(),
++                required: true,
++                generation: installed_generation,
++            }),
++            route,
++        }));
++        Ok(SrtpContextRollback {
++            previous,
++            installed_pair,
++            installed_generation,
++            installed_control_epoch,
++            previous_route,
++        })
++    }
++
++    pub(super) fn rollback(&self, rollback: SrtpContextRollback) -> Result<()> {
++        self.rollback_with(rollback, || {})
++    }
++    pub(super) fn rollback_with(
++        &self,
++        rollback: SrtpContextRollback,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        let _control = self.crypto_update.lock();
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        if current.crypto.generation != rollback.installed_generation
++            || !Arc::ptr_eq(&current.crypto.pair, &rollback.installed_pair)
++            || !Arc::ptr_eq(
++                &current.route.control_epoch,
++                &rollback.installed_control_epoch,
++            )
++        {
++            return Err(Error::InvalidState(
++                "SRTP rollback token is foreign or superseded by a later key, peer or policy replacement".into(),
++            ));
++        }
++        let generation = rollback
++            .installed_generation
++            .checked_add(1)
++            .ok_or_else(|| Error::InvalidState("SRTP context generation exhausted".into()))?;
++        let route = match rollback.previous_route {
++            Some(route) => {
++                let rtp_epoch = Arc::new(());
++                let mut restored = (*route).clone();
++                restored.rtp_epoch = rtp_epoch.clone();
++                restored.rtcp_epoch = Arc::new(());
++                restored.send_epoch = Arc::new(());
++                restored.control_epoch = Arc::new(());
++                if let Some(rtcp) = restored.negotiated_rtcp.as_mut() {
++                    rtcp.rtp_epoch = rtp_epoch;
++                }
++                Arc::new(restored)
++            }
++            None => current.route.clone(),
++        };
++        before_publish();
++        // Restore exact ROC/replay owners with fresh visibility, never rewind
++        // contexts and never resurrect pending work admitted before the cut.
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: Arc::new(CryptoSnapshot {
++                pair: Arc::new(rollback.previous.pair.renewed()),
++                required: rollback.previous.required,
++                generation,
++            }),
++            route,
++        }));
++        Ok(())
++    }
++
++    pub(super) fn set_rtp(&self, peer: SocketAddr) {
++        let _control = self.crypto_update.lock();
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: current.crypto.clone(),
++            route: Arc::new(RouteSnapshot {
++                rtp_epoch: Arc::new(()),
++                rtcp_epoch: Arc::new(()),
++                send_epoch: Arc::new(()),
++                control_epoch: Arc::new(()),
++                rtp: Some(peer),
++                latched: false,
++                ..(*current.route).clone()
++            }),
++        }));
++    }
++
++    pub(super) fn set_rtcp(&self, peer: SocketAddr) {
++        let _control = self.crypto_update.lock();
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: current.crypto.clone(),
++            route: Arc::new(RouteSnapshot {
++                rtcp_epoch: Arc::new(()),
++                control_epoch: Arc::new(()),
++                rtcp: Some(peer),
++                ..(*current.route).clone()
++            }),
++        }));
++    }
++
++    fn negotiated_route(rtp: SocketAddr, rtcp: SocketAddr, mux: bool) -> Arc<RouteSnapshot> {
++        let rtp_epoch = Arc::new(());
++        Arc::new(RouteSnapshot {
++            rtp_epoch: rtp_epoch.clone(),
++            rtcp_epoch: Arc::new(()),
++            send_epoch: Arc::new(()),
++            control_epoch: Arc::new(()),
++            rtp: Some(rtp),
++            rtcp: Some(rtcp),
++            negotiated_rtcp: Some(NegotiatedRtcpRoute {
++                peer: rtcp,
++                mux,
++                rtp_epoch,
++            }),
++            latched: false,
++        })
++    }
++
++    pub(super) fn negotiate(&self, rtp: SocketAddr, rtcp: SocketAddr, mux: bool) {
++        let _control = self.crypto_update.lock();
++        let _publish = self.admission.write();
++        let current = self.state.load_full();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: current.crypto.clone(),
++            route: Self::negotiated_route(rtp, rtcp, mux),
++        }));
++    }
++
++    pub(super) fn learn(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        peer: SocketAddr,
++        default_mux: bool,
++    ) -> bool {
++        let Some(_publish) = self.admission.try_write() else {
++            return false;
++        };
++        let mut route = (*original.route).clone();
++        route.send_epoch = Arc::new(());
++        route.rtp = Some(peer);
++        route.latched = true;
++        if route
++            .negotiated_rtcp
++            .as_ref()
++            .map_or(default_mux, |rtcp| rtcp.mux)
++        {
++            route.rtcp = Some(peer);
++            route.rtcp_epoch = Arc::new(());
++            if let Some(rtcp) = route.negotiated_rtcp.as_mut() {
++                if Arc::ptr_eq(&rtcp.rtp_epoch, &original.route.rtp_epoch) {
++                    rtcp.peer = peer;
++                }
++            }
++        }
++        let previous = self.state.compare_and_swap(
++            original,
++            Arc::new(TransportSnapshot {
++                crypto: original.crypto.clone(),
++                route: Arc::new(route),
++            }),
++        );
++        Arc::ptr_eq(&previous, original)
++    }
++
++    pub(super) fn seed_rtp(&self, original: &Arc<TransportSnapshot>, peer: SocketAddr) {
++        let Some(_publish) = self.admission.try_write() else {
++            return;
++        };
++        if !original.route.latched
++            && original.route.negotiated_rtcp.is_none()
++            && original.route.rtp != Some(peer)
++        {
++            let route = RouteSnapshot {
++                rtp: Some(peer),
++                ..(*original.route).clone()
++            };
++            self.state.compare_and_swap(
++                original,
++                Arc::new(TransportSnapshot {
++                    crypto: original.crypto.clone(),
++                    route: Arc::new(route),
++                }),
++            );
++        }
++    }
++
++    pub(super) fn seed_rtcp(&self, original: &Arc<TransportSnapshot>, peer: SocketAddr) {
++        let Some(_publish) = self.admission.try_write() else {
++            return;
++        };
++        if !original.route.latched
++            && original.route.negotiated_rtcp.is_none()
++            && original.route.rtcp != Some(peer)
++        {
++            let route = RouteSnapshot {
++                rtcp: Some(peer),
++                ..(*original.route).clone()
++            };
++            self.state.compare_and_swap(
++                original,
++                Arc::new(TransportSnapshot {
++                    crypto: original.crypto.clone(),
++                    route: Arc::new(route),
++                }),
++            );
++        }
++    }
++
++    pub(super) fn protect_rtp(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        packet: &crate::packet::RtpPacket,
++    ) -> Result<Option<crate::srtp::ProtectedRtpPacket>> {
++        if !self.current_rtp(original) {
++            return Err(stale());
++        }
++        if let Some(owner) = &original.crypto.pair.send {
++            let mut cipher = owner.lock();
++            if !self.current_rtp(original) {
++                return Err(stale());
++            }
++            return cipher.protect(packet).map(Some);
++        }
++        if original.crypto.required {
++            return Err(missing("send"));
++        }
++        Ok(None)
++    }
++
++    pub(super) fn protect_rtcp(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++    ) -> Result<bytes::Bytes> {
++        if !self.current_rtcp(original) {
++            return Err(stale());
++        }
++        if let Some(owner) = &original.crypto.pair.send {
++            let mut cipher = owner.lock();
++            if !self.current_rtcp(original) {
++                return Err(stale());
++            }
++            return cipher.protect_rtcp(bytes);
++        }
++        if original.crypto.required {
++            return Err(missing("send"));
++        }
++        Ok(bytes::Bytes::copy_from_slice(bytes))
++    }
++
++    pub(super) fn unprotect_rtp(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++    ) -> Result<crate::packet::RtpPacket> {
++        if !self.current_rtp(original) {
++            return Err(stale());
++        }
++        if let Some(owner) = &original.crypto.pair.recv {
++            let mut cipher = owner.lock();
++            if !self.current_rtp(original) {
++                return Err(stale());
++            }
++            return cipher.unprotect(bytes);
++        }
++        if original.crypto.required {
++            return Err(missing("receive"));
++        }
++        crate::packet::RtpPacket::parse(bytes)
++    }
++
++    pub(super) fn unprotect_rtcp(
++        &self,
++        original: &Arc<TransportSnapshot>,
++        bytes: &[u8],
++    ) -> Result<bytes::Bytes> {
++        if !self.current_rtcp(original) {
++            return Err(stale());
++        }
++        if let Some(owner) = &original.crypto.pair.recv {
++            let mut cipher = owner.lock();
++            if !self.current_rtcp(original) {
++                return Err(stale());
++            }
++            return cipher.unprotect_rtcp(bytes);
++        }
++        if original.crypto.required {
++            return Err(missing("receive"));
++        }
++        Ok(bytes::Bytes::copy_from_slice(bytes))
++    }
++
++    #[cfg(test)]
++    pub(super) fn exhaust_for_test(&self) {
++        let _control = self.crypto_update.lock();
++        let previous = self.state.load_full().crypto.clone();
++        self.publish_crypto(Arc::new(CryptoSnapshot {
++            pair: previous.pair.clone(),
++            required: previous.required,
++            generation: u64::MAX - 1,
++        }));
++    }
++}
++
++fn stale() -> Error {
++    Error::InvalidState("original RTP/RTCP crypto or route owner is retired".into())
++}
++fn missing(direction: &str) -> Error {
++    Error::InvalidState(format!(
++        "secure media is required but no {direction} context is installed"
++    ))
++}
++
++/// Exact authenticated RTCP admission carried through subsequent queues.
++/// The owner retains metadata only; it does not retain UDP sockets or tasks.
++#[derive(Clone)]
++pub struct TransportPacketOwner {
++    publication: Arc<TransportPublication>,
++    pub(super) original: Arc<TransportSnapshot>,
++    pub(super) rtcp: bool,
++}
++impl std::fmt::Debug for TransportPacketOwner {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter
++            .debug_struct("TransportPacketOwner")
++            .finish_non_exhaustive()
++    }
++}
++pub struct TransportPacketAdmission<'a> {
++    _guard: RwLockReadGuard<'a, ()>,
++}
++impl TransportPacketOwner {
++    pub fn current(&self) -> bool {
++        if self.rtcp {
++            self.publication.current_rtcp(&self.original)
++        } else {
++            self.publication.current_rtp(&self.original)
++        }
++    }
++    /// Never waits for signaling; retain the guard only around synchronous
++    /// dispatch, never across await, crypto, user callbacks or codec work.
++    pub fn try_admit(&self) -> Option<TransportPacketAdmission<'_>> {
++        self.publication
++            .admit(&self.original, self.rtcp, false)
++            .ok()
++            .map(|guard| TransportPacketAdmission { _guard: guard })
++    }
++}
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -0,0 +1,708 @@
++// Actual socket tests exercise the original receive task and cipher owners.
++// The only instrumentation is a socket-read count; no fake transport path.
++struct HeldCryptoOwner {
++    release: Option<std::sync::mpsc::Sender<()>>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++impl HeldCryptoOwner {
++    fn hold(
++        work: impl FnOnce(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) + Send + 'static,
++    ) -> Self {
++        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
++        let (release_tx, release_rx) = std::sync::mpsc::channel();
++        let thread = std::thread::spawn(move || work(ready_tx, release_rx));
++        ready_rx
++            .recv_timeout(Duration::from_secs(2))
++            .expect("owner lock acquired");
++        Self {
++            release: Some(release_tx),
++            thread: Some(thread),
++        }
++    }
++    fn receive(transport: &UdpRtpTransport) -> Self {
++        let owner = transport
++            .ownership
++            .snapshot()
++            .crypto
++            .pair
++            .recv
++            .clone()
++            .unwrap();
++        Self::hold(move |ready, release| {
++            let _guard = owner.lock();
++            ready.send(()).unwrap();
++            let _ = release.recv();
++        })
++    }
++    fn control(transport: &UdpRtpTransport) -> Self {
++        let ownership = transport.ownership.clone();
++        Self::hold(move |ready, release| {
++            let _guard = ownership.crypto_update.lock();
++            ready.send(()).unwrap();
++            let _ = release.recv();
++        })
++    }
++}
++impl Drop for HeldCryptoOwner {
++    fn drop(&mut self) {
++        if let Some(release) = self.release.take() {
++            let _ = release.send(());
++        }
++        if let Some(thread) = self.thread.take() {
++            thread.join().expect("held owner joined");
++        }
++    }
++}
++
++fn ownership_packet(sequence: u16, timestamp: u32) -> RtpPacket {
++    RtpPacket::new(
++        RtpHeader::new(0, sequence, timestamp, 0x4162_7384),
++        Bytes::from_static(b"original directional crypto owner"),
++    )
++}
++
++async fn ownership_wire(socket: &UdpSocket) -> Bytes {
++    let mut buffer = [0; 2048];
++    let (size, _) = tokio::time::timeout(Duration::from_secs(1), socket.recv_from(&mut buffer))
++        .await
++        .expect("actual UDP datagram deadline")
++        .unwrap();
++    Bytes::copy_from_slice(&buffer[..size])
++}
++
++async fn ownership_admitted(transport: &UdpRtpTransport, prior: u64) {
++    tokio::time::timeout(Duration::from_secs(1), async {
++        while transport.received_packets.load(Ordering::Acquire) <= prior {
++            tokio::time::sleep(Duration::from_millis(1)).await;
++        }
++    })
++    .await
++    .expect("original UDP receiver admitted packet before control cut");
++}
++
++async fn ownership_media(events: &mut broadcast::Receiver<RtpEvent>, timestamp: u32) {
++    match tokio::time::timeout(Duration::from_secs(1), events.recv()).await {
++        Ok(Ok(RtpEvent::MediaReceived {
++            timestamp: actual, ..
++        })) => assert_eq!(actual, timestamp),
++        other => {
++            panic!("expected original authenticated media timestamp {timestamp}, got {other:?}")
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn held_receive_crypto_does_not_reserve_primary_send_during_rekey() {
++    let transport = Arc::new(make_srtp_rollback_transport("held-receive-rekey").await);
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let destination = peer.local_addr().unwrap();
++    let mut events = transport.subscribe();
++    let held = HeldCryptoOwner::receive(&transport);
++    let (mut original_sender, _) = make_srtp_ctx_pair();
++    let prior = transport.received_packets.load(Ordering::Acquire);
++    peer.send_to(
++        &original_sender
++            .protect(&ownership_packet(1, 480))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        transport.local_rtp_addr().unwrap(),
++    )
++    .await
++    .unwrap();
++    ownership_admitted(&transport, prior).await;
++
++    let rekey_transport = transport.clone();
++    let rekey = tokio::spawn(async move {
++        let (send, recv) = make_aes256_srtp_ctx_pair();
++        rekey_transport.replace_srtp_contexts(send, recv).await
++    });
++    let rollback = tokio::time::timeout(Duration::from_millis(500), rekey)
++        .await
++        .expect("rekey must not wait for old receive crypto")
++        .unwrap()
++        .unwrap();
++    assert!(transport.srtp_enabled().await);
++    tokio::time::timeout(
++        Duration::from_millis(500),
++        transport.send_rtp(&ownership_packet(2, 640), destination),
++    )
++    .await
++    .expect("primary send must progress while old receive remains held")
++    .unwrap();
++    let (_, mut peer_receiver) = make_aes256_srtp_ctx_pair();
++    assert_eq!(
++        peer_receiver
++            .unprotect(&ownership_wire(&peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        640
++    );
++    drop(held);
++    let (mut current_sender, _) = make_aes256_srtp_ctx_pair();
++    peer.send_to(
++        &current_sender
++            .protect(&ownership_packet(2, 800))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        transport.local_rtp_addr().unwrap(),
++    )
++    .await
++    .unwrap();
++    ownership_media(&mut events, 800).await; // No resumed old timestamp 480.
++    transport.rollback_srtp_contexts(rollback).await.unwrap();
++    transport.close().await.unwrap();
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn held_unrelated_crypto_control_does_not_block_authenticated_udp_media() {
++    let transport = make_srtp_rollback_transport("held-control-media").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let held = HeldCryptoOwner::control(&transport);
++    assert!(transport.srtp_enabled().await);
++    let mut events = transport.subscribe();
++    transport
++        .send_rtp(&ownership_packet(1, 480), peer.local_addr().unwrap())
++        .await
++        .unwrap();
++    let (mut peer_sender, mut peer_receiver) = make_srtp_ctx_pair();
++    assert_eq!(
++        peer_receiver
++            .unprotect(&ownership_wire(&peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        480
++    );
++    peer.send_to(
++        &peer_sender
++            .protect(&ownership_packet(1, 640))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        transport.local_rtp_addr().unwrap(),
++    )
++    .await
++    .unwrap();
++    ownership_media(&mut events, 640).await;
++    drop(held);
++    transport.close().await.unwrap();
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn pre_crypto_original_packet_cannot_relatch_successor_symmetric_route() {
++    let transport = UdpRtpTransport::new(RtpTransportConfig {
++        local_rtp_addr: "127.0.0.1:0".parse().unwrap(),
++        local_rtcp_addr: None,
++        symmetric_rtp: true,
++        rtcp_mux: true,
++        session_id: Some("held-crypto-peer-cut".into()),
++        use_port_allocator: false,
++        buffer_config: Default::default(),
++    })
++    .await
++    .unwrap();
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let original = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let successor = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let original_addr = original.local_addr().unwrap();
++    let successor_addr = successor.local_addr().unwrap();
++    transport
++        .set_remote_media_peers(original_addr, original_addr, true)
++        .await
++        .unwrap();
++    let mut events = transport.subscribe();
++    let held = HeldCryptoOwner::receive(&transport);
++    let (mut sender, _) = make_srtp_ctx_pair();
++    let prior = transport.received_packets.load(Ordering::Acquire);
++    original
++        .send_to(
++            &sender
++                .protect(&ownership_packet(1, 480))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            transport.local_rtp_addr().unwrap(),
++        )
++        .await
++        .unwrap();
++    ownership_admitted(&transport, prior).await;
++    transport
++        .set_remote_media_peers(successor_addr, successor_addr, true)
++        .await
++        .unwrap();
++    drop(held);
++    successor
++        .send_to(
++            &sender
++                .protect(&ownership_packet(2, 640))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            transport.local_rtp_addr().unwrap(),
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 640).await;
++    assert_eq!(transport.remote_rtp_addr().await, Some(successor_addr));
++    assert_eq!(transport.remote_rtcp_addr().await, Some(successor_addr));
++    assert_eq!(transport.symmetric_rtp_diagnostics().accepted_rebindings, 0);
++    // Both RTP and muxed SRTCP still reach the exact successor after the cut.
++    transport
++        .send_rtcp(&test_receiver_report(5), successor_addr)
++        .await
++        .unwrap();
++    let (_, mut receiver) = make_srtp_ctx_pair();
++    receiver
++        .unprotect_rtcp(&ownership_wire(&successor).await)
++        .unwrap();
++    assert!(
++        tokio::time::timeout(Duration::from_millis(30), ownership_wire(&original))
++            .await
++            .is_err()
++    );
++    transport.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn require_secure_after_replacement_token_cannot_reopen_plaintext() {
++    let transport = make_srtp_rollback_transport("require-after-token").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    let token = transport.replace_srtp_contexts(send, recv).await.unwrap();
++    transport.require_secure_media();
++    assert!(transport.rollback_srtp_contexts(token).await.is_err());
++    assert!(transport.ownership.required());
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    assert!(transport
++        .send_rtp_bytes(
++            &ownership_packet(1, 480).serialize().unwrap(),
++            peer.local_addr().unwrap()
++        )
++        .await
++        .is_err());
++    assert!(transport.srtp_enabled().await);
++    transport.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn foreign_transport_rollback_token_cannot_restore_an_unrelated_owner() {
++    let first = make_srtp_rollback_transport("foreign-rollback-first").await;
++    let second = make_srtp_rollback_transport("foreign-rollback-second").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    let foreign = first.replace_srtp_contexts(send, recv).await.unwrap();
++    let (send, recv) = make_aes256_srtp_ctx_pair();
++    second.set_srtp_contexts(send, recv).await.unwrap();
++    assert!(second.rollback_srtp_contexts(foreign).await.is_err());
++    assert!(second.srtp_enabled().await);
++    first.close().await.unwrap();
++    second.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn rollback_restores_exact_roc_replay_and_srtcp_owners() {
++    let transport = make_srtp_rollback_transport("exact-crypto-rollback").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let before = transport.ownership.snapshot();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let peer_addr = peer.local_addr().unwrap();
++    let local = transport.local_rtp_addr().unwrap();
++    let (mut peer_sender, mut peer_receiver) = make_srtp_ctx_pair();
++    let mut events = transport.subscribe();
++    let mut replay_rtp = Bytes::new();
++    for (sequence, timestamp) in [(u16::MAX, 480), (0, 640)] {
++        transport
++            .send_rtp(&ownership_packet(sequence, timestamp), peer_addr)
++            .await
++            .unwrap();
++        assert_eq!(
++            peer_receiver
++                .unprotect(&ownership_wire(&peer).await)
++                .unwrap()
++                .header
++                .timestamp,
++            timestamp
++        );
++        replay_rtp = peer_sender
++            .protect(&ownership_packet(sequence, timestamp))
++            .unwrap()
++            .serialize()
++            .unwrap();
++        peer.send_to(&replay_rtp, local).await.unwrap();
++        ownership_media(&mut events, timestamp).await;
++    }
++    let report = test_receiver_report(0x4162_7384).serialize().unwrap();
++    transport.send_rtcp_bytes(&report, peer_addr).await.unwrap();
++    assert_eq!(
++        peer_receiver
++            .unprotect_rtcp(&ownership_wire(&peer).await)
++            .unwrap(),
++        report
++    );
++    let replay_rtcp = peer_sender.protect_rtcp(&report).unwrap();
++    peer.send_to(&replay_rtcp, local).await.unwrap();
++    assert!(matches!(
++        tokio::time::timeout(Duration::from_secs(1), events.recv())
++            .await
++            .unwrap()
++            .unwrap(),
++        RtpEvent::RtcpReceived { .. }
++    ));
++
++    let (send, recv) = make_aes256_srtp_ctx_pair();
++    let rollback = transport.replace_srtp_contexts(send, recv).await.unwrap();
++    transport.rollback_srtp_contexts(rollback).await.unwrap();
++    let restored = transport.ownership.snapshot();
++    assert!(
++        !Arc::ptr_eq(&before.crypto.pair, &restored.crypto.pair),
++        "restoration gets fresh media authority"
++    );
++    assert!(Arc::ptr_eq(
++        before.crypto.pair.send.as_ref().unwrap(),
++        restored.crypto.pair.send.as_ref().unwrap()
++    ));
++    assert!(Arc::ptr_eq(
++        before.crypto.pair.recv.as_ref().unwrap(),
++        restored.crypto.pair.recv.as_ref().unwrap()
++    ));
++    assert!(
++        !transport.ownership.current_rtp(&before),
++        "rollback must not revive pre-cut work"
++    );
++
++    // Exact replay windows remain consumed across replacement/rollback.
++    peer.send_to(&replay_rtp, local).await.unwrap();
++    peer.send_to(&replay_rtcp, local).await.unwrap();
++    peer.send_to(
++        &peer_sender
++            .protect(&ownership_packet(1, 800))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        local,
++    )
++    .await
++    .unwrap();
++    ownership_media(&mut events, 800).await;
++    transport
++        .send_rtp(&ownership_packet(1, 800), peer_addr)
++        .await
++        .unwrap();
++    assert_eq!(
++        peer_receiver
++            .unprotect(&ownership_wire(&peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        800
++    );
++    transport.send_rtcp_bytes(&report, peer_addr).await.unwrap();
++    assert_eq!(
++        peer_receiver
++            .unprotect_rtcp(&ownership_wire(&peer).await)
++            .unwrap(),
++        report
++    );
++    peer.send_to(&peer_sender.protect_rtcp(&report).unwrap(), local)
++        .await
++        .unwrap();
++    assert!(matches!(
++        tokio::time::timeout(Duration::from_secs(1), events.recv())
++            .await
++            .unwrap()
++            .unwrap(),
++        RtpEvent::RtcpReceived { .. }
++    ));
++    transport.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn failed_install_preserves_original_cipher_state_but_retires_rollback() {
++    let transport = make_srtp_rollback_transport("failed-install-state").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    let rollback = transport.replace_srtp_contexts(send, recv).await.unwrap();
++    let before = transport.ownership.snapshot();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let (_, mut peer_receiver) = make_srtp_ctx_pair();
++    transport
++        .send_rtp(&ownership_packet(u16::MAX, 480), peer.local_addr().unwrap())
++        .await
++        .unwrap();
++    peer_receiver
++        .unprotect(&ownership_wire(&peer).await)
++        .unwrap();
++    let (send, mut invalid_recv) = make_aes256_srtp_ctx_pair();
++    invalid_recv.set_enabled(false);
++    assert!(transport
++        .replace_srtp_contexts(send, invalid_recv)
++        .await
++        .is_err());
++    assert!(Arc::ptr_eq(
++        &before.crypto.pair,
++        &transport.ownership.snapshot().crypto.pair
++    ));
++    assert!(transport.rollback_srtp_contexts(rollback).await.is_err());
++    transport
++        .send_rtp(&ownership_packet(0, 640), peer.local_addr().unwrap())
++        .await
++        .unwrap();
++    assert_eq!(
++        peer_receiver
++            .unprotect(&ownership_wire(&peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        640
++    );
++    transport.close().await.unwrap();
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn joint_secure_peer_publication_and_rollback_never_mix_keys_and_tuples() {
++    let transport = make_srtp_rollback_transport("joint-secure-route").await;
++    let old_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let new_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let old_addr = old_peer.local_addr().unwrap();
++    let new_addr = new_peer.local_addr().unwrap();
++    let publications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++    let counted = || {
++        let counter = publications.clone();
++        move || {
++            counter.fetch_add(1, Ordering::SeqCst);
++        }
++    };
++    let (send, recv) = make_srtp_ctx_pair();
++    transport
++        .replace_secure_media_peers(old_addr, old_addr, true, send, recv, counted())
++        .await
++        .unwrap();
++    let original = transport.ownership.snapshot();
++    let original_rtcp = transport.ownership.ticket(&original);
++    let (_, mut old_receiver) = make_srtp_ctx_pair();
++    transport
++        .send_rtp(&ownership_packet(u16::MAX, 480), old_addr)
++        .await
++        .unwrap();
++    old_receiver
++        .unprotect(&ownership_wire(&old_peer).await)
++        .unwrap();
++    let held = HeldCryptoOwner::receive(&transport);
++    let (mut old_sender, _) = make_srtp_ctx_pair();
++    let prior = transport.received_packets.load(Ordering::Acquire);
++    old_peer
++        .send_to(
++            &old_sender
++                .protect(&ownership_packet(1, 480))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            transport.local_rtp_addr().unwrap(),
++        )
++        .await
++        .unwrap();
++    ownership_admitted(&transport, prior).await;
++    let mut events = transport.subscribe();
++    let ownership = transport.ownership.clone();
++    let original_pair = original.crypto.pair.clone();
++    let stop = Arc::new(AtomicBool::new(false));
++    let stopped = stop.clone();
++    let observe = std::thread::spawn(move || {
++        let mut observations = 0;
++        while !stopped.load(Ordering::Acquire) {
++            let snapshot = ownership.snapshot();
++            let expected = if Arc::ptr_eq(&snapshot.crypto.pair, &original_pair) {
++                old_addr
++            } else {
++                new_addr
++            };
++            assert_eq!(
++                snapshot.route.rtp,
++                Some(expected),
++                "no old-key/new-peer or new-key/old-peer publication"
++            );
++            assert_eq!(
++                snapshot.route.negotiated_rtcp.as_ref().unwrap().peer,
++                expected
++            );
++            observations += 1;
++        }
++        observations
++    });
++    let (send, recv) = make_aes256_srtp_ctx_pair();
++    let token = transport
++        .replace_secure_media_peers(new_addr, new_addr, true, send, recv, counted())
++        .await
++        .unwrap();
++    stop.store(true, Ordering::Release);
++    observe.join().unwrap();
++    assert_eq!(publications.load(Ordering::SeqCst), 2);
++    assert!(!original_rtcp.current());
++    // An old operation waiting after protection and a cached old destination
++    // entering after the cut are both refused before their UDP syscall.
++    assert!(transport
++        .send_rtp_wire_bytes(&original, b"already protected old datagram", old_addr)
++        .await
++        .is_err());
++    assert!(transport
++        .send_rtp(&ownership_packet(2, 640), old_addr)
++        .await
++        .is_err());
++    transport
++        .send_rtp(&ownership_packet(2, 640), new_addr)
++        .await
++        .unwrap();
++    let (_, mut new_receiver) = make_aes256_srtp_ctx_pair();
++    assert_eq!(
++        new_receiver
++            .unprotect(&ownership_wire(&new_peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        640
++    );
++    drop(held);
++    let (mut new_sender, _) = make_aes256_srtp_ctx_pair();
++    new_peer
++        .send_to(
++            &new_sender
++                .protect(&ownership_packet(2, 640))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            transport.local_rtp_addr().unwrap(),
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 640).await;
++    let successor_rtcp = transport.packet_owner(true);
++    transport
++        .rollback_secure_media_peers(token, counted())
++        .await
++        .unwrap();
++    assert_eq!(publications.load(Ordering::SeqCst), 3);
++    assert_eq!(transport.remote_rtp_addr().await, Some(old_addr));
++    assert_eq!(transport.remote_rtcp_addr().await, Some(old_addr));
++    assert!(
++        !original_rtcp.current(),
++        "rollback cannot revive old queued reports"
++    );
++    assert!(!successor_rtcp.current());
++    assert!(transport
++        .send_rtp(&ownership_packet(0, 800), new_addr)
++        .await
++        .is_err());
++    transport
++        .send_rtp(&ownership_packet(0, 800), old_addr)
++        .await
++        .unwrap();
++    assert_eq!(
++        old_receiver
++            .unprotect(&ownership_wire(&old_peer).await)
++            .unwrap()
++            .header
++            .timestamp,
++        800
++    );
++    transport.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn joint_failed_install_keeps_exact_peer_keys_and_does_not_withdraw_binding() {
++    let transport = make_srtp_rollback_transport("joint-failed-install").await;
++    let old_peer = UdpSocket::bind("127.0.0.1:0")
++        .await
++        .unwrap()
++        .local_addr()
++        .unwrap();
++    let next_peer = UdpSocket::bind("127.0.0.1:0")
++        .await
++        .unwrap()
++        .local_addr()
++        .unwrap();
++    let (send, recv) = make_srtp_ctx_pair();
++    let token = transport
++        .replace_secure_media_peers(old_peer, old_peer, true, send, recv, || {})
++        .await
++        .unwrap();
++    let before = transport.ownership.snapshot();
++    let (send, mut recv) = make_aes256_srtp_ctx_pair();
++    recv.set_enabled(false);
++    let withdrawn = AtomicBool::new(false);
++    assert!(transport
++        .replace_secure_media_peers(next_peer, next_peer, true, send, recv, || {
++            withdrawn.store(true, Ordering::SeqCst);
++        })
++        .await
++        .is_err());
++    assert!(!withdrawn.load(Ordering::SeqCst));
++    let after = transport.ownership.snapshot();
++    assert!(Arc::ptr_eq(&before.crypto.pair, &after.crypto.pair));
++    assert!(Arc::ptr_eq(&before.route, &after.route));
++    assert!(transport
++        .rollback_secure_media_peers(token, || panic!(
++            "stale rollback must not withdraw current media"
++        ))
++        .await
++        .is_err());
++    transport.close().await.unwrap();
++}
++
++#[tokio::test]
++async fn explicit_peer_cut_retires_joint_and_crypto_only_rollback_tokens() {
++    for joint in [true, false] {
++        let transport = make_srtp_rollback_transport("route-token-fence").await;
++        let old_peer: SocketAddr = "127.0.0.1:13000".parse().unwrap();
++        let next_peer: SocketAddr = "127.0.0.1:13002".parse().unwrap();
++        let (send, recv) = make_srtp_ctx_pair();
++        let token = if joint {
++            transport
++                .replace_secure_media_peers(old_peer, old_peer, true, send, recv, || {})
++                .await
++                .unwrap()
++        } else {
++            transport.replace_srtp_contexts(send, recv).await.unwrap()
++        };
++        transport
++            .set_remote_media_peers(next_peer, next_peer, true)
++            .await
++            .unwrap();
++        assert!(transport.rollback_srtp_contexts(token).await.is_err());
++        assert_eq!(transport.remote_rtp_addr().await, Some(next_peer));
++        assert!(transport.srtp_enabled().await);
++        transport.close().await.unwrap();
++    }
++}
++
++#[test]
++fn media_final_admission_never_waits_for_a_publication_and_control_waits_only_for_admitted_section()
++{
++    let ownership = Arc::new(TransportPublication::new());
++    let original = ownership.snapshot();
++    let ticket = ownership.ticket(&original);
++    let admitted = ticket.try_admit().unwrap();
++    let (began_tx, began_rx) = std::sync::mpsc::channel();
++    let (done_tx, done_rx) = std::sync::mpsc::channel();
++    let publisher = ownership.clone();
++    let thread = std::thread::spawn(move || {
++        began_tx.send(()).unwrap();
++        publisher.set_rtcp("127.0.0.1:13000".parse().unwrap());
++        done_tx.send(()).unwrap();
++    });
++    began_rx.recv_timeout(Duration::from_secs(1)).unwrap();
++    assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
++    drop(admitted);
++    done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
++    thread.join().unwrap();
++    assert!(ticket.try_admit().is_none());
++    assert!(ownership
++        .ticket(&ownership.snapshot())
++        .try_admit()
++        .is_some());
++}

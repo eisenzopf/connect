@@ -1,0 +1,15 @@
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index 7791821..a6841f1 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -3130,9 +3130,7 @@ mod tests {
+         let mut sender = context(0x20);
+         let ssrc = 0x1234_5678;
+         let mut compound = RtcpCompoundPacket::new_with_sr(RtcpSenderReport::new(ssrc));
+-        compound
+-            .packets
+-            .push(RtcpPacket::Goodbye(RtcpGoodbye::new_for_source(ssrc)));
++        compound.add_bye(RtcpGoodbye::new_for_source(ssrc));
+         let report = compound.serialize().unwrap();
+         let old = sender.protect_rtcp(&report).unwrap();
+         active

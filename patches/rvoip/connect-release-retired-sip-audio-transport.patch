@@ -1,0 +1,194 @@
+diff --git a/crates/media/media-core/src/relay/controller/rtp_management.rs b/crates/media/media-core/src/relay/controller/rtp_management.rs
+--- a/crates/media/media-core/src/relay/controller/rtp_management.rs
++++ b/crates/media/media-core/src/relay/controller/rtp_management.rs
+@@ -33,18 +33,23 @@
+ 
+ pub(super) struct BoundAudioEpoch {
+     pub(super) codec: Arc<DialogCodecRuntime>,
++    sender: RtpSendHandle,
++}
++
++enum AudioPublication {
++    Live(Arc<BoundAudioEpoch>),
++    Changing,
++    Retired,
+ }
+ 
+ /// Exact prepared ordinary RTP output for one media allocation. Its writer
+ /// and packet ordering survive control inspection and negotiated epoch changes.
+ pub struct BoundRtpAudio {
+     dialog_id: DialogId,
+-    sender: RtpSendHandle,
+-    epoch: arc_swap::ArcSwapOption<BoundAudioEpoch>,
++    publication: arc_swap::ArcSwap<AudioPublication>,
+     enabled: AtomicBool,
+     receive_enabled: AtomicBool,
+     muted: AtomicBool,
+-    retired: AtomicBool,
+ }
+ 
+ impl BoundRtpAudio {
+@@ -55,12 +60,12 @@
+     ) -> Self {
+         Self {
+             dialog_id,
+-            sender,
+-            epoch: arc_swap::ArcSwapOption::from(Some(Arc::new(BoundAudioEpoch { codec }))),
++            publication: arc_swap::ArcSwap::from_pointee(AudioPublication::Live(Arc::new(
++                BoundAudioEpoch { codec, sender },
++            ))),
+             enabled: AtomicBool::new(true),
+             receive_enabled: AtomicBool::new(true),
+             muted: AtomicBool::new(false),
+-            retired: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -73,51 +78,60 @@
+     }
+ 
+     pub(super) fn receive_epoch(&self) -> Option<Arc<BoundAudioEpoch>> {
+-        self.epoch.load_full()
++        match &**self.publication.load() {
++            AudioPublication::Live(epoch) => Some(epoch.clone()),
++            AudioPublication::Changing | AudioPublication::Retired => None,
++        }
+     }
+ 
+     pub(super) fn receive_current(&self, epoch: &Arc<BoundAudioEpoch>) -> bool {
+-        !self.retired.load(Ordering::Acquire)
+-            && self.receive_enabled.load(Ordering::Acquire)
+-            && self
+-                .epoch
+-                .load()
+-                .as_ref()
+-                .is_some_and(|current| Arc::ptr_eq(current, epoch))
++        self.receive_enabled.load(Ordering::Acquire) && self.matches(epoch)
+     }
+ 
+     pub(super) fn begin_update(&self) -> Option<Arc<BoundAudioEpoch>> {
+-        self.epoch.swap(None)
+-    }
+-
+-    pub(super) fn publish(&self, codec: Arc<DialogCodecRuntime>) {
+-        self.epoch.store(Some(Arc::new(BoundAudioEpoch { codec })));
++        let changing = Arc::new(AudioPublication::Changing);
++        let prior = self.publish_if_open(changing);
++        match prior.as_ref() {
++            AudioPublication::Live(epoch) => Some(epoch.clone()),
++            AudioPublication::Changing | AudioPublication::Retired => None,
++        }
++    }
++
++    pub(super) fn publish(&self, codec: Arc<DialogCodecRuntime>, sender: RtpSendHandle) {
++        self.restore(Some(Arc::new(BoundAudioEpoch { codec, sender })));
+     }
+ 
+     pub(super) fn restore(&self, epoch: Option<Arc<BoundAudioEpoch>>) {
+-        self.epoch.store(epoch);
++        let next = epoch.map_or(AudioPublication::Changing, AudioPublication::Live);
++        self.publish_if_open(Arc::new(next));
++    }
++
++    fn publish_if_open(&self, next: Arc<AudioPublication>) -> Arc<AudioPublication> {
++        // A concurrent stop must win over a late negotiated update or rollback.
++        self.publication.rcu(|current| match current.as_ref() {
++            AudioPublication::Retired => current.clone(),
++            _ => next.clone(),
++        })
+     }
+ 
+     fn renew(&self, epoch: Option<Arc<BoundAudioEpoch>>) {
+         if let Some(epoch) = epoch {
+-            self.publish(epoch.codec.clone());
++            self.publish(epoch.codec.clone(), epoch.sender.clone());
+         }
+     }
+ 
+     pub(super) fn retire(&self) {
+-        self.retired.store(true, Ordering::Release);
+-        self.epoch.store(None);
++        self.publication.store(Arc::new(AudioPublication::Retired));
++    }
++
++    fn matches(&self, epoch: &Arc<BoundAudioEpoch>) -> bool {
++        matches!(&**self.publication.load(), AudioPublication::Live(current) if Arc::ptr_eq(current, epoch))
+     }
+ 
+     fn current(&self, epoch: &Arc<BoundAudioEpoch>, muted: bool) -> bool {
+-        !self.retired.load(Ordering::Acquire)
+-            && self.enabled.load(Ordering::Acquire)
++        self.enabled.load(Ordering::Acquire)
+             && self.muted.load(Ordering::Acquire) == muted
+-            && self
+-                .epoch
+-                .load()
+-                .as_ref()
+-                .is_some_and(|current| Arc::ptr_eq(current, epoch))
++            && self.matches(epoch)
+     }
+ }
+ 
+@@ -138,7 +152,7 @@
+         mut audio_frame: AudioFrame,
+         owner_current: &(dyn Fn() -> bool + Sync),
+     ) -> Result<bool> {
+-        let Some(epoch) = target.epoch.load_full() else {
++        let Some(epoch) = target.receive_epoch() else {
+             return Ok(false);
+         };
+         let muted = target.muted.load(Ordering::Acquire);
+@@ -161,7 +175,7 @@
+         let packets = epoch.codec.encode_packets(&audio_frame).await?;
+         let mut submitted = false;
+         for packet in packets {
+-            if !target
++            if !epoch
+                 .sender
+                 .send_packet_with_pt_if_current(
+                     packet.timestamp,
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -2217,7 +2217,13 @@
+                 .set_telephone_event_codecs(&telephone_events)
+                 .map_err(|_| Error::config("invalid telephone-event mapping"))?;
+             if let Some(audio) = cut {
+-                audio.publish(replacement_runtime.as_ref().unwrap_or(&old_runtime).clone());
++                let sender = rtp_session
++                    .send_handle()
++                    .ok_or_else(|| Error::config("Owned RTP session has no ordered send handle"))?;
++                audio.publish(
++                    replacement_runtime.as_ref().unwrap_or(&old_runtime).clone(),
++                    sender,
++                );
+             }
+         }
+ 
+diff --git a/crates/sip/rvoip-sip/src/session_registry.rs b/crates/sip/rvoip-sip/src/session_registry.rs
+--- a/crates/sip/rvoip-sip/src/session_registry.rs
++++ b/crates/sip/rvoip-sip/src/session_registry.rs
+@@ -1829,6 +1829,7 @@
+         let writer = adapter.bind_audio_writer(&handle).unwrap();
+         let dialog_rtp = controller.get_rtp_session(&media).await.unwrap();
+         let held_rtp = dialog_rtp.lock().await;
++        let transport = Arc::downgrade(&held_rtp.transport());
+         let registry = store.registry().clone();
+         let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+         let (release_tx, release_rx) = std::sync::mpsc::channel();
+@@ -1932,6 +1933,15 @@
+             .unwrap());
+         assert!(successor.try_recv_from(&mut bytes).is_err());
+ 
++        drop(dialog_rtp);
++        controller.stop_media(&media).await.unwrap();
++        tokio::time::timeout(Duration::from_secs(2), async {
++            while transport.upgrade().is_some() {
++                tokio::time::sleep(Duration::from_millis(1)).await;
++            }
++        })
++        .await
++        .expect("a stale bound writer retained the stopped UDP transport");
+         store.remove_session_exact(&handle).await.unwrap();
+         assert!(writer
+             .send(AudioFrame::new(payload(0), 8000, 1, 960))

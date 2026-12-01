@@ -1,0 +1,202 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -996,6 +996,21 @@
+         Ok(())
+     }
+ 
++    /// Codec-only negotiation still retires the exact old packet route, while
++    /// preserving both directional cipher owners and their consumed indexes.
++    pub async fn set_remote_media_peers_with_hook(
++        &self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        self.validate_media_peers(rtp, rtcp, mux)?;
++        self.ownership
++            .negotiate_with(rtp, rtcp, mux, before_publish);
++        Ok(())
++    }
++
+     fn validate_media_peers(&self, rtp: SocketAddr, rtcp: SocketAddr, mux: bool) -> Result<()> {
+         if self.closed.load(Ordering::Acquire)
+             || rtp.port() == 0
+@@ -1348,14 +1363,33 @@
+         dest: SocketAddr,
+         buffer: &mut BytesMut,
+     ) -> Result<()> {
+-        let original = self.ownership.snapshot();
+-        if let Some(protected) = self.ownership.protect_rtp(&original, packet)? {
++        let owner = self.packet_owner(false);
++        self.send_rtp_with_buffer_owned(&owner, packet, dest, buffer)
++            .await
++    }
++
++    /// Bound RTP senders capture this owner before checking their original
++    /// payload epoch. It remains exact through protection and final wire IO.
++    pub(crate) async fn send_rtp_with_buffer_owned(
++        &self,
++        owner: &TransportPacketOwner,
++        packet: &RtpPacket,
++        dest: SocketAddr,
++        buffer: &mut BytesMut,
++    ) -> Result<()> {
++        if owner.rtcp {
++            return Err(Error::InvalidState(
++                "RTCP owner cannot authorize RTP".into(),
++            ));
++        }
++        let original = &owner.original;
++        if let Some(protected) = self.ownership.protect_rtp(original, packet)? {
+             let data = protected.serialize_into(buffer)?;
+-            self.send_rtp_wire_bytes(&original, &data, dest).await
++            self.send_rtp_wire_bytes(original, &data, dest).await
+         } else {
+             buffer.clear();
+             let data = packet.serialize_into(buffer)?;
+-            self.send_rtp_wire_bytes(&original, &data, dest).await
++            self.send_rtp_wire_bytes(original, &data, dest).await
+         }
+     }
+ }
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -125,6 +125,14 @@
+         !self.closed.load(Ordering::Acquire)
+             && Self::crypto_matches(&current.crypto, &original.crypto)
+             && Arc::ptr_eq(&current.route.rtp_epoch, &original.route.rtp_epoch)
++    }
++
++    fn current_rtp_send(&self, original: &Arc<TransportSnapshot>) -> bool {
++        let current = self.state.load();
++        !self.closed.load(Ordering::Acquire)
++            && Self::crypto_matches(&current.crypto, &original.crypto)
++            && Arc::ptr_eq(&current.route.rtp_epoch, &original.route.rtp_epoch)
++            && Arc::ptr_eq(&current.route.send_epoch, &original.route.send_epoch)
+     }
+ 
+     pub(super) fn current_rtcp(&self, original: &Arc<TransportSnapshot>) -> bool {
+@@ -451,12 +459,24 @@
+     }
+ 
+     pub(super) fn negotiate(&self, rtp: SocketAddr, rtcp: SocketAddr, mux: bool) {
++        self.negotiate_with(rtp, rtcp, mux, || {})
++    }
++
++    pub(super) fn negotiate_with(
++        &self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        before_publish: impl FnOnce() + Send,
++    ) {
+         let _control = self.crypto_update.lock();
++        let route = Self::negotiated_route(rtp, rtcp, mux);
+         let _publish = self.admission.write();
+         let current = self.state.load_full();
++        before_publish();
+         self.state.store(Arc::new(TransportSnapshot {
+             crypto: current.crypto.clone(),
+-            route: Self::negotiated_route(rtp, rtcp, mux),
++            route,
+         }));
+     }
+ 
+@@ -664,6 +684,18 @@
+     _guard: RwLockReadGuard<'a, ()>,
+ }
+ impl TransportPacketOwner {
++    pub(crate) fn rtp_peer(&self) -> Option<SocketAddr> {
++        self.original.route.rtp
++    }
++
++    pub(crate) fn current_for_send(&self) -> bool {
++        if self.rtcp {
++            self.publication.current_rtcp(&self.original)
++        } else {
++            self.publication.current_rtp_send(&self.original)
++        }
++    }
++
+     pub fn current(&self) -> bool {
+         if self.rtcp {
+             self.publication.current_rtcp(&self.original)
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -903,3 +903,72 @@
+     ownership_media(&mut events, 640).await;
+     transport.close().await.unwrap();
+ }
++
++#[tokio::test]
++async fn codec_only_post_protection_refusal_preserves_consumed_roc_and_next_wire_sequence() {
++    let transport = make_srtp_rollback_transport("same-key-post-protection-cut").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let destination = peer.local_addr().unwrap();
++    transport
++        .set_remote_media_peers(destination, destination, true)
++        .await
++        .unwrap();
++    let (_, mut receiver) = make_srtp_ctx_pair();
++    transport
++        .send_rtp(&ownership_packet(u16::MAX - 1, 320), destination)
++        .await
++        .unwrap();
++    let original_wire = ownership_wire(&peer).await;
++    receiver.unprotect(&original_wire).unwrap();
++    let original = transport.ownership.snapshot();
++    let original_owner = transport.packet_owner(false);
++    let packet = ownership_packet(u16::MAX, 480);
++    let protected = transport
++        .ownership
++        .protect_rtp(&original, &packet)
++        .unwrap()
++        .unwrap()
++        .serialize()
++        .unwrap();
++    let withdrew = AtomicBool::new(false);
++    transport
++        .set_remote_media_peers_with_hook(destination, destination, true, || {
++            withdrew.store(true, Ordering::SeqCst);
++        })
++        .await
++        .unwrap();
++    assert!(withdrew.load(Ordering::SeqCst));
++    assert!(Arc::ptr_eq(
++        &original.crypto.pair,
++        &transport.ownership.snapshot().crypto.pair
++    ));
++    assert!(!original_owner.current_for_send());
++    assert!(transport
++        .send_rtp_wire_bytes(&original, &protected, destination)
++        .await
++        .is_err());
++    let mut unused = [0; 2048];
++    assert!(
++        tokio::time::timeout(Duration::from_millis(30), peer.recv_from(&mut unused))
++            .await
++            .is_err()
++    );
++    // The consumed but unwired 65535 index is never rewound/reused. A gap
++    // followed by the original next sequence crosses ROC without reset.
++    assert!(transport.send_rtp(&packet, destination).await.is_err());
++    transport
++        .send_rtp(&ownership_packet(0, 640), destination)
++        .await
++        .unwrap();
++    let successor_wire = ownership_wire(&peer).await;
++    let decoded = receiver.unprotect(&successor_wire).unwrap();
++    assert_eq!(
++        (decoded.header.sequence_number, decoded.header.timestamp),
++        (0, 640)
++    );
++    assert!(receiver.unprotect(&original_wire).is_err());
++    assert!(receiver.unprotect(&successor_wire).is_err());
++    transport.close().await.unwrap();
++}

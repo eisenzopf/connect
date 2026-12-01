@@ -1,0 +1,949 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+index b06155b..9f16b60 100644
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -43,7 +43,7 @@ use crate::types::{AudioFrame, DialogId, MediaDirection, MediaSessionId};
+ use rvoip_rtp_core as rtp_core;
+ use rvoip_rtp_core::transport::{
+     AllocationStrategy, GlobalPortAllocator, PairingStrategy, PortAllocator, PortAllocatorConfig,
+-    SymmetricRtpPolicy,
++    SrtpContextRollback, SymmetricRtpPolicy,
+ };
+ use rvoip_rtp_core::{
+     RtpPacket, RtpSession, RtpSessionBufferConfig, RtpSessionConfig, RtpTransportBufferConfig,
+@@ -51,6 +51,16 @@ use rvoip_rtp_core::{
+
+ mod codec_runtime;
+
++enum NegotiatedTransportChange<'a> {
++    Ordinary,
++    ReplaceSecure {
++        send: rtp_core::srtp::SrtpContext,
++        receive: rtp_core::srtp::SrtpContext,
++        rollback: &'a mut Option<SrtpContextRollback>,
++    },
++    RestoreSecure(SrtpContextRollback),
++}
++
+ const RTP_REORDER_HOLD: Duration = Duration::from_millis(45);
+ const RTP_REORDER_MAX_PACKETS: usize = 64;
+ const RTP_MAX_CONCEALMENT_PACKETS: u16 = 8;
+@@ -2086,6 +2096,58 @@ impl MediaSessionController {
+     /// actual RTP-session mutations happen on the per-session Arc
+     /// after the map guards are released.
+     pub async fn update_media(&self, dialog_id: DialogId, config: MediaConfig) -> Result<()> {
++        self.update_negotiated_media(dialog_id, config, NegotiatedTransportChange::Ordinary)
++            .await
++    }
++
++    /// Prepare all media resources and then publish the exact negotiated
++    /// peer and SDES contexts together. Retain the physical rollback token
++    /// even when later reconciliation of this attempted update fails.
++    pub async fn update_media_with_secure_peers(
++        &self,
++        dialog_id: DialogId,
++        config: MediaConfig,
++        send: rtp_core::srtp::SrtpContext,
++        receive: rtp_core::srtp::SrtpContext,
++        rollback: &mut Option<SrtpContextRollback>,
++    ) -> Result<()> {
++        if rollback.is_some() {
++            return Err(Error::config("secure route already owns a rollback token"));
++        }
++        self.update_negotiated_media(
++            dialog_id,
++            config,
++            NegotiatedTransportChange::ReplaceSecure {
++                send,
++                receive,
++                rollback,
++            },
++        )
++        .await
++    }
++
++    /// Restore both physical peers and the exact previous SRTP state at the
++    /// same lower boundary, then restore the corresponding codec metadata.
++    pub async fn rollback_media_with_secure_peers(
++        &self,
++        dialog_id: DialogId,
++        config: MediaConfig,
++        rollback: SrtpContextRollback,
++    ) -> Result<()> {
++        self.update_negotiated_media(
++            dialog_id,
++            config,
++            NegotiatedTransportChange::RestoreSecure(rollback),
++        )
++        .await
++    }
++
++    async fn update_negotiated_media(
++        &self,
++        dialog_id: DialogId,
++        config: MediaConfig,
++        transport_change: NegotiatedTransportChange<'_>,
++    ) -> Result<()> {
+         info!("Updating media session for dialog: {}", dialog_id);
+
+         let update_lock = self
+@@ -2144,10 +2206,22 @@ impl MediaSessionController {
+                 "telephone event conflicts with primary audio",
+             ));
+         }
++        RtpSession::validate_telephone_event_codecs(new_format.payload_type, &telephone_events)
++            .map_err(|_| Error::config("invalid telephone-event mapping"))?;
+         let rtcp_peer = config
+             .remote_addr
+             .map(|remote| config.rtcp_peer(remote))
+             .transpose()?;
++        if matches!(
++            &transport_change,
++            NegotiatedTransportChange::ReplaceSecure { .. }
++        ) && config.remote_addr.is_none()
++        {
++            return Err(Error::config(
++                "secure route requires a negotiated remote peer",
++            ));
++        }
++        let transport_changed = !matches!(&transport_change, NegotiatedTransportChange::Ordinary);
+         let old_rtcp_peer = old_config
+             .remote_addr
+             .map(|remote| old_config.rtcp_peer(remote))
+@@ -2216,21 +2290,61 @@ impl MediaSessionController {
+             // outer dialog session does not disturb the live packet epoch.
+             let cut = bound_audio
+                 .as_ref()
+-                .filter(|_| codec_changed || remote_changed);
+-            let previous_epoch = cut.and_then(|audio| audio.begin_update());
+-            if let Some(remote_addr) = config.remote_addr.filter(|_| remote_changed) {
+-                let (rtcp, mux) = rtcp_peer.expect("validated remote RTCP peer");
+-                if rtp_session
+-                    .set_remote_media_peers(remote_addr, rtcp, mux)
+-                    .await
+-                    .is_err()
+-                {
+-                    // Peer validation failed before changing the transport.
+-                    if let Some(audio) = cut {
+-                        audio.restore(previous_epoch);
++                .filter(|_| codec_changed || remote_changed || transport_changed);
++            let mut previous_epoch = None;
++            let mut before_publish = || {
++                previous_epoch = cut.and_then(|audio| audio.begin_update());
++            };
++            let result = match transport_change {
++                NegotiatedTransportChange::Ordinary => {
++                    before_publish();
++                    if let Some(remote_addr) = config.remote_addr.filter(|_| remote_changed) {
++                        let (rtcp, mux) = rtcp_peer.expect("validated remote RTCP peer");
++                        rtp_session
++                            .set_remote_media_peers(remote_addr, rtcp, mux)
++                            .await
++                    } else {
++                        Ok(())
+                     }
+-                    return Err(Error::config("invalid RTCP media transport"));
+                 }
++                NegotiatedTransportChange::ReplaceSecure {
++                    send,
++                    receive,
++                    rollback,
++                } => {
++                    let rtp = config.remote_addr.expect("validated secure RTP peer");
++                    let (rtcp, mux) = rtcp_peer.expect("validated secure RTCP peer");
++                    rtp_session
++                        .replace_secure_remote_media_peers(
++                            rtp,
++                            rtcp,
++                            mux,
++                            send,
++                            receive,
++                            before_publish,
++                        )
++                        .await
++                        .map(|token| {
++                            *rollback = Some(token);
++                        })
++                }
++                NegotiatedTransportChange::RestoreSecure(rollback) => {
++                    rtp_session
++                        .rollback_secure_remote_media_peers(
++                            rollback,
++                            config.remote_addr,
++                            before_publish,
++                        )
++                        .await
++                }
++            };
++            if let Err(error) = result {
++                if let (Some(audio), Some(previous_epoch)) = (cut, previous_epoch) {
++                    audio.restore(Some(previous_epoch));
++                }
++                return Err(Error::config(format!(
++                    "negotiated RTP transport refused: {error}"
++                )));
+             }
+             if codec_changed {
+                 rtp_session.set_payload_type(new_format.payload_type);
+diff --git a/crates/media/rtp-core/src/api/server/transport/default.rs b/crates/media/rtp-core/src/api/server/transport/default.rs
+index a599acf..a42ba71 100644
+--- a/crates/media/rtp-core/src/api/server/transport/default.rs
++++ b/crates/media/rtp-core/src/api/server/transport/default.rs
+@@ -550,8 +550,10 @@ impl MediaTransportServer for DefaultMediaTransportServer {
+                             );
+                         }
+                     }
+-                    crate::traits::RtpEvent::RtcpReceived { source, .. } => {
+-                        debug!("RtpEvent::RtcpReceived from {}", source);
++                    crate::traits::RtpEvent::RtcpReceived { source, owner, .. } => {
++                        if owner.as_ref().is_none_or(|owner| owner.current()) {
++                            debug!("RtpEvent::RtcpReceived from {}", source);
++                        }
+                     }
+                     crate::traits::RtpEvent::Error(e) => {
+                         error!("Transport error: {}", e);
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index c32c5d5..d711390 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -26,7 +26,8 @@ use crate::error::Error;
+ use crate::packet::{RtpHeader, RtpPacket};
+ use crate::telephone_event::{DtmfDecodeSnapshot, DtmfDecoder, TelephoneEventCodec};
+ use crate::transport::{
+-    RtpTransport, RtpTransportBufferConfig, RtpTransportConfig, SymmetricRtpPolicy, UdpRtpTransport,
++    RtpTransport, RtpTransportBufferConfig, RtpTransportConfig, SrtpContextRollback,
++    SymmetricRtpPolicy, TransportPacketOwner, UdpRtpTransport,
+ };
+ use crate::{Result, RtpSsrc, RtpTimestamp};
+
+@@ -141,10 +142,18 @@ fn build_voip_metrics_xr(
+     Some(xr)
+ }
+
+-#[derive(Debug, Clone, Copy)]
++#[derive(Debug, Clone)]
+ struct ReceivedSenderReport {
+     lsr: u32,
+     received_at: Instant,
++    owner: Option<TransportPacketOwner>,
++}
++impl ReceivedSenderReport {
++    fn current(&self) -> bool {
++        self.owner
++            .as_ref()
++            .is_none_or(TransportPacketOwner::current)
++    }
+ }
+
+ /// RTP session queue sizing.
+@@ -301,7 +310,7 @@ impl Default for RtpSessionConfig {
+
+ struct RtpPacketSender {
+     transport: Arc<dyn RtpTransport>,
+-    remote_addr: parking_lot::RwLock<Option<SocketAddr>>,
++    remote_addr: arc_swap::ArcSwapOption<SocketAddr>,
+     ssrc: RtpSsrc,
+     sequence: Arc<AtomicU16>,
+     stats: Arc<parking_lot::Mutex<RtpSessionStats>>,
+@@ -331,7 +340,7 @@ impl RtpPacketSender {
+         let capacity = capacity.max(1);
+         Self {
+             transport,
+-            remote_addr: parking_lot::RwLock::new(remote_addr),
++            remote_addr: arc_swap::ArcSwapOption::new(remote_addr.map(Arc::new)),
+             ssrc,
+             sequence,
+             stats,
+@@ -391,9 +400,9 @@ impl RtpPacketSender {
+             if let Some(udp) = self.transport.as_any().downcast_ref::<UdpRtpTransport>() {
+                 udp.remote_rtp_addr()
+                     .await
+-                    .or_else(|| *self.remote_addr.read())
++                    .or_else(|| self.remote_addr.load().as_deref().copied())
+             } else {
+-                *self.remote_addr.read()
++                self.remote_addr.load().as_deref().copied()
+             };
+         // Read the actual destination before checking the prepared epoch. An
+         // old payload therefore cannot be sent to a peer published by a newer
+@@ -441,7 +450,7 @@ impl RtpPacketSender {
+     }
+
+     fn set_remote_addr(&self, addr: SocketAddr) {
+-        *self.remote_addr.write() = Some(addr);
++        self.remote_addr.store(Some(Arc::new(addr)));
+     }
+
+     fn queue_diagnostics(&self) -> (usize, usize) {
+@@ -550,6 +559,9 @@ pub enum RtpSessionEvent {
+
+         /// Optional reason text
+         reason: Option<String>,
++
++        /// Original authenticated receive owner, when supplied by transport.
++        owner: Option<TransportPacketOwner>,
+     },
+
+     /// New stream detected with a specific SSRC
+@@ -579,6 +591,9 @@ pub enum RtpSessionEvent {
+
+         /// Report blocks
+         report_blocks: Vec<crate::packet::rtcp::RtcpReportBlock>,
++
++        /// Original authenticated receive owner. Locally generated events have none.
++        owner: Option<TransportPacketOwner>,
+     },
+
+     /// RTCP Receiver Report received
+@@ -588,6 +603,9 @@ pub enum RtpSessionEvent {
+
+         /// Report blocks
+         report_blocks: Vec<crate::packet::rtcp::RtcpReportBlock>,
++
++        /// Original authenticated receive owner. Locally generated events have none.
++        owner: Option<TransportPacketOwner>,
+     },
+
+     /// RFC 4733 telephone-event (DTMF / fax / modem tone) received.
+@@ -596,6 +614,19 @@ pub enum RtpSessionEvent {
+     DtmfReceived(crate::telephone_event::ReceivedDtmfEvent),
+ }
+
++impl RtpSessionEvent {
++    /// Expired authenticated RTCP observations cannot affect a successor.
++    /// Consumers of a deferred RTCP action should retain the same owner.
++    pub fn rtcp_owner(&self) -> Option<&TransportPacketOwner> {
++        match self {
++            Self::Bye { owner, .. }
++            | Self::RtcpSenderReport { owner, .. }
++            | Self::RtcpReceiverReport { owner, .. } => owner.as_ref(),
++            _ => None,
++        }
++    }
++}
++
+ /// An immutable, validated control publication for the receive worker.
+ #[derive(Default)]
+ struct TelephonePayloads {
+@@ -1023,173 +1054,125 @@ impl RtpSession {
+                     // STUN belongs to the ICE agent subscribed on the same
+                     // bus, not to the RTP session.
+                     Ok(crate::traits::RtpEvent::StunPacket { .. }) => continue,
+-                    Ok(crate::traits::RtpEvent::RtcpReceived { data, source: _ }) => {
+-                        // Parse the complete compound packet. Unknown but
+-                        // well-formed members are retained by the tolerant
+-                        // parser and ignored by the production handler.
+-                        match crate::packet::rtcp::RtcpCompoundPacket::parse_tolerant(&data) {
+-                            Ok(compound) => {
+-                                for rtcp_member in compound.packets {
+-                                    let rtcp_packet = match rtcp_member {
+-                                        crate::packet::rtcp::RtcpCompoundMember::Known(packet) => {
+-                                            packet
+-                                        }
+-                                        crate::packet::rtcp::RtcpCompoundMember::Unknown(
+-                                            unknown,
+-                                        ) => {
+-                                            trace!(
+-                                                "Ignoring unimplemented RTCP packet type {}",
+-                                                unknown.packet_type
+-                                            );
+-                                            continue;
+-                                        }
++                    Ok(crate::traits::RtpEvent::RtcpReceived { data, owner, .. }) => {
++                        if owner.as_ref().is_some_and(|owner| !owner.current()) {
++                            continue;
++                        }
++                        // Parse outside transport publication admission. Each
++                        // member first reserves its exact original owner and
++                        // takes only nonwaiting media-local statistics access.
++                        let compound =
++                            match crate::packet::rtcp::RtcpCompoundPacket::parse_tolerant(&data) {
++                                Ok(compound) => compound,
++                                Err(error) => {
++                                    warn!("Failed to parse compound RTCP packet: {error}");
++                                    continue;
++                                }
++                            };
++                        for member in compound.packets {
++                            use crate::packet::rtcp::{RtcpCompoundMember, RtcpPacket};
++                            let RtcpCompoundMember::Known(packet) = member else {
++                                continue;
++                            };
++                            let _admission = match owner.as_ref() {
++                                Some(owner) => {
++                                    let Some(admission) = owner.try_admit() else {
++                                        break;
+                                     };
+-                                    match rtcp_packet {
+-                                        crate::packet::rtcp::RtcpPacket::Goodbye(bye) => {
+-                                            // Extract the SSRC and reason
+-                                            if !bye.sources.is_empty() {
+-                                                let source_ssrc = bye.sources[0];
+-
+-                                                // Broadcast BYE event
+-                                                let _ = event_tx_recv.send(RtpSessionEvent::Bye {
+-                                                    ssrc: source_ssrc,
+-                                                    reason: bye.reason,
+-                                                });
+-
+-                                                info!(
+-                                                    "Received RTCP BYE from SSRC={:08x}",
+-                                                    source_ssrc
+-                                                );
+-                                            }
+-                                        }
+-                                        crate::packet::rtcp::RtcpPacket::SenderReport(sr) => {
+-                                            // Process sender report
+-                                            let report_ssrc = sr.ssrc;
+-
+-                                            debug!(
+-                                                "Received RTCP SR from SSRC={:08x}",
+-                                                report_ssrc
+-                                            );
+-
+-                                            let sender_report = ReceivedSenderReport {
+-                                                lsr: sr.ntp_timestamp.to_u32(),
+-                                                received_at: Instant::now(),
+-                                            };
+-                                            received_sender_reports
+-                                                .insert(report_ssrc, sender_report);
+-
+-                                            // Update stream statistics if RTP for this source
+-                                            // has already created the stream. The retained map
+-                                            // above covers the SR-before-RTP ordering.
+-                                            if let Some(mut stream) =
+-                                                streams_map.get_mut(&report_ssrc)
+-                                            {
+-                                                stream.update_last_sr_info(
+-                                                    sender_report.lsr,
+-                                                    sender_report.received_at,
+-                                                );
+-
+-                                                debug!(
+-                                                    "Updated RTCP SR info for stream SSRC={:08x}",
+-                                                    report_ssrc
+-                                                );
+-                                            }
+-
+-                                            // If media sync is enabled, update it
+-                                            if let Some(sync) = &media_sync {
+-                                                if let Ok(mut media_sync) = sync.write() {
+-                                                    // Update synchronization data
+-                                                    media_sync.update_from_sr(
+-                                                        report_ssrc,
+-                                                        sr.ntp_timestamp,
+-                                                        sr.rtp_timestamp,
+-                                                    );
+-                                                }
+-                                            }
+-
+-                                            // An SR may carry the same report blocks as an RR.
+-                                            // Measure RTT from either packet type; otherwise a
+-                                            // bidirectional peer that sends SRs never populates
+-                                            // quality RTT despite reflecting our timestamps.
+-                                            for block in &sr.report_blocks {
+-                                                if block.ssrc == ssrc {
+-                                                    if let Some(rtt_ms) = compact_ntp_rtt_ms(
+-                                                        block.last_sr,
+-                                                        block.delay_since_last_sr,
+-                                                    ) {
+-                                                        stats_recv.lock().rtt_ms = Some(rtt_ms);
+-                                                    }
+-                                                }
+-                                            }
+-
+-                                            // Emit SR event for external processing
+-                                            let _ = event_tx_recv.send(
+-                                                RtpSessionEvent::RtcpSenderReport {
+-                                                    ssrc: report_ssrc,
+-                                                    ntp_timestamp: sr.ntp_timestamp,
+-                                                    rtp_timestamp: sr.rtp_timestamp,
+-                                                    packet_count: sr.sender_packet_count,
+-                                                    octet_count: sr.sender_octet_count,
+-                                                    report_blocks: sr.report_blocks,
+-                                                },
++                                    Some(admission)
++                                }
++                                None => None,
++                            };
++                            let event = match packet {
++                                RtcpPacket::Goodbye(bye) => {
++                                    bye.sources
++                                        .first()
++                                        .copied()
++                                        .map(|ssrc| RtpSessionEvent::Bye {
++                                            ssrc,
++                                            reason: bye.reason,
++                                            owner: owner.clone(),
++                                        })
++                                }
++                                RtcpPacket::SenderReport(sr) => {
++                                    let report = ReceivedSenderReport {
++                                        lsr: sr.ntp_timestamp.to_u32(),
++                                        received_at: Instant::now(),
++                                        owner: owner.clone(),
++                                    };
++                                    if let Some(entry) = received_sender_reports.try_entry(sr.ssrc)
++                                    {
++                                        entry.insert(report.clone());
++                                    }
++                                    if let dashmap::try_result::TryResult::Present(mut stream) =
++                                        streams_map.try_get_mut(&sr.ssrc)
++                                    {
++                                        stream.update_last_sr_info(report.lsr, report.received_at);
++                                    }
++                                    if let Some(sync) = &media_sync {
++                                        if let Ok(mut media_sync) = sync.try_write() {
++                                            media_sync.update_from_sr(
++                                                sr.ssrc,
++                                                sr.ntp_timestamp,
++                                                sr.rtp_timestamp,
+                                             );
+                                         }
+-                                        crate::packet::rtcp::RtcpPacket::ReceiverReport(rr) => {
+-                                            // Process receiver report
+-                                            let report_ssrc = rr.ssrc;
+-
+-                                            debug!(
+-                                        "Received RTCP RR from SSRC={:08x} with {} report blocks",
+-                                        report_ssrc,
+-                                        rr.report_blocks.len()
+-                                    );
+-
+-                                            // If there's a report block about our SSRC, process it
+-                                            for block in &rr.report_blocks {
+-                                                if block.ssrc == ssrc {
+-                                                    debug!(
+-                                                "Processing report block about our SSRC={:08x}",
+-                                                ssrc
+-                                            );
+-
+-                                                    // This block describes loss of our outbound
+-                                                    // stream. Keep the session's `packets_lost`
+-                                                    // counter reserved for locally observed
+-                                                    // inbound sequence gaps.
+-                                                    let fraction_lost =
+-                                                        block.fraction_lost as f64 / 256.0;
+-                                                    debug!(
+-                                                        "Remote-reported outbound packet loss: {}% (fraction={}, cumulative={})",
+-                                                        fraction_lost * 100.0,
+-                                                        block.fraction_lost,
+-                                                        block.cumulative_lost
+-                                                    );
+-                                                    if let Some(rtt_ms) = compact_ntp_rtt_ms(
+-                                                        block.last_sr,
+-                                                        block.delay_since_last_sr,
+-                                                    ) {
+-                                                        stats_recv.lock().rtt_ms = Some(rtt_ms);
+-                                                    }
+-                                                }
+-                                            }
+-
+-                                            // Emit RR event for external processing
+-                                            let _ = event_tx_recv.send(
+-                                                RtpSessionEvent::RtcpReceiverReport {
+-                                                    ssrc: report_ssrc,
+-                                                    report_blocks: rr.report_blocks,
+-                                                },
+-                                            );
++                                    }
++                                    let report_blocks = sr.report_blocks;
++                                    if let Some(mut stats) = stats_recv.try_lock() {
++                                        // The final valid same-SSRC block has
++                                        // the same precedence as the prior loop.
++                                        if let Some(rtt_ms) = report_blocks
++                                            .iter()
++                                            .rev()
++                                            .filter(|block| block.ssrc == ssrc)
++                                            .find_map(|block| {
++                                                compact_ntp_rtt_ms(
++                                                    block.last_sr,
++                                                    block.delay_since_last_sr,
++                                                )
++                                            })
++                                        {
++                                            stats.rtt_ms = Some(rtt_ms);
+                                         }
+-                                        // Handle other RTCP packet types as needed.
+-                                        other => {
+-                                            trace!("Received RTCP packet: {:?}", other);
++                                    }
++                                    Some(RtpSessionEvent::RtcpSenderReport {
++                                        ssrc: sr.ssrc,
++                                        ntp_timestamp: sr.ntp_timestamp,
++                                        rtp_timestamp: sr.rtp_timestamp,
++                                        packet_count: sr.sender_packet_count,
++                                        octet_count: sr.sender_octet_count,
++                                        report_blocks,
++                                        owner: owner.clone(),
++                                    })
++                                }
++                                RtcpPacket::ReceiverReport(rr) => {
++                                    if let Some(mut stats) = stats_recv.try_lock() {
++                                        if let Some(rtt_ms) = rr
++                                            .report_blocks
++                                            .iter()
++                                            .rev()
++                                            .filter(|block| block.ssrc == ssrc)
++                                            .find_map(|block| {
++                                                compact_ntp_rtt_ms(
++                                                    block.last_sr,
++                                                    block.delay_since_last_sr,
++                                                )
++                                            })
++                                        {
++                                            stats.rtt_ms = Some(rtt_ms);
+                                         }
+                                     }
++                                    Some(RtpSessionEvent::RtcpReceiverReport {
++                                        ssrc: rr.ssrc,
++                                        report_blocks: rr.report_blocks,
++                                        owner: owner.clone(),
++                                    })
+                                 }
+-                            }
+-                            Err(error) => {
+-                                warn!("Failed to parse compound RTCP packet: {}", error);
++                                _ => None,
++                            };
++                            if let Some(event) = event {
++                                let _ = event_tx_recv.send(event);
+                             }
+                         }
+                     }
+@@ -1272,8 +1255,9 @@ impl RtpSession {
+                                 info!("New RTP stream detected with SSRC={:08x}", packet_ssrc);
+                                 let mut stream =
+                                     RtpStream::new(packet_ssrc, clock_rate.load(Ordering::Relaxed));
+-                                if let Some(sender_report) =
+-                                    received_sender_reports.get(&packet_ssrc)
++                                if let Some(sender_report) = received_sender_reports
++                                    .get(&packet_ssrc)
++                                    .filter(|report| report.current())
+                                 {
+                                     stream.update_last_sr_info(
+                                         sender_report.lsr,
+@@ -1412,9 +1396,9 @@ impl RtpSession {
+                         if let Some(udp) = transport.as_any().downcast_ref::<UdpRtpTransport>() {
+                             udp.remote_rtcp_addr()
+                                 .await
+-                                .or_else(|| *report_sender.remote_addr.read())
++                                .or_else(|| report_sender.remote_addr.load().as_deref().copied())
+                         } else {
+-                            *report_sender.remote_addr.read()
++                            report_sender.remote_addr.load().as_deref().copied()
+                         };
+                     let Some(remote_addr) = remote_addr else {
+                         continue; // SDP has not supplied a peer yet.
+@@ -1483,6 +1467,7 @@ impl RtpSession {
+                                     rtp_timestamp: sr.rtp_timestamp,
+                                     packet_count: sr.sender_packet_count,
+                                     octet_count: sr.sender_octet_count,
++                                    owner: None,
+                                     report_blocks: sr.report_blocks.clone(),
+                                 });
+                             }
+@@ -1634,6 +1619,76 @@ impl RtpSession {
+         Ok(())
+     }
+
++    /// Publish one negotiated secure RTP/RTCP tuple and both cipher owners.
++    pub async fn replace_secure_remote_media_peers(
++        &mut self,
++        rtp: SocketAddr,
++        rtcp: SocketAddr,
++        mux: bool,
++        send: crate::srtp::SrtpContext,
++        receive: crate::srtp::SrtpContext,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<SrtpContextRollback> {
++        let udp = self
++            .transport
++            .as_any()
++            .downcast_ref::<UdpRtpTransport>()
++            .ok_or_else(|| {
++                Error::InvalidState(
++                    "negotiated secure route requires the owned UDP transport".into(),
++                )
++            })?;
++        let remote = Arc::new(rtp);
++        let packet_sender = self.packet_sender.clone();
++        let rollback = udp
++            .replace_secure_media_peers(rtp, rtcp, mux, send, receive, move || {
++                before_publish();
++                packet_sender.remote_addr.store(Some(remote));
++            })
++            .await?;
++        self.config.remote_addr = Some(rtp);
++        self.stats.lock().remote_addr = Some(rtp);
++        Ok(rollback)
++    }
++
++    /// Restore the original peer and exact retained cipher state at one gate.
++    /// The rollback token owns the actual physical peers. The separately
++    /// retained configuration supplies only the updated session metadata.
++    pub async fn rollback_secure_remote_media_peers(
++        &mut self,
++        rollback: SrtpContextRollback,
++        original_configured_peer: Option<SocketAddr>,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        let udp = self
++            .transport
++            .as_any()
++            .downcast_ref::<UdpRtpTransport>()
++            .ok_or_else(|| {
++                Error::InvalidState(
++                    "negotiated secure route requires the owned UDP transport".into(),
++                )
++            })?;
++        let remote = original_configured_peer.map(Arc::new);
++        let packet_sender = self.packet_sender.clone();
++        udp.rollback_secure_media_peers(rollback, move || {
++            before_publish();
++            packet_sender.remote_addr.store(remote);
++        })
++        .await?;
++        self.config.remote_addr = original_configured_peer;
++        self.stats.lock().remote_addr = original_configured_peer;
++        Ok(())
++    }
++
++    /// Check a negotiated telephone profile before any physical route update.
++    pub fn validate_telephone_event_codecs(
++        payload_type: u8,
++        codecs: &[TelephoneEventCodec],
++    ) -> Result<()> {
++        TelephonePayloads::prepare(payload_type, codecs).map(|_| ())
++    }
++
+     /// Get the local address
+     pub fn local_addr(&self) -> Result<SocketAddr> {
+         self.transport.local_rtp_addr()
+@@ -1880,7 +1935,11 @@ impl RtpSession {
+         // RTCP update waits behind reconciliation and cannot be overwritten
+         // by an older retained snapshot.
+         if let Some(mut stream) = self.streams.get_mut(&ssrc) {
+-            if let Some(sender_report) = self.received_sender_reports.get(&ssrc) {
++            if let Some(sender_report) = self
++                .received_sender_reports
++                .get(&ssrc)
++                .filter(|report| report.current())
++            {
+                 stream.update_last_sr_info(sender_report.lsr, sender_report.received_at);
+             }
+         }
+diff --git a/crates/media/rtp-core/src/traits/mod.rs b/crates/media/rtp-core/src/traits/mod.rs
+index faf15d1..1c0d5ec 100644
+--- a/crates/media/rtp-core/src/traits/mod.rs
++++ b/crates/media/rtp-core/src/traits/mod.rs
+@@ -92,6 +92,9 @@ pub enum RtpEvent {
+
+         /// Source address
+         source: SocketAddr,
++
++        /// Exact original transport publication, when the transport owns it.
++        owner: Option<crate::transport::TransportPacketOwner>,
+     },
+
+     /// Transport error occurred
+diff --git a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+index d409400..95e35f5 100644
+--- a/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
++++ b/crates/sip/rvoip-sip/src/adapters/media_adapter.rs
+@@ -1273,7 +1273,9 @@ impl BoundAudioWriter {
+
+     pub(crate) async fn send_if_current(&self, frame: AudioFrame) -> Result<bool> {
+         if !self.is_current() {
+-            return Err(SessionError::InvalidTransition("SIP audio route retired".into()));
++            return Err(SessionError::InvalidTransition(
++                "SIP audio route retired".into(),
++            ));
+         }
+         self.frames.fetch_add(1, Ordering::Relaxed);
+         self.samples
+@@ -2104,6 +2106,8 @@ impl MediaAdapter {
+         &self,
+         dialog_id: &DialogId,
+         negotiated: &NegotiatedConfig,
++        srtp: Option<SrtpPair>,
++        rollback: &mut Option<rvoip_rtp_core::transport::SrtpContextRollback>,
+     ) -> Result<()> {
+         let mut config = self
+             .controller
+@@ -2148,12 +2152,27 @@ impl MediaAdapter {
+             .with_amr_dtx(self.amr_dtx)
+             .with_amr_auto_cmr(self.amr_auto_cmr);
+
+-        self.controller
+-            .update_media(dialog_id.clone(), config)
+-            .await
+-            .map_err(|e| {
+-                SessionError::MediaError(format!("Failed to apply negotiated media config: {}", e))
+-            })
++        let result = match srtp {
++            Some(pair) => {
++                self.controller
++                    .update_media_with_secure_peers(
++                        dialog_id.clone(),
++                        config,
++                        pair.send_ctx,
++                        pair.recv_ctx,
++                        rollback,
++                    )
++                    .await
++            }
++            None => {
++                self.controller
++                    .update_media(dialog_id.clone(), config)
++                    .await
++            }
++        };
++        result.map_err(|e| {
++            SessionError::MediaError(format!("Failed to apply negotiated media config: {e}"))
++        })
+     }
+
+     /// Set the static public RTP address advertised in SDP. The IP address
+@@ -3550,21 +3569,19 @@ impl MediaAdapter {
+                         ))
+                     })?;
+             }
+-            self.apply_negotiated_media_config(&dialog_id, &staged.config)
+-                .await?;
+-
+-            if let Some((_, pair)) = self.negotiated_srtp.remove(&negotiation_key) {
+-                let suite = pair.suite;
+-                lower.srtp_rollback = Some(
+-                    self.controller
+-                        .prepare_srtp_context_swap(&dialog_id, pair.send_ctx, pair.recv_ctx)
+-                        .await
+-                        .map_err(|error| {
+-                            SessionError::MediaError(format!(
+-                                "Failed to install SRTP contexts: {error}"
+-                            ))
+-                        })?,
+-                );
++            let srtp = self
++                .negotiated_srtp
++                .remove(&negotiation_key)
++                .map(|(_, pair)| pair);
++            let suite = srtp.as_ref().map(|pair| pair.suite);
++            self.apply_negotiated_media_config(
++                &dialog_id,
++                &staged.config,
++                srtp,
++                &mut lower.srtp_rollback,
++            )
++            .await?;
++            if let Some(suite) = suite {
+                 Self::record_media_security_negotiated_lane_owned(session, suite, true);
+                 if srtp_diagnostics_enabled() {
+                     emit_srtp_diag(SdpDiagnostic::SrtpContextsInstalled);
+@@ -3582,14 +3599,20 @@ impl MediaAdapter {
+                 ));
+             }
+
+-            self.controller
+-                .establish_media_flow(&dialog_id, remote_addr)
+-                .await
+-                .map_err(|error| {
+-                    SessionError::MediaError(format!(
+-                        "Failed to establish negotiated media flow: {error}"
+-                    ))
+-                })?;
++            // Joint SDES publication already installed the exact peer. A
++            // second address update would invalidate its joint rollback token.
++            let flow = if lower.srtp_rollback.is_some() {
++                self.controller.start_audio_transmission(&dialog_id).await
++            } else {
++                self.controller
++                    .establish_media_flow(&dialog_id, remote_addr)
++                    .await
++            };
++            flow.map_err(|error| {
++                SessionError::MediaError(format!(
++                    "Failed to establish negotiated media flow: {error}"
++                ))
++            })?;
+             let media_direction = match staged.config.local_direction {
+                 crate::types::MediaDirection::SendRecv => {
+                     rvoip_media_core::types::MediaDirection::SendRecv
+@@ -3766,23 +3789,24 @@ impl MediaAdapter {
+         };
+         let dialog_id = lower.exact_media.dialog_id.clone();
+         let mut rollback_failures = Vec::new();
+-        if let Some(rollback) = lower.srtp_rollback.take() {
+-            if self
+-                .controller
+-                .rollback_srtp_context_swap(&dialog_id, rollback)
+-                .await
+-                .is_err()
+-            {
+-                rollback_failures.push("srtp");
++        let restored = match lower.srtp_rollback.take() {
++            Some(rollback) => {
++                self.controller
++                    .rollback_media_with_secure_peers(
++                        dialog_id.clone(),
++                        lower.previous_config,
++                        rollback,
++                    )
++                    .await
+             }
+-        }
+-        if self
+-            .controller
+-            .update_media(dialog_id.clone(), lower.previous_config)
+-            .await
+-            .is_err()
+-        {
+-            rollback_failures.push("configuration");
++            None => {
++                self.controller
++                    .update_media(dialog_id.clone(), lower.previous_config)
++                    .await
++            }
++        };
++        if restored.is_err() {
++            rollback_failures.push("configuration/secure route");
+         }
+         let stable_direction = match lower.stable_local_direction {
+             crate::types::MediaDirection::SendRecv => {
+@@ -4152,16 +4176,31 @@ impl MediaAdapter {
+         Ok(())
+     }
+
+-    pub(crate) fn bind_audio_writer(&self, handle: &SessionRegistryHandle) -> Result<BoundAudioWriter> {
++    pub(crate) fn bind_audio_writer(
++        &self,
++        handle: &SessionRegistryHandle,
++    ) -> Result<BoundAudioWriter> {
+         let route = self.store.registry().audio_route(handle).ok_or_else(|| {
+-            SessionError::SessionNotFound(format!("No current audio mapping for {}", handle.session_id().0))
++            SessionError::SessionNotFound(format!(
++                "No current audio mapping for {}",
++                handle.session_id().0
++            ))
+         })?;
+-        let resource = self.media_resources.get(handle.session_id())
++        let resource = self
++            .media_resources
++            .get(handle.session_id())
+             .filter(|entry| entry.matches(handle, &route.id))
+             .and_then(|entry| entry.resource.upgrade())
+-            .ok_or_else(|| SessionError::SessionNotFound(format!("No audio resource for {}", handle.session_id().0)))?;
++            .ok_or_else(|| {
++                SessionError::SessionNotFound(format!(
++                    "No audio resource for {}",
++                    handle.session_id().0
++                ))
++            })?;
+         if resource.closing.load(Ordering::Acquire) || !route.is_current() {
+-            return Err(SessionError::InvalidTransition("SIP audio route retired during preparation".into()));
++            return Err(SessionError::InvalidTransition(
++                "SIP audio route retired during preparation".into(),
++            ));
+         }
+         let media = resource
+             .controller
