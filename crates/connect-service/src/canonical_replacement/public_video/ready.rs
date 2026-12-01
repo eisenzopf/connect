@@ -135,16 +135,18 @@ impl Runtime {
             .ok_or_else(|| Error::new("not-ready", "Original B transport is not started"))?;
         let historical = root.public_video.existing_ready(&marker)?;
         let requested = (!historical).then_some(root.deadline);
-        let release_origin = requested
-            .map(|until| {
+        let release_origin = if let Some(until) = requested {
+            Some(
                 a.receiver_video_release_origin(
                     root.origin.record_id(),
-                    root.handle.prepared_binding().generation(),
+                    root.public_video.reservation()?.target_generation(),
                     until,
                 )
-            })
-            .transpose()
-            .map_err(admission::authority_error)?;
+                .map_err(admission::authority_error)?,
+            )
+        } else {
+            None
+        };
         let original = Arc::try_unwrap(a)
             .map_err(|_| Error::new("conflict", "Original B Ready command remains aliased"))?;
         // Release BOTH original application and shared reply Readers before

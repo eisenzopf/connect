@@ -36,10 +36,10 @@ index 04776aab..85f23991 100644
      }
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
 new file mode 100644
-index 00000000..cb2cf8c4
+index 00000000..6d05b001
 --- /dev/null
 +++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,371 @@
 +//! The original signed B Ready request seals one exact physical delivery origin.
 +//! Its current installed route lease is supplied separately at publication.
 +use super::*;
@@ -58,6 +58,7 @@ index 00000000..cb2cf8c4
 +    cut: Identifier,
 +    stream: Identifier,
 +    target_generation: u64,
++    connection_generation: u64,
 +    stream_generation: u64,
 +    writer: String,
 +    ssrc: u32,
@@ -88,7 +89,7 @@ index 00000000..cb2cf8c4
 +            || offer["substrate"] != "websocket+webrtc"
 +            || preparation["profile"] != "connect-replacement-public-video-ready-v1"
 +            || preparation["operation_record_id"] != operation_record
-+            || b["connection_generation"].as_u64() != Some(target_generation)
++            || target_generation == 0
 +            || !self.supports_native_negotiation()
 +            || self.peer.is_none()
 +            || self.origin.lifetime.is_cancelled()
@@ -111,6 +112,10 @@ index 00000000..cb2cf8c4
 +            cut: id(readiness["source_cut_id"].as_str())?,
 +            stream: id(b["stream_id"].as_str())?,
 +            target_generation,
++            connection_generation: b["connection_generation"]
++                .as_u64()
++                .filter(|generation| *generation > 0)
++                .ok_or(DispatchError::ReplyMismatch)?,
 +            stream_generation: b["stream_generation"]
 +                .as_u64()
 +                .filter(|generation| *generation > 0)
@@ -166,7 +171,7 @@ index 00000000..cb2cf8c4
 +            && release["source_cut_id"] == self.cut.as_str()
 +            && release["stream_id"] == self.stream.as_str()
 +            && release["stream_generation"].as_u64() == Some(self.stream_generation)
-+            && release["connection_generation"].as_u64() == Some(self.target_generation)
++            && release["connection_generation"].as_u64() == Some(self.connection_generation)
 +            && release["target_generation"].as_u64() == Some(self.target_generation)
 +            && release["floor"]["carrier"] == "webrtc-rtp"
 +            && release["floor"]["physical_writer_incarnation"] == self.writer
@@ -181,7 +186,7 @@ index 00000000..cb2cf8c4
 +            || binding.negotiated.requested.medium != Medium::Video
 +            || binding.negotiated.requested.direction != StreamDirection::Receive
 +            || binding.generation != self.stream_generation
-+            || binding.connection_generation != self.target_generation
++            || binding.connection_generation != self.connection_generation
 +            || binding.stream_local_id == 0
 +        {
 +            return Err(DispatchError::Authority);
@@ -237,6 +242,7 @@ index 00000000..cb2cf8c4
 +            cut: id("cut"),
 +            stream: id("public-b"),
 +            target_generation: 2,
++            connection_generation: 1,
 +            stream_generation: 1,
 +            writer: writer.into(),
 +            ssrc: 2025,
@@ -259,7 +265,7 @@ index 00000000..cb2cf8c4
 +            transport_id: StreamId::from_string("transport-b"),
 +            stream_local_id: 3,
 +            generation: 1,
-+            connection_generation: 2,
++            connection_generation: 1,
 +            source_ready: false,
 +            sink_ready: true,
 +        };
@@ -272,7 +278,7 @@ index 00000000..cb2cf8c4
 +            "target_connection_id": "target",
 +            "stream_id": "public-b",
 +            "stream_generation": 1,
-+            "connection_generation": 2,
++            "connection_generation": 1,
 +            "target_generation": 2,
 +            "source_cut_id": "cut",
 +            "original_frame": {"realm": writer, "last_old_ordinal": "7", "ordinal": "8"},
@@ -296,6 +302,7 @@ index 00000000..cb2cf8c4
 +            ("operation_record_id", json!("another-record")),
 +            ("target_connection_id", json!("another-target")),
 +            ("target_generation", json!(3)),
++            ("connection_generation", json!(2)),
 +            ("stream_generation", json!(5)),
 +        ] {
 +            let mut wrong = release.clone();
