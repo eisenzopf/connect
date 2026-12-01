@@ -10,7 +10,7 @@ pub(crate) use established::EstablishedSipPeer;
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
-    NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
+    NativeEstablishedMediaFacts, NativePrivateConsultationSeal, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
 };
 mod webrtc;
 pub use credential_refresh::{

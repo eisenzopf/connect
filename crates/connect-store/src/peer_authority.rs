@@ -44,7 +44,7 @@ pub use connection_media::{
     NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
     NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
     NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter,
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativePrivateConsultationSeal, NativeEstablishedReplacementPermit,
     NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
     NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
     NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,

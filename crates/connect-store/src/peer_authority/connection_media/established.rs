@@ -1,12 +1,14 @@
 //! Bind signed ordinary Native, WebRTC and WebTransport RTP routes to process-owned epochs.
 use super::*;
+mod private_consultation;
 mod replacement_cut;
 mod sip_peer;
-pub(crate) use sip_peer::EstablishedSipPeer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
+pub use private_consultation::NativePrivateConsultationSeal;
 pub(crate) use replacement_cut::CutRoutes;
 pub use replacement_cut::{NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest};
+pub(crate) use sip_peer::EstablishedSipPeer;
 use std::{collections::BTreeSet, time::Instant};
 
 /// One installed native route. Retaining packet epochs never pins the SQL,
@@ -118,9 +120,15 @@ impl Rights {
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
+        if view.private_consultation.is_some() {
+            return Err(Error::forbidden());
+        }
+        Self::capture_selected(view)
+    }
+
+    fn capture_selected(view: &PeerConnectionProjection) -> Result<Self> {
         if !owns_rtp_transport(&view.endpoint_transport)
             || !matches!(view.connection.state.as_str(), "ready" | "active")
-            || view.private_consultation.is_some()
             || view.handoff_preparation
             || view.publication_suspended
         {
@@ -137,7 +145,10 @@ impl Rights {
 }
 
 fn owns_rtp_transport(transport: &EndpointTransport) -> bool {
-    matches!(transport, EndpointTransport::Quic | EndpointTransport::Webrtc | EndpointTransport::Webtransport)
+    matches!(
+        transport,
+        EndpointTransport::Quic | EndpointTransport::Webrtc | EndpointTransport::Webtransport
+    )
 }
 
 // The installed RTP grant uses the endpoint, enabled Session media, Session
@@ -333,6 +344,7 @@ pub(super) struct Seal {
     source: Option<NativeMediaOrigin>,
     keys: BTreeSet<Key>,
     replacement: Option<Arc<NativeReplacementActivation>>,
+    private: Option<Arc<NativePrivateConsultationSeal>>,
 }
 impl Seal {
     fn checked(
@@ -361,6 +373,7 @@ impl Seal {
             source: source.cloned(),
             keys,
             replacement: None,
+            private: None,
         }))
     }
     fn selected(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Self>> {
@@ -437,6 +450,8 @@ impl Seal {
                 self.source.as_ref(),
                 owner,
             )?
+        } else if let Some(private) = &self.private {
+            private.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
         } else {
             Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?
         };

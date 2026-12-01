@@ -544,6 +544,37 @@ impl Store {
             expires_at: expires,
         }))
     }
+    /// Seal the same durable Started execution and original physical private
+    /// pair before completing the Core audience cut. A later recording retry
+    /// never runs this admission and cannot start another audience effect.
+    pub fn seal_native_private_consultation(
+        &self,
+        attempt: &NativeConsultationAttempt,
+        read: &NativeConsultationRead,
+    ) -> Result<Arc<crate::NativePrivateConsultationSeal>> {
+        let lease = &attempt.lease;
+        if !read.current()
+            || read.origin().record_id() != lease.record_id()
+            || read.selection().snapshot() != lease.selection.snapshot()
+        {
+            return Err(Error::forbidden());
+        }
+        let c = self.try_connection()?;
+        let row = bound(&c, self, lease)?;
+        if row.record.state != OperationState::Preparing {
+            return Err(Error::forbidden());
+        }
+        let owner = self.require_runtime_owner()?;
+        let seal = crate::NativePrivateConsultationSeal::capture(
+            self, &c, &owner, lease.record_id(), &lease.attempt, &lease.effect,
+            &lease.hash, &lease.selection_json,
+        )?;
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Arc::new(seal))
+    }
+
     pub fn native_consultation_attempt_read(
         &self,
         lease: &NativeConsultationLease,

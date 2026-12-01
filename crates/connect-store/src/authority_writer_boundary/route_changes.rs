@@ -1,5 +1,6 @@
 //! Exact candidate stop notifications on coordinated Store writes.
 use super::*;
+mod private;
 
 pub(super) const CHANGE: &str = "connect_store_established_route_change_v1";
 const CHANGE_RTP: &str = "connect_store_established_rtp_change_v1";
@@ -145,6 +146,13 @@ pub(super) enum MediaCeiling {
     Session,
     Rtp,
     SelectedRtp,
+    PrivateRtp,
+}
+
+impl MediaCeiling {
+    fn selected(self) -> bool {
+        matches!(self, Self::SelectedRtp | Self::PrivateRtp)
+    }
 }
 
 const RTP_MEDIA: &str = "('audio','video','screen')";
@@ -487,7 +495,7 @@ fn rtp_column(table: &str) -> Option<(&'static str, bool)> {
 fn update_changes(table: &str, fields: &[&str], media_ceiling: MediaCeiling) -> String {
     let rtp_only = media_ceiling == MediaCeiling::Rtp;
     fields.iter()
-        .filter(|field| media_ceiling != MediaCeiling::SelectedRtp
+        .filter(|field| !media_ceiling.selected()
             || rtp_column(table).is_none_or(|(rtp, _)| rtp != **field))
         .map(|field| match (table, *field) {
         ("credentials", "operations" | "recipients") => loses_values(field, true, false),
@@ -548,15 +556,20 @@ pub(super) fn sql(
     collision_rows: Option<&str>,
     media_ceiling: MediaCeiling,
 ) -> String {
+    let scoped = if media_ceiling == MediaCeiling::PrivateRtp {
+        private::sql(table, action)
+    } else {
+        String::new()
+    };
     let Some(fact @ (relation, id, subject, fields)) = fact(table, media_ceiling) else {
-        return String::new();
+        return scoped;
     };
     let record = |row: &str, notify: &str| {
         let subject = subject.map_or_else(|| "NULL".into(), |field| format!("{row}.{field}"));
         format!("{notify}('{relation}',{row}.{id},{subject})")
     };
     let changes = update_changes(table, fields, media_ceiling);
-    let selected = media_ceiling == MediaCeiling::SelectedRtp && rtp_column(table).is_some();
+    let selected = media_ceiling.selected() && rtp_column(table).is_some();
     let mut result = match action {
         "insert" => {
             // Birth cannot remove permission, and BEFORE INSERT also runs
@@ -654,6 +667,7 @@ pub(super) fn sql(
             ));
         }
     }
+    result.push_str(&scoped);
     result
 }
 

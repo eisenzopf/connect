@@ -805,6 +805,8 @@ enum WriterPrograms {
     SessionCeiling,
     RtpCeiling,
     SelectedRtp,
+    SelectedSip,
+    PrivateRtp,
     Current,
 }
 
@@ -872,6 +874,8 @@ fn definitions(
                             | WriterPrograms::SessionCeiling
                             | WriterPrograms::RtpCeiling
                             | WriterPrograms::SelectedRtp
+                            | WriterPrograms::SelectedSip
+                            | WriterPrograms::PrivateRtp
                             | WriterPrograms::Current
                     ) && table == "session_records"
                         && action == "update"
@@ -988,7 +992,10 @@ fn definitions(
                     action,
                     replacement_victims.as_deref(),
                     match programs {
-                        WriterPrograms::Current | WriterPrograms::SelectedRtp => {
+                        WriterPrograms::Current | WriterPrograms::PrivateRtp => {
+                            super::route_changes::MediaCeiling::PrivateRtp
+                        }
+                        WriterPrograms::SelectedRtp | WriterPrograms::SelectedSip => {
                             super::route_changes::MediaCeiling::SelectedRtp
                         }
                         WriterPrograms::RtpCeiling => super::route_changes::MediaCeiling::Rtp,
@@ -999,7 +1006,10 @@ fn definitions(
                     },
                 ));
             }
-            if programs == WriterPrograms::Current {
+            if matches!(
+                programs,
+                WriterPrograms::Current | WriterPrograms::SelectedSip
+            ) {
                 body.push_str(&super::sip_route_changes::sql(
                     &table,
                     action,
@@ -1013,7 +1023,13 @@ fn definitions(
             );
             definitions.push((name, table.clone(), sql));
         }
-        if matches!(programs, WriterPrograms::Current | WriterPrograms::SelectedRtp) {
+        if matches!(
+            programs,
+            WriterPrograms::Current
+                | WriterPrograms::PrivateRtp
+                | WriterPrograms::SelectedSip
+                | WriterPrograms::SelectedRtp
+        ) {
             if let Some(body) = super::route_changes::selected_insert_completion(&table) {
                 let name = format!("connect_writer_{table}_selected_rtp_inserted");
                 let sql = format!(
@@ -1061,6 +1077,16 @@ pub(crate) fn validate(connection: &Connection) -> Result<()> {
     )
 }
 fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
+    let count: usize = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'connect_writer_*'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if count != programs.len() {
+        return Err(Error::storage());
+    }
     for (name, table, expected) in programs {
         let actual: Option<String> = connection
             .query_row(
@@ -1107,6 +1133,8 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::SelectedSip,
+        WriterPrograms::PrivateRtp,
         WriterPrograms::SelectedRtp,
         WriterPrograms::RtpCeiling,
         WriterPrograms::SessionCeiling,

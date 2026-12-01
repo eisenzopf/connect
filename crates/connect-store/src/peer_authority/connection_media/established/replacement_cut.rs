@@ -160,6 +160,7 @@ impl CutRoutes {
                     source: source.map(|origin| origin.as_ref().clone()),
                     keys,
                     replacement: Some(activation.clone()),
+                    private: None,
                 });
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
