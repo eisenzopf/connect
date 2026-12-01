@@ -226,7 +226,7 @@ export const physicalReplacementTarget = options => physicalTarget(options, fals
 export const startPhysicalReplacementTarget = options => physicalTarget(options, true);
 
 async function physicalTarget({ controller, retireOriginal, privateRoot,
-    directory, executable, executableSha256, ...intent }, live) {
+    directory, executable, executableSha256, preparedTarget, ...intent }, live) {
     assert.equal(typeof retireOriginal, "function");
     assert.ok(live || intent.source.terminalEndOperationId === undefined, "final end requires live ownership transfer");
     assert.ok(live || intent.source.data === undefined, "Data exchange requires live ownership transfer");
@@ -240,6 +240,9 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
     const output = join(resolve(directory), "target-observation.json");
     const input = replacementInput({ ...intent, target: { ...intent.target, nativeConfig: config }, output });
     if (intent.source.programStartUnixUs !== undefined) {
+        if (preparedTarget) assert.ok(preparedTarget.receipt.application_entry_observed_monotonic_ms <
+            Number(BigInt(intent.source.programClock.origin_ns)) / 1e6,
+            "actual future peer must enter application before original programme");
         programmeElapsed(intent.source.programClock, intent.source.seconds);
     }
     if (live) input.media.owner_control = true;
@@ -252,6 +255,7 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         target_executable_sha256: executableSha256, original_command_sha256: hash(await readFile(join(directory, "original-command.json"))),
         original_reference_preserved: false, original_root_completed: false,
         original_source_owner_joined: false, target_worker_joined: false, target_worker_forced: false,
+        target_standby_started: Boolean(preparedTarget), target_standby_pid: preparedTarget?.worker.pid ?? null,
         target_config_unchanged: false, target_executable_unchanged: false,
         source_input_sha256: hash(Buffer.from(JSON.stringify(input.media))), video_enabled: Boolean(intent.source.video),
         decoded_media_verified: false, cell_qualified: false, task_complete: false, whole_gate_qualified: false };
@@ -274,6 +278,18 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         }
     })();
     const cleanup = async () => {
+        let standbyCleanupFailure;
+        if (preparedTarget && !report.target_process_readiness) {
+            try { await preparedTarget.cancelAndJoin(); }
+            catch (error) {
+                standbyCleanupFailure = error;
+                report.target_standby_cleanup_failure = { name: error.name, message: error.message };
+            }
+            const standby = preparedTarget.status();
+            report.target_standby_joined = standby.joined;
+            report.target_worker_forced ||= standby.forced;
+            if (worker) report.target_worker_joined = standby.joined;
+        }
         if (worker && !report.target_worker_joined) {
             try {
                 if (live) await requestStop();
@@ -291,6 +307,7 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         report.passed &&= report.target_worker_joined && !report.target_worker_forced &&
             report.target_executable_unchanged && report.target_config_unchanged;
         await save(join(directory, "stage.json"), report);
+        if (standbyCleanupFailure) throw standbyCleanupFailure;
     };
     const finish = () => finishPromise ??= (async () => {
         try {
@@ -432,12 +449,24 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
         input.root = root;
         await save(join(directory, "target-input.json"), input);
         phase = "independent-physical-target";
-        log = await open(join(directory, "target.log"), "wx", 0o600);
-        worker = spawn(executable, [join(resolve(directory), "target-input.json")], { stdio: ["ignore", log.fd, log.fd] });
-        completed = new Promise(done => {
-            worker.once("error", error => done({ error: error.code ?? error.name }));
-            worker.once("close", (code, signal) => done({ code, signal }));
-        }).then(exit => { exited = exit; return exit; });
+        if (preparedTarget) {
+            ({ worker, log } = preparedTarget);
+            completed = preparedTarget.completed.then(exit => { exited = exit; return exit; });
+            // Preserve the usual per-move log path and the same original open
+            // file, including application-entry diagnostics before activation.
+            await link(preparedTarget.logPath, join(directory, "target.log"));
+            report.target_process_readiness = await preparedTarget.activate({
+                path: join(resolve(directory), "target-input.json"), operationId: intent.operationId,
+                inputSha256: await fileSha256(join(directory, "target-input.json")), beforeActivate: remaining,
+            });
+        } else {
+            log = await open(join(directory, "target.log"), "wx", 0o600);
+            worker = spawn(executable, [join(resolve(directory), "target-input.json")], { stdio: ["ignore", log.fd, log.fd] });
+            completed = new Promise(done => {
+                worker.once("error", error => done({ error: error.code ?? error.name }));
+                worker.once("close", (code, signal) => done({ code, signal }));
+            }).then(exit => { exited = exit; return exit; });
+        }
         phase = "original-completion";
         const waiting = new AbortController();
         let targetFailed = false;
@@ -568,6 +597,8 @@ async function physicalTarget({ controller, retireOriginal, privateRoot,
             logical_outcome: report.original_root_completed ? "completed-observed" :
                 submissionRefused || submissionCancelled ? "not-submitted" : "unknown",
             worker_started: Boolean(worker), target_worker_joined: report.target_worker_joined,
+            standby_process_started: Boolean(preparedTarget), standby_process_pid: preparedTarget?.worker.pid ?? null,
+            standby_process_joined: report.target_standby_joined === true || report.target_worker_joined,
             target_worker_forced: report.target_worker_forced,
             original_root_completed: report.original_root_completed,
             original_source_owner_joined: report.original_source_owner_joined,

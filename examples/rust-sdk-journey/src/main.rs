@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+mod fixture_standby;
 mod media;
 mod replacement_peer;
 mod transition;
@@ -86,6 +87,21 @@ async fn run() -> Result<()> {
         emit(json!({"format":"connect/physical-peer-startup/1"})).await?;
         return Ok(());
     }
+    let path = if path == "--fixture-wait-for-input" {
+        let bootstrap = std::env::args_os()
+            .nth(2)
+            .ok_or("expected private bootstrap")?;
+        if std::env::args_os().nth(3).is_some() {
+            return Err("unexpected fixture argument".into());
+        }
+        let Some(input) = fixture_standby::wait(bootstrap.into()).await? else {
+            return Ok(());
+        };
+        replacement_peer::trace_setup(setup_started, "fixture-activated");
+        input
+    } else {
+        PathBuf::from(path)
+    };
     // Load the complete, durably saved original case before any network IO.
     let input: Journey = serde_json::from_slice(&std::fs::read(path)?)?;
     match input {

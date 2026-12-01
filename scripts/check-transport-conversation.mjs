@@ -23,6 +23,7 @@ import { liveSessionUpgrade } from "./lib/transport_live_upgrade.mjs";
 import { deviceMovementWorkload, persistMovementSummary } from "./lib/transport_movement_workload.mjs";
 import { observeMovementSessions } from "./lib/transport_movement_sessions.mjs";
 import { writeJoinedMovementCapture, sealMovementCaptureRequest } from "./lib/transport_movement_capture_owner.mjs";
+import { preparePhysicalReplacementPeers } from "./lib/transport_peer_standby.mjs";
 import { TOTAL_MOVES } from "./lib/transport_movement_profile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -427,8 +428,18 @@ try {
                     videoProgram: liveVideoProgramFromManifest(input.media_source_directory, sourceManifest, index) };
             }
             const movementDirectory = join(privateDirectory, "movement");
-            let completedMovement, programmeError;
+            let completedMovement, programmeError, standbyPeers;
             try {
+                phase = "future-physical-peer-application-entry";
+                standbyPeers = await preparePhysicalReplacementPeers({ privateRoot,
+                    directory: join(privateDirectory, "physical-peer-readiness"), movementDirectory,
+                    executable: input.physical_peer_executable, executableSha256: input.physical_peer_sha256,
+                    observe: receipt => { report.physical_peer_process_readiness = receipt; } });
+                report.native_helper_ownership.push({ stage: "future-physical-peer-application-entry",
+                    live_physical_peers: report.physical_peer_process_readiness.peers.length,
+                    original_pids: report.physical_peer_process_readiness.peers.map(peer => peer.pid),
+                    process_group_id: report.physical_peer_process_readiness.process_group_id });
+                phase = "six-native-opus-vp8-sixty-second-workload";
                 report.native_av = await nativeAv(connections, sessionRoles, input.media_source_directory, input.media_output_directory, plan,
                 (observation, joinedProgramme) => {
                     report.native_av_observation = observation;
@@ -450,7 +461,7 @@ try {
                                 endpointId: input.actors[role].media_endpoint_id, deviceId: input.actors[role].device_id,
                                 nativeConfig: input.actors[role].native_config })), sourcePrograms, privateRoot,
                             directory: movementDirectory, executable: input.physical_peer_executable,
-                            executableSha256: input.physical_peer_sha256,
+                            executableSha256: input.physical_peer_sha256, standbyPeers,
                             currentEnds: connections.map((item, index) => ({ index, operationId: plan[item.prefix + "-end"] })),
                             observe: observation => {
                                 report.device_movement = observation;
@@ -466,6 +477,11 @@ try {
                 programmeError = error;
                 throw error;
             } finally {
+                try { await standbyPeers?.close(); }
+                catch (error) {
+                    report.physical_peer_cleanup_failure = { name: error.name, message: error.message };
+                    if (!programmeError) throw error;
+                }
                 // nativeAv's observation follows the joined control task,
                 // including every late physical movement owner. Neither source
                 // programme may lose packets while a replacement can read it.

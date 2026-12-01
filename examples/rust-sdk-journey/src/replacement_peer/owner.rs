@@ -103,7 +103,10 @@ impl Retirement {
         // The surrounding pump owns the original programme cutoff and keeps
         // servicing actual IO during every read and retry interval.
         let result = loop {
-            match client.operation_get(&self.operation_id, scope.clone()).await {
+            match client
+                .operation_get(&self.operation_id, scope.clone())
+                .await
+            {
                 Ok(result) => break result,
                 Err(error) if controls::transient_observation(&error) => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -148,7 +151,7 @@ pub(super) async fn ready(
     .await
 }
 
-pub(super) async fn publish_marker(path: &std::path::Path, value: &Value) -> Result<()> {
+pub(crate) async fn publish_marker(path: &std::path::Path, value: &Value) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > 65536 {
         return Err("physical owner marker exceeds bound".into());

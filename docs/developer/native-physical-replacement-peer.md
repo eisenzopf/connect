@@ -496,3 +496,37 @@ not by itself identify a competing owner. Correlate with the released-interval
 records and original workload evidence before assigning a cause. The decoder
 boundary regression is recorded in `docs/evidence/gate-6/decoder-start-boundary.json`;
 full workload validation with that fix and these diagnostics remains pending.
+
+### Exact future-process readiness before the programme
+
+The Mac readiness path now admits the four actual future replacement processes
+before `nativeAv` starts its original 62-second clock. This is separate from the
+sealed executable's disposable startup probe. Each process stays in the existing
+programme supervisor's process group and publishes a private application-entry
+receipt with its exact PID, nonce and future input path. The parent observes all
+four parent/group memberships and binds the cohort to its executable, bootstrap
+and receipt hashes. No client configuration, SDK connection or codec opens in
+this standby phase.
+
+Standby accepts one private activation or cancellation line, with a maximum
+120-second wait. An unbuffered Unix poll/read owns the pipe, so EOF, cancellation
+and expiry leave no uncancellable stdin worker behind. A missing entry receipt
+fails preflight; only the original launched child is signalled and joined. No
+replacement launch or startup retry supplies a passing receipt.
+
+The original move still creates and saves its own command and operation ID,
+starts the same eight-second cutoff, submits once, and reads the same durable
+prepared root. Only then does it save the complete target input and activate the
+assigned process. The original SDK, codec preparation, physical allocation,
+move, current authorization and programme deadlines remain in the normal peer
+path. The stage binds activation to the original operation and input digest and
+requires entry before the programme origin. A hard link keeps the same original
+log at the usual per-move `target.log` path. Active ownership follows the existing
+retirement/join path; unused standby children cancel and join in the enclosing
+programme cleanup. The cohort receipt includes every future PID, including slots
+that never reached an original submission.
+
+Process-only and controller evidence qualify this startup boundary only. They
+cannot establish QUIC setup, media continuity, independent decoding, original
+handoff quality, a Mac media cell, or the full matrix. Those remain the separately
+scheduled integration checks.

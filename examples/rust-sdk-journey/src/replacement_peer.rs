@@ -12,6 +12,7 @@ mod decoder;
 mod encoder;
 mod media;
 mod owner;
+pub(super) use owner::publish_marker as publish_fixture_marker;
 mod ready;
 mod selected;
 mod terminal;

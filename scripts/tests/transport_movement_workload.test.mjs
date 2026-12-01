@@ -16,7 +16,7 @@ async function scenario(mode) {
     const clockWaits = [];
     const roles = ["owner", "two", "three", "four", "owner", "two"], peers = [3, 0, 1, 2, 5, 4];
     const revisions = [1, 1];
-    const physicalRetired = new Set();
+    const physicalRetired = new Set(), standbyClaims = [];
     const controllers = [{ owner: "existing-original-helper" }, { owner: "existing-controller-helper" }];
     const handles = new Map(), finalReads = [];
     const pendingCaptures = new Map();
@@ -90,6 +90,11 @@ async function scenario(mode) {
     };
     if (mode === "cancelled") signal.abort();
     const startTarget = async options => {
+        if (mode === "prepared-peers") {
+            const slot = options.directory.split("/").at(-1);
+            assert.equal(options.preparedTarget.originalSlot, slot);
+            assert.equal(standbyClaims.filter(claim => claim === slot).length, 1);
+        }
         const sid = Number(options.sessionId.at(-1)), ordinal = starts.filter(v => v.sessionId === options.sessionId).length;
         assert.ok(clock >= MOVE_START_OFFSETS_MS[ordinal] && clock < 62000);
         assert.equal(options.controller, controllers[sid]);
@@ -223,7 +228,10 @@ async function scenario(mode) {
             targets: [{ deviceId: "original-device" }, { deviceId: "replacement-device" }],
             sourcePrograms: Object.fromEntries([0, 4].map(i => [i, { audioPackets: Array(3100).fill([1]), videoProgram: { executable: "/private/.local/encoder", executable_sha256: "a".repeat(64), raw_path: "/private/.local/source.i420", raw_sha256: "b".repeat(64), frame_count: 1860 } }])),
             privateRoot: root, directory: join(directory, "run"), executable: "unexecuted-test-double",
-            executableSha256: "0".repeat(64), currentEnds, startTarget, endRetained, now: () => clock,
+            executableSha256: "0".repeat(64), currentEnds, startTarget,
+            ...(mode === "prepared-peers" ? { standbyPeers: { claim(slot) {
+                assert.ok(!standbyClaims.includes(slot)); standbyClaims.push(slot); return { originalSlot: slot };
+            } } } : {}), endRetained, now: () => clock,
             observe: observation => originalObservations.push(observation),
             wait: async (ms, abort) => {
                 assert.equal(abort.aborted, false); clockWaits.push(ms);
@@ -302,7 +310,7 @@ async function scenario(mode) {
             return;
         }
         if (!["normal", "data", "early-wake", "prepared-video", "prepared-video-data", "reuse-inspection", "observer-deadline-after-movement",
-            "retirement-during-capture"].includes(mode)) {
+            "retirement-during-capture", "prepared-peers"].includes(mode)) {
             await assert.rejects(run, error => ["unknown", "retained-failure", "data-failure", "external-failure"].includes(mode) ? error === original :
                 ["foreign-final-end", "changed-final-end", "no-progress-wait"].includes(mode) ? error.code === "ERR_ASSERTION" : mode === "retirement-refusal" ? error.certainty === "read-only" : error.kind === "cancelled");
             assert.equal(retainedJoined, true);
@@ -351,6 +359,7 @@ async function scenario(mode) {
         await persistMovementSummary(join(directory, "run"), observation);
         assert.deepEqual(observation, JSON.parse(await readFile(reportFile, "utf8")));
         assert.equal(starts.length, 4); assert.equal(subscriptions.length, dataProfile ? 4 : 0);
+        if (mode === "prepared-peers") assert.deepEqual(standbyClaims.sort(), ["0-0", "0-1", "4-0", "4-1"]);
         assert.equal(new Set(starts.map(v => v.operationId)).size, 4);
         assert.equal(new Set(subscriptions.map(v => v.options.operationId)).size, dataProfile ? 4 : 0);
         assert.equal(stopped.length, 2); assert.equal(joined.length, 2);
@@ -431,3 +440,5 @@ test("movement refuses missing root-boundary proof, unjoined inspection and fore
 });
 
 test("completed original movement survives a separately failed Session observer without passing the programme", () => scenario("observer-deadline-after-movement"));
+
+test("each scheduled original move claims its own previously entered future peer exactly once", () => scenario("prepared-peers"));

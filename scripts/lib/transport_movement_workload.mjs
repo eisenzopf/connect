@@ -27,7 +27,7 @@ export function persistMovementSummary(directory, observation) {
 
 export async function deviceMovementWorkload({ workload, controllers, conversationId, sessions,
     connections, streamIds, participantIds, targets, sourcePrograms, privateRoot, directory,
-    executable, executableSha256, currentEnds, dataClients, startTarget = startPhysicalReplacementTarget,
+    executable, executableSha256, currentEnds, dataClients, standbyPeers, startTarget = startPhysicalReplacementTarget,
     endRetained = endRetainedConnections, exchangeData = exchangeMovementData, now = workload.now ?? (() => performance.now()),
     wait = (ms, signal) => sleep(ms, undefined, { signal }), observe = () => {} }) {
     assert.equal(workload.routes.length, 6);
@@ -236,6 +236,7 @@ export async function deviceMovementWorkload({ workload, controllers, conversati
             stage("physical-target");
             const owner = await startTarget({ controller, privateRoot, directory: moveDirectory,
                 executable, executableSha256, operationId: step.operationId,
+                ...(standbyPeers ? { preparedTarget: standbyPeers.claim(sourceIndex + "-" + step.ordinal) } : {}),
                 conversationId, sessionId: sessions[sid].id, connectionId: current.id,
                 retainedConnectionId: connections[incoming].connection.id,
                 expectedTopologyRevision: session.topologyRevision,

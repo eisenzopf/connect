@@ -4,18 +4,37 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { preparePhysicalReplacementPeers } from "../lib/transport_peer_standby.mjs";
 import { startPhysicalReplacementTarget } from "../lib/transport_replacement_target.mjs";
 
 // A real separately owned process exercises controller lifecycle only. It is
 // explicitly synthetic and performs no native negotiation or media IO.
 async function fixture(body, failBeforeCompletion = false, preparationStates = null,
-    malformedCompleted = null, submissionFailure = null, foreignRetirement = false) {
+    malformedCompleted = null, submissionFailure = null, foreignRetirement = false, standby = false, standbyCleanupFailure = null) {
     const parent = resolve(".local"); await mkdir(parent, { recursive: true, mode: 0o700 });
     const root = await mkdtemp(join(parent, "replacement-owner-test-"));
     const executable = join(root, "synthetic-target"), config = join(root, "client.toml");
     await writeFile(config, "synthetic-config", { mode: 0o600 });
     await writeFile(executable, `#!${process.execPath}\nif (${failBeforeCompletion}) process.exit(23);\nconst foreignRetirement = ${foreignRetirement};\n` + String.raw`
 const fs = require("node:fs");
+(async () => {
+if (process.argv[2] === "--fixture-wait-for-input") {
+ const boot = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+ fs.writeFileSync(boot.ready_path + ".tmp", JSON.stringify({ format: "connect/physical-peer-application-entry/1",
+  nonce: boot.nonce, pid: process.pid, input_path: boot.input_path, sdk_opened: false, codec_opened: false }), { mode: 0o600, flag: "wx" });
+ fs.renameSync(boot.ready_path + ".tmp", boot.ready_path);
+ const line = await new Promise(done => {
+  const reader = require("node:readline").createInterface({ input: process.stdin });
+  reader.once("line", value => { done(value); reader.close(); });
+  reader.once("close", () => done(null));
+ });
+ if (line === null) return;
+ const activate = JSON.parse(line);
+ if (activate.nonce !== boot.nonce) process.exit(16);
+ if (activate.command === "cancel") return;
+ if (activate.command !== "activate" || activate.input_path !== boot.input_path) process.exit(17);
+ process.argv[2] = activate.input_path;
+}
 const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 if (input.media.owner_control !== true) process.exit(9);
 const stem = input.output.replace(/\.json$/, "");
@@ -42,6 +61,7 @@ const poll = setInterval(() => {
   sent_audio_packets: 1, skipped_original_frames: 0, video_enabled: false, received: [],
   owner_control: true, owner_ready: true, stop_requested: stopped, verified_retirement: verified }), { mode: 0o600 });
 }, 10);
+})().catch(error => { console.error(error); process.exit(20); });
 `, { mode: 0o700 });
     let submitted = 0, retired = 0, restored = 0, waitAborted = false;
     const reference = { command: "connection.replace", operation_id: "original",
@@ -75,7 +95,7 @@ const poll = setInterval(() => {
         if (preparationStates) {
             // A real target executable must not even be launched during an
             // unconfirmed reservation or malformed confirmation observation.
-            await assert.rejects(stat(join(root, "stage/target-input.json")), { code: "ENOENT" });
+            await assert.rejects(stat(join(directory, "target-input.json")), { code: "ENOENT" });
             assert.ok(preparationReads < preparationStates.length);
         }
         const preparation = preparationStates?.[preparationReads] ?? { native_replacement_prepared: true };
@@ -85,11 +105,22 @@ const poll = setInterval(() => {
             command_type: "connection.replace", expected_revision: 1, state: "preparing", ...preparation,
         } } }];
     } } };
-    const directory = join(root, "stage");
-    let owner;
+    const directory = standby ? join(root, "movement", "0-0") : join(root, "stage");
+    let owner, pool, preparedTarget;
     try {
+        if (standby) {
+            pool = await preparePhysicalReplacementPeers({ privateRoot: parent,
+                directory: join(root, "readiness"), movementDirectory: join(root, "movement"), executable,
+                executableSha256: createHash("sha256").update(await readFile(executable)).digest("hex") });
+            await mkdir(join(root, "movement"), { mode: 0o700 });
+            preparedTarget = pool.claim("0-0");
+            if (standbyCleanupFailure) {
+                const joinedOriginal = preparedTarget.cancelAndJoin;
+                preparedTarget.cancelAndJoin = async () => { await joinedOriginal(); throw standbyCleanupFailure; };
+            }
+        }
         owner = await startPhysicalReplacementTarget({ controller, retireOriginal: async () => { retired++; },
-            privateRoot: parent, directory, executable,
+            privateRoot: parent, directory, executable, preparedTarget,
             executableSha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
             operationId: "original", conversationId: "conversation", sessionId: "session", connectionId: "source",
             retainedConnectionId: "retained", expectedTopologyRevision: 1, originalGeneration: 1, retainedGeneration: 1,
@@ -102,6 +133,7 @@ const poll = setInterval(() => {
         await body({ error, directory, waitAborted, counters: () => ({ submitted, retired, restored }) });
     } finally {
         await owner?.stopAndJoin().catch(() => {});
+        await pool?.close();
         await rm(root, { recursive: true, force: true });
     }
 }
@@ -239,4 +271,56 @@ test("an uncertain original cancellation still prevents isolated continuation", 
         assert.equal(privateTargetCleanup(error).facts.logical_outcome, "unknown");
         assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
     }, false, null, null, original);
+});
+
+
+test("prepared future peer uses the exact original root, input and normal owner lifecycle", async () => {
+    await fixture(async ({ owner, directory, preparationReads, counters }) => {
+        assert.equal(preparationReads, 2);
+        const stage = await owner.stopAndJoin();
+        assert.equal(stage.passed, true);
+        assert.equal(stage.target_process_readiness.application_entered, true);
+        assert.equal(stage.target_process_readiness.activated, true);
+        assert.equal(stage.target_process_readiness.operation_id, "original");
+        assert.equal(stage.target_process_readiness.pid, Number(await readFile(join(directory, "target-observation.pid"), "utf8")));
+        assert.equal(stage.target_worker_joined, true);
+        assert.equal(stage.target_worker_forced, false);
+        assert.deepEqual(counters(), { submitted: 1, retired: 1, restored: 1 });
+    }, false, [{ native_replacement_prepared: false }, { native_replacement_prepared: true }], null, null, false, true);
+});
+
+test("original pre-submission cancellation joins its entered standby peer and preserves independent slots", async () => {
+    const cancellation = Object.assign(Error("original cancellation"), { kind: "cancelled", certainty: "not-submitted" });
+    await fixture(async ({ error, directory, counters }) => {
+        assert.equal(error, cancellation);
+        assert.equal(isolatedPrivateTargetFailure(error), true);
+        const stage = JSON.parse(await readFile(join(directory, "stage.json"), "utf8"));
+        assert.equal(stage.target_standby_started, true);
+        assert.equal(stage.target_standby_joined, true);
+        assert.equal(stage.target_worker_joined, false);
+        const facts = privateTargetCleanup(error).facts;
+        assert.equal(facts.worker_started, false);
+        assert.equal(facts.standby_process_started, true);
+        assert.equal(facts.standby_process_joined, true);
+        await assert.rejects(readFile(join(directory, "target-input.json")), { code: "ENOENT" });
+        assert.deepEqual(counters(), { submitted: 1, retired: 0, restored: 0 });
+    }, false, null, null, cancellation, false, true);
+});
+
+
+test("standby cleanup refusal retains the original failure and still seals its per-move receipt", async () => {
+    const cancellation = Object.assign(Error("original cancellation"), { kind: "cancelled", certainty: "not-submitted" });
+    const cleanup = Error("synthetic standby cleanup failure after exact join");
+    await fixture(async ({ error, directory }) => {
+        assert.equal(error, cancellation);
+        assert.equal(isolatedPrivateTargetFailure(error), false);
+        assert.equal(privateTargetCleanup(error).cleanupError, cleanup);
+        const stage = JSON.parse(await readFile(join(directory, "stage.json"), "utf8"));
+        assert.equal(stage.passed, false);
+        assert.equal(stage.target_standby_started, true);
+        assert.equal(stage.target_standby_joined, true);
+        assert.equal(stage.target_config_unchanged, true);
+        assert.equal(stage.target_executable_unchanged, true);
+        assert.equal(stage.target_standby_cleanup_failure.message, cleanup.message);
+    }, false, null, null, cancellation, false, true, cleanup);
 });
