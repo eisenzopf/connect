@@ -1176,7 +1176,7 @@ pub use initial_telephone_snapshot::{
     InitialTelephonePacketPhase,
 };
 mod sip_established;
-pub use sip_established::{SipEstablishedMedia, SipEstablishedPacketEpoch};
+pub use sip_established::{SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch};
 
 mod replacement_preparation_snapshot;
 pub use replacement_preparation_snapshot::{

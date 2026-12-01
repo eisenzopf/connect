@@ -67,6 +67,10 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl Leg {
+    pub(crate) fn installed_routes(&self) -> &PacketRoutes {
+        &self.snapshots.installed
+    }
+
     pub(crate) fn uses_installed_rtp(&self) -> bool {
         !self.signal.origin().source().is_private_candidate()
     }

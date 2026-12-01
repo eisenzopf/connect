@@ -43,6 +43,7 @@ pub(crate) struct Invocation {
     pub final_turn: bool,
     pub managed_capture: bool,
     pub final_sip_route: Option<rvoip_sip::adapter::SipFinalRouteView>,
+    pub retained_sip: Arc<BTreeMap<ConnectionId, crate::canonical_media::sip_installed::CutOwner>>,
 }
 impl Invocation {
     fn refused(
@@ -125,6 +126,12 @@ impl Invocation {
     }
     pub(super) fn owner(&self, id: &ConnectionId) -> ControlResult<MediaOwner> {
         self.check()?;
+        if let Some(retained) = self.retained_sip.get(id) {
+            if !self.final_turn || !retained.is_current() || !self.read.has_current_source(id.as_str()) {
+                return Err(StreamControlError::Authority);
+            }
+            return Ok(retained.owner.clone());
+        }
         if id == self.policy.pending.binding().connection() {
             #[cfg(feature = "test-support")]
             if matches!(self.phase, Phase::Commit(_)) && !self.managed_capture {
@@ -212,7 +219,12 @@ impl Invocation {
         &self,
         id: &ConnectionId,
     ) -> ControlResult<rvoip_core::AuthenticatedPrincipal> {
-        Ok(if id == self.policy.pending.binding().connection() {
+        Ok(if let Some(retained) = self.retained_sip.get(id) {
+            if !self.final_turn || !retained.is_current() {
+                return Err(StreamControlError::Authority);
+            }
+            retained.principal.clone()
+        } else if id == self.policy.pending.binding().connection() {
             self.policy.principal.clone()
         } else if id.as_str()
             == self

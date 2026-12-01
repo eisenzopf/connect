@@ -1,6 +1,7 @@
 //! Seal candidate routes at the original physical-cut admission. The later
 //! Ready writer settles history only. Service owns Core's one release boundary.
 use super::*;
+use crate::sip_established::SipCutSeal;
 use std::collections::BTreeMap;
 
 /// One selected physical route involving the exact replacement candidate.
@@ -50,6 +51,7 @@ pub(crate) struct CutRoutes {
     owner: std::sync::Weak<InstallationOwnership>,
     routes: BTreeMap<PairId, CutRoute>,
     deferred: BTreeSet<PairId>,
+    sip: Vec<SipCutSeal>,
 }
 impl CutRoutes {
     pub(crate) fn is_empty(&self) -> bool {
@@ -63,6 +65,7 @@ impl CutRoutes {
         activation: Arc<NativeReplacementActivation>,
         scene: &crate::NativeReplacementSceneRead,
         sources: &[Arc<NativeMediaOrigin>],
+        sip: &[crate::SipCutRequest],
     ) -> Result<Self> {
         let mut routes = BTreeMap::new();
         let mut deferred = BTreeSet::new();
@@ -161,12 +164,35 @@ impl CutRoutes {
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
         }
+        let sip = sip.iter().map(|request| {
+            SipCutSeal::capture(store, c, owner, held, activation.clone(), request)
+        }).collect::<Result<Vec<_>>>()?;
         Ok(Self {
             activation,
             owner: Arc::downgrade(owner),
             routes,
             deferred,
+            sip,
         })
+    }
+
+    pub(crate) fn supports_sip_source(&self, runtime: &str) -> bool {
+        self.sip.iter().any(|seal| seal.request().phone.runtime_connection_id() == runtime)
+    }
+
+    pub(crate) fn permits_sip_pair(&self, target: &str, source: &str) -> bool {
+        self.sip.iter().any(|seal| seal.permits(target, source))
+    }
+
+    pub(crate) fn stage_sip(
+        &self,
+        store: &Store,
+        activation: &Arc<NativeReplacementActivation>,
+        request: &crate::SipCutRequest,
+    ) -> Result<crate::SipCutPermit> {
+        self.sip.iter().find(|seal| seal.matches(request, activation))
+            .ok_or_else(Error::forbidden)?
+            .stage(store)
     }
 
     pub(crate) fn stage(

@@ -2,6 +2,7 @@
 use super::*;
 use connect_store::{EstablishedRtpFormat, SipEstablishedMedia, SipEstablishedPacketEpoch};
 use rvoip_core::{
+    orchestrator::participant_control::PeerCutPublication,
     relationships::{BindingState, ConnectionBinding, Membership},
     staged_streams::{PacketEpoch, SelectedRtpEdge, SelectedRtpPort},
     stream_lifecycle::{MediaFormat, ReadyMediaBinding},
@@ -37,10 +38,11 @@ struct Epoch {
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
     stop: CancellationToken,
+    cut: Option<PeerCutPublication>,
 }
 
-impl PacketEpoch for Epoch {
-    fn current(&self) -> bool {
+impl Epoch {
+    fn ready(&self) -> bool {
         !self.stop.is_cancelled()
             && self.target.state() == BindingState::Active
             && self
@@ -53,6 +55,16 @@ impl PacketEpoch for Epoch {
                 .as_ref()
                 .is_none_or(|source| !source.is_retired())
             && self.authority.current()
+    }
+}
+
+impl PacketEpoch for Epoch {
+    fn current(&self) -> bool {
+        self.ready()
+            && self
+                .cut
+                .as_ref()
+                .is_none_or(PeerCutPublication::is_published)
     }
 }
 
@@ -78,6 +90,86 @@ struct Paths {
 #[derive(Default)]
 pub(crate) struct PacketRoutes {
     paths: Published<Paths>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CutOwner {
+    pub(crate) owner: MediaOwner,
+    pub(crate) principal: AuthenticatedPrincipal,
+    epoch: Arc<Epoch>,
+}
+
+impl CutOwner {
+    pub(crate) fn is_current(&self) -> bool {
+        self.epoch.current()
+    }
+
+    pub(crate) fn names(&self, connection: &ConnectionId, bindings: &[ReadyMediaBinding]) -> bool {
+        self.owner.connection.connection() == connection
+            && self.epoch.target_port.connection == *connection
+            && bindings
+                .iter()
+                .all(|binding| self.epoch.target_port.matches(Transport::Sip, binding))
+    }
+}
+
+pub(crate) struct StagedSipRoute {
+    route: Arc<Installed>,
+    publication: PeerCutPublication,
+}
+
+enum CutLeg {
+    Initial(Arc<crate::initial_telephone::policy::Leg>),
+    Established(Arc<crate::telephone_replacement::media::Policy>),
+}
+
+pub(crate) struct SipCutPath {
+    leg: CutLeg,
+    pub(crate) owner: CutOwner,
+    pub(crate) request: connect_store::SipCutRequest,
+    edge: SelectedRtpEdge,
+}
+
+impl SipCutPath {
+    pub(crate) fn stage(
+        &self,
+        candidate: &Arc<Connection>,
+        store: &Store,
+        attempt: &connect_store::NativeReplacementCommitAttempt,
+        scene: &connect_store::NativeReplacementSceneRead,
+        publication: PeerCutPublication,
+    ) -> connect_protocol::Result<StagedSipRoute> {
+        let routes = match &self.leg {
+            CutLeg::Initial(leg) => leg.installed_routes(),
+            CutLeg::Established(leg) => leg.installed_routes().map_err(packet_prepare_error)?,
+        };
+        let permit = store.stage_native_replacement_sip_cut(attempt, scene, &self.request)?;
+        routes.stage_cut(
+            Requested::pair(candidate, &self.edge),
+            &self.owner,
+            permit,
+            publication,
+        )
+    }
+}
+
+impl StagedSipRoute {
+    pub(crate) fn ready(&self) -> bool {
+        self.route.lease.epoch.ready()
+    }
+}
+
+impl Drop for StagedSipRoute {
+    fn drop(&mut self) {
+        if !self.publication.is_published() {
+            self.route.permit.retire();
+        }
+    }
+}
+
+struct PeerFacts<'a> {
+    projection: &'a PeerConnectionProjection,
+    may_subscribe: bool,
 }
 
 pub(crate) struct Requested<'a> {
@@ -117,11 +209,102 @@ impl<'a> Requested<'a> {
         }
     }
 
+    pub(crate) fn cut_request(
+        &self,
+        phone: connect_store::SipCutPeer,
+    ) -> connect_protocol::Result<connect_store::SipCutRequest> {
+        let native = match self.direction {
+            Direction::IntoSip => self.source.ok_or_else(connect_protocol::Error::forbidden)?,
+            Direction::OutOfSip => self.target,
+            Direction::Publish => return Err(connect_protocol::Error::forbidden()),
+        };
+        Ok(connect_store::SipCutRequest {
+            phone,
+            native_audio: audio(native)?,
+        })
+    }
+
     fn key(&self) -> Option<&ConnectionId> {
         match self.direction {
             Direction::Publish => None,
             Direction::IntoSip => self.source.map(|port| &port.connection),
             Direction::OutOfSip => Some(&self.target.connection),
+        }
+    }
+
+    fn compose(
+        &self,
+        mut phone: MediaOwner,
+        role: &str,
+        read: Option<PeerFacts<'_>>,
+    ) -> connect_protocol::Result<Sides> {
+        let sip_port = if self.direction == Direction::OutOfSip {
+            request
+                .source
+                .ok_or_else(connect_protocol::Error::forbidden)?
+        } else {
+            self.target
+        };
+        if sip_port.transport != Transport::Sip
+            || phone.connection.connection() != &sip_port.connection
+            || phone.connection.generation() != sip_port.binding.connection_generation
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        phone.may_control = false;
+        match (self.direction, self.native, read) {
+            (Direction::Publish, None, None) => Ok(Sides {
+                target: phone,
+                source: None,
+                phone_role: role.into(),
+            }),
+            (direction, Some(entry), Some(read)) => {
+                let (port, receiving) = if direction == Direction::OutOfSip {
+                    if !read.may_subscribe {
+                        return Err(connect_protocol::Error::forbidden());
+                    }
+                    (self.target, true)
+                } else {
+                    (
+                        request
+                            .source
+                            .ok_or_else(connect_protocol::Error::forbidden)?,
+                        false,
+                    )
+                };
+                if port.connection.as_str() != entry.origin.runtime_connection_id()
+                    || port.binding.connection_generation != entry.origin.generation()
+                {
+                    return Err(connect_protocol::Error::forbidden());
+                }
+                let native = entry
+                    .owner(read.projection, &entry.principal, receiving)
+                    .and_then(|owner| {
+                        entry
+                            .activation()?
+                            .ok_or(StreamControlError::NotReady)?
+                            .current(owner)
+                    })
+                    .map_err(packet_prepare_error)?;
+                if receiving {
+                    Ok(Sides {
+                        target: native,
+                        source: Some(phone),
+                        phone_role: role.into(),
+                    })
+                } else {
+                    phone.may_route_source = true;
+                    if !phone.send_media.contains(&Medium::Audio) {
+                        return Err(connect_protocol::Error::forbidden());
+                    }
+                    Ok(Sides {
+                        target: phone,
+                        source: Some(native),
+                        phone_role: role.into(),
+                    })
+                }
+            }
+            _ => Err(connect_protocol::Error::forbidden()),
         }
     }
 }
@@ -138,6 +321,54 @@ fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpForma
 }
 
 impl PacketRoutes {
+    pub(crate) fn current_cut_owner(&self) -> ControlResult<CutOwner> {
+        let paths = self.paths.snapshot().map_err(denied)?;
+        let route = paths
+            .publish
+            .iter()
+            .find(|route| route.lease.epoch.current())
+            .ok_or(StreamControlError::NotReady)?;
+        Ok(CutOwner {
+            owner: route.lease.owner.clone(),
+            principal: route.lease.principal.clone(),
+            epoch: route.lease.epoch.clone(),
+        })
+    }
+
+    pub(crate) fn stage_cut(
+        &self,
+        requested: Requested<'_>,
+        owner: &CutOwner,
+        permit: connect_store::SipCutPermit,
+        publication: PeerCutPublication,
+    ) -> connect_protocol::Result<StagedSipRoute> {
+        let member = permit.phone_member();
+        if !owner.is_current()
+            || owner.owner.member.participant().as_str() != member.participant_id
+            || owner.owner.member.identity().as_str() != member.identity_id
+            || owner.owner.member.epoch() != member.membership_epoch
+            || (requested.direction == Direction::IntoSip && !permit.phone_may_receive())
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let payload = requested.compose(
+            owner.owner.clone(),
+            permit.phone_role(),
+            Some(PeerFacts {
+                projection: permit.native(),
+                may_subscribe: permit.native_may_receive(),
+            }),
+        )?;
+        let route = self.bind(
+            requested,
+            owner.epoch.stop.clone(),
+            &owner.principal,
+            permit.into_binding(payload),
+            Some(publication.clone()),
+        )?;
+        Ok(StagedSipRoute { route, publication })
+    }
+
     pub(crate) fn install(
         &self,
         request: Requested<'_>,
@@ -172,77 +403,30 @@ impl PacketRoutes {
             Direction::OutOfSip => Some(&target_format),
         };
         let native_origin = request.native.map(|native| &native.origin);
-        let mut compose = |mut phone: MediaOwner, role: &str, read: Option<&NativeMediaRead>| {
-            let sip_port = if request.direction == Direction::OutOfSip {
-                request
-                    .source
-                    .ok_or_else(connect_protocol::Error::forbidden)?
-            } else {
-                request.target
-            };
-            if sip_port.transport != Transport::Sip
-                || phone.connection.connection() != &sip_port.connection
-                || phone.connection.generation() != sip_port.binding.connection_generation
-            {
-                return Err(connect_protocol::Error::forbidden());
-            }
-            phone.may_control = false;
-            match (request.direction, request.native, read) {
-                (Direction::Publish, None, None) => Ok(Sides {
-                    target: phone,
-                    source: None,
-                    phone_role: role.into(),
+        let mut compose = |phone: MediaOwner, role: &str, read: Option<&NativeMediaRead>| {
+            request.compose(
+                phone,
+                role,
+                read.map(|read| PeerFacts {
+                    projection: read.target(),
+                    may_subscribe: read.permits_subscriptions(),
                 }),
-                (direction, Some(entry), Some(read)) => {
-                    let (port, receiving) = if direction == Direction::OutOfSip {
-                        if !read.permits_subscriptions() {
-                            return Err(connect_protocol::Error::forbidden());
-                        }
-                        (request.target, true)
-                    } else {
-                        (
-                            request
-                                .source
-                                .ok_or_else(connect_protocol::Error::forbidden)?,
-                            false,
-                        )
-                    };
-                    if port.connection.as_str() != entry.origin.runtime_connection_id()
-                        || port.binding.connection_generation != entry.origin.generation()
-                    {
-                        return Err(connect_protocol::Error::forbidden());
-                    }
-                    let native = entry
-                        .owner(read.target(), &entry.principal, receiving)
-                        .and_then(|owner| {
-                            entry
-                                .activation()?
-                                .ok_or(StreamControlError::NotReady)?
-                                .current(owner)
-                        })
-                        .map_err(packet_prepare_error)?;
-                    if receiving {
-                        Ok(Sides {
-                            target: native,
-                            source: Some(phone),
-                            phone_role: role.into(),
-                        })
-                    } else {
-                        phone.may_route_source = true;
-                        if !phone.send_media.contains(&Medium::Audio) {
-                            return Err(connect_protocol::Error::forbidden());
-                        }
-                        Ok(Sides {
-                            target: phone,
-                            source: Some(native),
-                            phone_role: role.into(),
-                        })
-                    }
-                }
-                _ => Err(connect_protocol::Error::forbidden()),
-            }
+            )
         };
         let permit = authorize(native_origin.zip(selected), &mut compose)?;
+        self.bind(request, stop, sip_principal, permit, None)
+            .map(|_| ())
+    }
+
+    fn bind(
+        &self,
+        request: Requested<'_>,
+        stop: CancellationToken,
+        sip_principal: &AuthenticatedPrincipal,
+        permit: SipEstablishedMedia<Sides>,
+        cut: Option<PeerCutPublication>,
+    ) -> connect_protocol::Result<Arc<Installed>> {
+        let key = request.key();
         let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         let sides = permit.admit()?;
@@ -268,6 +452,7 @@ impl PacketRoutes {
                 target_port: request.target.clone(),
                 source_port: request.source.cloned(),
                 stop,
+                cut,
             }),
         });
         let installed = Arc::new(Installed {
@@ -295,11 +480,15 @@ impl PacketRoutes {
             ));
         }
         let routes = paths.routes_mut(request.direction, key);
-        if routes.iter().any(|route| route.matches_request(&request)) {
-            return Ok(());
+        if let Some(existing) = routes.iter().find(|route| route.matches_request(&request)) {
+            return if installed.lease.epoch.cut.is_some() {
+                Err(connect_protocol::Error::forbidden())
+            } else {
+                Ok(existing.clone())
+            };
         }
-        routes.push(installed);
-        Ok(())
+        routes.push(installed.clone());
+        Ok(installed)
     }
 
     pub(crate) fn admit(
@@ -435,6 +624,61 @@ impl Paths {
 }
 
 impl Policy {
+    pub(crate) fn sip_paths_for_native_cut(
+        &self,
+        candidate: &Arc<Connection>,
+        edges: &[SelectedRtpEdge],
+    ) -> ControlResult<Vec<SipCutPath>> {
+        let id = candidate.origin.runtime_connection_id();
+        let mut paths = Vec::new();
+        for edge in edges {
+            let phone = match (&edge.target, &edge.source) {
+                (target, source)
+                    if target.transport == Transport::Sip && source.connection.as_str() == id =>
+                {
+                    &target.connection
+                }
+                (target, source)
+                    if source.transport == Transport::Sip && target.connection.as_str() == id =>
+                {
+                    &source.connection
+                }
+                _ => continue,
+            };
+            let (leg, owner, origin) = if let Some(leg) = self.initial_target(phone)? {
+                if !leg.uses_installed_rtp() {
+                    return Err(StreamControlError::Authority);
+                }
+                let owner = leg.installed_routes().current_cut_owner()?;
+                let origin = connect_store::SipCutPeer::Initial(leg.origin()?);
+                (CutLeg::Initial(leg), owner, origin)
+            } else {
+                let leg = self
+                    .telephone_target(phone)?
+                    .ok_or(StreamControlError::Authority)?;
+                if !leg.uses_installed_rtp() {
+                    return Err(StreamControlError::Authority);
+                }
+                let owner = leg.installed_routes()?.current_cut_owner()?;
+                let origin = connect_store::SipCutPeer::Established(
+                    leg.established_origin()
+                        .ok_or(StreamControlError::Authority)?,
+                );
+                (CutLeg::Established(leg), owner, origin)
+            };
+            let request = Requested::pair(candidate, edge)
+                .cut_request(origin)
+                .map_err(packet_authority_error)?;
+            paths.push(SipCutPath {
+                leg,
+                owner,
+                request,
+                edge: edge.clone(),
+            });
+        }
+        Ok(paths)
+    }
+
     pub(super) fn current_sip_rtp_packet(
         &self,
         scope: &MediaScope<'_>,

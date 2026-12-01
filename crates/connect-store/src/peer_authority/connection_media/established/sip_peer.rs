@@ -49,9 +49,36 @@ impl Store {
         owner: &Arc<InstallationOwnership>,
         format: &EstablishedRtpFormat,
     ) -> Result<EstablishedSipPeer> {
-        ordinary_origin(self, c, origin)?;
-        let (view, _, scopes, expires_at) =
-            views_for_with_runtime(self, c, origin, None, ReadPurpose::Media, Some(owner))?;
+        self.established_sip_peer_at_cut(c, origin, owner, format, None)
+    }
+
+    pub(crate) fn established_sip_peer_at_cut(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+        format: &EstablishedRtpFormat,
+        activation: Option<&NativeReplacementActivation>,
+    ) -> Result<EstablishedSipPeer> {
+        let (view, scopes, expires_at, may_subscribe) = if let Some(activation) = activation {
+            let checked = replacement_cut::check_route(self, c, activation, origin, None, owner)?;
+            (
+                checked.target,
+                checked.scopes,
+                checked.captured.expires_at,
+                checked.may_subscribe,
+            )
+        } else {
+            ordinary_origin(self, c, origin)?;
+            let (view, _, scopes, expires_at) =
+                views_for_with_runtime(self, c, origin, None, ReadPurpose::Media, Some(owner))?;
+            (
+                view,
+                scopes,
+                expires_at,
+                subscription_permission(c, origin)?,
+            )
+        };
         if !matches!(
             view.endpoint_transport,
             EndpointTransport::Quic | EndpointTransport::Webrtc | EndpointTransport::Webtransport
@@ -82,7 +109,7 @@ impl Store {
             ),
         ]);
         Ok(EstablishedSipPeer {
-            may_subscribe: subscription_permission(c, origin)?,
+            may_subscribe,
             actor: self.native_media_route_actor(c, origin)?,
             view,
             scopes,

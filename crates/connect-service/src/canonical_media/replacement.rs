@@ -767,6 +767,10 @@ fn prepare_armed_routes<T>(
 }
 
 impl ReplacementAdoption {
+    pub(crate) fn packet_candidate(&self) -> &Arc<super::Connection> {
+        &self.entry
+    }
+
     pub(crate) fn has_native_quic_candidate(&self) -> bool {
         self.entry.established_quic.is_some()
     }

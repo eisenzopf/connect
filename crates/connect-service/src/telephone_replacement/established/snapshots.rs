@@ -64,6 +64,10 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl media::Policy {
+    pub(crate) fn installed_routes(&self) -> ControlResult<&PacketRoutes> {
+        Ok(&self.established.get().ok_or(StreamControlError::NotReady)?.snapshots.installed)
+    }
+
     pub(crate) fn uses_installed_rtp(&self) -> bool {
         self.established.get().is_some() && self.programme.load().is_none()
     }

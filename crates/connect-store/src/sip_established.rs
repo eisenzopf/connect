@@ -7,8 +7,8 @@ use crate::{
     },
     peer_authority::EstablishedSipPeer,
     Actor, AuthorityGuardSet, AuthorityScope, EstablishedRtpFormat, InitialTelephoneMediaOrigin,
-    InitialTelephoneMediaRead, InstallationOwnership, NativeMediaOrigin, NativeMediaRead, Store,
-    TelephoneMediaOrigin, TelephoneMediaRead,
+    InitialTelephoneMediaRead, InstallationOwnership, NativeMediaOrigin, NativeMediaRead,
+    NativeReplacementActivation, Store, TelephoneMediaOrigin, TelephoneMediaRead,
 };
 use connect_protocol::{Error, Result};
 use rusqlite::{Connection, OptionalExtension};
@@ -22,6 +22,215 @@ pub struct SipEstablishedMedia<T> {
 
 #[derive(Clone)]
 pub struct SipEstablishedPacketEpoch(Epoch);
+
+#[derive(Clone)]
+pub enum SipCutPeer {
+    Initial(Arc<InitialTelephoneMediaOrigin>),
+    Established(Arc<TelephoneMediaOrigin>),
+}
+
+impl SipCutPeer {
+    pub fn runtime_connection_id(&self) -> &str {
+        match self {
+            Self::Initial(origin) => origin.runtime_connection_id(),
+            Self::Established(origin) => &origin.snapshot().runtime_connection_id,
+        }
+    }
+
+    pub fn connection_id(&self) -> &str {
+        match self {
+            Self::Initial(origin) => origin.connection_id(),
+            Self::Established(origin) => &origin.snapshot().connection_id,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        match self {
+            Self::Initial(_) => 1,
+            Self::Established(origin) => origin.snapshot().generation,
+        }
+    }
+
+    fn same_origin(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Initial(expected), Self::Initial(actual)) => Arc::ptr_eq(expected, actual),
+            (Self::Established(expected), Self::Established(actual)) => {
+                Arc::ptr_eq(expected, actual)
+            }
+            _ => false,
+        }
+    }
+
+    fn facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+        peer: Option<&EstablishedSipPeer>,
+    ) -> Result<PhoneFacts> {
+        match self {
+            Self::Initial(origin) => store.initial_sip_established_facts(c, origin, peer),
+            Self::Established(origin) => store.replacement_sip_established_facts(c, origin, peer),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SipCutRequest {
+    pub phone: SipCutPeer,
+    pub native_audio: EstablishedRtpFormat,
+}
+
+pub struct SipCutPermit {
+    binding: SipEstablishedMedia<()>,
+    checked: Arc<Checked>,
+}
+
+impl SipCutPermit {
+    pub fn native(&self) -> &crate::PeerConnectionProjection {
+        &self.checked.peer.as_ref().expect("cut Native peer").view
+    }
+
+    pub fn native_may_receive(&self) -> bool {
+        self.checked
+            .peer
+            .as_ref()
+            .is_some_and(|peer| peer.may_subscribe)
+    }
+
+    pub fn phone_may_receive(&self) -> bool {
+        self.checked.phone.may_receive
+    }
+
+    pub fn phone_member(&self) -> &connect_protocol::membership::MemberView {
+        &self.checked.phone.member
+    }
+
+    pub fn phone_role(&self) -> &str {
+        &self.checked.phone.role
+    }
+
+    pub fn into_binding<T>(self, payload: T) -> SipEstablishedMedia<T> {
+        SipEstablishedMedia {
+            route: self.binding.route,
+            payload,
+            expires_at: self.binding.expires_at,
+        }
+    }
+}
+
+pub(crate) struct SipCutSeal {
+    request: SipCutRequest,
+    activation: Arc<NativeReplacementActivation>,
+    owner: std::sync::Weak<InstallationOwnership>,
+    checked: Arc<Checked>,
+}
+
+impl SipCutSeal {
+    pub(crate) fn scopes_for(
+        store: &Store,
+        c: &Connection,
+        request: &SipCutRequest,
+    ) -> Result<Vec<AuthorityScope>> {
+        Ok(request.phone.facts(store, c, None)?.scopes)
+    }
+
+    pub(crate) fn capture(
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+        held: &AuthorityGuardSet,
+        activation: Arc<NativeReplacementActivation>,
+        request: &SipCutRequest,
+    ) -> Result<Self> {
+        let checked = Self::current(store, c, owner, &activation, request)?;
+        if !store.authority_covers(held, &checked.phone.scopes)
+            || checked
+                .peer
+                .as_ref()
+                .is_none_or(|peer| !store.authority_covers(held, &peer.scopes))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Self {
+            request: request.clone(),
+            activation,
+            owner: Arc::downgrade(owner),
+            checked: Arc::new(checked),
+        })
+    }
+
+    fn current(
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+        activation: &NativeReplacementActivation,
+        request: &SipCutRequest,
+    ) -> Result<Checked> {
+        let native = activation.origin();
+        store.require_sip_native_pair_context(c, request.phone.connection_id(), native, None)?;
+        let peer = store.established_sip_peer_at_cut(
+            c,
+            native,
+            owner,
+            &request.native_audio,
+            Some(activation),
+        )?;
+        let phone = request.phone.facts(store, c, Some(&peer))?;
+        Ok(Checked {
+            phone,
+            peer: Some(peer),
+        })
+    }
+
+    pub(crate) fn request(&self) -> &SipCutRequest {
+        &self.request
+    }
+
+    pub(crate) fn matches(
+        &self,
+        actual: &SipCutRequest,
+        activation: &Arc<NativeReplacementActivation>,
+    ) -> bool {
+        Arc::ptr_eq(&self.activation, activation)
+            && self.request.phone.same_origin(&actual.phone)
+            && self.request.native_audio == actual.native_audio
+    }
+
+    pub(crate) fn permits(&self, target: &str, source: &str) -> bool {
+        let native = self.activation.origin().runtime_connection_id();
+        let phone = self.request.phone.runtime_connection_id();
+        if target == phone && source == native {
+            self.checked.phone.may_receive
+        } else if target == native && source == phone {
+            self.checked
+                .peer
+                .as_ref()
+                .is_some_and(|peer| peer.may_subscribe)
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn stage(&self, store: &Store) -> Result<SipCutPermit> {
+        let owner = self
+            .owner
+            .upgrade()
+            .filter(|owner| owner.current())
+            .ok_or_else(Error::forbidden)?;
+        let activation = self.activation.clone();
+        let request = self.request.clone();
+        let binding = store.publish_sip_checked(
+            &owner,
+            self.checked.clone(),
+            (),
+            move |store, c, owner| Self::current(store, c, owner, &activation, &request),
+        )?;
+        Ok(SipCutPermit {
+            binding,
+            checked: self.checked.clone(),
+        })
+    }
+}
 
 impl SipEstablishedPacketEpoch {
     pub fn current(&self) -> bool {
@@ -282,7 +491,7 @@ impl Store {
         install: impl FnOnce(&Checked) -> Result<T>,
     ) -> Result<SipEstablishedMedia<T>> {
         let c = self.try_connection()?;
-        let captured = capture(self, &c, owner)?;
+        let captured = Arc::new(capture(self, &c, owner)?);
         if !self.authority_covers(interval, &captured.phone.scopes)
             || captured
                 .peer
@@ -292,6 +501,19 @@ impl Store {
             return Err(Error::forbidden());
         }
         let payload = install(&captured)?;
+        self.publish_sip_checked(owner, captured, payload, capture)
+    }
+
+    fn publish_sip_checked<T>(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        captured: Arc<Checked>,
+        payload: T,
+        capture: impl Fn(&Store, &Connection, &Arc<InstallationOwnership>) -> Result<Checked>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<SipEstablishedMedia<T>> {
         let expires_at = captured.phone.expires_at.min(
             captured
                 .peer

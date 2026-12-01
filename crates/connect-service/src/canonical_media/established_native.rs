@@ -186,6 +186,7 @@ struct CutVisibility {
 pub(crate) struct NativeQuicCut {
     visibility: Arc<CutVisibility>,
     routes: Vec<StagedRoute>,
+    sip: Vec<super::sip_installed::StagedSipRoute>,
 }
 
 struct StagedRoute {
@@ -204,6 +205,14 @@ impl NativeQuicCut {
         self.routes
             .iter()
             .all(|entry| entry.route.lease.epoch.live() && entry.route.lease.epoch.store.current())
+            && self.sip.iter().all(super::sip_installed::StagedSipRoute::ready)
+    }
+
+    pub(crate) fn stage_sip(
+        &mut self,
+        route: super::sip_installed::StagedSipRoute,
+    ) {
+        self.sip.push(route);
     }
 }
 
@@ -384,6 +393,7 @@ impl NativeQuicCutPlan {
                 staged: AtomicBool::new(true),
             }),
             routes: Vec::with_capacity(permits.len()),
+            sip: Vec::new(),
         };
         for ((pair, _, selection), permit) in selections.into_iter().zip(permits) {
             let target = pair
