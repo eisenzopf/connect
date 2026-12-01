@@ -3690,6 +3690,12 @@
       "path": "patches/rvoip/connect-join-held-crypto-control-witness.patch",
       "sha256": "106bc6eb23da823987735b4290d9190245437d39890b08f1d163917ef8ab2fa1",
       "source": "G6-058 the bounded held-receive regression releases its exact original cipher and joins its original rekey task even when the unchanged control deadline fails."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-witness-nonwaiting-final-media-admission.patch",
+      "sha256": "16ae3b6b899b33e8aa75349350dce856c20e1de3d7f3b105d0ce2bb3d70a4d25",
+      "source": "G6-058 hold the actual publication writer and prove a final media owner refuses within the original bounded control witness while every exact thread joins."
     }
   ]
 }
