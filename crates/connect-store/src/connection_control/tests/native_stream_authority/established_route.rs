@@ -251,14 +251,16 @@ fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
         .unwrap();
     let unsealed = f.store.try_native_media_read(&target, None).unwrap();
     let sql = f.store.connection().unwrap();
-    assert!(f
-        .store
-        .try_install_native_established_media_with_read(&target, None, &unsealed, |_| Ok(()))
-        .is_err());
-    assert!(f
-        .store
-        .try_install_native_established_media_with_read(&other, None, &read, |_| Ok(()))
-        .is_err());
+    assert!(
+        f.store
+            .try_install_native_established_media_with_read(&target, None, &unsealed, |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        f.store
+            .try_install_native_established_media_with_read(&other, None, &read, |_| Ok(()))
+            .is_err()
+    );
     let route = f
         .store
         .try_install_native_established_media_with_read(&target, None, &read, |facts| {
@@ -378,11 +380,13 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
                 json!(["reliable-ordered"])
             );
             for medium in ["audio", "video", "data"] {
-                assert!(target.offer["streams_offered"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|stream| stream["kind"] == medium));
+                assert!(
+                    target.offer["streams_offered"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|stream| stream["kind"] == medium)
+                );
             }
             Ok(target.runtime_connection_id.clone())
         })
@@ -423,4 +427,140 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
     drop(held);
     assert!(epoch.current());
     assert!(!installed.is_terminal());
+}
+
+fn audio_rtp(codec: &str) -> std::collections::BTreeSet<crate::EstablishedRtpFormat> {
+    [crate::EstablishedRtpFormat::new("audio", codec).unwrap()].into()
+}
+
+#[test]
+fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_receiver_codec() {
+    let mut f = Fixture::new();
+    let receiver = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    f.keys[1] = f
+        .store
+        .issue(&receiver, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let source_request = f.native_request_for(0, 600, "opus-publisher");
+    let mut target_request = f.native_request_for(1, 600, "g711-receiver");
+    let PeerCommand::NativeConnectionOffer(offer) = &mut target_request.command else {
+        panic!("fixture requires a Native connection offer");
+    };
+    offer.offer["streams_offered"][0]["codec_preferences"] = json!(["pcmu"]);
+    {
+        let c = f.change_fixture();
+        for table in ["session_control", "session_presence_capabilities"] {
+            assert!(c.execute(
+                &format!("UPDATE {table} SET capabilities_json='{{\"audio\":[\"opus\",\"PCMU\",\"pcma\"]}}' WHERE session_id='session'"),
+                [],
+            ).unwrap() > 0);
+        }
+    }
+    let source = super::super::consultation_reads::ready_request(&f, 0, source_request);
+    let target = super::super::consultation_reads::ready_request(&f, 1, target_request);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let pair = f
+        .store
+        .try_install_native_selected_rtp(
+            &target,
+            Some(&source),
+            &crate::EstablishedRtpFootprint {
+                target: audio_rtp("g.711-mu"),
+                source: Some(audio_rtp("Opus")),
+            },
+            |facts| Ok(facts.target().runtime_connection_id.clone()),
+        )
+        .unwrap();
+    let unary = f
+        .store
+        .try_install_native_selected_rtp(
+            &source,
+            None,
+            &crate::EstablishedRtpFootprint {
+                target: audio_rtp("opus"),
+                source: None,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let epoch = pair.packet_epoch();
+    let writer = f.controlled_conversation_writer(1);
+    let mut c = f.store.connection_with_authority(&writer).unwrap();
+    let upsert = "INSERT INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
+        SELECT session_id,participant_id,membership_epoch,?3 FROM session_presence_capabilities
+        WHERE session_id=?1 AND participant_id=?2
+        ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=?4";
+    let username = target.participant_id();
+    let session = target.session_id();
+    {
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute("UPDATE session_control SET capabilities_json='{\"audio\":[\"opus\",\"g.711-mu\"]}' WHERE session_id=?1", [session]).unwrap();
+        // The INSERT candidate would remove both installed codecs. SQLite
+        // takes the UPDATE branch, whose actual replacement only drops PCMA.
+        assert_eq!(
+            tx.execute(
+                upsert,
+                params![session, username, "{}", r#"{"audio":["opus","PCMU"]}"#]
+            )
+            .unwrap(),
+            1
+        );
+        for _ in 0..32 {
+            assert_eq!(pair.admit().unwrap(), target.runtime_connection_id());
+            assert!(unary.admit().is_ok());
+        }
+        tx.commit().unwrap();
+        assert!(
+            epoch.current(),
+            "unused PCMA loss leaves the selected epoch current during held SQL"
+        );
+        assert!(unary.admit().is_ok());
+    }
+    {
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute(
+            upsert,
+            params![session, username, "{}", r#"{"audio":["opus"]}"#],
+        )
+        .unwrap();
+        assert!(
+            epoch.current(),
+            "provisional selected-format loss does not fence the route"
+        );
+        tx.rollback().unwrap();
+        assert!(
+            epoch.current(),
+            "rollback preserves the exact original epoch"
+        );
+    }
+    {
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute(
+            upsert,
+            params![session, username, "{}", r#"{"audio":["opus"]}"#],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert!(
+            !epoch.current(),
+            "true loss of the selected receiver codec fences the pair synchronously"
+        );
+        assert!(
+            unary.admit().is_ok(),
+            "the distinct publisher codec stays admitted"
+        );
+    }
+    drop(c);
+    drop(writer);
+    assert!(pair.is_terminal());
+    assert!(unary.admit().is_ok());
 }

@@ -2,6 +2,10 @@
 use super::*;
 
 const CHANGE: &str = "connect_store_established_route_change_v1";
+const CHANGE_RTP: &str = "connect_store_established_rtp_change_v1";
+const INSERT_CHANGE: &str = "connect_store_pending_insert_route_change_v1";
+const INSERT_CHANGE_RTP: &str = "connect_store_pending_insert_rtp_change_v1";
+const INSERT_OUTCOME: &str = "connect_store_established_insert_outcome_v1";
 const MAX_CHANGES: usize = 16_384;
 
 impl State {
@@ -9,38 +13,88 @@ impl State {
         self: &Arc<Self>,
         connection: &Connection,
     ) -> Result<()> {
+        for (function, arity, pending) in [
+            (CHANGE, 3, false),
+            (CHANGE_RTP, 5, false),
+            (INSERT_CHANGE, 3, true),
+            (INSERT_CHANGE_RTP, 5, true),
+        ] {
+            let state = self.clone();
+            connection
+                .create_scalar_function(
+                    function,
+                    arity,
+                    FunctionFlags::SQLITE_UTF8,
+                    move |context| {
+                        let relation: String = context.get(0)?;
+                        let id: String = context.get(1)?;
+                        let subject: Option<String> = context.get(2)?;
+                        let key = if arity == 5 {
+                            let medium: String = context.get(3)?;
+                            let codec: Option<String> = context.get(4)?;
+                            established::Key::rtp(
+                                &relation,
+                                &id,
+                                subject.as_deref(),
+                                &medium,
+                                codec.as_deref(),
+                            )
+                        } else {
+                            established::Key::new(&relation, &id, subject.as_deref())
+                        };
+                        state.record_established_change(key, pending)
+                    },
+                )
+                .map_err(|_| Error::storage())?;
+        }
         let state = self.clone();
         connection
-            .create_scalar_function(CHANGE, 3, FunctionFlags::SQLITE_UTF8, move |context| {
-                let relation: String = context.get(0)?;
-                let id: String = context.get(1)?;
-                let subject: Option<String> = context.get(2)?;
-                let accepted = state.slot.lock().is_ok_and(|mut slot| {
-                    if !slot.active || slot.failed || slot.owner.is_none() {
-                        return false;
-                    }
-                    let key = established::Key::new(&relation, &id, subject.as_deref());
-                    if slot.established_changes.len() >= MAX_CHANGES
-                        && !slot.established_changes.contains(&key)
-                    {
-                        return false;
-                    }
-                    slot.established_changes.insert(key);
-                    true
-                });
-                if accepted {
-                    return Ok(1_i64);
-                }
-                Err(rusqlite::Error::UserFunctionError(Box::new(
-                    std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "Current installation owner is required for authority changes",
-                    ),
-                )))
-            })
+            .create_scalar_function(
+                INSERT_OUTCOME,
+                1,
+                FunctionFlags::SQLITE_UTF8,
+                move |context| {
+                    let inserted: bool = context.get(0)?;
+                    let accepted = state.slot.lock().is_ok_and(|mut slot| {
+                        if !slot.active || slot.failed || slot.owner.is_none() {
+                            return false;
+                        }
+                        let pending = std::mem::take(&mut slot.established_insert_changes);
+                        if inserted {
+                            for key in pending {
+                                if !record_key(&mut slot.established_changes, key) {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    });
+                    owner_required(accepted)
+                },
+            )
             .map_err(|_| Error::storage())?;
         Ok(())
     }
+
+    fn record_established_change(
+        &self,
+        key: established::Key,
+        pending: bool,
+    ) -> rusqlite::Result<i64> {
+        let accepted = self.slot.lock().is_ok_and(|mut slot| {
+            if !slot.active || slot.failed || slot.owner.is_none() {
+                return false;
+            }
+            let changes = if pending {
+                &mut slot.established_insert_changes
+            } else {
+                &mut slot.established_changes
+            };
+            record_key(changes, key)
+        });
+        owner_required(accepted)
+    }
+
     pub(super) fn before_commit(&self) -> bool {
         let Ok(mut slot) = self.slot.lock() else {
             return true;
@@ -65,11 +119,32 @@ impl State {
     }
 }
 
+fn record_key(changes: &mut BTreeSet<established::Key>, key: established::Key) -> bool {
+    if changes.len() >= MAX_CHANGES && !changes.contains(&key) {
+        return false;
+    }
+    changes.insert(key);
+    true
+}
+
+fn owner_required(accepted: bool) -> rusqlite::Result<i64> {
+    if accepted {
+        return Ok(1);
+    }
+    Err(rusqlite::Error::UserFunctionError(Box::new(
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Current installation owner is required for authority changes",
+        ),
+    )))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MediaCeiling {
     Legacy,
     Session,
     Rtp,
+    SelectedRtp,
 }
 
 const RTP_MEDIA: &str = "('audio','video','screen')";
@@ -375,12 +450,13 @@ fn loses_values(field: &str, wildcard: bool, rtp_only: bool) -> String {
         "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE {media}NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))"
     )
 }
-fn loses_codec(field: &str, rtp_only: bool) -> String {
-    let normalized = |value: &str| {
-        format!(
+fn normalized_codec(value: &str) -> String {
+    format!(
         "CASE lower({value}) WHEN 'pcmu' THEN 'g.711-mu' WHEN 'pcma' THEN 'g.711-a' ELSE lower({value}) END"
     )
-    };
+}
+
+fn loses_codec(field: &str, rtp_only: bool) -> String {
     let media = if rtp_only {
         format!("original_medium.key IN {RTP_MEDIA} AND ")
     } else {
@@ -394,14 +470,26 @@ fn loses_codec(field: &str, rtp_only: bool) -> String {
              JOIN json_each(CASE WHEN desired_medium.type='array' THEN desired_medium.value ELSE '[]' END) desired
              WHERE desired_medium.key IS original_medium.key AND desired.type='text'
                AND {desired} IS {original}))",
-        desired = normalized("desired.value"),
-        original = normalized("original.value"),
+        desired = normalized_codec("desired.value"),
+        original = normalized_codec("original.value"),
     )
+}
+
+fn rtp_column(table: &str) -> Option<(&'static str, bool)> {
+    match table {
+        "endpoints" => Some(("capabilities_json", false)),
+        "sessions" => Some(("media", false)),
+        "session_control" | "session_presence_capabilities" => Some(("capabilities_json", true)),
+        _ => None,
+    }
 }
 
 fn update_changes(table: &str, fields: &[&str], media_ceiling: MediaCeiling) -> String {
     let rtp_only = media_ceiling == MediaCeiling::Rtp;
-    fields.iter().map(|field| match (table, *field) {
+    fields.iter()
+        .filter(|field| media_ceiling != MediaCeiling::SelectedRtp
+            || rtp_column(table).is_none_or(|(rtp, _)| rtp != **field))
+        .map(|field| match (table, *field) {
         ("credentials", "operations" | "recipients") => loses_values(field, true, false),
         ("endpoints", "capabilities_json") => loses_values(field, false, rtp_only),
         ("sessions", "media") if media_ceiling != MediaCeiling::Legacy => loses_values(field, false, rtp_only),
@@ -414,6 +502,44 @@ fn update_changes(table: &str, fields: &[&str], media_ceiling: MediaCeiling) -> 
     }).map(|expression| format!("({expression})")).collect::<Vec<_>>().join(" OR ")
 }
 
+/// Enumerate only deleted canonical RTP media or codecs. An UPSERT uses the
+/// same exact delta against its collision row before SQLite chooses the branch.
+fn selected_rtp_losses(
+    table: &str,
+    fact: Fact,
+    prior: &str,
+    from: &str,
+    matching: &str,
+    notify: &str,
+) -> String {
+    let Some((field, codecs)) = rtp_column(table) else {
+        return String::new();
+    };
+    let (relation, id, subject, _) = fact;
+    let subject = subject.map_or_else(|| "NULL".into(), |field| format!("{prior}.{field}"));
+    if codecs {
+        let original = normalized_codec("original.value");
+        let desired = normalized_codec("desired.value");
+        format!(
+            "SELECT {notify}('{relation}',{prior}.{id},{subject},original_medium.key,{original})
+               FROM {from}json_each({prior}.{field}) original_medium
+               JOIN json_each(CASE WHEN original_medium.type='array' THEN original_medium.value ELSE '[]' END) original
+               WHERE ({matching}) AND original_medium.key IN {RTP_MEDIA} AND original.type='text'
+                 AND NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) desired_medium
+                   JOIN json_each(CASE WHEN desired_medium.type='array' THEN desired_medium.value ELSE '[]' END) desired
+                   WHERE desired_medium.key IS original_medium.key AND desired.type='text'
+                     AND {desired} IS {original});"
+        )
+    } else {
+        format!(
+            "SELECT {notify}('{relation}',{prior}.{id},{subject},original.value,NULL)
+               FROM {from}json_each({prior}.{field}) original
+               WHERE ({matching}) AND original.value IN {RTP_MEDIA}
+                 AND NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) desired WHERE desired.value IS original.value);"
+        )
+    }
+}
+
 /// This is appended after the existing footprint checks. No-op UPDATE and
 /// ordinary metadata columns cannot announce an established-route change.
 pub(super) fn sql(
@@ -422,38 +548,51 @@ pub(super) fn sql(
     collision_rows: Option<&str>,
     media_ceiling: MediaCeiling,
 ) -> String {
-    let Some((relation, id, subject, fields)) = fact(table, media_ceiling) else {
+    let Some(fact @ (relation, id, subject, fields)) = fact(table, media_ceiling) else {
         return String::new();
     };
-    let record = |row: &str| {
+    let record = |row: &str, notify: &str| {
         let subject = subject.map_or_else(|| "NULL".into(), |field| format!("{row}.{field}"));
-        format!("{CHANGE}('{relation}',{row}.{id},{subject})")
+        format!("{notify}('{relation}',{row}.{id},{subject})")
     };
     let changes = update_changes(table, fields, media_ceiling);
+    let selected = media_ceiling == MediaCeiling::SelectedRtp && rtp_column(table).is_some();
     let mut result = match action {
         "insert" => {
+            // Birth cannot remove permission, and BEFORE INSERT also runs
+            // on an UPSERT whose existing row is checked separately.
             let extra = ordinary_insert_is_relevant(table);
             let relevant = row_relevant(table, "NEW");
-            if extra == "1" {
-                format!("SELECT {} WHERE {relevant};", record("NEW"))
+            if selected {
+                format!("SELECT {INSERT_OUTCOME}(0);")
+            } else if extra == "1" {
+                format!("SELECT {} WHERE {relevant};", record("NEW", CHANGE))
             } else {
-                format!("SELECT {} WHERE ({relevant}) AND ({extra});", record("NEW"))
+                format!(
+                    "SELECT {} WHERE ({relevant}) AND ({extra});",
+                    record("NEW", CHANGE)
+                )
             }
         }
         "delete" => format!(
             "SELECT {} WHERE {};",
-            record("OLD"),
+            record("OLD", CHANGE),
             row_relevant(table, "OLD")
         ),
         "update" => format!(
             "SELECT {} WHERE ({changes}) AND {};SELECT {} WHERE ({changes}) AND {};",
-            record("OLD"),
+            record("OLD", CHANGE),
             row_relevant(table, "OLD"),
-            record("NEW"),
+            record("NEW", CHANGE),
             row_relevant(table, "NEW")
         ),
         _ => return String::new(),
     };
+    if selected && action == "update" {
+        result.push_str(&selected_rtp_losses(
+            table, fact, "OLD", "", "1", CHANGE_RTP,
+        ));
+    }
     if table == "resource_audiences" {
         // Restricted recipient ceilings also depend on new Session members.
         // An unrestricted already-authorized peer has no such dependency.
@@ -474,11 +613,54 @@ pub(super) fn sql(
         }
     }
     if let Some(collisions) = collision_rows {
+        let endpoint_collision = (selected && table == "endpoints").then(|| {
+            // Footprint validation covers every possible partial unique-key
+            // victim. Publication names only rows the index can actually evict.
+            format!(
+                "({collisions}) AND (existing.id IS NEW.id OR
+                (existing.verification_state!='revoked' AND NEW.verification_state!='revoked'))"
+            )
+        });
+        let collisions = endpoint_collision.as_deref().unwrap_or(collisions);
+        let changed = if selected {
+            format!(" AND ({})", changes.replace("OLD.", "existing."))
+        } else {
+            String::new()
+        };
         result.push_str(&format!(
-            "SELECT {} FROM \"{table}\" existing WHERE ({collisions}) AND {};",
-            record("existing"),
+            "SELECT {} FROM \"{table}\" existing WHERE ({collisions}) AND {}{changed};",
+            record(
+                "existing",
+                if selected && action == "insert" {
+                    INSERT_CHANGE
+                } else {
+                    CHANGE
+                }
+            ),
             row_relevant(table, "existing")
         ));
+        if selected {
+            result.push_str(&selected_rtp_losses(
+                table,
+                fact,
+                "existing",
+                &format!("\"{table}\" existing,"),
+                collisions,
+                if action == "insert" {
+                    INSERT_CHANGE_RTP
+                } else {
+                    CHANGE_RTP
+                },
+            ));
+        }
     }
     result
+}
+
+/// An INSERT collision is only an erased authority row if SQLite actually
+/// inserts a replacement. An UPSERT UPDATE announces its real OLD/NEW delta,
+/// while DO NOTHING or OR IGNORE never promote the prospective victim keys.
+/// There are no inserting callbacks or trigger inserts in the guarded tables.
+pub(super) fn selected_insert_completion(table: &str) -> Option<String> {
+    rtp_column(table).map(|_| format!("SELECT {INSERT_OUTCOME}(1);"))
 }

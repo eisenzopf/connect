@@ -59,6 +59,7 @@ struct Slot {
     history: Option<history_retention::Batch>,
     owner: Option<Arc<InstallationOwnership>>,
     established_changes: BTreeSet<established::Key>,
+    established_insert_changes: BTreeSet<established::Key>,
     established_suspended: Vec<Arc<established::Route>>,
 }
 
@@ -157,6 +158,7 @@ impl State {
                 slot.birth = None;
                 slot.history = None;
                 slot.established_changes.clear();
+                slot.established_insert_changes.clear();
                 slot.phase_ledger.take()
             } else {
                 if let Some(registry) = state.registry.upgrade() {
@@ -467,6 +469,7 @@ impl Unit {
             let phase = slot.phase_ledger.take();
             let owner = slot.owner.take();
             slot.established_changes.clear();
+            slot.established_insert_changes.clear();
             let established = std::mem::take(&mut slot.established_suspended);
             slot.connection = 0;
             slot.active = false;

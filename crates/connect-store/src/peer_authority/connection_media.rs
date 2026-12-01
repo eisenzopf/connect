@@ -8,8 +8,8 @@ mod established;
 pub(crate) use established::CutRoutes;
 mod retired_source;
 pub use established::{
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
-    NativeEstablishedRouteRequest,
+    EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
+    NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
 };
 mod webrtc;
 pub use credential_refresh::{

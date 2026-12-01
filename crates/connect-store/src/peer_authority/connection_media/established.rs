@@ -64,11 +64,46 @@ impl NativeEstablishedMediaFacts<'_> {
     }
 }
 
-#[derive(PartialEq)]
+/// Canonical authorization key for a negotiated RTP format on one physical Port.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct EstablishedRtpFormat {
+    medium: String,
+    codec: String,
+}
+impl EstablishedRtpFormat {
+    pub fn new(medium: &str, codec: &str) -> Result<Self> {
+        if !matches!(medium, "audio" | "video" | "screen") || codec.is_empty() || codec.len() > 64 {
+            return Err(Error::forbidden());
+        }
+        Ok(Self {
+            medium: medium.to_owned(),
+            codec: normalize_codec(codec),
+        })
+    }
+}
+
+/// Desired immutable media permissions, derived from actual selected Ports.
+/// A receive route names both negotiated sides, which can differ for decoded
+/// audio that the system encodes again for the receiver.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EstablishedRtpFootprint {
+    pub target: BTreeSet<EstablishedRtpFormat>,
+    pub source: Option<BTreeSet<EstablishedRtpFormat>>,
+}
+
+fn normalize_codec(codec: &str) -> String {
+    match codec.to_ascii_lowercase().as_str() {
+        "pcmu" => "g.711-mu".to_owned(),
+        "pcma" => "g.711-a".to_owned(),
+        codec => codec.to_owned(),
+    }
+}
+
+#[derive(Clone, PartialEq)]
 struct Rights {
     role: String,
     endpoint_address: String,
-    media_formats: BTreeSet<(String, String)>,
+    media_formats: BTreeSet<EstablishedRtpFormat>,
     offer: serde_json::Value,
 }
 impl Rights {
@@ -98,18 +133,14 @@ impl Rights {
 
 // The installed RTP grant uses the endpoint, enabled Session media, Session
 // offer and participant acceptance. Reliable Data has separate authority.
-fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, String)> {
+fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<EstablishedRtpFormat> {
     let codec_names = |values: &serde_json::Value| {
         values
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|codec| codec.as_str())
-            .map(|codec| match codec.to_ascii_lowercase().as_str() {
-                "pcmu" => "g.711-mu".to_owned(),
-                "pcma" => "g.711-a".to_owned(),
-                codec => codec.to_owned(),
-            })
+            .map(normalize_codec)
             .collect::<BTreeSet<_>>()
     };
     let session = &view.session.session;
@@ -128,7 +159,10 @@ fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, S
         enabled.extend(
             offered
                 .intersection(&accepted)
-                .map(|codec| (medium.clone(), codec.clone())),
+                .map(|codec| EstablishedRtpFormat {
+                    medium: medium.clone(),
+                    codec: codec.clone(),
+                }),
         );
     }
     enabled
@@ -228,6 +262,7 @@ fn attach_keys(
     Ok(())
 }
 
+#[derive(Clone)]
 struct Capture {
     target: Rights,
     source: Option<Rights>,
@@ -282,6 +317,7 @@ impl Capture {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Seal {
     captured: Capture,
     target: NativeMediaOrigin,
@@ -318,6 +354,53 @@ impl Seal {
             replacement: None,
         }))
     }
+    fn selected(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Self>> {
+        let mut selected = self.clone();
+        if !footprint
+            .target
+            .is_subset(&self.captured.target.media_formats)
+        {
+            return Err(Error::forbidden());
+        }
+        selected
+            .captured
+            .target
+            .media_formats
+            .clone_from(&footprint.target);
+        match (&mut selected.captured.source, &footprint.source) {
+            (Some(rights), Some(formats)) if formats.is_subset(&rights.media_formats) => {
+                rights.media_formats.clone_from(formats);
+            }
+            (None, None) => {}
+            _ => return Err(Error::forbidden()),
+        }
+        Ok(Arc::new(selected))
+    }
+
+    fn index_keys(&self) -> BTreeSet<Key> {
+        let mut keys = self.keys.clone();
+        let sides = std::iter::once((&self.target, &self.captured.target))
+            .chain(self.source.as_ref().zip(self.captured.source.as_ref()));
+        for (origin, rights) in sides {
+            for EstablishedRtpFormat { medium, codec } in &rights.media_formats {
+                let session = origin.session_id();
+                keys.extend([
+                    Key::rtp("endpoint", &origin.endpoint_id, None, medium, None),
+                    Key::rtp("session", session, None, medium, None),
+                    Key::rtp("session", session, None, medium, Some(codec)),
+                    Key::rtp(
+                        "session-participant",
+                        session,
+                        Some(origin.participant_id()),
+                        medium,
+                        Some(codec),
+                    ),
+                ]);
+            }
+        }
+        keys
+    }
+
     fn names(&self, target: &NativeMediaOrigin, source: Option<&NativeMediaOrigin>) -> bool {
         Arc::ptr_eq(&self.target.metadata, &target.metadata)
             && match (source, self.source.as_ref()) {
@@ -380,6 +463,20 @@ impl Store {
         self.publish_native_established(&read, seal, install)
     }
 
+    pub fn try_install_native_selected_rtp<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let read = self.try_native_media_read(target, source)?;
+        let c = self.try_connection()?;
+        let seal = Seal::checked(self, &c, target, source, &read)?.selected(footprint)?;
+        drop(c);
+        self.publish_native_established(&read, seal, install)
+    }
+
     /// Publish from the exact original signed preflight. Only that capture can
     /// supply the uncapped ordinary media expiry. This performs no SQL or file
     /// admission, and an ordinary temporary Read cannot become a stable grant.
@@ -396,6 +493,25 @@ impl Store {
             .filter(|seal| seal.names(target, source))
             .ok_or_else(Error::forbidden)?;
         self.publish_native_established(read, seal.clone(), install)
+    }
+
+    /// Create an exact selected-format grant from this pair's original scoped
+    /// preflight. The media binding itself never reenters Store.
+    pub fn try_install_native_selected_rtp_with_read<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &NativeMediaRead,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let seal = read
+            .established
+            .as_ref()
+            .filter(|seal| seal.names(target, source))
+            .ok_or_else(Error::forbidden)?
+            .selected(footprint)?;
+        self.publish_native_established(read, seal, install)
     }
 
     pub(super) fn seal_native_establishment(
@@ -464,7 +580,7 @@ impl Store {
             registry.established_epoch(until, owner.media_retirement_flag())?,
             move |store, c, owner| recheck.recheck(store, c, owner),
         );
-        registry.established.insert(seal.keys.clone(), &route)?;
+        registry.established.insert(seal.index_keys(), &route)?;
         Ok(route)
     }
 }

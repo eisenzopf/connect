@@ -12,6 +12,7 @@ pub(crate) struct Key {
     relation: String,
     id: String,
     subject: Option<String>,
+    format: Option<(String, Option<String>)>,
 }
 impl Key {
     pub(crate) fn new(relation: &str, id: &str, subject: Option<&str>) -> Self {
@@ -19,6 +20,19 @@ impl Key {
             relation: relation.into(),
             id: id.into(),
             subject: subject.map(str::to_owned),
+            format: None,
+        }
+    }
+    pub(crate) fn rtp(
+        relation: &str,
+        id: &str,
+        subject: Option<&str>,
+        medium: &str,
+        codec: Option<&str>,
+    ) -> Self {
+        Self {
+            format: Some((medium.to_owned(), codec.map(str::to_owned))),
+            ..Self::new(relation, id, subject)
         }
     }
 }
