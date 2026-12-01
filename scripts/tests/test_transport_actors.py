@@ -2,14 +2,16 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from lib.transport_actors import CONTROLLERS, DEVICES, OPERATIONS, ROLES, encoded, exact, new_plan, validate_plan
-from lib.transport_fixture import FixtureError
+from lib.transport_actors import CONTROLLERS, DEVICES, OPERATIONS, ROLES, encoded, enroll_actors, exact, new_plan, validate_plan
+from lib.transport_fixture import FixtureError, publish, toml_bytes
+from lib.transport_matrix import digest
 
 
 class ActorPlanBoundary(unittest.TestCase):
@@ -94,6 +96,59 @@ class ActorPlanBoundary(unittest.TestCase):
     def test_qualification_scope_excludes_admin_and_external_communications(self):
         self.assertFalse(set(OPERATIONS) & {"admin", "*", "installation.observe", "call_start", "sip_dial", "task"})
         self.assertTrue({"connection.replace", "session.update", "conversation.participant.remove", "stream.subscribe", "connection.end"} <= set(OPERATIONS))
+
+    def test_enrollment_uses_the_admitted_private_root_for_all_actor_paths(self):
+        class ReachedProvisioning(Exception):
+            pass
+
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            private = parent / ".local"
+            private.mkdir(mode=0o700)
+            instance, admin, output = private / "instance", private / "admin.toml", private / "actors"
+            instance.mkdir(mode=0o700)
+            binary = private / "connect"
+            publish(binary, b"fixture binary")
+            binary.chmod(0o700)
+            signing = "ES256"
+            endpoint = "127.0.0.1:12312"
+            expires_at = "2099-01-01T00:00:00Z"
+            publish(admin, toml_bytes(dict(endpoint=endpoint, credential="fixture", expires_at=expires_at)))
+            publish(instance / "server.toml", toml_bytes(dict(http_bind=endpoint, signing_algorithm=signing)))
+            publish(instance / "operator.toml", toml_bytes(dict(
+                credential="fixture", signing_algorithm=signing, server_key_expires_at=expires_at)))
+            publish(instance / "materialized.json", encoded(dict(
+                format="connect/transport-fixture-materialization/1",
+                cell_id="fixture-cell",
+                candidate_source_revision=revision,
+                candidate_binary_sha256=digest(binary),
+                server_configuration_materialized=True,
+                cell_qualified=False,
+                server_config_sha256=digest(instance / "server.toml"),
+                operator_config_sha256=digest(instance / "operator.toml"))))
+
+            def public_cli(name, arguments, command):
+                self.assertEqual(name, "participant-1-identity")
+                self.assertEqual(arguments, ["provision", "--config", admin])
+                self.assertEqual(command["type"], "identity")
+                self.assertTrue((output / "plan.json").is_file())
+                raise ReachedProvisioning()
+
+            with self.assertRaisesRegex(FixtureError, "^fixture-owned-path$"):
+                enroll_actors(ROOT, instance, admin, binary, output, public_cli)
+            for paths in ((parent / "outside", admin, output),
+                          (instance, parent / "outside", output),
+                          (instance, admin, parent / "outside")):
+                with self.subTest(paths=paths), self.assertRaisesRegex(FixtureError, "^fixture-owned-path$"):
+                    enroll_actors(ROOT, paths[0], paths[1], binary, paths[2], public_cli, private_root=private)
+            self.assertFalse(output.exists())
+            with self.assertRaises(ReachedProvisioning):
+                enroll_actors(ROOT, instance, admin, binary, output, public_cli, private_root=private)
+            original = (output / "plan.json").read_bytes()
+            with self.assertRaises(ReachedProvisioning):
+                enroll_actors(ROOT, instance, admin, binary, output, public_cli, private_root=private, resume=True)
+            self.assertEqual((output / "plan.json").read_bytes(), original)
 
 
 if __name__ == "__main__":

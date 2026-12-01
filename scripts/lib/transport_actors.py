@@ -107,14 +107,17 @@ def installation_files(path):
     return result
 
 
-def enroll_actors(root, instance, admin_path, binary, output, execute, *, resume=False, movement_controllers=False):
+def enroll_actors(root, instance, admin_path, binary, output, execute, *, resume=False,
+        movement_controllers=False, private_root=None):
     """Caller owns the running instance. execute invokes only the named public CLI.
 
     Enrollment itself does not create Conversation participants, sessions, media
     owners or a workload. Those observations belong to the full cell executor.
     """
     names = devices(movement_controllers)
-    instance, admin_path, output = (owned_path(root, p) for p in (instance, admin_path, output))
+    instance, admin_path, output = (
+        owned_path(root, p, private_root=private_root) for p in (instance, admin_path, output)
+    )
     binary = Path(binary)
     if binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111:
         raise FixtureError("fixture-actor-binary")

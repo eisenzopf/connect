@@ -481,14 +481,14 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             phase = "actor-enrollment"
             directory = output / "actors"
             enrolled = enroll_actors(ROOT, output, state / "operator.application.toml", binary, directory, run,
-                movement_controllers=media_workload)
+                movement_controllers=media_workload, private_root=private_root)
             report["actor_enrollment"] = enrolled
             report["checks"].append("four-identities-" + ("seven" if media_workload else "five") + "-independent-scoped-devices-enrolled-through-production-cli")
             installed = files(directory)
             phase = "actor-original-resume"
             resumed = enroll_actors(ROOT, output, state / "operator.application.toml", binary, directory,
                 lambda name, args, data=None: run("resume-" + name, args, data), resume=True,
-                movement_controllers=media_workload)
+                movement_controllers=media_workload, private_root=private_root)
             assert resumed == enrolled and files(directory) == installed
             report["checks"].append("explicit-original-enrollment-resume-preserves-all-ids-keys-credentials-and-expiry")
             records = json.loads((directory / "actors.json").read_text())
@@ -509,7 +509,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
                 raise AssertionError("Changed bound issuer made a public call")
             try:
                 enroll_actors(ROOT, output, changed, binary, directory, must_not_execute, resume=True,
-                    movement_controllers=media_workload)
+                    movement_controllers=media_workload, private_root=private_root)
             except FixtureError as error:
                 assert str(error) == "fixture-actor-plan"
             else:
