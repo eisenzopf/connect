@@ -241,6 +241,54 @@ class FixtureBoundary(unittest.TestCase):
 
 
 class FixtureExecutableEvidence(unittest.TestCase):
+    def test_nonresponding_peer_is_joined_before_next_application_probe(self):
+        # Exercise the production launcher against an actual stuck process.
+        # Its short injected budget changes only duration, not cleanup or the
+        # exact application-entry response required by the producer.
+        def load(name, filename):
+            spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        producer = load("stalled_fixture_startup", "check-transport-fixtures.py")
+        launcher = load("stalled_fixture_launcher", "check-linux-package-build.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            peer = root / "sealed-peer"
+            peer.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")
+            peer.chmod(0o700)
+            children = []
+            actual_popen = subprocess.Popen
+
+            def observe(*args, **kwargs):
+                child = actual_popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            def bounded(command, log, env, budget):
+                self.assertEqual(budget, 8)
+                return launcher.run_bounded(command, log, env, 0.25, cwd=root)
+
+            with patch.object(launcher.subprocess, "Popen", side_effect=observe):
+                result = producer.peer_startup_probe(bounded, peer, root / "stalled.log", dict(os.environ))
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["exit_code"], "timeout")
+            self.assertEqual(len(children), 1)
+            self.assertEqual(children[0].returncode, -signal.SIGKILL)
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(children[0].pid, 0)
+
+            next_peer = root / "next-sealed-peer"
+            reply = json.dumps({"format": "connect/physical-peer-startup/1"})
+            next_peer.write_text(f"#!{sys.executable}\nprint({reply!r})\n")
+            next_peer.chmod(0o700)
+            def normal(command, log, env, budget):
+                return launcher.run_bounded(command, log, env, budget, cwd=root)
+            next_result = producer.peer_startup_probe(normal, next_peer, root / "next.log", dict(os.environ))
+            self.assertTrue(next_result["passed"])
+            self.assertEqual((root / "stalled.log").read_bytes(), b"")
+
     def test_peer_startup_requires_exact_ack_from_the_sealed_executable(self):
         path = ROOT / "scripts/check-transport-fixtures.py"
         spec = importlib.util.spec_from_file_location("physical_fixture_startup", path)

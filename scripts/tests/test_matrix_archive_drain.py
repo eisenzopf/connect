@@ -8,6 +8,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -289,6 +290,46 @@ class OriginalArchiveCreation(unittest.TestCase):
                 self.assertEqual(archive.extractfile('wire.bin').read(), b'original owner capture')
             sidecar = json.loads(destination.with_suffix('.archive.json').read_text())
             self.assertEqual(sidecar['archive_sha256'], receipt['sha256'])
+
+    def test_slow_archive_flush_preserves_original_until_durable_receipt(self):
+        from lib import matrix_archive
+        with tempfile.TemporaryDirectory() as temp:
+            directory, destination, body = self.scratch(temp)
+            entered, release = threading.Event(), threading.Event()
+            result, failures = [], []
+            actual_sync = matrix_archive.sync_file
+
+            def delayed_sync(fd):
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError('test did not release delayed archive flush')
+                return actual_sync(fd)
+
+            def archive():
+                try:
+                    result.append(matrix_archive.archive_native_scratch(directory, destination, 'a'*40))
+                except BaseException as error:
+                    failures.append(error)
+
+            spool = dict(device=directory.stat().st_dev+1, free_bytes=50*1024**3, available_inodes=10000)
+            with patch.object(matrix_archive, 'volume', return_value=spool), \
+                    patch.object(matrix_archive, 'sync_file', side_effect=delayed_sync):
+                worker = threading.Thread(target=archive)
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertEqual((directory / 'evidence/media/rehearsal.json').read_bytes(), body)
+                    self.assertFalse(destination.with_suffix('.archive.json').exists())
+                    self.assertEqual(result, [])
+                finally:
+                    release.set()
+                    worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(failures, [])
+            self.assertEqual(len(result), 1)
+            self.assertFalse(directory.exists())
+            with tarfile.open(result[0]['path'], 'r:gz') as archive:
+                self.assertEqual(archive.extractfile('evidence/media/rehearsal.json').read(), body)
 
     def test_native_scratch_archives_enrollment_abort_only_after_original_server_joins(self):
         from lib import matrix_archive
