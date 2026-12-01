@@ -34,8 +34,11 @@ test('private accepted encoder outputs remain private after boundary; new public
  class Decoder {state='unconfigured';configure(){this.state='configured';}close(){this.state='closed';}}
  await globals({VideoEncoder:Encoder,VideoDecoder:Decoder},async()=>{
   const publication=p.videoPublication(),codec=new BrowserVp8Codec({encoded(f){const input=p.takeEncodedPublication(f.bytes);outputs.push({f,input,current:p.currentPublicationOutput(publication,input,f.timestampUs,f.key)});},decoded(){},error(error){throw error;}});
-  const route={publication,vp8:codec,sender:{},captureClock:{observe(timestamp){assert.ok(timestamp===123456||timestamp===156789);}}};
-  const peer=Object.create(BrowserMediaPeer.prototype);peer.state=()=>({routes:new Map([['video',route]])});peer.videoControlling=()=>false;
+  const route={binding:{connectionId:'connection',streamId:'video',handle:1},
+   publication,vp8:codec,sender:{},captureClock:{observe(timestamp){assert.ok(timestamp===123456||timestamp===156789);}}};
+  const state={routes:new Map([['video',route]])};
+  const peer=Object.create(BrowserMediaPeer.prototype);
+  Object.assign(peer,{stopped:false,connections:new Map([['connection',state]]),routes:new Map([[1,route]]),state:()=>state});
   const emit=(timestamp,key)=>native.callbacks.output({timestamp,type:key?'key':'delta',byteLength:3,copyTo(bytes){bytes.set([key?0:1,2,3]);}});
   try {
    const original=frame(123456);assert.equal(peer.encodeVideo('connection','video',original),true);closed+=original.closed;
