@@ -9,38 +9,100 @@ body {font: 1rem/1.6 system-ui,sans-serif; max-width: 52rem; margin: auto; paddi
 h1,h2,h3 {line-height: 1.2} h2 {margin-top: 2.1rem}
 article {border-top: 1px solid #d4dce1; padding-top: .6rem}
 a {color: #095b8d} code {overflow-wrap: anywhere}
+nav a {display: inline-block; margin: .15rem .7rem .15rem 0}
+details {margin: .6rem 0; padding: .55rem .75rem; border: 1px solid #d4dce1; border-radius: .35rem}
+summary {font-weight: 650; cursor: pointer}
+.table-scroll {overflow-x: auto}
+table {border-collapse: collapse; width: 100%; font-size: .92rem; line-height: 1.35; margin: .6rem 0}
+th, td {text-align: left; font-weight: normal; padding: .45rem; border-bottom: 1px solid #d4dce1; vertical-align: top}
+thead th {font-weight: 650}
 </style>
 </head>
 <body>
 <main>
 <h1>G6-058 failure recovery plan</h1>
 <p>The completed <code>98753311</code> run recorded <strong>6 passed, 5 failed and 21 blocked</strong>. Mac recorded 6 passes, 5 failures and 5 blocks. ARM recorded 16 blocks and produced no media verdicts. This plan holds the original media thresholds and preserves the original run as evidence.</p>
-<nav><a href="g6-058-matrix-status.html">Matrix status</a> · <a href="../connect-gate-6-implementation.html">Gate 6 implementation plan</a></nav>
-<h2>Failure analysis and development tasks</h2>
+<nav aria-label="Plan navigation">
+<a href="#fixes">Fixes and verification</a>
+<a href="#cell-coverage">All 32 cells</a>
+<a href="#memory">Ephemeral Store</a>
+<a href="#qualification">Rerun criteria</a>
+<a href="../../../../../../../../LaCie/Connect-G6-058/integrated-source-audit.a0TDwXqG/source/.local/full-matrix-98753311/status.html">Archived run</a>
+<a href="g6-058-matrix-status.html">Matrix status</a>
+<a href="../connect-gate-6-implementation.html">Gate 6 implementation plan</a>
+</nav>
+<h2 id="fixes">Failure analysis and development tasks</h2>
+<p>Each task lists the observed failure, implementation scope, and evidence needed to close it. The media producer reported the same aggregate quality check for both native QUIC cells and both browser ES256 cells. The failures occurred at different stages and require the distinct fixes below.</p>
 <article id="storage">
 <h3>1. Restore ARM and remote-profile execution</h3>
+<p><strong>Open.</strong> Scheduler regression passed. VM backing capacity, both original entry points and guest evidence drainage still need live proof. This work covers one failed and 21 blocked cells.</p>
 <p><strong>Confirmed root cause.</strong> The remote Chrome/WebTransport EdDSA cell failed entering its owned Linux topology. The ARM native QUIC EdDSA cell refused entry for the same reason. The effective backing-volume requirement was 27,330,417,876 bytes including the 8 GiB operating reserve. Remote topology admission observed 27,204,853,760 bytes free and ARM preflight observed 27,194,396,672. The evidence spool had over 7 TB available and uses a separate device. The scheduler then sent the unentered remote cell through the guest archive drain. That drain requires an original terminal guest run and rejected the request, leaving 20 subsequent cells blocked by a spurious archive backlog.</p>
 <p><strong>Change.</strong> Commit <code>9b22b80b</code> retains the refusal receipt and bypasses guest drainage for an unentered component. Keep evidence on LaCie. Put the ARM writable layer, source and Cargo output on a genuinely separate backing volume if internal capacity cannot maintain the original reserve after a cold build and closed archive. Verify the real device under each path. A bind mount for evidence alone does not move the VM disk.</p>
 <p><strong>Verification.</strong> Twelve scheduler tests passed. Before another matrix run, exercise preflight against simulated just-under and just-over thresholds, including a blocked remote cell followed by an independent Mac cell. On the real VM, capture guest, backing and spool free bytes and inodes before a cold build, during guest production and after a verified archive drain. Then run the exact Mac remote Chrome/WebTransport EdDSA and Linux local native QUIC EdDSA fixtures serially. Require successful topology checks and the original producer's evidence before closing this work.</p>
 </article>
 <article id="retirement">
 <h3>2. Finish both native QUIC retirement checks</h3>
+<p><strong>Open.</strong> EdDSA passed a focused run on an earlier candidate. Confirm both signing cohorts on the integrated source.</p>
 <p><strong>Confirmed failure boundary.</strong> Both Mac local signing cohorts exited during public SDK conversation retirement, before moving-capture evidence could be published. Optional Session observation reads could still start late enough to occupy shared SDK helpers across the retirement boundary.</p>
 <p><strong>Change.</strong> Commit <code>9b22b80b</code> stops new optional reads by the 54-second point so their full eight-second budget fits before retirement at 62 seconds. Preserve the in-flight request, exact operation ID, original media programme and existing 67-second join deadline.</p>
 <p><strong>Verification.</strong> Stress the last read near the cutoff, a genuinely slow read and uncertain retirement; require exact-original cleanup and final capture. EdDSA passed all three focused cycles and independent decode after the change. ES256 still requires equivalent proof on the integrated source; it is queued after the focused browser checks. If either fails, retain SDK queue and original owner timing and fix the blocked stage before changing any deadline.</p>
 </article>
 <article id="chrome">
 <h3>3. Remove Chrome startup signalling interference</h3>
+<p><strong>Open.</strong> Store regression passed. The timing link and end-to-end fix still require live Chrome proof.</p>
 <p><strong>Confirmed packet behavior.</strong> Five inbound audio streams paused together for 205–220 ms while all six browser senders continued. Store logged <code>authority-busy</code> packet authorization refresh refusals. The receivers' audio jitter buffers remained deeper than video's and the first quality window crossed the p95 A/V threshold. Initial offer readiness had a conversation-wide Write fence despite modifying one connection. The archived logs do not identify the exact writer at each packet gap.</p>
 <p><strong>Change.</strong> Commits <code>ee94073b</code> and <code>37767185</code> together narrow the fence to the offered connection and authorize only its exact readiness SQL deltas. Keep current authorization at activation. Keep sibling media on published snapshots while unrelated control work runs.</p>
 <p><strong>Verification.</strong> All 39 Store activation regressions passed, including sibling readers across QUIC, WebTransport and WebRTC. Run focused Chrome WSS/WebRTC ES256 through all three cycles with original packet and decode checks. Compare outgoing and incoming RTP cadence, first-window skew, jitter-buffer delay and authorization refusals. If the pause recurs, correlate the writer scope and time with actual RTP departures before changing browser playout or thresholds.</p>
 </article>
 <article id="firefox">
 <h3>4. Restore decoded video continuity at Firefox sender switch</h3>
+<p><strong>Open.</strong> RVOIP regression passed. Live Firefox switch and presentation still need verification.</p>
 <p><strong>Confirmed wire and receiver behavior.</strong> Presentation stalled for 347 ms at the sender move. The same output SSRC produced eight intermediate RTP timestamps; sequences 20980–20982 were missing at the boundary. Firefox reported three lost packets and 16 NACKs. The sender-switch reset discarded the old sequence boundary, so NACKs for the gap could not trigger recovery on the current source. The origin of the three missing packets still requires proof if they recur.</p>
 <p><strong>Change.</strong> Commit <code>23191fbb</code> retains a bounded gap marker on the same output SSRC and can request a fresh picture from the current authorized source. Keep the incumbent route sending while its successor prepares and require decoded readiness before retirement. Never send retired payload or allow feedback from a superseded generation to grant access.</p>
 <p><strong>Verification.</strong> Six RVOIP sender-switch tests passed. Run focused Firefox WSS/WebRTC ES256 with the native-source frame witness through all three cycles. Require old-route continuity until successor decode, prompt current-source keyframe recovery and original decoded FPS and gap checks. Correlate RTP sequence, keyframe requests and decoded presentation. If packets still disappear, compare pre-send and capture markers to locate sender queue, packetizer or transport loss before making a second fix.</p>
 </article>
+<section id="cell-coverage">
+<h2>Cell-by-cell coverage</h2>
+<p>Each archived verdict links to the fix or verification it requires. The five blocked Mac cells and fifteen blocked ARM cells attributed to archive backlog produced no transport verdict. The remaining ARM cell stopped at storage preflight. Their media behavior is still untested for this run.</p>
+<details><summary>Mac Studio · 6 passed, 5 failed, 5 blocked</summary>
+<div class="table-scroll"><table><thead><tr><th scope="col">Cell</th><th scope="col">Archived verdict</th><th scope="col">Fix or verification</th></tr></thead><tbody>
+<tr data-cell="G6-058/macos-arm64/local/native-quic/EdDSA"><th scope="row">Local · Native QUIC · EdDSA</th><td>Failed</td><td><a href="#retirement">QUIC retirement</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/native-quic/ES256"><th scope="row">Local · Native QUIC · ES256</th><td>Failed</td><td><a href="#retirement">QUIC retirement</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/chrome-webtransport/EdDSA"><th scope="row">Local · Chrome WebTransport · EdDSA</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/chrome-webtransport/ES256"><th scope="row">Local · Chrome WebTransport · ES256</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/chrome-wss-webrtc/EdDSA"><th scope="row">Local · Chrome WSS/WebRTC · EdDSA</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/chrome-wss-webrtc/ES256"><th scope="row">Local · Chrome WSS/WebRTC · ES256</th><td>Failed</td><td><a href="#chrome">Chrome startup audio</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/firefox-wss-webrtc/EdDSA"><th scope="row">Local · Firefox WSS/WebRTC · EdDSA</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/local/firefox-wss-webrtc/ES256"><th scope="row">Local · Firefox WSS/WebRTC · ES256</th><td>Failed</td><td><a href="#firefox">Firefox sender switch</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/native-quic/EdDSA"><th scope="row">Remote fixture · Native QUIC · EdDSA</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/native-quic/ES256"><th scope="row">Remote fixture · Native QUIC · ES256</th><td>Passed</td><td><a href="#qualification">Requalify on final revision</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/chrome-webtransport/EdDSA"><th scope="row">Remote fixture · Chrome WebTransport · EdDSA</th><td>Failed</td><td><a href="#storage">VM backing preflight</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/chrome-webtransport/ES256"><th scope="row">Remote fixture · Chrome WebTransport · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/chrome-wss-webrtc/EdDSA"><th scope="row">Remote fixture · Chrome WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/chrome-wss-webrtc/ES256"><th scope="row">Remote fixture · Chrome WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/firefox-wss-webrtc/EdDSA"><th scope="row">Remote fixture · Firefox WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/macos-arm64/remote-profile-fixture/firefox-wss-webrtc/ES256"><th scope="row">Remote fixture · Firefox WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+</tbody></table></div></details>
+<details><summary>Local ARM Linux · 16 blocked</summary>
+<div class="table-scroll"><table><thead><tr><th scope="col">Cell</th><th scope="col">Archived verdict</th><th scope="col">Fix or verification</th></tr></thead><tbody>
+<tr data-cell="G6-058/ubuntu24-arm64/local/native-quic/EdDSA"><th scope="row">Local · Native QUIC · EdDSA</th><td>Blocked</td><td><a href="#storage">VM backing preflight</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/native-quic/ES256"><th scope="row">Local · Native QUIC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/chrome-webtransport/EdDSA"><th scope="row">Local · Chrome WebTransport · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/chrome-webtransport/ES256"><th scope="row">Local · Chrome WebTransport · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/EdDSA"><th scope="row">Local · Chrome WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/ES256"><th scope="row">Local · Chrome WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/EdDSA"><th scope="row">Local · Firefox WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/local/firefox-wss-webrtc/ES256"><th scope="row">Local · Firefox WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/native-quic/EdDSA"><th scope="row">Remote fixture · Native QUIC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/native-quic/ES256"><th scope="row">Remote fixture · Native QUIC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-webtransport/EdDSA"><th scope="row">Remote fixture · Chrome WebTransport · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-webtransport/ES256"><th scope="row">Remote fixture · Chrome WebTransport · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-wss-webrtc/EdDSA"><th scope="row">Remote fixture · Chrome WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/chrome-wss-webrtc/ES256"><th scope="row">Remote fixture · Chrome WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/EdDSA"><th scope="row">Remote fixture · Firefox WSS/WebRTC · EdDSA</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+<tr data-cell="G6-058/ubuntu24-arm64/remote-profile-fixture/firefox-wss-webrtc/ES256"><th scope="row">Remote fixture · Firefox WSS/WebRTC · ES256</th><td>Blocked</td><td><a href="#storage">Scheduler archive backlog</a></td></tr>
+</tbody></table></div></details>
+</section>
 <h2 id="memory">Ephemeral runtime Store and one-hour history</h2>
 <p>The current Store opens a disk SQLite writer in WAL mode, separate read-only connections for packet observations, Session observations, events and native data, and a path-based installation ownership fence. The server uses that Store for credentials, operation IDs, the authoritative journal and restart recovery. Changing the filename to <code>:memory:</code> would give separately opened connections distinct databases. SQLite memory mode also changes the WAL concurrency model. Neither database size nor a database write was established as the cause of the archived media failures.</p>
 <p><strong>Local experiment.</strong> Two SQLite handles opened on a named shared in-memory database read the same schema. SQLite returned <code>memory</code> when asked for WAL. A reader failed with <code>database table is locked</code> during an uncommitted write. Closing both handles destroyed the database. This is a useful boundary test for the Store prototype.</p>
@@ -52,13 +114,14 @@ a {color: #095b8d} code {overflow-wrap: anywhere}
 <li><strong>Bound memory and disable implicit persistence.</strong> Measure allocated SQLite pages, history growth, service RSS and ownership across repeated sessions. Exercise capacity refusal, rollback, maintenance cancellation and restart. Keep raw captures, logs and verification evidence in the current external spool. Inventory artifact blobs separately and include their backend and expiry in the profile before claiming all runtime data is memory-only.</li>
 <li><strong>Wire and verify normal entry points.</strong> Exercise server bootstrap, Store migrations, SDK enrollment and replay, moving media, stale authorization, old cursors, abrupt exit, runtime teardown and access from a second process. Hold the database writer and signalling authority while verifying actual audio and video still flow. Compare disk and ephemeral profiles with the same independently decoded media, packet proof and resource limits. Run a one-hour retention boundary using a controlled clock and sustained load with real memory observation.</li>
 </ol>
-<p>Progress. The database conversion is designed here. Existing server and database behavior remains in effect during the focused verification.</p>
+<p><strong>Open.</strong> The database conversion is a separate engineering task with its own evidence. VM storage admission and all media regressions still require verification independently of the Store profile.</p>
 <h2 id="qualification">Qualification order</h2>
 <ol>
-<li>Collect focused local results for each failing cohort and retain original reports. A successful unit regression does not qualify a transport cell.</li>
+<li>Reproduce each observed failure with its original host, transport, signing cohort, assertions and capture. Apply and verify the corresponding fix with focused local tests. Record the evidence path, source revision, command, result and any skipped check.</li>
 <li>Prove VM space admission and archive-drain recovery on the actual ARM backing. Every remaining blocked cell still needs its own producer evidence.</li>
-<li>Batch verified code and fixture changes on one revision. Record the source and executable hashes and review all failures, blocked cells and skipped checks.</li>
-<li>After owner approval, run the 32 cells serially, Mac Studio first and local ARM Linux second. Keep the live status page updated. Pass requires 32 complete original producers and all required media, authority, packet, resource and cleanup checks.</li>
+<li>Integrate verified code and fixture changes on one revision. Check propagation through the server, library, SDK and production test entry points. Record source and executable hashes. Keep any failure, block or skipped required check open.</li>
+<li>After owner approval, run all 32 cells serially on that revision, including the six previously passing cells. Run Mac Studio first and local ARM Linux second. Keep the live status page updated. Pass requires 32 completed original producers and all 432 required media, authority, packet, resource and cleanup checks.</li>
+<li>If any new failure appears, preserve the original evidence, add its reproduction and fix to this plan, and verify the fix locally before seeking approval for another full run.</li>
 </ol>
 </main>
 </body>
