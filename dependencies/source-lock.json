@@ -3605,6 +3605,12 @@
       "path": "patches/rvoip/connect-publish-native-replacement-packet-cut.patch",
       "sha256": "2ff5dbde5667f740a37924130935a7e00bfa9db01be94bfe1bb8ccfab9e7377f",
       "source": "G6-058 expose the existing compound Core route publication to precisely staged Native packet bindings. Exact prospective audio and direct selections are control facts; the old route survives a blocked cut."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-reuse-installed-packet-lease.patch",
+      "sha256": "1319d3e1a971af70fed8687c97906414a0f9b175abf64e3067ccd3092e3cc310",
+      "source": "G6-058 share one installed immutable packet lease per admitted route while preserving the original queued epoch. Typed Data and control keep their separate current custody."
     }
   ]
 }

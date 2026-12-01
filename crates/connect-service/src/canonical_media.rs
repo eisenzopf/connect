@@ -1248,7 +1248,7 @@ impl MediaPolicy for Policy {
     fn current_established_packet(
         &self,
         scope: &MediaScope<'_>,
-    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         self.current_native_quic_packet(scope)
     }
     fn current_original_old_video_restore(
