@@ -601,7 +601,7 @@ struct Epoch {
     target: Arc<AtomicBool>,
     source: Option<Arc<AtomicBool>>,
     cut: Option<Arc<CutVisibility>>,
-    restore: Option<Arc<ArcSwapOption<PeerCutPublication>>>,
+    restore: Option<Arc<ArcSwapOption<private_rtp::Exit>>>,
 }
 
 impl PacketEpoch for Epoch {
@@ -622,7 +622,7 @@ impl Epoch {
                 .as_ref()
                 .is_none_or(|cut| cut.staged.load(Ordering::Acquire))
             && self.restore.as_ref().is_none_or(|signal| {
-                signal.load().as_ref().is_none_or(|release| !release.is_published())
+                signal.load().as_ref().is_none_or(|release| !release.published())
             })
     }
 

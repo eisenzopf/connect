@@ -658,6 +658,7 @@ impl super::Policy {
             plan: target.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            private_audio_retired: Default::default(),
             established_quic: super::established_native::NativeQuicBindings::for_view(metadata.target(), false),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),

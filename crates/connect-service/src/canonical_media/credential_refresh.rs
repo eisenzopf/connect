@@ -121,6 +121,7 @@ impl Policy {
             plan: old.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            private_audio_retired: old.private_audio_retired.clone(),
             established_quic: old.established_quic.as_ref().map(|original| original.credential_successor()),
             lifetime: Default::default(),
             negotiated_remote: Published::new(

@@ -1,0 +1,23 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -33,6 +33,10 @@
+     fn media_is_current(&self, controller: &Arc<StreamController>, scope: &MediaScope<'_>, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
+     fn source_is_current(&self, controller: &Arc<StreamController>, source: &MediaSource, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
+     fn participant_source_is_current(&self, controller: &Arc<StreamController>, source: &MediaParticipantSource, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
++    /// Observe the same physical cut that retires a prior private audience.
++    fn peer_cut_publication(&self) -> crate::staged_streams::ControlResult<Option<PeerCutPublication>> {
++        Ok(None)
++    }
+ }
+ 
+ /// Exact durable attempt metadata. It is not authority and cannot by itself
+@@ -90,7 +94,7 @@
+     pub(crate) fn peer_cut_publication(&self) -> crate::staged_streams::ControlResult<Option<PeerCutPublication>> {
+         match self {
+             Self::Replacement { current, .. } => current.peer_cut_publication(),
+-            Self::Handoff { .. } => Ok(None),
++            Self::Handoff { current, .. } => current.peer_cut_publication(),
+         }
+     }
+     pub(crate) fn attempt(&self) -> ManagedAttemptBinding<'_> {

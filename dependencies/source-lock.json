@@ -3653,6 +3653,12 @@
       "path": "patches/rvoip/connect-publish-private-installed-audio-cut.patch",
       "sha256": "4e386fbd7f1f5f096ff0869d5d0bdfb52549ee7ca1cf3f1fb585a80248e15833",
       "source": "G6-058 stage exactly the two selected private audio Ports before a Native consultation or restoration and publish host authority with the same Core route tickets."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-private-audio-handoff-exit.patch",
+      "sha256": "bd15fef052037b82218454917f0c7f29c71924a6f9c9e8b6cd3ec310deed7374",
+      "source": "G6-058 retire installed private audio using the physical Handoff audience publication, without waiting for its historical SQL projection."
     }
   ]
 }

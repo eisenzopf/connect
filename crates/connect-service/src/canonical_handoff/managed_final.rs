@@ -24,6 +24,7 @@ struct Current<'a> {
     bank: &'a FinalResourceBank,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
+    private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
@@ -47,6 +48,23 @@ impl Current<'_> {
     }
 }
 impl HandoffFinalCurrent for Current<'_> {
+    fn peer_cut_publication(
+        &self,
+    ) -> rvoip_core::staged_streams::ControlResult<
+        Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
+    > {
+        self.private_exit
+            .as_ref()
+            .map(|exit| {
+                if exit.current() && self.i.read.current() && !self.i.cancel.is_cancelled() {
+                    Ok(exit.publication())
+                } else {
+                    Err(StreamControlError::Authority)
+                }
+            })
+            .transpose()
+    }
+
     fn is_current(
         &self,
         scope: &ParticipantHandoffScope<'_>,
@@ -341,12 +359,20 @@ impl Runtime {
                     );
                     principals.insert(id.clone(), entry.principal.clone());
                 }
+                let private_exit = self.media.stage_private_handoff_exit(&i).map_err(|error| {
+                    if matches!(error, StreamControlError::MetadataBusy) {
+                        Error::new("authority-busy", "Private handoff exit metadata busy")
+                    } else {
+                        Error::forbidden()
+                    }
+                })?;
                 let current = Current {
                     i: &i,
                     binding,
                     bank,
                     owners,
                     principals,
+                    private_exit,
                 };
                 let conversation =
                     ConversationId::from_string(i.read.context().conversation_id.clone());

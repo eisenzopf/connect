@@ -53,7 +53,7 @@ use rvoip_uctp::v2::{
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{atomic::AtomicBool, Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -87,6 +87,7 @@ pub(crate) struct Connection {
     pub(crate) enrollment: route_enrollment::EnrollmentGeneration,
     snapshots: Published<native_snapshots::Routes>,
     established_quic: Option<established_native::NativeQuicBindings>,
+    private_audio_retired: Arc<AtomicBool>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
     activation: Published<Option<Arc<crate::canonical_replacement::Activation>>>,
@@ -974,6 +975,7 @@ impl Policy {
             plan,
             enrollment: Default::default(),
             snapshots: Default::default(),
+            private_audio_retired: Default::default(),
             established_quic: established_native::NativeQuicBindings::for_view(read.target(), true),
             lifetime: Default::default(),
             negotiated_remote,
@@ -1027,6 +1029,8 @@ impl Policy {
             binding.retire();
         }
         entries.remove(id);
+        drop(entries);
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn assistant_source(
         &self,

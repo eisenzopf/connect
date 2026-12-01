@@ -5,12 +5,23 @@ use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal};
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
 type Pair = (ConnectionId, Option<ConnectionId>);
-type Restoration = Arc<ArcSwapOption<PeerCutPublication>>;
+type Restoration = Arc<ArcSwapOption<Exit>>;
+
+pub(super) struct Exit {
+    signal: PeerCutPublication,
+    retained: BTreeSet<ConnectionId>,
+}
+
+impl Exit {
+    pub(super) fn published(&self) -> bool {
+        self.signal.is_published()
+    }
+}
 
 pub(in crate::canonical_media) struct PrivateGroup {
     record: String,
     primary: ConnectionId,
-    members: BTreeSet<ConnectionId>,
+    members: BTreeMap<ConnectionId, Arc<AtomicBool>>,
     cut: Arc<CutVisibility>,
     restoration: Restoration,
     routes: Published<BTreeMap<Pair, Route>>,
@@ -24,7 +35,28 @@ impl PrivateGroup {
         self.restoration
             .load()
             .as_ref()
-            .is_some_and(|signal| signal.is_published())
+            .is_some_and(|exit| exit.published())
+    }
+
+    fn excludes_after_exit(&self, id: &ConnectionId) -> bool {
+        self.restoration
+            .load()
+            .as_ref()
+            .is_some_and(|exit| exit.published() && !exit.retained.contains(id))
+    }
+
+    fn retire(&self) {
+        self.alive.store(false, Ordering::Release);
+        if let Ok(routes) = self.routes.snapshot() {
+            for route in routes.values() {
+                route.authority.retire();
+            }
+        }
+        if let Some(previous) = self.previous.get() {
+            for route in previous.values() {
+                route.authority.retire();
+            }
+        }
     }
 
     fn selected(&self) -> bool {
@@ -62,8 +94,9 @@ enum Stage {
     Start {
         policy: Weak<Policy>,
     },
-    Restore {
-        publication: Arc<PeerCutPublication>,
+    Exit {
+        policy: Weak<Policy>,
+        exit: Arc<Exit>,
     },
 }
 
@@ -76,7 +109,7 @@ impl PrivateAudioPublication for Staged {
     fn publication(&self) -> PeerCutPublication {
         match &self.stage {
             Stage::Start { .. } => self.group.cut.publication.clone(),
-            Stage::Restore { publication } => publication.as_ref().clone(),
+            Stage::Exit { exit, .. } => exit.signal.clone(),
         }
     }
 
@@ -89,7 +122,7 @@ impl PrivateAudioPublication for Staged {
             }),
             // Returning from a stopped private pair remains safe if the
             // original return owns the actual scene. Its use is rechecked by Core.
-            Stage::Restore { .. } => {
+            Stage::Exit { .. } => {
                 self.group.cut.publication.is_published() && !self.group.restored()
             }
         }
@@ -107,19 +140,26 @@ impl Drop for Staged {
                     }
                 }
             }
-            Stage::Restore { publication } if publication.is_published() => {
-                self.group.alive.store(false, Ordering::Release);
-                if let Ok(routes) = self.group.routes.snapshot() {
-                    for route in routes.values() {
-                        route.authority.retire();
+            Stage::Exit { policy, exit } if exit.published() => {
+                // Publish rejection for excluded physical incarnations before
+                // removing both aliases of the private route. In-flight
+                // packet readers holding the old group see the same Core bit.
+                for (member, retired) in &self.group.members {
+                    if !exit.retained.contains(member) {
+                        retired.store(true, Ordering::Release);
                     }
                 }
+                self.group.retire();
+                if let Some(policy) = policy.upgrade() {
+                    let mut packets = policy.private_rtp.lock().unwrap_or_else(|e| e.into_inner());
+                    packets.retain(|_, value| !Arc::ptr_eq(value, &self.group));
+                }
             }
-            Stage::Restore { publication } => {
+            Stage::Exit { exit, .. } => {
                 self.group.restoration.rcu(|current| {
                     current
                         .as_ref()
-                        .filter(|value| !Arc::ptr_eq(value, publication))
+                        .filter(|value| !Arc::ptr_eq(value, exit))
                         .cloned()
                 });
             }
@@ -158,7 +198,10 @@ impl Policy {
                 self.stage_private_start(invocation, edges, read, seal)?
             }
             AudienceRead::Return(read) => {
-                match self.stage_private_restore(read.consultation_record_id())? {
+                match invocation
+                    .policy
+                    .stage_private_restore(read.consultation_record_id())?
+                {
                     Some(stage) => stage,
                     None => return Ok(None),
                 }
@@ -185,7 +228,7 @@ impl Policy {
         let restoration = Arc::new(ArcSwapOption::empty());
         let alive = Arc::new(AtomicBool::new(true));
         let mut routes = BTreeMap::new();
-        let mut members = BTreeSet::new();
+        let mut members = BTreeMap::new();
         let mut primary = None;
         for edge in edges {
             let target = self.entry(&edge.target.connection)?;
@@ -195,7 +238,12 @@ impl Policy {
                     return Err(StreamControlError::Authority);
                 }
             }
-            if !members.insert(edge.target.connection.clone())
+            if members
+                .insert(
+                    edge.target.connection.clone(),
+                    target.private_audio_retired.clone(),
+                )
+                .is_some()
                 || edge.target.connection == edge.source.connection
             {
                 return Err(StreamControlError::Authority);
@@ -236,7 +284,7 @@ impl Policy {
         let primary = primary.ok_or(StreamControlError::Authority)?;
         if edges
             .iter()
-            .any(|edge| !members.contains(&edge.source.connection))
+            .any(|edge| !members.contains_key(&edge.source.connection))
             || routes.len() != 4
         {
             return Err(StreamControlError::Authority);
@@ -257,12 +305,12 @@ impl Policy {
         if registered.len() + group.members.len() > self.capacity
             || group
                 .members
-                .iter()
+                .keys()
                 .any(|member| registered.contains_key(member))
         {
             return Err(StreamControlError::Authority);
         }
-        for member in &group.members {
+        for member in group.members.keys() {
             registered.insert(member.clone(), group.clone());
         }
         Ok(Staged {
@@ -339,25 +387,102 @@ impl Policy {
         Ok(())
     }
 
-    fn stage_private_restore(&self, record: &str) -> ControlResult<Option<Staged>> {
-        let groups = self.private_rtp.snapshot().map_err(denied)?;
-        let Some(group) = groups
+    fn private_group(&self, record: &str) -> ControlResult<Option<Arc<PrivateGroup>>> {
+        Ok(self
+            .private_rtp
+            .snapshot()
+            .map_err(denied)?
             .values()
             .find(|group| group.record == record && group.selected())
-        else {
+            .cloned())
+    }
+
+    fn stage_private_restore(self: &Arc<Self>, record: &str) -> ControlResult<Option<Staged>> {
+        let Some(group) = self.private_group(record)? else {
             return Ok(None);
         };
-        let publication = Arc::new(PeerCutPublication::default());
-        let old = group
+        let retained = BTreeSet::from([group.primary.clone()]);
+        self.stage_private_exit(group, retained).map(Some)
+    }
+
+    pub(crate) fn stage_private_handoff_exit(
+        self: &Arc<Self>,
+        invocation: &crate::canonical_media::handoff::HandoffInvocation,
+    ) -> ControlResult<Option<Box<dyn PrivateAudioPublication>>> {
+        let context = invocation.read.context();
+        let Some(record) = context.consultation_record_id.as_deref() else {
+            return Ok(None);
+        };
+        let Some(group) = self.private_group(record)? else {
+            return Ok(None);
+        };
+        let request = invocation.plan.media().request();
+        if !Arc::ptr_eq(self, &invocation.policy)
+            || !invocation.read.current()
+            || invocation.cancel.is_cancelled()
+            || request.operation_id != context.operation_record_id
+            || Some(self.entry(&request.old)?.origin.connection_id())
+                != context.source_connection_id.as_deref()
+            || Some(self.entry(&request.admitted)?.origin.connection_id())
+                != context.target_connection_id.as_deref()
+            || self.entry(&request.retained)?.origin.connection_id()
+                != context.retained_connection_id
+        {
+            return Err(StreamControlError::Authority);
+        }
+        // The authenticated final scene can select a separately prepared
+        // successor. None of the former private-only connections inherit a
+        // new public role by membership or participant ID alone.
+        let mut retained = BTreeSet::from([request.admitted.clone(), request.retained.clone()]);
+        if matches!(
+            request.old_disposition,
+            rvoip_core::staged_streams::handoff::OldHandoffDisposition::Observer
+        ) {
+            retained.insert(request.old.clone());
+        }
+        Ok(Some(Box::new(self.stage_private_exit(group, retained)?)))
+    }
+
+    fn stage_private_exit(
+        self: &Arc<Self>,
+        group: Arc<PrivateGroup>,
+        retained: BTreeSet<ConnectionId>,
+    ) -> ControlResult<Staged> {
+        let exit = Arc::new(Exit {
+            signal: PeerCutPublication::default(),
+            retained,
+        });
+        let original = group
             .restoration
-            .compare_and_swap(&None::<Arc<PeerCutPublication>>, Some(publication.clone()));
-        if old.is_some() {
+            .compare_and_swap(&None::<Arc<Exit>>, Some(exit.clone()));
+        if original.is_some() {
             return Err(StreamControlError::MetadataBusy);
         }
-        Ok(Some(Staged {
-            group: group.clone(),
-            stage: Stage::Restore { publication },
-        }))
+        Ok(Staged {
+            group,
+            stage: Stage::Exit {
+                policy: Arc::downgrade(self),
+                exit,
+            },
+        })
+    }
+
+    pub(in crate::canonical_media) fn remove_private_rtp_member(&self, id: &ConnectionId) {
+        let mut groups = self.private_rtp.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(group) = groups.get(id).cloned() else {
+            return;
+        };
+        group.retire();
+        // One live member can still take an authorized Return. Once none
+        // remains, no public successor or physical private route can exist.
+        if self.entries.snapshot().is_ok_and(|entries| {
+            !group
+                .members
+                .keys()
+                .any(|member| entries.contains_key(member))
+        }) {
+            groups.retain(|_, existing| !Arc::ptr_eq(existing, &group));
+        }
     }
 
     pub(in crate::canonical_media) fn current_private_rtp_packet(
@@ -378,17 +503,33 @@ impl Policy {
             Ok(groups) => groups,
             Err(error) => return Some(Err(error)),
         };
-        let belongs_to_private = |id: &ConnectionId| {
+        let entries = match self.entries.snapshot().map_err(denied) {
+            Ok(entries) => entries,
+            Err(error) => return Some(Err(error)),
+        };
+        let excluded = |id: &ConnectionId| {
             groups
                 .get(id)
-                .filter(|group| group.selected() || (group.restored() && id != &group.primary))
+                .is_some_and(|group| group.excludes_after_exit(id))
+                || entries
+                    .get(id)
+                    .is_some_and(|entry| entry.private_audio_retired.load(Ordering::Acquire))
         };
-        if let Some(group) = belongs_to_private(scope.connection) {
-            let packet = group.admit(scope.connection, source, transport, binding);
-            return Some(packet);
+        if excluded(scope.connection) || source.is_some_and(|source| excluded(&source.connection)) {
+            return Some(Err(StreamControlError::Authority));
+        }
+        if let Some(group) = groups
+            .get(scope.connection)
+            .filter(|group| group.selected())
+        {
+            return Some(
+                self.scope(scope, entries.get(scope.connection)?)
+                    .and_then(|()| group.admit(scope.connection, source, transport, binding)),
+            );
         }
         source
-            .and_then(|source| belongs_to_private(&source.connection))
+            .and_then(|source| groups.get(&source.connection))
+            .filter(|group| group.selected())
             .map(|_| Err(StreamControlError::Authority))
     }
 }
