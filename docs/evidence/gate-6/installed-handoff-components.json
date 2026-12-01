@@ -1,0 +1,182 @@
+{
+  "format": "connect/g6-058-installed-handoff-components/1",
+  "scope": "Actual Mac Core and Store components; not signed SDK or matrix",
+  "core": {
+    "source": "7354a00c581da613ad12b526ec6cd4ad9ba01378",
+    "scope": "actual selected Core component tests, not signed service or matrix",
+    "binary": "/private/tmp/g6058-selected-core-i1tsme_k/rvoip_core-6e9bdb45040e8d1f",
+    "sha256": "abaa3fa3d60caf56eaa3193562c610b75c51f63a61a37100da70136171085007",
+    "tests": 1077
+  },
+  "core_results": [
+    {
+      "command": [
+        "/private/tmp/g6058-selected-core-i1tsme_k/rvoip_core-6e9bdb45040e8d1f",
+        "--exact",
+        "staged_streams::tests::guarded_mixer::guarded_mixer_dynamic_payload_names_and_stereo_resampling_use_negotiated_codec",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "abaa3fa3d60caf56eaa3193562c610b75c51f63a61a37100da70136171085007",
+      "pid": 78424,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 0.025,
+      "log": "/Volumes/LaCie/Connect-G6-058/selected-rtp-witness/.local/selected-core-live/guarded_mixer_dynamic_payload_names_and_stereo_resampling_use_negotiated_codec.log",
+      "exact_test_result_observed": true,
+      "scope": "one exact local component proof; not decoded media or matrix",
+      "environment": {
+        "RUST_LOG": "warn"
+      }
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-selected-core-i1tsme_k/rvoip_core-6e9bdb45040e8d1f",
+        "--exact",
+        "staged_streams::tests::packet_epochs::installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_egress",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "abaa3fa3d60caf56eaa3193562c610b75c51f63a61a37100da70136171085007",
+      "pid": 78433,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 0.013,
+      "log": "/Volumes/LaCie/Connect-G6-058/selected-rtp-witness/.local/selected-core-live/installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_egress.log",
+      "exact_test_result_observed": true,
+      "scope": "one exact local component proof; not decoded media or matrix",
+      "environment": {
+        "RUST_LOG": "warn"
+      }
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-selected-core-i1tsme_k/rvoip_core-6e9bdb45040e8d1f",
+        "--exact",
+        "staged_streams::tests::packet_epochs::selected_rtp_port_witness_refuses_foreign_transport_codec_and_generation",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "abaa3fa3d60caf56eaa3193562c610b75c51f63a61a37100da70136171085007",
+      "pid": 78427,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 0.013,
+      "log": "/Volumes/LaCie/Connect-G6-058/selected-rtp-witness/.local/selected-core-live/selected_rtp_port_witness_refuses_foreign_transport_codec_and_generation.log",
+      "exact_test_result_observed": true,
+      "scope": "one exact local component proof; not decoded media or matrix",
+      "environment": {
+        "RUST_LOG": "warn"
+      }
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-selected-core-i1tsme_k/rvoip_core-6e9bdb45040e8d1f",
+        "--exact",
+        "staged_streams::tests::packet_epochs::selected_rtp_staging_keeps_original_port_until_commit_and_rolls_back_on_cancel",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "abaa3fa3d60caf56eaa3193562c610b75c51f63a61a37100da70136171085007",
+      "pid": 78430,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 0.013,
+      "log": "/Volumes/LaCie/Connect-G6-058/selected-rtp-witness/.local/selected-core-live/selected_rtp_staging_keeps_original_port_until_commit_and_rolls_back_on_cancel.log",
+      "exact_test_result_observed": true,
+      "scope": "one exact local component proof; not decoded media or matrix",
+      "environment": {
+        "RUST_LOG": "warn"
+      }
+    }
+  ],
+  "store": {
+    "source": "d28270071ffa4f4da658cf81f92d851965cfb5f1",
+    "scope": "actual Store component tests; not media or matrix",
+    "binary": "/private/tmp/g6058-handoff-store-e6kl4_lv/connect_store-4a6d1b3c28026308",
+    "sha256": "083698bd6b9b255dad3568994b0e9e03579f86d04634233bd1de1db91e2ec489",
+    "tests": 1932,
+    "handoff_regression_tests": [
+      "connection_control::tests::handoff_custody::final_admission::handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_original_cutoff",
+      "connection_control::tests::handoff_custody::handoff_begin_drains_original_packet_epoch_and_pins_one_current_control_writer",
+      "connection_control::tests::handoff_custody::handoff_begin_refuses_expired_original_control_without_started_effect",
+      "connection_control::tests::handoff_custody::handoff_custody_cancellation_before_begin_cannot_become_a_native_attempt",
+      "connection_control::tests::handoff_custody::handoff_custody_captures_an_attributed_outcome_after_cancel_or_revocation_without_role_or_io_claim",
+      "connection_control::tests::handoff_custody::handoff_custody_prepares_one_exact_plan_without_execution_and_excludes_generic_workers",
+      "connection_control::tests::handoff_custody::handoff_custody_rechecks_target_permission_and_role_changes_before_begin",
+      "connection_control::tests::handoff_custody::handoff_custody_refuses_changed_routes_roles_revisions_and_incarnations_before_any_effect",
+      "connection_control::tests::handoff_custody::handoff_custody_rejects_unattributed_role_epochs_and_media_results",
+      "connection_control::tests::handoff_custody::handoff_custody_restart_never_borrows_predecessor_native_attempts",
+      "connection_control::tests::handoff_custody::handoff_custody_sql_keeps_attempt_source_plan_and_applied_history_immutable",
+      "connection_control::tests::handoff_custody::handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
+      "connection_control::tests::handoff_custody::installed_routes::installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required",
+      "connection_control::tests::handoff_custody::installed_routes::installed_handoff_routes_outlive_command_reader_and_matching_writer_without_receipt",
+      "connection_control::tests::handoff_lifetimes::handoff_caller_projection_uses_the_authorized_controller_without_a_native_controller_connection",
+      "connection_control::tests::handoff_lifetimes::handoff_lifetime_current_permissions_do_not_retire_a_healthy_retained_peer",
+      "connection_control::tests::handoff_lifetimes::handoff_lifetime_keeps_current_audio_pairs_without_reusing_the_old_caller_grant",
+      "connection_control::tests::handoff_lifetimes::handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenance_after_source_departure",
+      "connection_control::tests::handoff_lifetimes::handoff_lifetime_unknown_submission_denies_packets_without_claiming_physical_retirement",
+      "connection_control::tests::handoff_preparation::handoff_preparation_denies_all_peer_routes_and_loses_own_media_when_its_grant_is_removed",
+      "connection_control::tests::handoff_preparation::handoff_preparation_is_not_opened_by_an_unrelated_handoffs_complete_scene_read",
+      "connection_control::tests::handoff_preparation::handoff_preparation_metadata_is_target_only_until_attributed_handoff_without_republishing_old_events",
+      "connection_control::tests::handoff_preparation::handoff_preparation_requires_named_current_target_permission_and_rejects_forged_or_mixed_profiles",
+      "connection_control::tests::handoff_preparation::handoff_preparation_uses_its_own_immutable_signed_offer_and_no_caller_operation",
+      "connection_control::tests::handoff_reads::handoff_private_candidate_can_be_the_outgoing_observer_without_lending_private_publication",
+      "connection_control::tests::handoff_reads::handoff_private_reference_can_select_a_separate_public_target_in_the_original_member_epoch",
+      "connection_control::tests::handoff_reads::handoff_read_applies_the_outgoing_disposition_to_every_current_source_connection",
+      "connection_control::tests::handoff_reads::handoff_read_cannot_take_an_unrelated_consultations_held_remote",
+      "connection_control::tests::handoff_reads::handoff_read_has_no_authority_without_an_owned_interval_and_rechecks_contentious_writers",
+      "connection_control::tests::handoff_reads::handoff_read_proposes_only_takeover_and_observer_routes_in_both_ai_human_directions",
+      "connection_control::tests::handoff_reads::handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permission",
+      "connection_control::tests::handoff_reads::handoff_read_rechecks_current_member_device_endpoint_and_physical_key_lifetime",
+      "connection_control::tests::handoff_reads::handoff_read_refuses_incomplete_duplicate_stale_and_foreign_scene_bindings",
+      "connection_control::tests::handoff_reads::handoff_read_requires_current_target_permission_beyond_the_reference_and_caller_grant",
+      "connection_control::tests::handoff_reads::handoff_read_requires_its_own_private_reference_and_preserves_private_ai_history",
+      "connection_control::tests::handoff_roles::handoff_captured_leave_projects_after_exact_native_source_retirement_without_adopting_new_incarnations",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_commits_scope_and_disposition_once_without_changing_other_sessions",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_rolls_back_roles_result_and_events_on_capacity_failure",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_survives_late_cancel_and_caller_revocation_without_reexecuting",
+      "connection_control::tests::handoff_sources::handoff_preflight_refusal_cannot_settle_prepared_or_uncertain_native_io",
+      "connection_control::tests::handoff_sources::handoff_preflight_refusal_is_exact_attributable_and_idempotent_without_an_effect",
+      "connection_control::tests::handoff_sources::handoff_preflight_refusal_requires_current_owner_grant",
+      "connection_control::tests::handoff_sources::handoff_source_has_no_idle_authority_and_cannot_cross_installation_or_restart",
+      "connection_control::tests::handoff_sources::handoff_source_policy_reference_shape_never_substitutes_for_current_permission",
+      "connection_control::tests::handoff_sources::handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_custody",
+      "connection_control::tests::handoff_sources::handoff_source_requires_an_exact_accepted_intention_and_retains_no_execution_claim",
+      "connection_control::tests::handoff_sources::handoff_source_resolves_its_original_private_pair_without_borrowing_old_execution_authority"
+    ],
+    "command": [
+      "/private/tmp/g6058-handoff-store-e6kl4_lv/connect_store-4a6d1b3c28026308",
+      "connection_control::tests::handoff_",
+      "--nocapture",
+      "--test-threads=1"
+    ],
+    "pid": 79081,
+    "joined": true,
+    "exit_code": 0,
+    "outer_timeout": false,
+    "seconds": 103.872,
+    "exact_test_result_observed": true,
+    "log": "/Volumes/LaCie/Connect-G6-058/installed-public-handoff/.local/handoff-store-regressions-v5/suite.log"
+  },
+  "store_unique_tests_passed": 48,
+  "setup_failures_preserved": [
+    {
+      "source": "59d7c085",
+      "test": "installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required",
+      "cause": "fixture omitted production route watcher; added exact watcher at d2827007",
+      "receipt": "/Volumes/LaCie/Connect-G6-058/installed-public-handoff/.local/handoff-store-live-v4/installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required.json"
+    },
+    {
+      "source": "c919d327",
+      "cause": "test requested PCMU while its actual endpoint fixture negotiated Opus; corrected fixture only at59d7c085",
+      "logs": "/Volumes/LaCie/Connect-G6-058/installed-public-handoff/.local/handoff-store-live"
+    }
+  ],
+  "pending": "Signed public handoff before historical receipt; retained same-port cut supersession; final combined integration"
+}

@@ -1,6 +1,6 @@
 {
   "format": "connect/g6-058-architecture-integration-progress/1",
-  "updated_at": "2026-12-01T21:58:03.019411+00:00",
+  "updated_at": "2026-12-01T22:30:55.614629+00:00",
   "qualification": "not-ready-for-matrix",
   "matrix_rerun_authorized": false,
   "baseline": {
@@ -20,29 +20,29 @@
       "task": "RA-02/RA-03",
       "owner": "/root",
       "scope": "Installed public handoff lifetime and exact Core port staging",
-      "source": "14a79d92",
-      "status": "implemented-unverified"
+      "source": "d2827007",
+      "status": "Store handoff48/48; retained physical Port cut supersession fix in progress; live server proof pending"
     },
     {
       "task": "RA-02/RA-04",
       "owner": "/root/ephemeral_store",
       "scope": "Private Native admission/replacement/return lifetimes",
-      "source": "66bcbf84",
-      "status": "implemented-unverified; remapped public Return staging in progress"
+      "source": "3467a178",
+      "status": "private Store production check passed; component binary compiling; live return and handoff tests pending"
     },
     {
       "task": "RA-04",
       "owner": "/root/integration_audit",
       "scope": "Ordinary and mixed SIP, private SIP, telephone successor before receipt",
-      "source": "b4dd3983",
-      "status": "combined typecheck corrections; telephone cut in progress"
+      "source": "adfff566",
+      "status": "ordinary SIP Service check9c633178 passed; final combined Store tests compiling; settled handoff later-control inheritance in review"
     },
     {
       "task": "RA-04",
       "owner": "/root/mac_fixture_readiness",
       "scope": "Actual SRTP peer/key owner, send/receive/RTCP cut races",
-      "source": "e17184d2",
-      "status": "test binary compilation; wire and counterfactual proofs pending"
+      "source": "df4b69a9",
+      "status": "142/144 prior positives; same-peer RTCP sender-report preservation fixed; actual Opus-enabled146 suite building, negative controls pending"
     },
     {
       "task": "RA-05",
@@ -50,5 +50,11 @@
       "scope": "Final integrated signed server/SDK/Chrome/Firefox/WebTransport/SIP proof then eight Mac-local cells",
       "status": "pending dependencies"
     }
-  ]
+  ],
+  "component_checkpoint": {
+    "receipt": "installed-handoff-components.json",
+    "core_passed": 4,
+    "store_handoff_passed": 48,
+    "source_note": "Separate sealed component revisions; final combined qualification pending"
+  }
 }
