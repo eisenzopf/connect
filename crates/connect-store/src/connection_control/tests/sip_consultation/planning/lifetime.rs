@@ -14,12 +14,17 @@ impl Scene {
             "receivers":{p:[candidate],candidate:[p],r:[]},
             "expected_receiver_revisions":{p:1,r:1,outside:1,candidate:2}})
     }
-    pub(super) fn applied(&self) -> crate::NativeConsultationApplied {
-        let plan = self.plan();
+    fn start(
+        &self,
+        plan: serde_json::Value,
+    ) -> (
+        crate::NativeConsultationAttempt,
+        crate::NativeConsultationRead,
+    ) {
         let lease = self
             .f
             .store
-            .prepare_native_consultation(self.read().unwrap(), plan.clone())
+            .prepare_native_consultation(self.read().unwrap(), plan)
             .unwrap()
             .unwrap();
         let read = self
@@ -27,8 +32,21 @@ impl Scene {
             .store
             .native_consultation_attempt_read(&lease)
             .unwrap();
-        let (attempt, read) = self.f.store.begin_native_consultation(lease, read).unwrap();
+        self.f.store.begin_native_consultation(lease, read).unwrap()
+    }
+
+    pub(super) fn applied(&self) -> crate::NativeConsultationApplied {
+        let plan = self.plan();
+        let (attempt, read) = self.start(plan.clone());
         drop(read);
+        self.capture_application(attempt, &plan)
+    }
+
+    fn capture_application(
+        &self,
+        attempt: crate::NativeConsultationAttempt,
+        plan: &serde_json::Value,
+    ) -> crate::NativeConsultationApplied {
         let revisions = plan["expected_receiver_revisions"]
             .as_object()
             .unwrap()
@@ -400,4 +418,108 @@ fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_
         let inserted=c.execute("INSERT INTO native_private_lifetimes(operation_record_id,runtime_epoch,selection_json,audience_json,established_at) VALUES(?1,?2,?3,?4,?5)", params![s.root.record_id(),s.f.store.runtime_epoch(),selected.to_string(),audience,crate::now()]);
         assert_eq!(inserted.is_ok(), fault == 7, "fault {fault}: {inserted:?}");
     }
+}
+
+#[test]
+fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confirmation() {
+    let s = Scene::with_controller(Some("private-installed-checked-pair"));
+    let store = &s.f.store;
+    let plan = s.plan();
+    let (attempt, read) = s.start(plan.clone());
+    let seal = store
+        .seal_native_private_consultation(&attempt, &read)
+        .unwrap();
+    let pcmu = crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap();
+    let request = crate::SipPrivateRequest {
+        phone: crate::SipCutPeer::Initial(s.phone.clone()),
+        native: s.native[0].clone(),
+        phone_audio: pcmu.clone(),
+        native_audio: pcmu,
+    };
+    let mut wrong_pair = request.clone();
+    wrong_pair.native = s.native[1].clone();
+    assert!(store
+        .stage_sip_private_audio(&wrong_pair, &seal, &read)
+        .is_err());
+    let mut wrong_codec = request.clone();
+    wrong_codec.phone_audio = crate::EstablishedRtpFormat::new("audio", "PCMA").unwrap();
+    assert!(store
+        .stage_sip_private_audio(&wrong_codec, &seal, &read)
+        .is_err());
+    assert!(store
+        .install_confirmed_sip_private_audio(&request, &seal)
+        .is_err());
+    let staged = store
+        .stage_sip_private_audio(&request, &seal, &read)
+        .unwrap()
+        .into_binding(());
+    assert!(staged.expires_at() <= s.root.request().expires_at);
+    drop(read);
+
+    let applied = s.capture_application(attempt, &plan);
+    store.record_native_consultation_applied(&applied).unwrap();
+    assert!(store
+        .install_confirmed_sip_private_audio(&request, &seal)
+        .is_err());
+    store.record_native_consultation_decoded(&applied).unwrap();
+    store
+        .complete_native_consultation(&applied)
+        .unwrap()
+        .unwrap();
+    let installed = store
+        .install_confirmed_sip_private_audio(&request, &seal)
+        .unwrap()
+        .into_binding(());
+    let packet = installed.packet_epoch();
+    assert!(installed.expires_at() > crate::now() + 5);
+    assert!(installed.expires_at() > staged.expires_at());
+
+    {
+        let sql = s.change_fixture();
+        sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(
+            packet.current(),
+            "unchanged Writer/SQL ownership muted installed private SIP"
+        );
+        assert!(installed.admit().is_ok());
+        sql.execute_batch("ROLLBACK").unwrap();
+    }
+    s.change_fixture()
+        .execute(
+            "UPDATE credentials SET revoked=1 WHERE id=?1",
+            [&s.root.credential],
+        )
+        .unwrap();
+    assert!(
+        packet.current(),
+        "original control credential still gated confirmed private media"
+    );
+    let mut changed = s.change_fixture();
+    let tx = changed.transaction().unwrap();
+    tx.execute(
+        "UPDATE credentials SET revoked=1 WHERE id=?1",
+        [&s.policy.endpoint_credential_id],
+    )
+    .unwrap();
+    assert!(
+        packet.current(),
+        "an uncommitted withdrawal changed the selected route"
+    );
+    tx.rollback().unwrap();
+    drop(changed);
+    assert!(
+        packet.current(),
+        "rolled-back phone withdrawal retired the selected route"
+    );
+    s.change_fixture()
+        .execute(
+            "UPDATE credentials SET revoked=1 WHERE id=?1",
+            [&s.policy.endpoint_credential_id],
+        )
+        .unwrap();
+    assert!(
+        !packet.current(),
+        "committed original phone revocation left packet authority"
+    );
+    assert!(installed.is_terminal());
 }
