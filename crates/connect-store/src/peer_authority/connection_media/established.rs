@@ -112,9 +112,13 @@ fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) ->
     }
     let alive: bool = c
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes
-                        WHERE operation_record_id=?1 AND connection_id=?2
-                          AND generation=?3 AND runtime_epoch=?4 AND retired=0)",
+            "SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life
+                        JOIN connections route ON route.id=life.connection_id
+                        WHERE life.operation_record_id=?1 AND life.connection_id=?2
+                          AND life.generation=?3 AND life.runtime_epoch=?4 AND life.retired=0
+                          AND route.generation=life.generation
+                          AND route.observed_runtime_id=life.runtime_epoch
+                          AND route.state IN ('ready','active'))",
             params![
                 origin.offer_record_id(),
                 origin.connection_id(),
@@ -245,9 +249,10 @@ impl Seal {
         c: &Connection,
         owner: &Arc<InstallationOwnership>,
     ) -> Result<()> {
-        let (current, _, _) =
+        let (current, _, current_keys) =
             Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?;
-        if self.captured.target.covered_by(&current.target)
+        if current_keys.is_subset(&self.keys)
+            && self.captured.target.covered_by(&current.target)
             && match (&self.captured.source, &current.source) {
                 (None, None) => true,
                 (Some(original), Some(current)) => original.covered_by(current),
