@@ -8,6 +8,7 @@ use rvoip_core::{
     stream_lifecycle::{MediaFormat, ReadyMediaBinding},
     Transport,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
 type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
@@ -36,7 +37,22 @@ struct Epoch {
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
     stop: CancellationToken,
-    cut: Option<PeerCutPublication>,
+    cut: Option<Visibility>,
+}
+
+#[derive(Clone)]
+enum Visibility {
+    Managed(PeerCutPublication),
+    Control(Arc<AtomicBool>),
+}
+
+impl Visibility {
+    fn published(&self) -> bool {
+        match self {
+            Self::Managed(publication) => publication.is_published(),
+            Self::Control(publication) => publication.load(Ordering::Acquire),
+        }
+    }
 }
 
 impl Epoch {
@@ -53,11 +69,7 @@ impl Epoch {
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
-        self.ready()
-            && self
-                .cut
-                .as_ref()
-                .is_none_or(PeerCutPublication::is_published)
+        self.ready() && self.cut.as_ref().is_none_or(Visibility::published)
     }
 }
 
@@ -108,7 +120,7 @@ impl CutOwner {
 
 pub(crate) struct StagedSipRoute {
     route: Arc<Installed>,
-    publication: PeerCutPublication,
+    publication: Visibility,
 }
 
 enum CutLeg {
@@ -137,11 +149,11 @@ impl SipCutPath {
             CutLeg::Established(leg) => leg.installed_routes().map_err(packet_prepare_error)?,
         };
         let permit = store.stage_native_replacement_sip_cut(attempt, scene, &self.request)?;
-        routes.stage_cut(
+        routes.stage(
             Requested::pair(candidate, &self.edge),
             &self.owner,
             permit,
-            publication,
+            Visibility::Managed(publication),
         )
     }
 }
@@ -154,8 +166,16 @@ impl StagedSipRoute {
 
 impl Drop for StagedSipRoute {
     fn drop(&mut self) {
-        if !self.publication.is_published() {
+        if !self.publication.published() {
             self.route.permit.retire();
+        }
+    }
+}
+
+impl rvoip_core::staged_streams::StagedRtpAuthority for StagedSipRoute {
+    fn commit(&mut self) {
+        if let Visibility::Control(publication) = &self.publication {
+            publication.store(true, Ordering::Release);
         }
     }
 }
@@ -232,9 +252,7 @@ impl<'a> Requested<'a> {
         read: Option<PeerFacts<'_>>,
     ) -> connect_protocol::Result<Sides> {
         let sip_port = if self.direction == Direction::OutOfSip {
-            self
-                .source
-                .ok_or_else(connect_protocol::Error::forbidden)?
+            self.source.ok_or_else(connect_protocol::Error::forbidden)?
         } else {
             self.target
         };
@@ -259,9 +277,7 @@ impl<'a> Requested<'a> {
                     (self.target, true)
                 } else {
                     (
-                        self
-                            .source
-                            .ok_or_else(connect_protocol::Error::forbidden)?,
+                        self.source.ok_or_else(connect_protocol::Error::forbidden)?,
                         false,
                     )
                 };
@@ -328,12 +344,12 @@ impl PacketRoutes {
         })
     }
 
-    pub(crate) fn stage_cut(
+    fn stage(
         &self,
         requested: Requested<'_>,
         owner: &CutOwner,
         permit: connect_store::SipCutPermit,
-        publication: PeerCutPublication,
+        publication: Visibility,
     ) -> connect_protocol::Result<StagedSipRoute> {
         let member = permit.phone_member();
         if !owner.is_current()
@@ -417,7 +433,7 @@ impl PacketRoutes {
         stop: CancellationToken,
         sip_principal: &AuthenticatedPrincipal,
         permit: SipEstablishedMedia<Sides>,
-        cut: Option<PeerCutPublication>,
+        cut: Option<Visibility>,
     ) -> connect_protocol::Result<Arc<Installed>> {
         let key = request.key();
         let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
@@ -705,4 +721,92 @@ pub(crate) fn packet_prepare_error(error: StreamControlError) -> connect_protoco
         }
         _ => connect_protocol::Error::forbidden(),
     }
+}
+
+/// Pre-register a real SIP input/output edge picked by the existing signed
+/// Core change. That same control guard decides when the exact new Port is
+/// selected; refusal only discards this unpublished registration.
+pub(super) fn stage_sip_selected(
+    policy: &Policy,
+    native: &Arc<Connection>,
+    original: &NativeMediaRead,
+    edge: &SelectedRtpEdge,
+    source: Option<&super::sources::StreamSource>,
+) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
+    use super::sources::StreamSource;
+    let id = native.origin.runtime_connection_id();
+    let phone = match (&edge.target, &edge.source) {
+        (target, source)
+            if target.transport == Transport::Sip && source.connection.as_str() == id =>
+        {
+            &target.connection
+        }
+        (target, source)
+            if source.transport == Transport::Sip && target.connection.as_str() == id =>
+        {
+            &source.connection
+        }
+        _ => return Ok(None),
+    };
+    let (leg, read) = match source {
+        Some(StreamSource::Initial(leg, read)) if leg.connection() == *phone => {
+            (CutLeg::Initial(leg.clone()), read.native())
+        }
+        Some(StreamSource::Telephone(leg, read)) if leg.connection()? == *phone => {
+            (CutLeg::Established(leg.clone()), read.native())
+        }
+        Some(_) => return Err(StreamControlError::Authority),
+        None => {
+            let leg = if let Some(initial) = policy.initial_target(phone)? {
+                CutLeg::Initial(initial)
+            } else {
+                CutLeg::Established(
+                    policy
+                        .telephone_target(phone)?
+                        .ok_or(StreamControlError::Authority)?,
+                )
+            };
+            (leg, original)
+        }
+    };
+    let (paths, origin) = match &leg {
+        CutLeg::Initial(leg) if leg.uses_installed_rtp() => (
+            leg.installed_routes(),
+            connect_store::SipCutPeer::Initial(leg.origin()?),
+        ),
+        CutLeg::Established(leg) if leg.uses_installed_rtp() => (
+            leg.installed_routes()?,
+            connect_store::SipCutPeer::Established(
+                leg.established_origin()
+                    .ok_or(StreamControlError::Authority)?,
+            ),
+        ),
+        _ => return Ok(None),
+    };
+    let request = Requested::pair(native, edge);
+    let published = paths.paths.snapshot().map_err(denied)?;
+    if published
+        .routes(request.direction, request.key())
+        .iter()
+        .any(|route| route.matches_request(&request) && route.lease.epoch.current())
+    {
+        return Ok(None);
+    }
+    let owner = paths.current_cut_owner()?;
+    let store_request = request
+        .cut_request(origin)
+        .map_err(packet_authority_error)?;
+    let permit = policy
+        .store
+        .try_stage_native_stream_sip_pair(&native.origin, &store_request, read)
+        .map_err(packet_authority_error)?;
+    let staged = paths
+        .stage(
+            request,
+            &owner,
+            permit,
+            Visibility::Control(Arc::new(AtomicBool::new(false))),
+        )
+        .map_err(packet_authority_error)?;
+    Ok(Some(Box::new(staged)))
 }
