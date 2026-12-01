@@ -239,6 +239,17 @@ impl Service {
             .get()
             .map(|runtime| runtime.snapshot())
     }
+
+    /// Count exact physical aliases retained by the private audio registry.
+    #[cfg(feature = "test-support")]
+    pub fn private_audio_endpoints_for_test(&self) -> Result<usize> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .private_audio_endpoints_for_test()
+    }
+
     /// Bounded observations from this installed Core, for trusted server
     /// composition. The counter source retains no route or permission grant.
     pub fn canonical_runtime_media_diagnostics(

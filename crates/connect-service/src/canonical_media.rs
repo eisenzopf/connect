@@ -496,6 +496,14 @@ impl Connection {
     }
 }
 impl Policy {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn private_audio_endpoints_for_test(&self) -> connect_protocol::Result<usize> {
+        self.private_rtp
+            .snapshot()
+            .map(|entries| entries.len())
+            .map_err(|_| connect_protocol::Error::storage())
+    }
+
     /// One exact pre-Core negative injection; it cannot grant or run media.
     #[cfg(feature = "test-support")]
     pub(crate) fn refuse_replacement_adoption_once_for_test(

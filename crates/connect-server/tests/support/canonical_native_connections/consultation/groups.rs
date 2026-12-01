@@ -744,9 +744,76 @@ async fn probe_sequences_with_video(
     original_sequences
 }
 
+#[cfg(feature = "test-support")]
+async fn with_private_writer_and_sql_held(
+    f: &Fixture,
+    cid: &str,
+    observe_media: impl std::future::Future<Output = ()>,
+) {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    use futures_util::FutureExt;
+    use std::panic::{AssertUnwindSafe, resume_unwind};
+
+    let store = f.server.store.clone();
+    let read = AuthorityScope::conversation(cid, AuthorityMode::Read).unwrap();
+    let write = AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let owner = tokio::task::spawn_blocking(move || {
+        let _writer =
+            store.acquire_authority(&[write], &AuthorityWait::new(Duration::from_secs(3)))?;
+        let code = match store.try_acquire_authority(&[read]) {
+            Err(error) => error.code,
+            Ok(_) => panic!("matching signaling Writer did not exclude a fresh Reader"),
+        };
+        assert_eq!(code, "authority-busy");
+        store.with_exclusive_sql_held_for_test(|| {
+            entered_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(25))
+        })
+    });
+    let entered = tokio::time::timeout(Duration::from_secs(5), entered_rx).await;
+    let result = if matches!(entered, Ok(Ok(()))) {
+        Some(
+            AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(20), observe_media))
+                .catch_unwind()
+                .await,
+        )
+    } else {
+        None
+    };
+    let release = release_tx.send(());
+    let joined = owner.await;
+    if let Some(Err(panic)) = result {
+        resume_unwind(panic);
+    }
+    entered.expect("held SQL readiness timed out").unwrap();
+    release.unwrap();
+    joined.unwrap().unwrap().unwrap();
+    result
+        .unwrap()
+        .unwrap()
+        .expect("decode must continue before either held owner is released");
+}
+
+#[cfg(feature = "test-support")]
+fn installed_private_endpoints(f: &Fixture) -> usize {
+    f.server.service.private_audio_endpoints_for_test().unwrap()
+}
+
 #[tokio::test]
 async fn production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently(
 ) {
+    disjoint_private_consultations(false).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route() {
+    disjoint_private_consultations(true).await;
+}
+
+async fn disjoint_private_consultations(revoke_second_candidate: bool) {
     let codecs::Running {
         f,
         mut clients,
@@ -854,6 +921,35 @@ async fn production_disjoint_private_consultations_preserve_each_others_audio_an
         probe(&mut peers, source, &[target], name).await;
     }
     wait_state(&f, &b.key.id, &b.command.operation_id, true).await;
+    #[cfg(feature = "test-support")]
+    {
+        assert_eq!(installed_private_endpoints(&f), 4);
+        with_private_writer_and_sql_held(&f, &cid, async {
+            // Cross the legacy five-second Reader horizon while the real
+            // matching Writer and SQL are still held. No media clock restart.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            for (source, receiver, name) in [
+                (PA, CA, "held-private-a-forward"),
+                (CA, PA, "held-private-a-reverse"),
+                (PB, CB, "held-private-b-forward"),
+            ] {
+                let packets = probe_sequences(&mut peers, source, &[receiver], name, true).await;
+                assert!(
+                    packets
+                        .iter()
+                        .filter(|packet| {
+                            packet.receiver == receiver
+                                && packet.non_silent
+                                && packet.decoded_samples == 160
+                        })
+                        .count()
+                        > 10,
+                    "{name}: insufficient fresh decoded PCM"
+                );
+            }
+        })
+        .await;
+    }
     for (receiver, own_candidate, other_candidate) in [
         (PA, Some(CA), CB),
         (CA, Some(CA), CB),
@@ -895,6 +991,8 @@ async fn production_disjoint_private_consultations_preserve_each_others_audio_an
         );
     }
     restore(&f, &mut peers, &cid, &a).await;
+    #[cfg(feature = "test-support")]
+    assert_eq!(installed_private_endpoints(&f), 2);
     for (source, target, name) in [
         (PA, RA, "return-a-public"),
         (RA, PA, "return-a-public-reverse"),
@@ -903,7 +1001,56 @@ async fn production_disjoint_private_consultations_preserve_each_others_audio_an
     ] {
         probe(&mut peers, source, &[target], name).await;
     }
+    if revoke_second_candidate {
+        let candidate_token = &peers[CB].config.as_ref().unwrap().credential;
+        let store = &f.server.store;
+        let role = store.authenticate(candidate_token).unwrap();
+        let operator = store.authenticate(&f.admin).unwrap();
+        store.revoke(&operator, &role.credential_id).unwrap();
+        assert!(store.authenticate(candidate_token).is_err());
+
+        // Wait for the actual revoked signed transport to close, rejecting a
+        // read timeout as closure evidence. The unrelated public pair is
+        // then decoded and all other live receivers are checked for leakage.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match peers[CB].client.receive_native_media_datagram().await {
+                    Ok(_) => continue,
+                    Err(
+                        connect_client::ClientError::Transport
+                        | connect_client::ClientError::MediaEnded,
+                    ) => break,
+                    Err(error) => {
+                        panic!("revoked transport did not report physical closure: {error:?}")
+                    }
+                }
+            }
+        })
+        .await
+        .expect("revoked private physical connection remained readable");
+        peers[CB].live = false;
+        wait_slots(&f, 4).await;
+        probe(
+            &mut peers,
+            PB,
+            &[],
+            "revoked-private-primary-cannot-fall-through",
+        )
+        .await;
+        probe(&mut peers, PA, &[RA], "revoked-private-disjoint-public").await;
+        probe(
+            &mut peers,
+            RA,
+            &[PA],
+            "revoked-private-disjoint-public-reverse",
+        )
+        .await;
+        end_disjoint_private_fixture(f, peers, cid).await;
+        return;
+    }
     restore(&f, &mut peers, &cid, &b).await;
+    #[cfg(feature = "test-support")]
+    assert_eq!(installed_private_endpoints(&f), 0);
     // Returned original routes are reusable; this guard must not become a
     // permanent Session lock. Cancel a new zero-effect intention publicly.
     let mut again = a.command.clone();
@@ -941,6 +1088,10 @@ async fn production_disjoint_private_consultations_preserve_each_others_audio_an
         assert_eq!(done.effects.len(), 1);
         assert_eq!(done.effects[0].attempt, 1);
     }
+    end_disjoint_private_fixture(f, peers, cid).await;
+}
+
+async fn end_disjoint_private_fixture(f: Fixture, mut peers: Vec<Peer>, cid: String) {
     peers[PA]
         .client
         .session_command(Request {
@@ -957,6 +1108,8 @@ async fn production_disjoint_private_consultations_preserve_each_others_audio_an
         .await
         .unwrap();
     wait_slots(&f, 0).await;
+    #[cfg(feature = "test-support")]
+    assert_eq!(installed_private_endpoints(&f), 0);
     for p in peers {
         let result = p.client.shutdown().await;
         if p.live {
