@@ -3600,6 +3600,12 @@
       "path": "patches/rvoip/connect-bind-sip-ordinary-rtp-receive.patch",
       "sha256": "1ea6d619c472b8032d77c3ce247a1235ca5e555fabc55b9162892d7c3b740c20",
       "source": "G6-058 ordinary SIP RTP receive retains the negotiated audio epoch and callback slot, avoiding signaling-owned maps during decode and playout."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-release-retired-sip-audio-transport.patch",
+      "sha256": "75e4c640f07822bf406dbf6060b8dcab2733f761b2906503a9267b1b36609cc4",
+      "source": "G6-058 retirement permanently unpublishes the exact SIP RTP writer so stale local handles cannot retain the physical transport."
     }
   ]
 }
