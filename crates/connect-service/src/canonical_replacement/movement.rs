@@ -22,6 +22,39 @@ pub(super) enum Capture {
     Refused(Arc<NativeReplacementCommitUncertain>),
     NotSubmitted(Arc<NativeReplacementCommitNotSubmitted>),
 }
+async fn reconcile_selected_metadata<T, F, Fut>(
+    stop: &tokio_util::sync::CancellationToken,
+    retain: impl Fn() -> bool,
+    mut call: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut backoff = Duration::from_millis(100);
+    loop {
+        let error = match call().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        if !matches!(
+            error.code.as_str(),
+            "authority-busy" | "storage-unavailable"
+        ) || !retain()
+        {
+            return Err(error);
+        }
+        tokio::select! { biased;
+            _ = stop.cancelled() => return Err(Error::forbidden()),
+            _ = tokio::time::sleep(backoff) => {},
+        }
+        if !retain() {
+            return Err(error);
+        }
+        backoff = (backoff * 2).min(Duration::from_secs(1));
+    }
+}
+
 impl Runtime {
     async fn stage_dormant_replacement_routes(
         &self,
@@ -117,24 +150,15 @@ impl Runtime {
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        loop {
-            let error = match call().await {
-                Ok(value) => return Ok(value),
-                Err(error) => error,
-            };
-            if !matches!(
-                error.code.as_str(),
-                "authority-busy" | "storage-unavailable"
-            ) || !adoption.retains_published_native_quic_cut()
-                || !self.native_connection_live(admitted)
-            {
-                return Err(error);
-            }
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
-            }
-        }
+        reconcile_selected_metadata(
+            &self.stop,
+            || {
+                adoption.retains_published_native_quic_cut()
+                    && self.native_connection_live(admitted)
+            },
+            &mut call,
+        )
+        .await
     }
 
     pub(super) async fn move_native_replacement(
@@ -841,4 +865,58 @@ pub(super) fn replacement_video(
         publications: video.publications.into_iter().map(mapping).collect(),
         receivers: video.receivers.into_iter().map(mapping).collect(),
     }))
+}
+
+#[cfg(test)]
+mod metadata_reconciliation_tests {
+    use super::*;
+    use std::cell::Cell;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn shutdown_interrupts_historical_retry_without_a_new_attempt() {
+        let stop = CancellationToken::new();
+        let first = CancellationToken::new();
+        let attempts = Cell::new(0);
+        let retry = reconcile_selected_metadata(
+            &stop,
+            || true,
+            || {
+                attempts.set(attempts.get() + 1);
+                first.cancel();
+                std::future::ready(Err::<(), _>(Error::storage()))
+            },
+        );
+        let stopped = async {
+            first.cancelled().await;
+            stop.cancel();
+        };
+        let (result, ()) = tokio::join!(retry, stopped);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(result.unwrap_err().code, "forbidden");
+    }
+
+    #[tokio::test]
+    async fn terminal_selected_route_does_not_attempt_another_receipt() {
+        let stop = CancellationToken::new();
+        let retained = Cell::new(true);
+        let first = CancellationToken::new();
+        let attempts = Cell::new(0);
+        let retry = reconcile_selected_metadata(
+            &stop,
+            || retained.get(),
+            || {
+                attempts.set(attempts.get() + 1);
+                first.cancel();
+                std::future::ready(Err::<(), _>(Error::storage()))
+            },
+        );
+        let revoked = async {
+            first.cancelled().await;
+            retained.set(false);
+        };
+        let (result, ()) = tokio::join!(retry, revoked);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(result.unwrap_err().code, "storage-unavailable");
+    }
 }
