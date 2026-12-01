@@ -1,4 +1,5 @@
 //! Exact two-step physical expiry for an already inaccessible artifact.
+use super::sql_error;
 use super::{Permit, Rows, State, Store};
 use connect_protocol::{Error, Result};
 use rusqlite::{params, Connection};
