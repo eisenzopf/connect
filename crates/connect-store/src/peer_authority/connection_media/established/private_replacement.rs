@@ -51,8 +51,13 @@ impl PrivateReplacement {
 
         let projected: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
-                [candidate.connection_id()],
+                "SELECT EXISTS(SELECT 1 FROM native_replacement_lifetimes
+                 WHERE operation_record_id=?1 AND generation=?2 AND attempt_runtime=?3)",
+                params![
+                    candidate.offer_record_id(),
+                    candidate.generation(),
+                    store.runtime_epoch()
+                ],
                 |row| row.get(0),
             )
             .map_err(|_| Error::storage())?;

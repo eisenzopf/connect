@@ -399,30 +399,36 @@ async fn exercise(case: Case) {
             "actual private ancestry must definitively refuse public continuation"
         );
         peers[1].live = false;
-        // After the actual definitive private-domain refusal, exercise both
-        // pending source and pending target lookup. No public fallback may
-        // deliver a marked sample, including to the previously held remote.
-        probe(
-            &mut peers,
-            3,
-            &[],
-            "paused-private-target-never-falls-back-public",
-        )
-        .await;
-        probe(
-            &mut peers,
-            2,
-            &[],
-            "paused-private-partner-never-falls-back-public",
-        )
-        .await;
-        probe(
-            &mut peers,
-            0,
-            &[],
-            "paused-private-held-remote-never-enters-target",
-        )
-        .await;
+        // The selected private pair is physically cut while its original
+        // Ready receipt waits. Exercise both directions with fresh media and
+        // every other receiver sampled to exclude public fallback.
+        let verify = async {
+            probe(
+                &mut peers,
+                3,
+                &[2],
+                "paused-private-target-to-original-partner",
+            )
+            .await;
+            probe(
+                &mut peers,
+                2,
+                &[3],
+                "paused-private-partner-to-selected-target",
+            )
+            .await;
+            probe(
+                &mut peers,
+                0,
+                &[],
+                "paused-private-held-remote-never-enters-target",
+            )
+            .await;
+        };
+        #[cfg(feature = "test-support")]
+        with_private_writer_and_sql_held(&f, &cid, verify).await;
+        #[cfg(not(feature = "test-support"))]
+        verify.await;
         unpublished(&f, &candidate, &prepared.record_id);
         pause.release();
         tokio::time::timeout_at(cutoff, pause.left()).await.unwrap();

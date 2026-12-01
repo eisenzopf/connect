@@ -217,7 +217,7 @@ fn unsubmitted_cancel_releases_primary_floor_but_uncertain_submission_keeps_it_c
     }
 }
 
-type EstablishedFixture = (
+pub(in crate::connection_control::tests) type EstablishedFixture = (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     Arc<NativeMediaOrigin>,
@@ -232,7 +232,7 @@ fn established_fixture_with_preparation(qualified: bool) -> EstablishedFixture {
     capture_started_fixture(qualified, |_, _, _, _, _| ()).0
 }
 
-fn capture_started_fixture<T>(
+pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
     qualified: bool,
     capture: impl FnOnce(
         &Fixture,
