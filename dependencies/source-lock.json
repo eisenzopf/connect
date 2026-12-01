@@ -3654,6 +3654,12 @@
       "path": "patches/rvoip/connect-isolate-directional-crypto-and-route-ownership.patch",
       "sha256": "021d0ff503380255367b2abf8e1cc909d4046d1b50aa82fe08e29824aff1a5e7",
       "source": "G6-058 RA04 atomic directional crypto and exact negotiated tuple publication, state-preserving joint rollback, nonwaiting final media admission, and pre-crypto route ownership for symmetric RTP and queued authenticated RTCP."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-joint-sip-secure-peer.patch",
+      "sha256": "abe0d165ea2135ac212e90d431488a5ef2411e7344741cfbd99a22c02e7c03e8",
+      "source": "G6-058 use one actual SIP SDES peer and directional SRTP route publication and joint rollback. Preserve queued RTCP transport ownership into the session."
     }
   ]
 }
