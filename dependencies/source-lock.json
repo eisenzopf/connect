@@ -3583,6 +3583,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-bridge-incumbent-overlap.patch",
       "sha256": "2c7b5a90e2fab2cb4e4ef424430a6c385bb4de3a60e374d303356bda995434cf"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-recognize-missing-video-at-source-switch.patch",
+      "sha256": "161596ad76e0ffaafe367080648250f66200b31c133c59904d8aa9566890b290"
     }
   ]
 }

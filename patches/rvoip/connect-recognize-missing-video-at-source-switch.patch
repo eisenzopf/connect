@@ -1,0 +1,70 @@
+--- a/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/core_video.rs
+@@ -426,6 +426,39 @@
+     sent: std::collections::VecDeque<(u32, u16)>,
+     actual_source: Option<Source>,
+     source_change_pending: bool,
++    transition_gap: Option<TransitionSequenceGap>,
++}
++struct TransitionSequenceGap {
++    ssrc: u32,
++    previous: u16,
++    first: u16,
++}
++impl TransitionSequenceGap {
++    fn between(previous: (u32, u16), first: (u32, u16)) -> Option<Self> {
++        let span = first.1.wrapping_sub(previous.1);
++        (previous.0 == first.0 && (2..=512).contains(&span)).then_some(Self {
++            ssrc: first.0, previous: previous.1, first: first.1,
++        })
++    }
++
++    fn contains(&self, key: (u32, u16)) -> bool {
++        let offset = key.1.wrapping_sub(self.previous);
++        key.0 == self.ssrc && offset > 0 && offset < self.first.wrapping_sub(self.previous)
++    }
++}
++#[cfg(test)]
++#[test]
++fn source_switch_recovery_recognizes_skipped_serials_without_recognizing_old_packets() {
++    let gap = TransitionSequenceGap::between((42, 20979), (42, 20983)).unwrap();
++    for sequence in 20980..=20982 {
++        assert!(gap.contains((42, sequence)));
++    }
++    assert!(!gap.contains((42, 20979)));
++    assert!(!gap.contains((42, 20983)));
++    assert!(!gap.contains((43, 20981)));
++    assert!(TransitionSequenceGap::between((42, 10), (42, 523)).is_none());
++    assert!(TransitionSequenceGap::between((42, 65535), (42, 2)).unwrap().contains((42, 0)));
++
+ }
+ impl PictureState {
+     fn recognizes_nack(&self, key: &(u32, u16)) -> bool {
+@@ -438,6 +471,11 @@
+         };
+         if self.actual_source.as_ref() != Some(current) {
+             return false;
++        }
++        // Interior gaps at the writer's source transition can prompt a
++        // fresh picture on the current source. No old payload is retained.
++        if self.transition_gap.as_ref().is_some_and(|gap| gap.contains(*key)) {
++            return true;
+         }
+         let mut history = self.sent.iter().rev();
+         let Some(mut right) = history.next() else {
+@@ -493,8 +531,15 @@
+         if state.actual_source.as_ref() != Some(&source) {
+             // Initial delivery does not request a new keyframe. Only an actual
+             // successful transition from an established source begins a hint.
++            state.transition_gap = state.sent.back().copied().and_then(|last|
++                TransitionSequenceGap::between(last, (output_ssrc, sequence)));
+             state.sent.clear();
+             state.actual_source = Some(source.clone());
++        }
++        if state.transition_gap.as_ref().is_some_and(|gap|
++            gap.ssrc != output_ssrc || sequence.wrapping_sub(gap.previous) > 512)
++        {
++            state.transition_gap = None;
+         }
+         if source_changed {
+             state.source_change_pending = true;
