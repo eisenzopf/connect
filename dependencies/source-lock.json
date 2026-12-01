@@ -3594,6 +3594,12 @@
       "path": "patches/rvoip/connect-bind-sip-ordered-rtp-writer.patch",
       "sha256": "bace2aafd22e5b2493edf7ec7a9b9e09696df16887f104ff2bf4fc943e0d285e",
       "source": "G6-058 ordinary bound SIP audio retains its original ordered RTP cursor and published codec/send policy across Store and dialog signaling holds; negotiated changes retire the old effective output epoch."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bind-sip-ordinary-rtp-receive.patch",
+      "sha256": "1ea6d619c472b8032d77c3ce247a1235ca5e555fabc55b9162892d7c3b740c20",
+      "source": "G6-058 ordinary SIP RTP receive retains the negotiated audio epoch and callback slot, avoiding signaling-owned maps during decode and playout."
     }
   ]
 }
