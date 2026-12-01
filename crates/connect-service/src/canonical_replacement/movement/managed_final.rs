@@ -298,9 +298,23 @@ impl Runtime {
                     managed_capture: false,
                     final_sip_route: None,
                 };
-                // Exact original fault boundary: SAME durable Started, no
-                // Core invocation. Try-only test registry; no retry permission
-                // or different denial is manufactured from its result.
+                #[cfg(feature = "test-support")]
+                if let Some(probe) = &control_probe {
+                    probe.record_final_read(
+                        crate::canonical_media::preparation_custody_fixture::FinalRead::Native(
+                            Arc::downgrade(&i.read),
+                        ),
+                    );
+                }
+                let original = attempt.as_ref().expect("same actual started attempt");
+                let installed = if native_quic {
+                    adoption.stage_native_quic_cut(entries, &edges, original, &i.read)?
+                } else {
+                    None
+                };
+                // Same durable Started with Native bindings staged privately.
+                // A definite refusal must drop those bindings without selecting
+                // the candidate or interrupting the incumbent.
                 #[cfg(feature = "test-support")]
                 if !invoked {
                     self.media
@@ -316,20 +330,6 @@ impl Runtime {
                             }
                         })?;
                 }
-                #[cfg(feature = "test-support")]
-                if let Some(probe) = &control_probe {
-                    probe.record_final_read(
-                        crate::canonical_media::preparation_custody_fixture::FinalRead::Native(
-                            Arc::downgrade(&i.read),
-                        ),
-                    );
-                }
-                let original = attempt.as_ref().expect("same actual started attempt");
-                let installed = if native_quic {
-                    adoption.stage_native_quic_cut(entries, &edges, original, &i.read)?
-                } else {
-                    None
-                };
                 let binding = original.attempt_binding();
                 let conversation =
                     ConversationId::from_string(root.origin.request().conversation_id.clone());
