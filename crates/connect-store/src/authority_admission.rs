@@ -337,7 +337,6 @@ pub(crate) fn with_passive_admission_probe<T>(
     call()
 }
 
-
 // One actual primary SQL contention observation for deterministic Store
 // fixtures. The original wait budget remains in the production caller.
 #[cfg(test)]

@@ -62,9 +62,13 @@ fn prepared(subscribe: bool) -> EpochFixture {
 
 fn fixture_scene_write(s: &EpochFixture) -> crate::NativeReplacementSceneRead {
     super::super::commit::fixture_scene_write_until(
-        &s.f.store, &s.origin, &s.sources,
-        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)), None,
-    ).unwrap()
+        &s.f.store,
+        &s.origin,
+        &s.sources,
+        &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        None,
+    )
+    .unwrap()
 }
 
 fn apply(s: &EpochFixture, phase: Phase) {

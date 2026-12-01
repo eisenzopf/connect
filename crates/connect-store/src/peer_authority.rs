@@ -951,9 +951,10 @@ impl Store {
         };
         let owner = self.require_runtime_owner()?;
         let bounded_read = match (&mode, &request.command) {
-            (PeerAdmissionMode::NativeOfferPreflightRefusal, PeerCommand::NativeConnectionOffer(_)) => {
-                Some("native-offer-preflight-refusal")
-            }
+            (
+                PeerAdmissionMode::NativeOfferPreflightRefusal,
+                PeerCommand::NativeConnectionOffer(_),
+            ) => Some("native-offer-preflight-refusal"),
             (PeerAdmissionMode::Read, PeerCommand::Binding) => Some("binding"),
             (
                 PeerAdmissionMode::Read,

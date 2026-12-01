@@ -121,9 +121,10 @@ fn captured_projection_drains_brief_primary_sql_exclusion_within_original_admiss
                     release.send(()).unwrap();
                     observed_unlock.recv().unwrap();
                 },
-                || m.f.store.project_native_replacement_committed(
-                    &capture, &MetadataOnlyInstalled,
-                ),
+                || {
+                    m.f.store
+                        .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+                },
             )
         });
         holder.join().unwrap();
