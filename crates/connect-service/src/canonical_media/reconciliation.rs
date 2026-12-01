@@ -331,7 +331,7 @@ impl Policy {
         for e in entries {
             match self
                 .store
-                .try_native_media_read(&entry.origin, Some(&e.origin))
+                .try_native_media_read_for_selected_rtp(&entry.origin, Some(&e.origin))
             {
                 Ok(read) => {
                     sources.insert(
@@ -554,6 +554,21 @@ impl MediaAuthorityLease for Held {
     fn authority(&self) -> &MediaOwner {
         &self.owner
     }
+    fn stages_selected_rtp(&self) -> bool {
+        self.grant.connection.has_ordinary_established_rtp()
+    }
+
+    fn stage_selected_rtp(
+        &self,
+        publishers: &[rvoip_core::staged_streams::SelectedRtpPort],
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
+        self.current()?;
+        let grant = &self.grant;
+        super::established_native::stage_command_rtp(&grant.policy.store, &grant.connection,
+            grant.source.media(), &grant.sources, publishers, edges)
+    }
+
     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
         self.current()?;
         Ok(Box::new(self.grant.owner(false)?))

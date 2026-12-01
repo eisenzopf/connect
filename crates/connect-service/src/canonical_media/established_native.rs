@@ -905,6 +905,29 @@ impl NativeQuicBindings {
     }
 }
 
+pub(super) fn stage_command_rtp(
+    store: &Store,
+    connection: &Arc<Connection>,
+    target: &NativeMediaRead,
+    sources: &BTreeMap<ConnectionId, super::sources::StreamSource>,
+    publishers: &[SelectedRtpPort],
+    edges: &[SelectedRtpEdge],
+) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
+    let mut routes = Vec::new();
+    for edge in edges {
+        match sources.get(&edge.source.connection) {
+            Some(super::sources::StreamSource::Native(source, read)) => {
+                routes.push((source.clone(), Some(read.clone()), edge.clone()));
+            }
+            Some(_) => {}
+            None => return Err(StreamControlError::Authority),
+        }
+    }
+    connection.stage_selected_rtp(store, Some(target), publishers, routes)
+        .map(|stage| stage.map(|stage| Box::new(stage) as Box<dyn StagedRtpAuthority>))
+        .map_err(packet_authority_error)
+}
+
 impl Connection {
     pub(crate) fn stage_selected_rtp(
         self: &Arc<Self>,

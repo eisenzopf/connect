@@ -210,7 +210,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let expires_at = expires.min(policy_expires).min(until);
-        let result = NativeSessionCodecRead {
+        let mut result = NativeSessionCodecRead {
             origin: origin.clone(),
             target: target.clone(),
             media: NativeMediaRead {
@@ -241,6 +241,7 @@ impl Store {
             signing_key,
             peer_device: origin.binding.device.clone(),
         };
+        self.seal_native_establishment(c, origin, None, &mut result.media)?;
         result.require(self)?;
         Ok(result)
     }

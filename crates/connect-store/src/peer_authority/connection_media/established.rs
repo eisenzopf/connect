@@ -448,6 +448,20 @@ impl Seal {
 }
 
 impl Store {
+    /// Capture an ordinary signed source Read for a control-side selected Port
+    /// installation. Private or pending routes retain only their held phase
+    /// permission and cannot be materialized by the ordinary installer.
+    pub fn try_native_media_read_for_selected_rtp(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+    ) -> Result<NativeMediaRead> {
+        let mut read = self.try_native_media_read(target, source)?;
+        let c = self.try_connection()?;
+        self.seal_native_establishment(&c, target, source, &mut read)?;
+        Ok(read)
+    }
+
     /// Control-plane publication only. `install` receives exact immutable facts.
     /// A caller builds new resources on a new epoch after a relevant change.
     #[cfg(test)]

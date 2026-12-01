@@ -422,19 +422,9 @@ impl MediaAuthorityLease for StreamHeld {
     ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
         let i = &self.invocation;
         i.current()?;
-        let mut routes = Vec::new();
-        for edge in edges {
-            match i.sources.get(&edge.source.connection) {
-                Some(StreamSource::Native(source, read)) => {
-                    routes.push((source.clone(), Some(read.clone()), edge.clone()));
-                }
-                Some(_) => {}
-                None => return Err(StreamControlError::Authority),
-            }
-        }
-        i.connection.stage_selected_rtp(&i.policy.store, Some(&i.target), publishers, routes)
-            .map(|staged| staged.map(|staged| Box::new(staged) as Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>))
-            .map_err(packet_authority_error)
+        super::established_native::stage_command_rtp(
+            &i.policy.store, &i.connection, &i.target, &i.sources, publishers, edges,
+        )
     }
 
     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {

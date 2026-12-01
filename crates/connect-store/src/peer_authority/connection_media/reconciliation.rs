@@ -87,11 +87,12 @@ impl Store {
         &self,
         origin: &NativeMediaOrigin,
     ) -> Result<NativeReconciliationRead> {
-        let media = self.try_native_media_read(origin, None)?;
+        let mut media = self.try_native_media_read(origin, None)?;
         if !media.permits_subscriptions() {
             return Err(Error::forbidden());
         }
         let c = self.try_connection()?;
+        self.seal_native_establishment(&c, origin, None, &mut media)?;
         let (metadata, signing_key, _, _) = checked(self, &c, &origin.binding)?;
         // The last committed explicit control anchors current Core intent.
         // Automatic reconciliation cannot invent or become another user intent.
