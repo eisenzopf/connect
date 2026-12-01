@@ -1,0 +1,197 @@
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+index a6841f1..c440ce2 100644
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -396,25 +396,23 @@ impl RtpPacketSender {
+             return Err(Error::SessionError("RTP session is closed".to_string()));
+         }
+ 
+-        let destination =
+-            if let Some(udp) = self.transport.as_any().downcast_ref::<UdpRtpTransport>() {
+-                udp.remote_rtp_addr()
+-                    .await
+-                    .or_else(|| self.remote_addr.load().as_deref().copied())
+-            } else {
+-                self.remote_addr.load().as_deref().copied()
+-            };
+-        // Read the actual destination before checking the prepared epoch. An
+-        // old payload therefore cannot be sent to a peer published by a newer
+-        // negotiated epoch. An already accepted packet retains its old address.
+-        if !current() {
++        let udp = self.transport.as_any().downcast_ref::<UdpRtpTransport>();
++        let wire_owner = udp.map(|transport| transport.packet_owner(false));
++        let destination = wire_owner
++            .as_ref()
++            .and_then(TransportPacketOwner::rtp_peer)
++            .or_else(|| self.remote_addr.load().as_deref().copied());
++        // One immutable actual RTP tuple and directional key belongs to this
++        // guarded packet. A media cut after current() cannot reclassify it as
++        // a new-key packet, even when the two generations use the same peer.
++        if !current() || wire_owner.as_ref().is_some_and(|owner| !owner.current()) {
+             return Ok(false);
+         }
+         let destination = destination.ok_or_else(|| {
+             Error::SessionError("No destination address for RTP packet".to_string())
+         })?;
+ 
+-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
++        let sequence = self.sequence.load(Ordering::Relaxed);
+         let mut header = RtpHeader::new(payload_type, sequence, timestamp, self.ssrc);
+         header.marker = marker;
+         let packet = RtpPacket::new(header, payload);
+@@ -424,16 +422,17 @@ impl RtpPacketSender {
+             destination, packet.header.sequence_number, packet.header.timestamp
+         );
+ 
+-        let send_result =
+-            if let Some(udp) = self.transport.as_any().downcast_ref::<UdpRtpTransport>() {
+-                udp.send_rtp_with_buffer(&packet, destination, &mut state.send_buffer)
++        let send_result = match (udp, wire_owner.as_ref()) {
++            (Some(udp), Some(owner)) => {
++                udp.send_rtp_with_buffer_owned(owner, &packet, destination, &mut state.send_buffer)
+                     .await
+-            } else {
+-                self.transport.send_rtp(&packet, destination).await
+-            };
++            }
++            _ => self.transport.send_rtp(&packet, destination).await,
++        };
+ 
+         match send_result {
+             Ok(()) => {
++                self.sequence.fetch_add(1, Ordering::Relaxed);
+                 let mut stats = self.stats.lock();
+                 stats.packets_sent += 1;
+                 stats.bytes_sent += packet.size() as u64;
+@@ -441,7 +440,12 @@ impl RtpPacketSender {
+                     .fetch_add(packet.payload.len() as u64, Ordering::Relaxed);
+                 Ok(true)
+             }
++            // A definitive refusal before wire admission retains the same
++            // sequence cursor even if the exact transport cut lands during
++            // crypto or socket readiness. The old owner can never try again.
++            Err(_) if wire_owner.as_ref().is_some_and(|owner| !owner.current()) => Ok(false),
+             Err(err) => {
++                self.sequence.fetch_add(1, Ordering::Relaxed);
+                 error!("Failed to send RTP packet: {}", err);
+                 let _ = self.event_tx.send(RtpSessionEvent::Error(err.clone()));
+                 Err(err)
+@@ -3087,6 +3091,118 @@ mod tests {
+         session.close().await.unwrap();
+     }
+ 
++    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++    async fn send_handle_does_not_reprotect_an_admitted_old_packet_with_a_same_peer_rekey() {
++        use crate::srtp::{SrtpContext, SrtpCryptoKey, SRTP_AES128_CM_SHA1_80};
++        use std::sync::atomic::AtomicUsize;
++
++        fn context(key: u8) -> SrtpContext {
++            SrtpContext::new(
++                SRTP_AES128_CM_SHA1_80,
++                SrtpCryptoKey::new(vec![key; 16], vec![key.wrapping_add(1); 14]),
++            )
++            .unwrap()
++        }
++        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let mut session = RtpSession::new(RtpSessionConfig {
++            local_addr: "127.0.0.1:0".parse().unwrap(),
++            remote_addr: Some(receiver.local_addr().unwrap()),
++            ..RtpSessionConfig::default()
++        })
++        .await
++        .unwrap();
++        let transport = session.transport();
++        let udp = transport
++            .as_any()
++            .downcast_ref::<UdpRtpTransport>()
++            .unwrap();
++        udp.set_srtp_contexts(context(0x11), context(0x12))
++            .await
++            .unwrap();
++        let handle = session.send_handle();
++        let sequence = handle.packet_sender.sequence.load(Ordering::Relaxed);
++        let old = handle.clone();
++        let at_admission = Arc::new(tokio::sync::Notify::new());
++        let observed = at_admission.clone();
++        let (release, held) = std::sync::mpsc::channel();
++        let send = tokio::spawn(async move {
++            let held = std::sync::Mutex::new(held);
++            let checks = AtomicUsize::new(0);
++            old.send_packet_with_pt_if_current(
++                160,
++                Bytes::from_static(b"old admitted payload"),
++                true,
++                0,
++                &|| {
++                    if checks.fetch_add(1, Ordering::Relaxed) == 1 {
++                        observed.notify_one();
++                        held.lock()
++                            .unwrap()
++                            .recv_timeout(Duration::from_secs(2))
++                            .unwrap();
++                    }
++                    // This is the original caller's prepared admission; the
++                    // independent same-tuple UDP rekey is still outstanding.
++                    true
++                },
++            )
++            .await
++        });
++        let entered = tokio::time::timeout(Duration::from_secs(1), at_admission.notified()).await;
++        let rekey = if entered.is_ok() {
++            Some(
++                tokio::time::timeout(
++                    Duration::from_secs(1),
++                    udp.set_srtp_contexts(context(0x21), context(0x22)),
++                )
++                .await,
++            )
++        } else {
++            None
++        };
++        let _ = release.send(());
++        let old = tokio::time::timeout(Duration::from_secs(2), send)
++            .await
++            .unwrap()
++            .unwrap()
++            .unwrap();
++        entered.unwrap();
++        rekey.unwrap().unwrap().unwrap();
++        assert!(
++            !old,
++            "old exact owner must refuse the actual transport write"
++        );
++        assert_eq!(
++            handle.packet_sender.sequence.load(Ordering::Relaxed),
++            sequence
++        );
++        let mut wire = [0; 2048];
++        assert!(
++            tokio::time::timeout(Duration::from_millis(100), receiver.recv_from(&mut wire))
++                .await
++                .is_err(),
++            "old admitted payload leaked onto the replacement's unchanged peer tuple",
++        );
++        assert!(handle
++            .send_packet_with_pt_if_current(
++                320,
++                Bytes::from_static(b"fresh payload"),
++                true,
++                0,
++                &|| true,
++            )
++            .await
++            .unwrap());
++        let (len, _) = tokio::time::timeout(Duration::from_secs(1), receiver.recv_from(&mut wire))
++            .await
++            .unwrap()
++            .unwrap();
++        let actual = context(0x21).unprotect(&wire[..len]).unwrap();
++        assert_eq!(actual.header.sequence_number, sequence);
++        assert_eq!(actual.payload, Bytes::from_static(b"fresh payload"));
++        session.close().await.unwrap();
++    }
++
+     #[tokio::test]
+     async fn queued_authenticated_rtcp_owner_cannot_reattach_after_joint_rollback() {
+         use crate::packet::rtcp::{RtcpCompoundPacket, RtcpGoodbye, RtcpSenderReport};

@@ -3732,6 +3732,12 @@
       "path": "patches/rvoip/connect-preserve-learned-peer-across-codec-publication.patch",
       "sha256": "a30e7041bb3b4eaaa286130af814afadcea2319ba9997d519601f9a0e88ceeba",
       "source": "G6-058 publish codec-only packet ownership while retaining the exact learned RTP/RTCP tuple, bounded symmetric probation/rebinding history and original directional SRTP owners; actual authenticated UDP witnesses cover continuity and consumed indexes."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retain-session-rtp-wire-owner.patch",
+      "sha256": "de17cd9016ada91c16bfc65844e903757e85e5350349a822ea87ebcfe01cb8f4",
+      "source": "G6-058 keep the ordered RTP session sender on one exact tuple and directional crypto publication across media admission and wire send. Verify a held old payload cannot use a new same-tuple key."
     }
   ]
 }
