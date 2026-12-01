@@ -243,27 +243,28 @@ impl Store {
             let scope = owner(&c, &uuid)?;
             (uuid, scope)
         };
+        let scopes_for = |c: &Connection| -> Result<Vec<AuthorityScope>> {
+            let mut scopes = crate::authority_admission::conversation_scopes(
+                c,
+                &scope.conversation_id,
+                AuthorityMode::Read,
+            )?;
+            scopes.push(AuthorityScope::record(&uuid, AuthorityMode::Write)?);
+            Ok(scopes)
+        };
+        // Expiry changes only this record. The shared audience reads protect
+        // the journal recipients through commit alongside admitted media.
         let scopes = {
             let c = self.connection()?;
-            crate::authority_admission::conversation_scopes(
-                &c,
-                &scope.conversation_id,
-                AuthorityMode::Write,
-            )?
+            scopes_for(&c)?
         };
         let _source = self
             .authority
             .acquire(&scopes, &AuthorityWait::new(Duration::from_secs(2)))?;
-        let _held = self.record_reservation(&uuid, AuthorityMode::Write)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &_source)?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
-        let current = crate::authority_admission::conversation_scopes(
-            &tx,
-            &scope.conversation_id,
-            AuthorityMode::Write,
-        )?;
-        if !self.authority_covers(&_source, &current) {
+        if !self.authority_covers(&_source, &scopes_for(&tx)?) {
             return Err(conflict());
         }
         let (expected,cutoff,decision,state):(String,i64,String,String)=tx.query_row("SELECT expected_json,cutoff,decision_json,state FROM record_retention_jobs WHERE operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::storage())?;

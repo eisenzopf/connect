@@ -273,6 +273,41 @@ fn original_decision_cutoff_and_id_recover_after_restart_without_reselection_or_
     );
 }
 #[test]
+fn expiry_retains_live_conversation_reads_and_excludes_only_the_selected_record() {
+    let f = Fixture::new();
+    let op = f.prepare();
+    let conversation =
+        AuthorityScope::conversation(&f.scope.conversation_id, AuthorityMode::Read).unwrap();
+    let exact_record = AuthorityScope::record(&f.uuid, AuthorityMode::Read).unwrap();
+    let disjoint_record =
+        AuthorityScope::record(&uuid::Uuid::new_v4().to_string(), AuthorityMode::Write).unwrap();
+    let _admitted = f
+        .store
+        .try_acquire_authority(&[conversation.clone()])
+        .unwrap();
+    let _disjoint = f.store.try_acquire_authority(&[disjoint_record]).unwrap();
+    assert!(f
+        .store
+        .apply_record_retention(&op, |_, expected, _, decision| {
+            assert_eq!(expected, &f.handle);
+            assert!(matches!(decision, Decision::Delete));
+            assert!(f.store.try_acquire_authority(&[conversation]).is_ok());
+            assert!(matches!(
+                f.store.try_acquire_authority(&[exact_record]),
+                Err(error) if error.code == "authority-busy"
+            ));
+            Ok(None)
+        })
+        .unwrap());
+    assert_eq!(f.state(&op), "applied");
+    assert!(f
+        .store
+        .read_record(&f.scope, Some(&f.uuid), None, None)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn quota_failure_rolls_back_expiry_and_receipt_but_retains_original_decision_for_retry() {
     let mut f = Fixture::new();
     let op = f.prepare();
