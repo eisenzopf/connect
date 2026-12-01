@@ -3635,6 +3635,12 @@
       "path": "patches/rvoip/connect-borrow-installed-packet-lease-target.patch",
       "sha256": "17335ac22f031cb6f3e14f3a63d9fff3a7b47f367a37e02bbff46a1357c5aad4",
       "source": "Borrow the authority behind the installed PacketLease wrapper through Deref, without changing ownership or allocating a per-packet lease."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-release-selected-rtp-control-borrow.patch",
+      "sha256": "ccddb9ac1cc4be253e9fe43393bb2766e9fcbf7ce68145c3db357b523eed5a1f",
+      "source": "G6-058 end the selected RTP command lease borrow before waiting to retry control metadata, retaining only its owned cancellation token."
     }
   ]
 }

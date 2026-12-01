@@ -1,0 +1,52 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index b5d10ea..51e277f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -4627,7 +4627,7 @@ impl StreamController {
+         }
+         self.validate_audio_consumer_ports(&selected)?;
+         let bindings = selected.iter().map(|port| port.port.0.binding.clone()).collect::<Vec<_>>();
+-        let mut staged_rtp = if let Some(control) = control.as_ref().filter(|c| c.stages_selected_rtp()) {
++        let mut staged_rtp = if control.as_ref().is_some_and(MediaControl::stages_selected_rtp) {
+             let ports = selected.iter().map(|preparation| preparation.port.0.clone()).collect::<Vec<_>>();
+             let publishers = ports.iter()
+                 .filter(|port| port.binding.source_ready && port.binding.negotiated.requested.direction != StreamDirection::Send)
+@@ -4639,7 +4639,8 @@ impl StreamController {
+                         Some(routes) => routes.selected_rtp_edges(self, &ports)?,
+                         None => Vec::new(),
+                     };
+-                    control.stage_selected_rtp(&publishers, &edges)
++                    control.as_ref().ok_or(StreamControlError::Authority)?
++                        .stage_selected_rtp(&publishers, &edges)
+                 })();
+                 match stage {
+                     Err(StreamControlError::Backpressure | StreamControlError::MetadataBusy | StreamControlError::NotReady) => {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+index 60b494f..059fc4e 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+@@ -315,7 +315,8 @@ pub(super) async fn change(
+             result => break result?,
+         }
+     };
+-    let mut staged_rtp = if let (Some(control), Some(scene)) = (control.as_ref().filter(|c| c.stages_selected_rtp()), scene) {
++    let mut staged_rtp = if let Some(scene) = scene.filter(|_| control.as_ref().is_some_and(MediaControl::stages_selected_rtp)) {
++        let stage_cancel = control.as_ref().map(|control| control.cancellation.clone()).unwrap_or_default();
+         loop {
+             let stage = (|| {
+                 let outputs = {
+@@ -326,11 +327,12 @@ pub(super) async fn change(
+                     state.active.values().cloned().collect::<Vec<_>>()
+                 };
+                 let edges = selected_rtp_edges(scene, &controller, audio.as_ref(), direct.as_ref(), &outputs)?;
+-                control.stage_selected_rtp(&[], &edges)
++                control.as_ref().ok_or(StreamControlError::Authority)?
++                    .stage_selected_rtp(&[], &edges)
+             })();
+             match stage {
+                 Err(StreamControlError::Backpressure | StreamControlError::MetadataBusy | StreamControlError::NotReady) => {
+-                    metadata_wait(controller.shutdown.clone(), cancel.clone(), control.cancellation.clone(), deadline).await?;
++                    metadata_wait(controller.shutdown.clone(), cancel.clone(), stage_cancel.clone(), deadline).await?;
+                 }
+                 result => break result?,
+             }
