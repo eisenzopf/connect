@@ -1018,6 +1018,9 @@ impl Runtime {
         drop(invocation);
         drop(current);
         drop(activation_proof);
+        *stage = "established-media-binding";
+        self.native_preflight(&a, deadline, || entry.install_established_unary(&self.media.store))
+            .await?;
         self.enroll_selected_media_routes(&sid, &id, &entry.enrollment);
         if handoff_preparation {
             self.queue_handoff_preparation(entry.clone(), evidence.physical.lifetime.clone());

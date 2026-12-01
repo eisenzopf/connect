@@ -404,7 +404,13 @@ async fn execute(
                             }
                             Err(_) => Captured::Unknown(Arc::new(lease)),
                         };
+                        let refresh_routes = matches!(&captured, Captured::Success(_));
                         record(store, &stop, captured).await;
+                        if refresh_routes && !stop.is_cancelled() {
+                            if let Some(host) = runtime.upgrade() {
+                                host.refresh_native_quic_routes(&id);
+                            }
+                        }
                         return;
                     }
                 }

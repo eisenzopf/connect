@@ -658,6 +658,7 @@ impl super::Policy {
             plan: target.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            established_quic: super::established_native::NativeQuicBindings::for_view(metadata.target(), false),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),
             activation: super::Published::new(Some(activation)),
@@ -1121,7 +1122,11 @@ impl ReplacementAdoption {
         }
         // No fallible operation follows the registry changes. The original
         // physical source has already gone; its slot transfers exactly once.
-        entries.remove(&target.pending.intent().source);
+        if let Some(old) = entries.remove(&target.pending.intent().source) {
+            if let Some(binding) = &old.established_quic {
+                binding.retire();
+            }
+        }
         entries.insert(id.clone(), self.entry.clone());
         // Keep exact continuation dispatch until the final SQL commit and
         // ordinary-mode publication are ordered under these same registries.

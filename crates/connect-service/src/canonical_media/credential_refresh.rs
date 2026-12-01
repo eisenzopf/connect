@@ -121,6 +121,7 @@ impl Policy {
             plan: old.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            established_quic: old.established_quic.as_ref().map(|original| original.credential_successor()),
             lifetime: Default::default(),
             negotiated_remote: Published::new(
                 old.negotiated_remote
@@ -152,7 +153,10 @@ impl Policy {
                 return Err(StreamControlError::Authority);
             }
         }
-        for (_, next) in pairs {
+        for (old, next) in pairs {
+            if let Some(old) = &old.established_quic {
+                old.retire();
+            }
             entries.insert(
                 ConnectionId::from_string(next.origin.runtime_connection_id()),
                 next.clone(),
