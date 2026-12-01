@@ -3612,6 +3612,12 @@
       "path": "patches/rvoip/connect-classify-sip-terminal-rtcp.patch",
       "sha256": "a566e8b04ec0d238b45b7193dc097be866fd521631883ad65cca54e5b1d7f957",
       "source": "G6-058 SIP loopback requires the exact compound RTCP BYE when the retired media socket closes and rejects any subsequent datagrams."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bind-sip-rfc3389-comfort-noise.patch",
+      "sha256": "97fc882fa54209e981c9a0f27b2a0299f96bc9517cf7681ab2cec95444e63d10",
+      "source": "G6-058 opt-in SIP comfort noise uses the published codec and original secure ordered RTP send handle, preserving refresh and epoch custody without taking control-owned controller registries or the wrapped RTP dialog lock."
     }
   ]
 }

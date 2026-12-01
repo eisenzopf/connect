@@ -1,0 +1,539 @@
+diff --git a/crates/media/media-core/src/relay/controller/cn_gate.rs b/crates/media/media-core/src/relay/controller/cn_gate.rs
+--- a/crates/media/media-core/src/relay/controller/cn_gate.rs
++++ b/crates/media/media-core/src/relay/controller/cn_gate.rs
+@@ -22,6 +22,7 @@
+ //! only. Receivers that don't support spectral CN fall back to a flat
+ //! noise model from the level byte alone.
+ 
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::Arc;
+ use std::time::{Duration, Instant};
+ 
+@@ -64,6 +65,25 @@
+     matches!(normalized.as_str(), "PCMU" | "PCMA") || normalized.starts_with("G729")
+ }
+ 
++/// The low bit is enablement. Each transition invalidates the previous gate.
++#[derive(Default)]
++pub(super) struct ComfortNoiseMode(AtomicU64);
++
++impl ComfortNoiseMode {
++    pub(super) fn enabled_revision(&self) -> Option<u64> {
++        let revision = self.0.load(Ordering::Acquire);
++        (revision & 1 == 1).then_some(revision)
++    }
++
++    pub(super) fn set_enabled(&self, enabled: bool) {
++        let _ = self
++            .0
++            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |revision| {
++                (revision & 1 != u64::from(enabled)).then(|| revision.wrapping_add(1))
++            });
++    }
++}
++
+ /// Decision returned by [`CnGate::process_frame`].
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum CnGateDecision {
+@@ -89,8 +109,13 @@
+ /// concurrent encode-and-send calls for the same dialog see a
+ /// consistent decision.
+ pub struct CnGate {
++    state: CnState,
++    cn: Arc<CnTransmitter>,
++}
++
++/// VAD and refresh state shared by direct and allocation-bound RTP senders.
++pub(super) struct CnState {
+     vad: VoiceActivityDetector,
+-    cn: Arc<CnTransmitter>,
+     /// `true` when the last frame analysed was classified as silence.
+     /// Edge-triggers the first CN emission of each silence run.
+     in_silence: bool,
+@@ -111,13 +136,9 @@
+         rtp_session: Arc<Mutex<RtpSession>>,
+         vad_config: VadConfig,
+     ) -> Result<Self> {
+-        let vad = VoiceActivityDetector::new(vad_config)?;
+-        let cn = Arc::new(CnTransmitter::new(rtp_session));
+         Ok(Self {
+-            vad,
+-            cn,
+-            in_silence: false,
+-            last_cn_emitted: None,
++            state: CnState::new(vad_config)?,
++            cn: Arc::new(CnTransmitter::new(rtp_session)),
+         })
+     }
+ 
+@@ -129,6 +150,40 @@
+     /// consumed — the caller still owns the samples and may pass them
+     /// on (or not) based on the decision.
+     pub fn process_frame(&mut self, frame: &AudioFrame) -> CnGateDecision {
++        let now = Instant::now();
++        let decision = self.state.process_frame(frame, now);
++        if matches!(decision, CnGateDecision::EmitCnThenSuppress { .. }) {
++            self.state.mark_emitted(now);
++        }
++        decision
++    }
++
++    /// Emit one CN packet at the supplied level. Mirrors
++    /// [`CnTransmitter::send`] — exposed here so callers acting on
++    /// [`CnGateDecision::EmitCnThenSuppress`] don't need a separate
++    /// reference to the transmitter.
++    pub async fn emit_cn_now(&self, level: u8) -> Result<()> {
++        self.cn.send(level).await
++    }
++
++    /// Test-only inspector: are we currently in a silence run?
++    #[cfg(test)]
++    pub fn in_silence(&self) -> bool {
++        self.state.in_silence
++    }
++}
++
++impl CnState {
++    pub(super) fn new(vad_config: VadConfig) -> Result<Self> {
++        Ok(Self {
++            vad: VoiceActivityDetector::new(vad_config)?,
++            in_silence: false,
++            last_cn_emitted: None,
++        })
++    }
++
++    /// Check whether a refresh is due without assuming its writer accepted it.
++    pub(super) fn process_frame(&mut self, frame: &AudioFrame, now: Instant) -> CnGateDecision {
+         // VAD requires a minimum frame length; below that we fail
+         // open and send the audio so we don't break degenerate
+         // single-sample test fixtures.
+@@ -155,7 +210,6 @@
+         }
+ 
+         // Silence path. Decide whether to emit CN now or suppress.
+-        let now = Instant::now();
+         let due_for_refresh = match self.last_cn_emitted {
+             None => true, // First silent frame of this run.
+             Some(t) => now.saturating_duration_since(t) >= CN_REFRESH_INTERVAL,
+@@ -170,7 +224,6 @@
+         self.in_silence = true;
+ 
+         if due_for_refresh {
+-            self.last_cn_emitted = Some(now);
+             // Map the VAD's noise estimate to a -dBov level. The VAD
+             // reports normalised energy in 0.0..=1.0; we pick the
+             // greater of an estimate from that and the default "room
+@@ -186,18 +239,8 @@
+         }
+     }
+ 
+-    /// Emit one CN packet at the supplied level. Mirrors
+-    /// [`CnTransmitter::send`] — exposed here so callers acting on
+-    /// [`CnGateDecision::EmitCnThenSuppress`] don't need a separate
+-    /// reference to the transmitter.
+-    pub async fn emit_cn_now(&self, level: u8) -> Result<()> {
+-        self.cn.send(level).await
+-    }
+-
+-    /// Test-only inspector: are we currently in a silence run?
+-    #[cfg(test)]
+-    pub fn in_silence(&self) -> bool {
+-        self.in_silence
++    pub(super) fn mark_emitted(&mut self, now: Instant) {
++        self.last_cn_emitted = Some(now);
+     }
+ }
+ 
+@@ -390,6 +433,29 @@
+         assert_eq!(second, CnGateDecision::SuppressAudio);
+     }
+ 
++    #[test]
++    fn bound_refresh_waits_for_the_wire_decision() {
++        let mut state = CnState::new(VadConfig::default()).unwrap();
++        let silence = silent_frame();
++        let start = Instant::now();
++        let due = CnGateDecision::EmitCnThenSuppress {
++            level: DEFAULT_NOISE_LEVEL_DBOV,
++        };
++        assert_eq!(state.process_frame(&silence, start), due);
++        // The writer's false result does not consume the first refresh.
++        let accepted = start + Duration::from_millis(1);
++        assert_eq!(state.process_frame(&silence, accepted), due);
++        state.mark_emitted(accepted);
++        assert_eq!(
++            state.process_frame(&silence, accepted),
++            CnGateDecision::SuppressAudio
++        );
++        assert_eq!(
++            state.process_frame(&silence, accepted + CN_REFRESH_INTERVAL),
++            due
++        );
++    }
++
+     #[tokio::test]
+     async fn speech_after_silence_resumes_audio() {
+         let mut gate = make_gate().await;
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -978,7 +978,7 @@
+     /// packet first. Wired from
+     /// `session-core::Config::comfort_noise_enabled` via
+     /// [`Self::set_comfort_noise_enabled`].
+-    pub(super) comfort_noise_enabled: Arc<std::sync::atomic::AtomicBool>,
++    pub(super) comfort_noise_enabled: Arc<cn_gate::ComfortNoiseMode>,
+ 
+     /// Per-dialog RTP/audio direction. This is the media-core enforcement
+     /// point for SIP hold/resume and remote direction changes.
+@@ -1118,7 +1118,7 @@
+             rtp_bridge,
+             bridge_partners: Arc::new(DashMap::with_capacity(capacity_hint)),
+             cn_gate_state: Arc::new(DashMap::with_capacity(capacity_hint)),
+-            comfort_noise_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
++            comfort_noise_enabled: Arc::new(cn_gate::ComfortNoiseMode::default()),
+             media_directions: Arc::new(DashMap::with_capacity(capacity_hint)),
+             codec_runtimes: Arc::new(DashMap::with_capacity(capacity_hint)),
+             rtp_session_buffer_config,
+@@ -1143,8 +1143,7 @@
+     /// `session-core::Config::comfort_noise_enabled` at coordinator
+     /// boot via the media adapter.
+     pub fn set_comfort_noise_enabled(&self, enabled: bool) {
+-        self.comfort_noise_enabled
+-            .store(enabled, std::sync::atomic::Ordering::Relaxed);
++        self.comfort_noise_enabled.set_enabled(enabled);
+         if !enabled {
+             // Drop any per-dialog gate state — next time CN is
+             // re-enabled the gate will rebuild fresh.
+@@ -1448,7 +1447,7 @@
+             rtp_bridge,
+             bridge_partners: Arc::new(DashMap::new()),
+             cn_gate_state: Arc::new(DashMap::new()),
+-            comfort_noise_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
++            comfort_noise_enabled: Arc::new(cn_gate::ComfortNoiseMode::default()),
+             media_directions: Arc::new(DashMap::new()),
+             codec_runtimes: Arc::new(DashMap::new()),
+             rtp_session_buffer_config: RtpSessionBufferConfig::default(),
+@@ -1631,7 +1630,6 @@
+             .send_handle()
+             .ok_or_else(|| Error::config("Owned RTP session has no ordered send handle"))?;
+         let bound_audio = Arc::new(rtp_management::BoundRtpAudio::new(
+-            dialog_id.clone(),
+             sender,
+             codec_runtime.clone(),
+         ));
+diff --git a/crates/media/media-core/src/relay/controller/rtp_management.rs b/crates/media/media-core/src/relay/controller/rtp_management.rs
+--- a/crates/media/media-core/src/relay/controller/rtp_management.rs
++++ b/crates/media/media-core/src/relay/controller/rtp_management.rs
+@@ -19,14 +19,19 @@
+ use std::net::SocketAddr;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Arc;
++use std::time::Instant;
++use tokio::sync::Mutex;
+ use tracing::{debug, info, warn};
+ 
++use crate::codec::audio::payload_type::COMFORT_NOISE;
+ use crate::error::{Error, Result};
++use crate::processing::audio::VadConfig;
+ use crate::types::{AudioFrame, DialogId, MediaDirection};
+ use rvoip_rtp_core::{RtpSendHandle, RtpSession};
+ 
+ use super::{
+     audio_generation::{AudioSource, AudioTransmitter, AudioTransmitterConfig},
++    cn_gate::{supports_rfc3389_comfort_noise, CnGateDecision, CnState},
+     codec_runtime::DialogCodecRuntime,
+     MediaSessionController,
+ };
+@@ -34,6 +39,18 @@
+ pub(super) struct BoundAudioEpoch {
+     pub(super) codec: Arc<DialogCodecRuntime>,
+     sender: RtpSendHandle,
++    comfort_noise: Option<Mutex<Option<(u64, CnState)>>>,
++}
++
++impl BoundAudioEpoch {
++    fn new(codec: Arc<DialogCodecRuntime>, sender: RtpSendHandle) -> Self {
++        Self {
++            comfort_noise: supports_rfc3389_comfort_noise(&codec.format.name)
++                .then(|| Mutex::new(None)),
++            codec,
++            sender,
++        }
++    }
+ }
+ 
+ enum AudioPublication {
+@@ -45,7 +62,6 @@
+ /// Exact prepared ordinary RTP output for one media allocation. Its writer
+ /// and packet ordering survive control inspection and negotiated epoch changes.
+ pub struct BoundRtpAudio {
+-    dialog_id: DialogId,
+     publication: arc_swap::ArcSwap<AudioPublication>,
+     enabled: AtomicBool,
+     receive_enabled: AtomicBool,
+@@ -53,15 +69,10 @@
+ }
+ 
+ impl BoundRtpAudio {
+-    pub(super) fn new(
+-        dialog_id: DialogId,
+-        sender: RtpSendHandle,
+-        codec: Arc<DialogCodecRuntime>,
+-    ) -> Self {
++    pub(super) fn new(sender: RtpSendHandle, codec: Arc<DialogCodecRuntime>) -> Self {
+         Self {
+-            dialog_id,
+             publication: arc_swap::ArcSwap::from_pointee(AudioPublication::Live(Arc::new(
+-                BoundAudioEpoch { codec, sender },
++                BoundAudioEpoch::new(codec, sender),
+             ))),
+             enabled: AtomicBool::new(true),
+             receive_enabled: AtomicBool::new(true),
+@@ -98,7 +109,7 @@
+     }
+ 
+     pub(super) fn publish(&self, codec: Arc<DialogCodecRuntime>, sender: RtpSendHandle) {
+-        self.restore(Some(Arc::new(BoundAudioEpoch { codec, sender })));
++        self.restore(Some(Arc::new(BoundAudioEpoch::new(codec, sender))));
+     }
+ 
+     pub(super) fn restore(&self, epoch: Option<Arc<BoundAudioEpoch>>) {
+@@ -160,17 +171,46 @@
+         if !current() {
+             return Ok(false);
+         }
+-        // Preserve the independently configured optional RFC 3389 generator.
+-        // Its media-core gate has a separate runtime and is not prepared here.
+-        if self.comfort_noise_enabled.load(Ordering::Relaxed)
+-            && super::cn_gate::supports_rfc3389_comfort_noise(&epoch.codec.format.name)
+-        {
+-            self.encode_and_send_audio(&target.dialog_id, audio_frame)
+-                .await?;
+-            return Ok(true);
+-        }
+         if muted {
+             audio_frame.samples.fill(0);
++        }
++        if let (Some(revision), Some(gate)) = (
++            self.comfort_noise_enabled.enabled_revision(),
++            &epoch.comfort_noise,
++        ) {
++            // Only opted-in media senders share this VAD/refresh state.
++            // Keep one candidate refresh pending until the wire writer decides.
++            let mut gate = gate.lock().await;
++            let cn_current =
++                || current() && self.comfort_noise_enabled.enabled_revision() == Some(revision);
++            if !cn_current() {
++                return Ok(false);
++            }
++            if gate.as_ref().map(|(current, _)| *current) != Some(revision) {
++                *gate = Some((revision, CnState::new(VadConfig::default())?));
++            }
++            let (_, state) = gate.as_mut().expect("comfort-noise state initialized");
++            match state.process_frame(&audio_frame, Instant::now()) {
++                CnGateDecision::SendAudio => {}
++                CnGateDecision::SuppressAudio => return Ok(cn_current()),
++                CnGateDecision::EmitCnThenSuppress { level } => {
++                    let sent = epoch
++                        .sender
++                        .send_packet_with_pt_if_current(
++                            epoch.sender.current_timestamp(),
++                            Bytes::copy_from_slice(&[level & 0x7f]),
++                            false,
++                            COMFORT_NOISE,
++                            &cn_current,
++                        )
++                        .await;
++                    if !matches!(&sent, Ok(false)) {
++                        // An error can come from the transport after sequence assignment.
++                        state.mark_emitted(Instant::now());
++                    }
++                    return sent.map_err(|e| Error::config(format!("CN send failed: {e}")));
++                }
++            }
+         }
+         let packets = epoch.codec.encode_packets(&audio_frame).await?;
+         let mut submitted = false;
+@@ -1163,9 +1203,7 @@
+         // and then suppress.
+         if crate::relay::controller::cn_gate::supports_rfc3389_comfort_noise(
+             &codec_runtime.format.name,
+-        ) && self
+-            .comfort_noise_enabled
+-            .load(std::sync::atomic::Ordering::Relaxed)
++        ) && self.comfort_noise_enabled.enabled_revision().is_some()
+         {
+             // Build (or retrieve) the per-dialog gate. The gate's
+             // CnTransmitter shares this dialog's RtpSession arc so PT
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -299,6 +299,104 @@
+     }
+ 
+     #[tokio::test]
++    async fn bound_comfort_noise_uses_the_current_wire_owner_under_dialog_hold() {
++        use crate::codec::audio::payload_type::COMFORT_NOISE;
++        use crate::relay::controller::cn_transmitter::DEFAULT_NOISE_LEVEL_DBOV;
++        use crate::types::AudioFrame;
++
++        let controller = MediaSessionController::new();
++        controller.set_comfort_noise_enabled(true);
++        let dialog = DialogId::new("bound-comfort-noise-loopback");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        controller
++            .start_media(
++                dialog.clone(),
++                MediaConfig {
++                    local_addr: "127.0.0.1:0".parse().unwrap(),
++                    remote_addr: Some(peer.local_addr().unwrap()),
++                    preferred_codec: Some("PCMU".into()),
++                    parameters: HashMap::new(),
++                },
++            )
++            .await
++            .unwrap();
++        let target = controller.bind_rtp_audio(&dialog).unwrap();
++        let session = controller.get_rtp_session(&dialog).await.unwrap();
++        let held = session.lock().await;
++        let silent = || AudioFrame::new(vec![0; 160], 8_000, 1, 0);
++        let receive = || async {
++            let mut bytes = [0; 2_048];
++            let (n, _) = peer.recv_from(&mut bytes).await.unwrap();
++            RtpPacket::parse(&bytes[..n]).unwrap()
++        };
++        let assert_cn_packet = |cn: &RtpPacket| {
++            assert_eq!(cn.header.payload_type, COMFORT_NOISE);
++            assert_eq!(&cn.payload[..], &[DEFAULT_NOISE_LEVEL_DBOV]);
++            assert_eq!(cn.header.ssrc, held.get_ssrc());
++            assert!(!cn.header.marker);
++        };
++        let send = |frame| async {
++            assert!(controller
++                .send_bound_rtp_audio(&target, frame, &|| true)
++                .await
++                .unwrap());
++        };
++
++        tokio::time::timeout(Duration::from_secs(2), async {
++            let before = held.current_timestamp();
++            send(silent()).await;
++            let after = held.current_timestamp();
++            let cn = receive().await;
++            assert_cn_packet(&cn);
++            assert!(cn.header.timestamp.wrapping_sub(before) <= after.wrapping_sub(before));
++
++            // A second silent frame within the refresh window is suppressed.
++            send(silent()).await;
++            tokio::time::sleep(Duration::from_millis(210)).await;
++            send(silent()).await;
++            let refresh = receive().await;
++            assert_cn_packet(&refresh);
++            assert_ne!(refresh.header.timestamp, cn.header.timestamp);
++            assert_eq!(
++                refresh.header.sequence_number,
++                cn.header.sequence_number.wrapping_add(1)
++            );
++            let speech = (0..160)
++                .map(|i| if (i / 16) % 2 == 0 { 16_000 } else { -16_000 })
++                .collect();
++            send(AudioFrame::new(speech, 8_000, 1, 640)).await;
++            let pcmu = receive().await;
++            assert_eq!(pcmu.header.payload_type, 0);
++            assert_eq!(pcmu.header.timestamp, 640);
++            assert_eq!(
++                pcmu.header.sequence_number,
++                refresh.header.sequence_number.wrapping_add(1)
++            );
++            assert_ne!(pcmu.payload[0], pcmu.payload[16]);
++
++            // Disabling/re-enabling starts fresh even while the dialog is held.
++            controller.set_comfort_noise_enabled(false);
++            controller.set_comfort_noise_enabled(true);
++            send(silent()).await;
++            let restarted = receive().await;
++            assert_cn_packet(&restarted);
++            assert_eq!(
++                restarted.header.sequence_number,
++                pcmu.header.sequence_number.wrapping_add(1)
++            );
++        })
++        .await
++        .expect("bound comfort noise stalled while the original RTP dialog was held");
++
++        drop(held);
++        controller.stop_media(&dialog).await.unwrap();
++        assert!(!controller
++            .send_bound_rtp_audio(&target, silent(), &|| true)
++            .await
++            .unwrap());
++    }
++
++    #[tokio::test]
+     async fn test_dynamic_port_allocation() {
+         println!("🧪 Testing dynamic port allocation integration");
+ 
+diff --git a/crates/media/rtp-core/src/session/mod.rs b/crates/media/rtp-core/src/session/mod.rs
+--- a/crates/media/rtp-core/src/session/mod.rs
++++ b/crates/media/rtp-core/src/session/mod.rs
+@@ -466,6 +466,7 @@
+ pub struct RtpSendHandle {
+     packet_sender: Arc<RtpPacketSender>,
+     default_payload_type: u8,
++    clock_rate: u32,
+ }
+ 
+ impl RtpSendHandle {
+@@ -510,10 +511,26 @@
+             .await
+     }
+ 
++    /// Read the same wall-clock RTP timestamp as the session at the handle's
++    /// prepared clock rate, without taking the session controller's lock.
++    pub fn current_timestamp(&self) -> RtpTimestamp {
++        wall_clock_rtp_timestamp(self.clock_rate)
++    }
++
+     /// Get the session's SSRC (immutable post-construction).
+     pub fn ssrc(&self) -> RtpSsrc {
+         self.packet_sender.ssrc
+     }
++}
++
++fn wall_clock_rtp_timestamp(clock_rate: u32) -> RtpTimestamp {
++    let since_epoch = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap_or_default();
++    let clock_rate = u64::from(clock_rate);
++    let timestamp_secs = since_epoch.as_secs() * clock_rate;
++    let timestamp_fraction = u64::from(since_epoch.subsec_nanos()) * clock_rate / 1_000_000_000;
++    (timestamp_secs + timestamp_fraction) as u32
+ }
+ 
+ /// Events emitted by the RTP session
+@@ -1502,6 +1519,7 @@
+         Some(RtpSendHandle {
+             packet_sender: self.packet_sender.clone(),
+             default_payload_type: self.config.payload_type,
++            clock_rate: self.config.clock_rate,
+         })
+     }
+ 
+@@ -1704,15 +1722,7 @@
+     ///   silently dropping every digit after the first. Wall-clock
+     ///   keeps successive tones distinct unconditionally.
+     pub fn current_timestamp(&self) -> RtpTimestamp {
+-        let now = std::time::SystemTime::now();
+-        let since_epoch = now
+-            .duration_since(std::time::UNIX_EPOCH)
+-            .unwrap_or_else(|_| Duration::from_secs(0));
+-        let secs = since_epoch.as_secs();
+-        let nanos = since_epoch.subsec_nanos();
+-        let timestamp_secs = secs * (self.config.clock_rate as u64);
+-        let timestamp_fraction = ((nanos as u64) * (self.config.clock_rate as u64)) / 1_000_000_000;
+-        (timestamp_secs + timestamp_fraction) as u32
++        wall_clock_rtp_timestamp(self.config.clock_rate)
+     }
+ 
+     /// Get the SSRC of this session
