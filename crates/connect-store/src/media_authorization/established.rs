@@ -66,10 +66,16 @@ struct Entries {
 }
 #[derive(Default)]
 pub(crate) struct Index(Mutex<Entries>);
+fn retains_authority(route: &Weak<Route>) -> bool {
+    route
+        .upgrade()
+        .is_some_and(|route| !route.epoch.is_terminal())
+}
+
 impl Index {
     pub(crate) fn insert(&self, keys: BTreeSet<Key>, route: &Arc<Route>) -> Result<()> {
         let mut entries = self.0.lock().map_err(|_| Error::storage())?;
-        entries.routes.retain(|route| route.strong_count() > 0);
+        entries.routes.retain(retains_authority);
         if entries.routes.len() >= MAX_PUBLICATIONS {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -79,7 +85,7 @@ impl Index {
         // Run cleanup at the existing route capacity, off packet execution.
         if entries.by_key.len() >= MAX_PUBLICATIONS * 8 {
             entries.by_key.retain(|_, routes| {
-                routes.retain(|route| route.strong_count() > 0);
+                routes.retain(retains_authority);
                 !routes.is_empty()
             });
         }
@@ -87,7 +93,7 @@ impl Index {
         entries.routes.push(route.clone());
         for key in keys {
             let registered = entries.by_key.entry(key).or_default();
-            registered.retain(|route| route.strong_count() > 0);
+            registered.retain(retains_authority);
             registered.push(route.clone());
         }
         Ok(())
@@ -113,5 +119,53 @@ impl Index {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media_authorization::{
+        AtomicU64, AtomicU8, Availability, Instant, AVAILABLE, OPEN_EPOCH,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn route_index_prunes_retired_rcu_entries_without_erasing_suspended_authority() {
+        let index = Index::default();
+        let key = Key::new("connection", "same-route", None);
+        let new_route = || {
+            Route::new(
+                Epoch {
+                    state: Arc::new(AtomicU64::new(OPEN_EPOCH)),
+                    owner_retired: None,
+                    availability: Arc::new(Availability(AtomicU8::new(AVAILABLE))),
+                    until: Instant::now() + Duration::from_secs(60),
+                    first_revocation: Arc::new(Default::default()),
+                },
+                |_, _, _| Ok(()),
+            )
+        };
+        let retired = new_route();
+        let suspended = new_route();
+        for route in [&retired, &suspended] {
+            index.insert(BTreeSet::from([key.clone()]), route).unwrap();
+        }
+        retired.epoch.revoke();
+        assert!(suspended.epoch.suspend());
+        let replacement = new_route();
+        index
+            .insert(BTreeSet::from([key.clone()]), &replacement)
+            .unwrap();
+        let entries = index.0.lock().unwrap();
+        assert_eq!(entries.routes.len(), 2);
+        let registered = &entries.by_key[&key];
+        assert_eq!(registered.len(), 2);
+        assert!(registered
+            .iter()
+            .any(|route| route.ptr_eq(&Arc::downgrade(&suspended))));
+        assert!(!registered
+            .iter()
+            .any(|route| route.ptr_eq(&Arc::downgrade(&retired))));
     }
 }
