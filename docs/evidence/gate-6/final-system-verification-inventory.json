@@ -134,12 +134,12 @@
       {"id": "firefox-wss-webrtc/EdDSA", "checks": 14, "previous": "passed"},
       {"id": "firefox-wss-webrtc/ES256", "checks": 14, "previous": "failed"}
     ],
-    "requirements": "Current revision only. Keep original four moves per cycle, two-Session overlap, independent decoded output, strict Firefox source-frame and packet capture checks, and joined process/cleanup evidence. Refresh status.html and matrix.json as each actual result lands."
+    "requirements": "Current revision only. Keep original four moves per cycle, two-Session overlap, independent decoded output, strict Firefox source-frame and packet capture checks, and joined process/cleanup evidence. Refresh status.html and matrix.json as each actual result lands.",
+    "browser_transport_selection": "scripts/lib/browser_matrix_selection.mjs checks authorized WSS fallback from unavailable WebTransport and explicit both-path refusal before any command, then recovers the same original operation. The cell verifier requires the four observed physical attempts and original owner joins for each cycle."
   },
   "unclosed_proofs": [
     "Exact integrated build and system test results for the final source, including diagnostic sink pressure and restored private hold/revoke fixtures.",
-    "Installed-browser delayed original receipt and real revoke proof through the actual browser SDK. Signed Rust-peer and synthetic SDK tests qualify their own boundaries.",
-    "Actual signed WebTransport both-path failure remains separate from the verified source inventory for preferred-path failure with authorized WSS fallback.",
+    "Installed-browser delayed original receipt and real revoke proof through the actual browser SDK. Observe either the still-playing incumbent or authorized public successor video while the receipt is held. The SDK currently awaits replacementCompletion before attaching the successor public video surface. Signed Rust-peer, private candidate preview and synthetic SDK tests qualify their own boundaries.",
     "The historical three missing Firefox RTP sequences still need capture attribution if the same sender-switch failure reproduces.",
     "The eight fresh Mac-local verdicts remain pending. Mac remote-profile and Linux ARM rows require separate authorizations and real evidence. Full exit remains 32 original passing cells and 432 passing checks."
   ]
