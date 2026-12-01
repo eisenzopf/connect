@@ -9,7 +9,6 @@ import re
 import runpy
 import signal
 import socket
-import stat
 import subprocess
 import tempfile
 import time
@@ -17,8 +16,7 @@ import tomllib
 import traceback
 
 from lib.package_environment import fixture_environment
-from lib.matrix_storage import (MetadataReserve, GUARD_RESERVE_BYTES, HOST_RESERVE_BYTES,
-                                cell_budget, volume, write_component)
+from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, native_scratch_admission, write_component
 from lib.sealed_executable import seal_executable
 from lib.transport_actors import CONTROLLERS, DEVICES, enroll_actors, exact
 from lib.transport_capture import NativeCapture
@@ -70,22 +68,10 @@ def record_server_exit(row, process, code, *, forced):
 
 
 def mac_local_scratch(parent):
-    parent = Path(parent)
-    info = parent.lstat()
-    if (not parent.is_absolute() or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
-        raise ValueError("An existing user-owned private Mac scratch directory is required")
-    parent = parent.resolve(strict=True)
-    observed = volume(parent)
-    # Cargo remains in its existing target directory and the original retains
-    # its full evidence here. Neither allocation overlaps a local archive.
-    required = HOST_RESERVE_BYTES + sum(value for role, value in cell_budget().items()
-                                       if role not in {"build_growth", "archive_overlap"})
-    if observed["free_bytes"] < required or observed["available_inodes"] < 4096:
-        raise ValueError("Insufficient writable space for the original Mac runtime and evidence")
-    root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=parent)) / ".local"
+    admitted = native_scratch_admission(parent)
+    root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=admitted["observation"]["path"])) / ".local"
     root.mkdir(mode=0o700)
-    return root, dict(directory=str(root), required_bytes=required, observation=observed)
+    return root, dict(directory=str(root), **admitted)
 
 
 def main(actors=False, conversation=False, data_workload=False, signing_algorithm="EdDSA", network_profile="local", media_workload=False, host_capture=True, native_port=None, arm64_component=False, native_replacement_metadata_trace=False, native_replacement_commit_trace=False, native_packet_policy_trace=False, native_authority_summary=False, resource_cycles=1, mac_local_scratch_parent=None):

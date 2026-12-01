@@ -105,7 +105,7 @@ def publish_archive_receipt(directory, archive, sidecar, original, sync_root):
                 original_entries=len(original), verified_before_removal=True)
 
 
-def archive_native_scratch(directory, destination, revision):
+def archive_native_scratch(directory, destination, revision, *, report_sha256=None):
     """Move one sealed Mac native rehearsal to its admitted evidence volume."""
     from .matrix_archive_drain import original_owners_joined
 
@@ -130,6 +130,9 @@ def archive_native_scratch(directory, destination, revision):
             or report_info.st_size > 16 * 1024**2):
         raise ValueError('Original sealed native rehearsal report required')
     report_body = report_path.read_bytes()
+    report_digest = hashlib.sha256(report_body).hexdigest()
+    if report_sha256 is not None and report_digest != report_sha256:
+        raise ValueError('Original sealed native rehearsal report differs from its receipt')
     report = json.loads(report_body)
     if (report.get('source_revision') != revision or report.get('network_profile') != 'local'
             or report.get('host', {}).get('platform') != 'macos-arm64'
@@ -138,7 +141,6 @@ def archive_native_scratch(directory, destination, revision):
         raise ValueError('Matching native rehearsal and original owner joins required')
 
     original = inventory(directory)
-    report_digest = hashlib.sha256(report_body).hexdigest()
     if original['evidence/media/rehearsal.json']['sha256'] != report_digest:
         raise ValueError('Original sealed native rehearsal report changed during admission')
     if (spool['free_bytes'] < archive_budget(original) + SPOOL_RESERVE_BYTES

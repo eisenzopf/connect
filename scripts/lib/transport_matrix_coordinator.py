@@ -172,6 +172,8 @@ def run(root, args, *, focused_cell=None):
     for name in ("chrome", "firefox"):
         if binary := getattr(args, name, None):
             mac_command += ["--" + name, str(binary)]
+    if scratch := getattr(args, "mac_local_scratch_parent", None):
+        mac_command += ["--mac-local-scratch-parent", str(scratch)]
     linux_command = ["colima", "--profile", "connect-gate6", "ssh", "--", "env",
         *(key + "=" + value for key, value in dict(VM_ENV, **storage.remote_environment).items()), "python3", "/workspace/scripts/run-gate6-transport-matrix.py",
         *worker, "--output", str(remote_output), "--browser-image", getattr(args, "browser_image", None) or IMAGE]

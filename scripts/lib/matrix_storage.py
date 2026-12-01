@@ -186,6 +186,23 @@ def volume(path):
                 free_bytes=usage.free, available_inodes=filesystem.f_favail)
 
 
+def native_scratch_admission(parent):
+    parent = Path(parent)
+    info = parent.lstat()
+    if (not parent.is_absolute() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError('An existing user-owned private Mac scratch directory is required')
+    observed = volume(parent)
+    # Cargo and the closed archive use the configured build and spool volumes.
+    budgets = cell_budget()
+    required = HOST_RESERVE_BYTES + sum(value for role, value in budgets.items()
+                                       if role not in {'build_growth', 'archive_overlap'})
+    if observed['free_bytes'] < required or observed['available_inodes'] < 4096:
+        raise StorageAdmissionError(dict(admitted=False, reasons=['mac-scratch-storage-headroom-unavailable'],
+                                         required_bytes=required, observations={'mac_scratch': observed}))
+    return dict(required_bytes=required, observation=observed)
+
+
 def owned_vm_backing():
     """Follow Colima's selected profile, including a relocated Lima directory."""
     instance = 'colima-connect-gate6'

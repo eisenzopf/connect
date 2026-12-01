@@ -333,6 +333,31 @@ class FullMatrix(unittest.TestCase):
         self.assertEqual(summary["checks"]["failed"], 0)
         self.assertTrue(all(not c["execution"]["attempted"] for c in matrix["cells"]))
 
+    def test_mac_native_scratch_archive_retains_cell_verdict_and_normal_next_route(self):
+        matrix = self.configured("macos-arm64")
+        native = next(cell for cell in matrix["cells"] if driver.is_mac_local_native(cell))
+        browser = next(cell for cell in matrix["cells"]
+                       if cell["server"] == "macos-arm64" and cell["network"] == "local"
+                       and cell["transport"] == "firefox-wss-webrtc")
+        original = "/private/tmp/g6058-native-run/.local"
+        archive_receipt = dict(verified_before_removal=True)
+        execute = Mock(side_effect=[({"mac_local_scratch": {"directory": original}}, "b"*64, 1), ({}, "c"*64, 1)])
+
+        def evaluate(cell, *_args, **_kwargs):
+            cell.update(status="failed", check_results={name: {"status": "failed"} for name in cell["required_checks"]})
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(driver.platform, "system", return_value="Darwin"), \
+                patch.object(driver, "evaluate_cell", side_effect=evaluate), \
+                patch("lib.matrix_archive.archive_native_scratch", return_value=archive_receipt) as archive:
+            output = Path(temp).resolve()
+            driver.execute_selected(matrix, [native["id"], browser["id"]], output, execute)
+            archive.assert_called_once_with(original, output / "cells/macos-arm64/local/native-quic" / native["signing"],
+                                            matrix["source_revision"], report_sha256="b"*64)
+        self.assertEqual(execute.call_count, 2)
+        self.assertEqual(native["execution"]["evidence_archive"], archive_receipt)
+        self.assertEqual(native["status"], "failed")
+        self.assertEqual(browser["status"], "failed")
+
     def test_missing_macos_capture_does_not_gate_independent_requirements(self):
         def version(command):
             return {"rustc": "rustc 1.97.1 (fixture)", "node": "v22.16.0"}.get(command[0], "1.0")

@@ -22,13 +22,18 @@ import traceback
 from lib.transport_matrix import digest, inventory, load_contract
 from lib.vm_workload_lease import GuardedVmWorkloadLease
 from lib.matrix_storage import (MetadataReserve, StorageAdmissionError, atomic_json,
-                                atomic_bytes, metadata_failure, preflight, request_host, ComponentStorageFailure)
+                                atomic_bytes, metadata_failure, native_scratch_admission,
+                                preflight, request_host, ComponentStorageFailure)
 
 _METADATA_RESERVE = None
 from lib.transport_matrix_execution import configure_execution, full_run_preflight, merge_hosts, record_browser_result, record_native_result, select_cells
 from lib.transport_matrix_verdict import evaluate_cell, blocked, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def is_mac_local_native(cell):
+    return cell['server'] == 'macos-arm64' and cell['network'] == 'local' and cell['transport'] == 'native-quic'
 
 
 def save(path, value):
@@ -208,14 +213,20 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                     }
                     continue
                 evaluate_cell(cell, report, report_sha256, environment=matrix["execution_environment"], revision=matrix["source_revision"])
-                from lib.matrix_archive import archive_joined
+                from lib.matrix_archive import archive_joined, archive_native_scratch
                 directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]
-                if directory.is_dir():
+                scratch = report.get("mac_local_scratch") if is_mac_local_native(cell) else None
+                if directory.is_dir() or scratch is not None:
                     try:
                         if drain_guest is not None and cell["server"] == "macos-arm64" and cell["network"] == "remote-profile-fixture":
                             save(output / "matrix.json",matrix)
                             cell["execution"]["guest_payload_custody"] = drain_guest(cell,directory)
-                        cell["execution"]["evidence_archive"] = archive_joined(directory, report)
+                        if scratch is None:
+                            archive = archive_joined(directory, report)
+                        else:
+                            archive = archive_native_scratch(scratch["directory"], directory,
+                                matrix["source_revision"], report_sha256=report_sha256)
+                        cell["execution"]["evidence_archive"] = archive
                         if not cell["execution"]["evidence_archive"]:
                             storage_backpressure = dict(cell_id=cell["id"],reason="original-archive-custody-unconfirmed")
                         # Publish the actual terminal cell before its coordinator
@@ -290,6 +301,8 @@ def main():
                         help="Opt in to bounded private WSS audio diagnostics; quality criteria are unchanged")
     parser.add_argument("--expected-revision", help="Coordinator binding for an internal full-host worker")
     parser.add_argument("--focused-cell", action="append", help="Coordinator-only focused recovery worker selection")
+    parser.add_argument("--mac-local-scratch-parent", type=Path,
+                        help="Private fast runtime volume for Mac local native QUIC cells")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
         parser.error("This runner is for the owner's local ARM resources")
@@ -297,6 +310,8 @@ def main():
         parser.error("Host reports belong to merge")
     if args.phase in {"run", "worker"} and args.stage != "full":
         parser.error("Every G6-058 run must execute the full 32-cell workload; partial stages are probe-only")
+    if args.mac_local_scratch_parent and (args.phase not in {"run", "worker"} or platform.system() != "Darwin"):
+        parser.error("Alternate native scratch requires the Mac coordinator or its Mac worker")
     if args.phase == "run":
         from lib.transport_matrix_coordinator import run
         return run(ROOT, args)
@@ -390,17 +405,24 @@ def main():
                     sys.argv = original_argv
                 path = directory / "component.json"
                 return json.loads(path.read_text()), digest(path), code
-            directory.mkdir(parents=True, exist_ok=False)
+            scratch_parent = args.mac_local_scratch_parent if is_mac_local_native(cell) else None
+            if scratch_parent is None:
+                directory.mkdir(parents=True, exist_ok=False)
+                log_path = directory / "controller.log"
+            else:
+                directory.parent.mkdir(parents=True, exist_ok=True)
+                log_path = directory.with_suffix(".controller.log")
             loader = importlib.util.spec_from_file_location("matrix_native_fixture", ROOT / "scripts/check-transport-fixtures.py")
             module = importlib.util.module_from_spec(loader)
             loader.loader.exec_module(module)
             module.BASE = directory
-            with (directory / "controller.log").open("x") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            with log_path.open("x") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
                 code = module.main(media_workload=args.stage != "non-av", data_workload=args.stage == "non-av", signing_algorithm=cell["signing"],
                                    network_profile="local" if cell["network"] == "local" else "remote",
                                    host_capture=True, native_replacement_commit_trace=args.stage == "full",
-                                   native_authority_summary=args.stage == "full", resource_cycles=3 if args.stage == "full" else 1)
-            path = directory / ("evidence/data/rehearsal.json" if args.stage == "non-av" else "evidence/media/rehearsal.json")
+                                   native_authority_summary=args.stage == "full", resource_cycles=3 if args.stage == "full" else 1,
+                                   mac_local_scratch_parent=scratch_parent)
+            path = module.OUTPUT / "rehearsal.json"
             return json.loads(path.read_text()), digest(path), code
 
         def storage_admit(cell):
@@ -409,6 +431,14 @@ def main():
             if cell["server"] == "ubuntu24-arm64":
                 return preflight(output)
             from lib.matrix_storage import cell_budget, volume, await_admission
+            if args.mac_local_scratch_parent is not None and is_mac_local_native(cell):
+                scratch = native_scratch_admission(args.mac_local_scratch_parent)
+                if scratch['observation']['device'] == volume(output)['device']:
+                    raise ValueError('Mac native scratch and its durable spool must use separate volumes')
+                archive_budget = cell_budget()['archive_overlap']
+                admission = await_admission(lambda:volume(output), archive_budget,
+                                            required_by_role={"backing":0})
+                return dict(admission, mac_scratch=scratch)
             return await_admission(lambda:volume(output),sum(cell_budget().values()),
                                    required_by_role={"backing":0})
         def drain_archive(cell, report):
