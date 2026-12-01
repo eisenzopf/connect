@@ -3618,6 +3618,12 @@
       "path": "patches/rvoip/connect-bind-sip-rfc3389-comfort-noise.patch",
       "sha256": "97fc882fa54209e981c9a0f27b2a0299f96bc9517cf7681ab2cec95444e63d10",
       "source": "G6-058 opt-in SIP comfort noise uses the published codec and original secure ordered RTP send handle, preserving refresh and epoch custody without taking control-owned controller registries or the wrapped RTP dialog lock."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-import-sip-callback-slot-atomics.patch",
+      "sha256": "75e4231d505b338d38c6627f050bd5593a1ed9b49df730db7906e6f3c938cac3",
+      "source": "Import the atomic control-independent callback slot ownership primitives on all media-core configurations."
     }
   ]
 }
