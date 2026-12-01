@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::{IssuedCredential, Store};
+use crate::{AuthorityMode, AuthorityScope, IssuedCredential, Store};
 use connect_protocol::{Limits, Operation, Outcome};
 
 struct Fixture {
@@ -164,14 +164,18 @@ fn lost_membership_unknown_and_storage_failure_never_classify_as_terminal() {
             .code,
         "forbidden"
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-            rusqlite::params![f.conversation, f.owner],
-        )
-        .unwrap();
+    {
+        let scope = AuthorityScope::conversation(&f.conversation, AuthorityMode::Write).unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        f.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
+                rusqlite::params![f.conversation, f.owner],
+            )
+            .unwrap();
+    }
     assert_eq!(
         f.store
             .authorize_session_lifetime(&f.key.id, &f.session)

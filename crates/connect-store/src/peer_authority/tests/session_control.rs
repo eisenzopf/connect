@@ -595,13 +595,12 @@ fn invitation_relays_require_original_caller_receipt_current_key_scope_and_exact
     receiver.command = PeerCommand::SessionInvitationRelayRead(claim.source.clone());
     assert_eq!(f.admit(&receiver).unwrap_err().code, "forbidden");
     let caller_identity = f.store.revalidate(&host).unwrap().identity_id;
-    let c = f.store.connection().unwrap();
-    c.execute(
-        "UPDATE credentials SET recipients=?2 WHERE id=?1",
-        rusqlite::params![host, serde_json::to_string(&vec![caller_identity]).unwrap()],
-    )
-    .unwrap();
-    drop(c);
+    f.identity_fixture_writer(&caller_identity)
+        .execute(
+            "UPDATE credentials SET recipients=?2 WHERE id=?1",
+            rusqlite::params![host, serde_json::to_string(&[&caller_identity]).unwrap()],
+        )
+        .unwrap();
     assert_eq!(f.admit(&caller).unwrap_err().code, "forbidden");
 }
 
@@ -651,12 +650,11 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
     let mut decision = f.request.clone();
     decision.command = PeerCommand::SessionInvitationDecision(claim);
     assert_eq!(f.admit(&decision).unwrap_err().code, "forbidden");
-    let c = f.store.connection().unwrap();
-    c.execute(
-        "UPDATE credentials SET operations='[\"send\"]' WHERE id=?1",
-        [&f.user],
-    )
-    .unwrap();
-    drop(c);
+    f.identity_fixture_writer(&f.identity)
+        .execute(
+            "UPDATE credentials SET operations='[\"send\"]' WHERE id=?1",
+            [&f.user],
+        )
+        .unwrap();
     assert_eq!(f.admit(&request).unwrap_err().code, "forbidden");
 }

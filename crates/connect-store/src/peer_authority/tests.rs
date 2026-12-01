@@ -112,6 +112,15 @@ impl Fixture {
         self.store
             .admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(1)))
     }
+    fn identity_fixture_writer(
+        &self,
+        identity: &str,
+    ) -> crate::installation_ownership::ConnectionGuard<'_> {
+        let scope = AuthorityScope::identity(identity, AuthorityMode::Write).unwrap();
+        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
+        self.store.connection_with_authority(&writer).unwrap()
+    }
+
     fn send(&self, proof: &PeerAuthorityGuard, id: &str) -> Result<Outcome> {
         self.store.send_message_as_with_peer(
             &self.user,
@@ -484,8 +493,21 @@ fn conversation_receipt_projection_retains_new_current_member_identity() {
     use connect_protocol::conversations::CreateRequest;
     let f = Fixture::new(300);
     let added = f.store.create_identity("added").unwrap().id;
-    let c = Connection::open(f.store.path()).unwrap();
-    c.execute("INSERT INTO participants(conversation_id,identity_id,tenant_id,kind) SELECT ?1,id,tenant_id,kind FROM identities WHERE id=?2",params![f.cid,added]).unwrap();
+    f.store
+        .execute_membership(
+            &f.admin,
+            MembershipRequest {
+                operation_id: "add-receipt-member".into(),
+                conversation_id: f.cid.clone(),
+                expected_revision: 0,
+                change: MembershipAction::Add {
+                    identity_id: added.clone(),
+                    kind: IdentityKind::Human,
+                    role: "participant".into(),
+                },
+            },
+        )
+        .unwrap();
     let operation = Operation::Create {
         request_id: "conversation".into(),
         request: CreateRequest::persistent(vec![]),
@@ -1153,9 +1175,7 @@ fn single_credential_snapshot_checks_current_projection_without_duplicate_source
 #[test]
 fn multi_credential_snapshot_keeps_each_credentials_projection_revalidation() {
     let f = Fixture::new(300);
-    f.store
-        .connection()
-        .unwrap()
+    f.identity_fixture_writer(&f.identity)
         .execute(
             "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
             [&f.admin],

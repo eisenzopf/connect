@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::{Scope, Store};
+use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{membership::*, provisioning::IdentityKind, Limits, Operation, Outcome};
 use rusqlite::params;
 
@@ -86,6 +86,11 @@ impl Fixture {
         )
         .unwrap()
     }
+    fn conversation_fixture_writer(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
+        let scope = AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap();
+        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
+        self.store.connection_with_authority(&writer).unwrap()
+    }
 }
 
 #[test]
@@ -136,7 +141,7 @@ fn invitation_presence_is_atomic_epoch_bound_and_terminal_presence_cannot_attach
 fn missing_invitation_presence_rolls_back_accept_and_retains_rejection() {
     let f = Fixture::new();
     let participant = f.member(1);
-    let c = f.store.connection().unwrap();
+    let c = f.conversation_fixture_writer();
     c.execute(
         "UPDATE session_participants SET state='removed' WHERE session_id=?1 AND participant_id=?2",
         params![f.sid, participant.participant_id],
@@ -147,7 +152,7 @@ fn missing_invitation_presence_rolls_back_accept_and_retains_rejection() {
         f.store.execute(&f.keys[1], &f.accept()).unwrap_err().code,
         "forbidden"
     );
-    let c = f.store.connection().unwrap();
+    let c = f.conversation_fixture_writer();
     let state: String = c
         .query_row("SELECT state FROM sessions WHERE id=?1", [&f.sid], |r| {
             r.get(0)
@@ -188,9 +193,12 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
     );
     // Trusted general-session rows qualify the Store boundary only. Public
     // multiparty invitation/join and physical six-slot media remain G6-038 work.
-    for index in 2..4 {
-        let member = f.member(index);
-        f.store.connection().unwrap().execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) SELECT ?1,conversation_id,tenant_id,participant_id,membership_epoch,'participant','present' FROM participants WHERE participant_id=?2",params![f.sid,member.participant_id]).unwrap();
+    let members = [f.member(2), f.member(3)];
+    {
+        let c = f.conversation_fixture_writer();
+        for member in &members {
+            c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) SELECT ?1,conversation_id,tenant_id,participant_id,membership_epoch,'participant','present' FROM participants WHERE participant_id=?2",params![f.sid,member.participant_id]).unwrap();
+        }
     }
     assert_eq!(f.presence().len(), 4);
     // Presence alone is insufficient: a current original resource audience is
@@ -199,16 +207,15 @@ fn four_party_presence_authorizes_current_members_and_removal_is_isolated() {
         .store
         .authorize_session_binding(&f.keys[2], &f.sid)
         .is_err());
-    for index in 2..4 {
-        let member = f.member(index);
-        f.store
-            .connection()
-            .unwrap()
-            .execute(
+    {
+        let c = f.conversation_fixture_writer();
+        for member in &members {
+            c.execute(
                 "INSERT INTO resource_audiences VALUES('session',?1,?2,?3,?4)",
                 params![f.sid, f.cid, member.participant_id, member.membership_epoch],
             )
             .unwrap();
+        }
     }
     for key in &f.keys {
         f.store.authorize_session_binding(key, &f.sid).unwrap();

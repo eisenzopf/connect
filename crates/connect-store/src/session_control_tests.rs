@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use crate::{Scope, Store};
+use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{
     events::*, provisioning::*, session_control::*, Limits, Operation, Outcome,
 };
@@ -1428,25 +1428,28 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
         facts.push(fact);
     }
     assert!(facts.windows(2).all(|p| p[0] == p[1]));
-    let c = f.store.connection().unwrap();
-    assert!(c
-        .execute(
-            "UPDATE session_terminal_facts SET fact_json='{}' WHERE session_id='main-session'",
-            []
+    {
+        let scope = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        assert!(c
+            .execute(
+                "UPDATE session_terminal_facts SET fact_json='{}' WHERE session_id='main-session'",
+                []
+            )
+            .is_err());
+        assert!(c
+            .execute(
+                "DELETE FROM session_terminal_facts WHERE session_id='main-session'",
+                []
+            )
+            .is_err());
+        c.execute(
+            "UPDATE sessions SET ended_reason='later current metadata' WHERE id='main-session'",
+            [],
         )
-        .is_err());
-    assert!(c
-        .execute(
-            "DELETE FROM session_terminal_facts WHERE session_id='main-session'",
-            []
-        )
-        .is_err());
-    c.execute(
-        "UPDATE sessions SET ended_reason='later current metadata' WHERE id='main-session'",
-        [],
-    )
-    .unwrap();
-    drop(c);
+        .unwrap();
+    }
     let page = f
         .store
         .conversation_events(
@@ -1604,13 +1607,18 @@ fn invitation_metadata_requires_current_target_permission_and_source_ceiling() {
         .unwrap();
     assert!(read.current());
     drop(read);
-    let c = f.store.connection().unwrap();
-    c.execute(
-        "UPDATE credentials SET revoked=1 WHERE id=?1",
-        [&credential.id],
-    )
-    .unwrap();
-    drop(c);
+    {
+        let scope = AuthorityScope::identity(&f.ids[1], AuthorityMode::Write).unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        f.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET revoked=1 WHERE id=?1",
+                [&credential.id],
+            )
+            .unwrap();
+    }
     assert!(f
         .store
         .try_session_invitation_read(source, &credential.id)
@@ -1934,12 +1942,19 @@ fn current_session_participant_can_end_with_only_named_permission_and_replay_req
         )
         .unwrap();
     assert_eq!(ends, 1);
-    c.execute(
-        "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
-        [&key],
-    )
-    .unwrap();
     drop(c);
+    {
+        let scope = AuthorityScope::identity(&f.ids[1], AuthorityMode::Write).unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        f.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
+                [&key],
+            )
+            .unwrap();
+    }
     assert_eq!(
         f.store
             .execute(&key, &Operation::SessionControl { request: end })

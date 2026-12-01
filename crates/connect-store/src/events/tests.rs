@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::Scope;
+use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
     dir: tempfile::TempDir,
@@ -87,6 +87,12 @@ impl Fixture {
             .unwrap()
             .participant_id
     }
+    fn conversation_fixture_writer(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
+        let scope = AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap();
+        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
+        self.store.connection_with_authority(&writer).unwrap()
+    }
+
     fn send(&self, id: &str, to: usize, body: &str) {
         self.store
             .execute(
@@ -753,7 +759,12 @@ impl Fixture {
             .unwrap();
         let alice = self.participant(0);
         let bob = self.participant(1);
-        let c = self.store.connection().unwrap();
+        let scopes = [
+            AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap(),
+            AuthorityScope::identity(&self.ids[0], AuthorityMode::Write).unwrap(),
+        ];
+        let writer = self.store.try_acquire_authority(&scopes).unwrap();
+        let c = self.store.connection_with_authority(&writer).unwrap();
         for pid in [&alice, &bob] {
             c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state",params![session.id,self.cid,pid]).unwrap();
         }
@@ -925,7 +936,7 @@ fn queued_observations_and_old_publishers_fail_after_connection_generation_or_cr
         .publish_session_observation(&source, "before", Fixture::transcript("before replacement"))
         .unwrap();
     {
-        let c = f.store.connection().unwrap();
+        let c = f.conversation_fixture_writer();
         c.execute(
             "UPDATE connections SET generation=generation+1 WHERE id=?1",
             [&connection],
@@ -947,11 +958,8 @@ fn queued_observations_and_old_publishers_fail_after_connection_generation_or_cr
     let fresh = f.observations(0, &sid, None);
     assert_eq!(fresh.observations.len(), 1);
     assert_eq!(fresh.observations[0].generation, 2);
-    {
-        let c = f.store.connection().unwrap();
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-            .unwrap();
-    }
+    let operator = f.store.revalidate(&f.keys[0]).unwrap();
+    f.store.revoke(&operator, &f.keys[0]).unwrap();
     assert_eq!(
         f.store
             .publish_session_observation(&replacement, "revoked", Fixture::transcript("no"))
@@ -1083,6 +1091,8 @@ fn original_resource_versions_provenance_and_owner_correlation_survive_later_cha
         .query_row("SELECT COUNT(*) FROM journal_context", [], |r| r.get(0))
         .unwrap();
     assert_eq!(context, 0, "no caller context survives commit");
+    drop(c);
+    let c = f.conversation_fixture_writer();
     for sql in [
         "UPDATE journal SET resource_revision=99 WHERE id=?1",
         "UPDATE journal SET observed_at=1 WHERE id=?1",
@@ -1429,7 +1439,7 @@ fn speech_observations_are_explicit_and_membership_readmission_cannot_reopen_a_f
         }
     ));
     {
-        let c = f.store.connection().unwrap();
+        let c = f.conversation_fixture_writer();
         c.execute(
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&bob],
@@ -1778,9 +1788,7 @@ fn source_scope_plan_matches_visible_topology_without_rendering_connection_child
     )));
     assert!(!items.iter().any(|item| matches!(item,
         SnapshotItem::Participant(member) if member.identity_id == f.ids[1])));
-    f.store
-        .connection()
-        .unwrap()
+    f.conversation_fixture_writer()
         .execute(
             "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
             params![f.cid, f.ids[1]],
@@ -1801,9 +1809,7 @@ fn source_scope_planning_keeps_the_snapshot_byte_bound_without_rendering_childre
         (MAX_SNAPSHOT_BYTES - 65536, true),
         (MAX_SNAPSHOT_BYTES, false),
     ] {
-        f.store
-            .connection()
-            .unwrap()
+        f.conversation_fixture_writer()
             .execute(
                 "UPDATE sessions SET media=?2 WHERE id=?1",
                 params![
