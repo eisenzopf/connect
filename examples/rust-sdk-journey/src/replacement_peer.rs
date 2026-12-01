@@ -314,6 +314,15 @@ fn validate_offer(offer_json: &Value, source: &Source) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn trace_setup(started: Option<std::time::Instant>, stage: &str) {
+    if let Some(started) = started {
+        eprintln!(
+            "replacement-target-setup stage={stage} elapsed_us={}",
+            started.elapsed().as_micros()
+        );
+    }
+}
+
 pub(super) async fn run(
     path: PathBuf,
     command: TransitionCommand,
@@ -321,19 +330,10 @@ pub(super) async fn run(
     offer: payloads::ConnectionOffer,
     source: Source,
     output: PathBuf,
+    setup_started: Option<std::time::Instant>,
 ) -> Result<()> {
-    let setup_started = std::env::var_os("CONNECT_G6_TARGET_SETUP_TRACE")
-        .is_some_and(|value| value == "1")
-        .then(std::time::Instant::now);
-    let trace_setup = |stage| {
-        if let Some(started) = setup_started {
-            eprintln!(
-                "replacement-target-setup stage={stage} elapsed_us={}",
-                started.elapsed().as_micros()
-            );
-        }
-    };
-    trace_setup("setup-entry");
+    let trace = |stage| trace_setup(setup_started, stage);
+    trace("input-parsed");
     source.validate()?;
     if source.terminal_end_operation.as_deref() == Some(command.operation_id.as_str()) {
         return Err("final physical end reused the replacement operation key".into());
@@ -389,9 +389,9 @@ pub(super) async fn run(
     let file = tokio::fs::File::from_std(file.open(&output)?);
     let config = CanonicalClientConfig::load(&path)?;
     let device = config.device_id.clone();
-    trace_setup("signed-open-start");
+    trace("signed-open-start");
     let mut client = CanonicalClient::open(config).await?;
-    trace_setup("signed-open-complete");
+    trace("signed-open-complete");
     let mut media = media::Observation::default();
     let mut phase = "allocation";
     let mut negotiated = Vec::<Value>::new();
@@ -407,15 +407,15 @@ pub(super) async fn run(
     let mut readiness_ack_recovered = false;
     let work = async {
         phase = "live-video-source";
-        trace_setup("codec-preparation-start");
+        trace("codec-preparation-start");
         if let Some(video) = &source.video { encoder = Some(encoder::Encoder::open(&video.program).await?); }
-        trace_setup("codec-preparation-complete");
+        trace("codec-preparation-complete");
         phase = "allocation";
-        trace_setup("allocation-start");
+        trace("allocation-start");
         client
             .allocate_native_replacement_target(&command, &root, offer.clone())
             .await?;
-        trace_setup("allocation-complete");
+        trace("allocation-complete");
         emit(json!({"phase":"target-allocated"})).await?;
         phase = "media-start";
         let (request, scope) = client
@@ -423,7 +423,7 @@ pub(super) async fn run(
             .await?;
         phase = "media-answer";
         let answer = negotiation(&mut client, &scope, "connection.answer", Some(&request)).await?;
-        trace_setup("signed-media-answer-received");
+        trace("signed-media-answer-received");
         let selected = selected::own(&answer.original()["payload"], &offer_json)?;
         let audio = selected.iter().find(|s|s.raw["kind"]=="audio").ok_or("original audio binding missing")?.clone();
         audio.pt.ok_or("original audio RTP payload type missing")?;
@@ -446,7 +446,7 @@ pub(super) async fn run(
         emit(json!({"phase":"target-negotiated","media_ready_inferred":false})).await?;
         phase = "private-decoder-start";
         readiness = Some(ready::Observer::open(client.native_replacement_readiness()?, &source).await?);
-        trace_setup("original-private-decoder-open");
+        trace("original-private-decoder-open");
         phase = "physical-media";
         let io = if source.video.is_some() { media::Io::Video(client.claim_native_video_datagrams()?) }
             else { media::Io::Audio(client.claim_native_datagrams()?) };

@@ -75,6 +75,10 @@ async fn main() -> std::process::ExitCode {
     }
 }
 async fn run() -> Result<()> {
+    let setup_started = std::env::var_os("CONNECT_G6_TARGET_SETUP_TRACE")
+        .is_some_and(|value| value == "1")
+        .then(std::time::Instant::now);
+    replacement_peer::trace_setup(setup_started, "process-entry");
     let path = std::env::args_os()
         .nth(1)
         .ok_or("expected private input file")?;
@@ -88,7 +92,18 @@ async fn run() -> Result<()> {
             offer,
             media,
             output,
-        } => replacement_peer::run(config_path, command, root, offer, media, output).await,
+        } => {
+            replacement_peer::run(
+                config_path,
+                command,
+                root,
+                offer,
+                media,
+                output,
+                setup_started,
+            )
+            .await
+        }
         Journey::Media {
             publisher,
             subscriber,
