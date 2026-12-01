@@ -3629,6 +3629,12 @@
       "path": "patches/rvoip/connect-verify-installed-rtcp-authority.patch",
       "sha256": "e1678dfc0d7ec3367504004b32b9ff57c35ef179d62b005dacb01ac3b0f3e560",
       "source": "G6-058 verify a delivered video route can dispatch RTCP while original signaling and legacy policy are held, and either exact installed epoch revocation refuses feedback IO."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-borrow-installed-packet-lease-target.patch",
+      "sha256": "17335ac22f031cb6f3e14f3a63d9fff3a7b47f367a37e02bbff46a1357c5aad4",
+      "source": "Borrow the authority behind the installed PacketLease wrapper through Deref, without changing ownership or allocating a per-packet lease."
     }
   ]
 }
