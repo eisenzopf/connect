@@ -1,5 +1,8 @@
 //! Actual signed public Session invite, configured initial agent and UDP SIP answer.
 use super::*;
+#[cfg(feature = "test-support")]
+#[path = "initial/native_cut.rs"]
+mod native_cut;
 #[path = "initial/activation.rs"]
 mod activation;
 #[path = "initial/dtmf.rs"]
@@ -585,6 +588,10 @@ async fn initial_selected_signal_case(
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
+    if signal == Some("native-cut-held-ready") {
+        native_cut::exercise(&f, &peer, &mut native[0], &room.id).await;
+    }
+    #[cfg(feature = "test-support")]
     let held_writer_observation = if signal == Some("matching-store-writer") {
         subscriptions::scoped_writer_case(&f, &room.id, &peer, &mut native[0]).await
     } else {
@@ -670,6 +677,7 @@ async fn initial_selected_signal_case(
                 | "subscription-rehearsal"
                 | "registration-held"
                 | "matching-store-writer"
+                | "native-cut-held-ready"
                 | "received-custody"
                 | "received-rejected-timing"
                 | "received-authority"
