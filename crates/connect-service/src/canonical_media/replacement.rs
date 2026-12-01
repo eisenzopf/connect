@@ -786,6 +786,19 @@ impl ReplacementAdoption {
             .is_some_and(super::established_native::NativeQuicBindings::retains_published_cut)
     }
 
+    pub(crate) fn stage_private_rtp_cut(
+        &self,
+        parent: &str,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        attempt: &connect_store::NativeReplacementCommitAttempt,
+        read: &connect_store::NativeReplacementSceneRead,
+    ) -> connect_protocol::Result<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.target.base.stage_private_device_replacement(
+            parent, &self.entry, entries, edges, attempt, read,
+        )
+    }
+
     pub(crate) fn stage_native_quic_cut(
         &self,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,

@@ -99,7 +99,7 @@ pub(crate) struct Connection {
 pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
-    private_rtp: Published<BTreeMap<ConnectionId, Arc<established_native::private_rtp::PrivateGroup>>>,
+    private_rtp: Published<established_native::private_rtp::Groups>,
     replacement_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:

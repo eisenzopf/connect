@@ -138,7 +138,8 @@ impl Runtime {
                 }
                 let cut = prepared.as_ref().expect("same linear cut");
                 let native_quic = adoption.has_native_quic_candidate() && source_phone.is_none();
-                let mut requirements = if native_quic {
+                let private_parent = plan.media().private_predecessor();
+                let mut requirements = if native_quic || private_parent.is_some() {
                     cut.try_final_replacement_packet_requirements()
                 } else {
                     cut.try_final_resource_requirements()
@@ -155,7 +156,7 @@ impl Runtime {
                     })?;
                 let edges = std::mem::take(&mut requirements.replacement_rtp_edges);
                 let publishers = std::mem::take(&mut requirements.replacement_rtp_publishers);
-                let sip_paths = if native_quic {
+                let sip_paths = if native_quic && private_parent.is_none() {
                     self.media.sip_paths_for_native_cut(adoption.packet_candidate(), &edges)
                         .map_err(crate::canonical_media::sip_installed::packet_prepare_error)?
                 } else {
@@ -322,7 +323,12 @@ impl Runtime {
                     );
                 }
                 let original = attempt.as_ref().expect("same actual started attempt");
-                let mut installed = if native_quic {
+                let private = if let Some(parent) = private_parent {
+                    adoption.stage_private_rtp_cut(parent, entries, &edges, original, &i.read)?
+                } else {
+                    None
+                };
+                let mut installed = if native_quic && private_parent.is_none() {
                     adoption.stage_native_quic_cut(entries, &edges, publishers, original, &i.read)?
                 } else {
                     None
@@ -370,7 +376,7 @@ impl Runtime {
                         phase: ReplacementPhase::Commit,
                         plan: Some(plan.media()),
                     };
-                    let current = final_current::Current::capture(i, binding, bank, sip, installed.as_ref()).map_err(
+                    let current = final_current::Current::capture(i, binding, bank, sip, installed.as_ref(), private.as_deref()).map_err(
                         |error| {
                             if matches!(
                                 error,
