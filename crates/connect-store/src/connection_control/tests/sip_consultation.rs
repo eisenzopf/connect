@@ -233,7 +233,7 @@ fn sip_reservation_rechecks_each_authority_and_exact_endpoint_and_epoch() {
             .store
             .reserve_sip_consultation_leg(&origin, policy.clone())
             .unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         let (sql, id) = match fault {
             0 => ("UPDATE credentials SET revoked=1 WHERE id=?1",f.keys[0].as_str()),
             1 => ("UPDATE credentials SET revoked=1 WHERE id=?1",policy.endpoint_credential_id.as_str()),
@@ -315,9 +315,7 @@ fn sip_reservation_original_scope_must_authorize_both_private_identities() {
             } else {
                 &policy.route_credential_id
             };
-            f.store
-                .connection()
-                .unwrap()
+            f.change_fixture()
                 .execute(
                     "UPDATE credentials SET recipients=?2 WHERE id=?1",
                     params![key, json!([identity]).to_string()],
@@ -341,16 +339,20 @@ fn sip_reservation_is_immutable_and_retirement_survives_revocation_without_resur
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap();
     let before = counts(&f);
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     assert!(c
         .execute(
             "UPDATE sip_consultation_reservations SET runtime_epoch=runtime_epoch",
             []
         )
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("private SIP reservation is immutable"));
     assert!(c
         .execute("DELETE FROM sip_consultation_reservations", [])
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("private SIP reservation remains reserved"));
     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .unwrap();
     drop(c);
@@ -397,7 +399,7 @@ fn sip_reservation_cleanup_refuses_foreign_owner_or_observed_physical_custody() 
         .store
         .retire_unused_sip_consultation_reservation(&reservation)
         .is_err());
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute(
         "UPDATE connections SET observed_runtime_id='controlled-observation' WHERE id=?1",
         [reservation.connection_id()],
@@ -428,7 +430,7 @@ fn sip_reservation_cannot_rebind_to_a_later_membership_epoch() {
         .store
         .reserve_sip_consultation_leg(&origin, policy)
         .unwrap();
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute(
         "UPDATE participants SET active=0 WHERE participant_id=?1",
         [&f.pids[2]],
@@ -454,26 +456,34 @@ fn sip_reservation_canonical_connection_and_route_owner_cannot_be_rewritten() {
         .store
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap();
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     for sql in [
         "UPDATE connections SET endpoint_id=(SELECT id FROM endpoints WHERE device_id='device-2') WHERE id=?1",
         "UPDATE connections SET membership_epoch=membership_epoch+1 WHERE id=?1",
         "UPDATE connections SET session_id='another-session' WHERE id=?1",
     ] {
-        assert!(c.execute(sql,[reservation.connection_id()]).is_err());
+        assert!(c
+            .execute(sql, [reservation.connection_id()])
+            .unwrap_err()
+            .to_string()
+            .contains("connection ownership is immutable"));
     }
     assert!(c
         .execute(
             "UPDATE endpoints SET secret_ref='changed-route' WHERE id=?1",
             [&policy.endpoint_id]
         )
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("endpoint ownership is immutable"));
     assert!(c
         .execute(
             "UPDATE endpoints SET route_owner_id=identity_id WHERE id=?1",
             [&policy.endpoint_id]
         )
-        .is_err());
+        .unwrap_err()
+        .to_string()
+        .contains("endpoint ownership is immutable"));
     drop(c);
     f.store
         .validate_sip_consultation_reservation(&reservation)
@@ -483,9 +493,7 @@ fn sip_reservation_canonical_connection_and_route_owner_cannot_be_rewritten() {
 #[test]
 fn sip_reservation_refuses_unknown_physical_custody_before_creating_a_slot() {
     let (f, origin, policy) = fixture();
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE connections SET state='unknown' WHERE participant_id=?1",
             [&f.pids[2]],
