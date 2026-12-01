@@ -349,23 +349,15 @@ export class BrowserMediaPeer {
         this.close();
         this.callbacks.error?.(error);
     }
-    private videoControlling(route: Route): boolean {
-        const state = this.connections.get(route.binding.connectionId);
+    private currentVideoRoute(route: Route): boolean {
+        // A pending control request leaves the installed history usable.
+        // Applied directional gates and exact epochs invalidate feedback.
         return (
-            this.stopped ||
-            !state ||
-            this.routes.get(route.binding.handle) !== route ||
-            !!state.controlling ||
-            !!state.reconciling ||
-            [...this.transitions.values()].some(
-                (t) =>
-                    t.scope.connid === state.scope.connid &&
-                    !(
-                        state.nativeReadiness &&
-                        t.scope.operation_id ===
-                            state.nativeReadiness.root.operationId
-                    ),
-            )
+            !this.stopped &&
+            this.routes.get(route.binding.handle) === route &&
+            this.connections.get(route.binding.connectionId)?.routes.get(
+                route.binding.streamId,
+            ) === route
         );
     }
     private installVideoNotice(route: Route, notice: VideoNotice): void {
@@ -385,7 +377,7 @@ export class BrowserMediaPeer {
         if (
             !route.video ||
             !route.vp8?.decodeDiagnostics.waitingForKey ||
-            this.videoControlling(route) ||
+            !this.currentVideoRoute(route) ||
             this.feedbackWrites.has(route)
         )
             return;
@@ -399,7 +391,7 @@ export class BrowserMediaPeer {
         write: VideoFeedbackWrite,
     ): Promise<void> {
         const current = () =>
-            !this.videoControlling(route) &&
+            this.currentVideoRoute(route) &&
             route.video?.current(write, performance.now());
         if (!current()) return;
         const remaining = 200 - (performance.now() - write.started);
@@ -1306,7 +1298,7 @@ export class BrowserMediaPeer {
                 try {
                     const feedback = decodeNativeVideoFeedback(value),
                         route = this.routes.get(feedback.handle);
-                    if (!route?.video || this.videoControlling(route))
+                    if (!route?.video || !this.currentVideoRoute(route))
                         throw new Error();
                     route.video.feedback(feedback, arrived);
                 } catch {
@@ -2098,8 +2090,6 @@ export class BrowserMediaPeer {
             expected_revision: expected,
         };
         attempted?.();
-        for (const route of state.routes.values())
-            route.video?.invalidateRequests();
         const started = this.client.begin(type, payload, scope, {
             ...remaining(),
             terminalType:
@@ -2628,7 +2618,7 @@ export class BrowserMediaPeer {
             throw new ConnectError("protocol", "Invalid capture timestamp");
         }
         const feedback =
-            !this.videoControlling(route) &&
+            this.currentVideoRoute(route) &&
             route.publisherSsrc !== undefined &&
             (route.video?.takeFeedback(
                 performance.now(),

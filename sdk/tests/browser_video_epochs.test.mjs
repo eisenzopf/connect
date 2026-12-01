@@ -89,7 +89,7 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
  class Decoder{state='unconfigured';decodeQueueSize=0;static async isConfigSupported(){return{supported:true};}configure(){this.state='configured';}reset(){resets++;}decode(frame){decoded.push(frame);}close(){this.state='closed';}}
  class Frame{constructor(timestamp){this.timestamp=timestamp;}close(){closedFrames++;}}
  for(const[n,value]of Object.entries({VideoEncoder:Encoder,VideoDecoder:Decoder,VideoFrame:Frame,EncodedVideoChunk:class{constructor(v){Object.assign(this,v);}}}))Object.defineProperty(globalThis,n,{configurable:true,value});
- let releaseStatus;const status=new Promise(resolve=>releaseStatus=resolve);
+ let releaseStatus;let status=new Promise(resolve=>releaseStatus=resolve);
  class Control{
   closed=false;events=new Set();lifetimes=new Set();writes=[];count=0;result=undefined;
   constructor(){this.datagrams={maxDatagramSize:1200,readable:new ReadableStream({start:c=>this.incoming=c}),writable:new WritableStream({write:b=>this.writes.push(b.slice())})};}
@@ -195,9 +195,16 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
   c.incoming.enqueue(encodeNativeVideoFeedback({handle:7,datagramSequence:5,senderSsrc:44,mediaSsrc:own.ssrc,epoch:epoch(1)}));await tick();
   connection.encodeVideo('video',new Frame(66666));assert.equal(encoded.at(-1).key,false,'replayed feedback cannot force another source frame');
   c.incoming.enqueue(encodeNativeVideoFeedback({handle:7,datagramSequence:6,senderSsrc:44,mediaSsrc:own.ssrc,epoch:epoch(1)}));await tick();
-  await peer.beginControl('connection','hold','connection.update',{action:'hold',streams:['video'],details:{direction:'inactive'}},1,{timeoutMs:1000}).ready;
-  connection.encodeVideo('video',new Frame(99999));assert.equal(encoded.at(-1).key,false,'hold clears already-read pending feedback');
-  assert.equal(closedFrames,4);await peer.shutdown();assert.equal(c.events.size,0);assert.equal(peer.diagnostics.activeBindings,0);assert.equal(c.datagrams.readable.locked,false);assert.equal(c.datagrams.writable.locked,false);
+  status=new Promise(resolve=>releaseStatus=resolve);
+  const hold=peer.beginControl('connection','hold','connection.update',{action:'hold',streams:['video'],details:{direction:'inactive'}},1,{timeoutMs:1000});
+  void hold.ready.catch(()=>{});
+  await until(()=>c.result?.action==='hold');
+  connection.encodeVideo('video',new Frame(99999));
+  assert.equal(encoded.at(-1).key,true,'pending signaling must not suppress recovery on the still-active published route');
+  c.incoming.enqueue(encodeNativeVideoFeedback({handle:7,datagramSequence:7,senderSsrc:44,mediaSsrc:own.ssrc,epoch:epoch(1)}));await tick();
+  releaseStatus();await hold.ready;
+  connection.encodeVideo('video',new Frame(133332));assert.equal(encoded.at(-1).key,false,'applied hold clears already-read pending feedback');
+  assert.equal(closedFrames,5);await peer.shutdown();assert.equal(c.events.size,0);assert.equal(peer.diagnostics.activeBindings,0);assert.equal(c.datagrams.readable.locked,false);assert.equal(c.datagrams.writable.locked,false);
  }finally{await peer?.shutdown();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}
 });
 
