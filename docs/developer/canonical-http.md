@@ -61,6 +61,13 @@ or parse failure before an envelope is available returns the same bounded public
 problem vocabulary without fabricating correlation. Replies are `no-store`;
 private input, credentials and raw storage/provider errors are not echoed.
 
+Send live administration mutations to the running canonical service so that it
+can apply the current installation's media fences with the Store outcome. A
+separate-process durable administrative writer reports `installation-busy`
+while that runtime owns the installation. The canonical HTTP status mapping
+for service-side authority contention remains 503.
+[Established Native QUIC media authority](native-established-media.md)
+
 Cursor facts carry their original Session/Connection/operation source scopes,
 which the SDK verifies against the inner immutable journal event. Those source
 IDs are not a new operation requested by the subscription. Notifications and

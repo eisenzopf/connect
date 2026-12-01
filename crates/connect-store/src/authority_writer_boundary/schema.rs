@@ -797,7 +797,10 @@ fn scoped_handoff(table: &str, action: &str) -> Option<String> {
         f = phase_ledger::FUNCTION
     ))
 }
-fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>> {
+fn definitions(
+    connection: &Connection,
+    established_routes: bool,
+) -> Result<Vec<(String, String, String)>> {
     let map: Map =
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
     let actual = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(|_| Error::storage())?
@@ -938,11 +941,13 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                 let collisions = collision_predicate(connection, &table)?;
                 body.push_str(&format!("SELECT RAISE(ABORT,'native replacement media phase binding conflicts') FROM {quoted} existing WHERE {collisions};"));
             }
-            body.push_str(&super::route_changes::sql(
-                &table,
-                action,
-                replacement_victims.as_deref(),
-            ));
+            if established_routes {
+                body.push_str(&super::route_changes::sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                ));
+            }
             let sql = format!(
                 "CREATE TRIGGER {} BEFORE {} ON {quoted} BEGIN {body} END",
                 identifier(&name)?,
@@ -974,7 +979,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
     Ok(definitions)
 }
 pub(crate) fn install(connection: &Connection) -> Result<()> {
-    for (_, _, sql) in definitions(connection)? {
+    for (_, _, sql) in definitions(connection, true)? {
         connection
             .execute_batch(&sql)
             .map_err(|_| Error::storage())?;
@@ -982,11 +987,14 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     validate(connection)
 }
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    for (name, table, expected) in definitions(connection)? {
+    validate_programs(connection, &definitions(connection, true)?)
+}
+fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
+    for (name, table, expected) in programs {
         let actual: Option<String> = connection
             .query_row(
                 "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
-                [&name, &table],
+                [name, table],
                 |r| r.get(0),
             )
             .optional()
@@ -998,5 +1006,57 @@ pub(crate) fn validate(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Existing or restored databases may bear the previous exact writer programs.
+/// Only the actual installation owner can change that boundary. New media is
+/// published after the complete new programs are installed and verified.
+pub(crate) fn validate_or_upgrade(
+    connection: &Connection,
+    acquire_owner: impl FnOnce() -> Result<Arc<InstallationOwnership>>,
+) -> Result<()> {
+    let current = definitions(connection, true)?;
+    if validate_programs(connection, &current).is_ok() {
+        return Ok(());
+    }
+    let previous = definitions(connection, false)?;
+    validate_programs(connection, &previous)?;
+    let owner = acquire_owner()?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let tx =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+    // Another connection of this owner can finish the bounded upgrade while
+    // this connection takes SQLite. Verify the exact winner before proceeding.
+    if validate_programs(&tx, &current).is_err() {
+        validate_programs(&tx, &previous)?;
+        replace_changed(&tx, &previous, &current)?;
+        validate_programs(&tx, &current)?;
+    }
+    tx.commit().map_err(|_| Error::storage())
+}
+fn replace_changed(
+    connection: &Connection,
+    previous: &[(String, String, String)],
+    current: &[(String, String, String)],
+) -> Result<()> {
+    if previous.len() != current.len() {
+        return Err(Error::storage());
+    }
+    for ((old_name, old_table, old_sql), (name, table, sql)) in previous.iter().zip(current) {
+        if old_name != name || old_table != table {
+            return Err(Error::storage());
+        }
+        if old_sql != sql {
+            connection
+                .execute_batch(&format!("DROP TRIGGER {}; {sql}", identifier(name)?))
+                .map_err(|_| Error::storage())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod established_upgrade_tests;
 #[cfg(test)]
 mod footprint_tests;

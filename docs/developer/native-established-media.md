@@ -1,0 +1,15 @@
+# Established Native QUIC media authority
+
+The Store installs an immutable `NativeEstablishedMedia<T>` after an ordinary signed QUIC offer has completed and its exact physical Connection lifetime is current. `Store::try_install_native_established_media` resolves the named original target and optional source on the control plane. Its callback receives immutable `NativeEstablishedMediaFacts` and builds the matching Service binding. The Store releases its original SQL and file Read custody before the installed route is used for packet delivery.
+
+`Store::native_stream_preflight_media_reads_with_peer` can seal the same established facts while it already owns the signed command's current proof. `try_install_native_established_media_with_read` can use that exact seal without another SQL or file admission. The saved credential and signing-key deadline governs the installed epoch. The shorter preflight deadline continues to govern use of the command Read.
+
+Packet delivery reads the installed epoch and its bound payload. Cloned packet epochs retain the original stop state and deadline. Use `retire` at the exact media owner or direction boundary. Expiry and installation retirement close the original epoch. Service installs a fresh binding after authorizing a relevant new allocation.
+
+A held control writer, identical assignment, ordinary metadata change or capability expansion can leave the same admitted epoch current. The coordinated SQL writer collects candidate keys from relevant row changes. Its commit hook suspends only matching installed epochs with bounded control-plane bookkeeping. The owning SQL unit compares the committed authorities before releasing custody. A confirmed unchanged route resumes on its original epoch. Actual losses and indeterminate rechecks keep the original media fenced. A rollback before the commit hook leaves the original epoch current.
+
+The canonical runtime owns the installation lock for both persistent and ephemeral Store profiles. A separate process can inspect durable administrative metadata. A separate-process coordinated write returns `installation-busy` while the runtime holds that installation. Submit authorized live changes to the running service. A same-process administrative writer can retain the existing owner through its SQL unit. Offline changes can acquire the installation lock normally. When the last runtime owner drops, its epochs stop before the lock is released.
+
+A new durable or ephemeral installation starts with the current writer triggers. Opening an existing or restored durable installation upgrades the exact recognized predecessor triggers in a single owned transaction before publication becomes available. Incomplete or modified writer programs are refused. The upgrade preserves the retained records and the current SQLite schema version.
+
+The public control entry points and their existing error status mapping are described in the [canonical HTTP reference](canonical-http.md). See the [in-memory Store configuration](g6-058-ephemeral-store.md) for the ephemeral profile.
