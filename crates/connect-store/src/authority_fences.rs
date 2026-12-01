@@ -466,12 +466,14 @@ impl Manager {
         // Ephemeral Stores own a private directory for the Manager lifetime,
         // including any guards that legitimately outlive runtime retirement.
         let ephemeral_directory = if ephemeral {
-            Some(
-                tempfile::Builder::new()
-                    .prefix(".connect-ephemeral-authority-")
-                    .tempdir_in(parent)
-                    .map_err(|_| Error::storage())?,
-            )
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".connect-ephemeral-authority-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            Some(builder.tempdir_in(parent).map_err(|_| Error::storage())?)
         } else {
             None
         };

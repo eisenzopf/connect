@@ -577,6 +577,7 @@ fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
         peak - warm <= 8,
         "SQLite allocation failed to stabilize: {peak_pages:?}"
     );
+    eprintln!("SQLite page count after each retained wave: {peak_pages:?}");
     f.store.integrity_check().unwrap();
 }
 
