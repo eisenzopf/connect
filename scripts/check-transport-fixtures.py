@@ -83,7 +83,8 @@ def mac_local_scratch(parent):
                                        if role not in {"build_growth", "archive_overlap"})
     if observed["free_bytes"] < required or observed["available_inodes"] < 4096:
         raise ValueError("Insufficient writable space for the original Mac runtime and evidence")
-    root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=parent))
+    root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=parent)) / ".local"
+    root.mkdir(mode=0o700)
     return root, dict(directory=str(root), required_bytes=required, observation=observed)
 
 
@@ -151,6 +152,9 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     source = runpy.run_path(str(ROOT / "scripts/check-gate6-linux-hosting.py"))["sources"]
     bounded = runpy.run_path(str(ROOT / "scripts/check-linux-package-build.py"))["run_bounded"]
     env = fixture_environment()
+    private_root = base if scratch is not None else None
+    if private_root is not None:
+        env["CONNECT_G6_MAC_NATIVE_SCRATCH"] = str(private_root)
     env["CARGO_PROFILE_RELEASE_DEBUG"] = "0"
     env.pop("CONNECT_SDK_HELPER_TIMING", None)
     # Bounded control-plane timings are retained for media rehearsals so a
@@ -236,7 +240,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             server_binary_sha256=report["binary_sha256"])
         binary = PRIVATE / "connect"
         seal_executable(targets[0], binary, report["binary_sha256"], pool=PRIVATE / "sealed",
-                        private_root=base if scratch is not None else None)
+                        private_root=private_root)
         if media_workload and not mac_remote:
             phase = "compile-independent-physical-media-peer"
             peer_log = PRIVATE / "peer-compile.log"
@@ -259,7 +263,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             report["peer_binary_sha256"] = digest(peers[0])
             peer = PRIVATE / "physical-media-peer"
             seal_executable(peers[0], peer, report["peer_binary_sha256"], pool=PRIVATE / "sealed",
-                            private_root=base if scratch is not None else None)
+                            private_root=private_root)
 
         if mac_remote:
             phase = "owned-mac-linux-client-setup"
@@ -443,7 +447,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             topology=dict(kind="macos-linux-guest" if remote is not None else "local-loopback" if namespace is None else "ubuntu-netns", server_platform=server_platform, client_platform="ubuntu24-arm64" if remote is not None else server_platform,
                 client_emulated=False, native_endpoint=original_operator["endpoint"], server_name=original_operator["server_name"]))
         phase = "materialize"
-        summary = materialize(ROOT, seed, output, parameters, binary, env, arm64_component=arm64_component)
+        summary = materialize(ROOT, seed, output, parameters, binary, env, arm64_component=arm64_component, private_root=private_root)
         assert summary["server_configuration_materialized"] and summary["production_restore_joined"]
         assert not summary["cell_qualified"] and not summary["participant_setup_complete"]
         for name in ("server.toml", "operator.toml", "materialized.json"):
@@ -456,7 +460,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
         report["checks"].append("production-restore-and-private-config-preserve-original-trust-validity-and-credential")
         before_retry = files(output)
         try:
-            materialize(ROOT, seed, output, parameters, binary, env, arm64_component=arm64_component)
+            materialize(ROOT, seed, output, parameters, binary, env, arm64_component=arm64_component, private_root=private_root)
         except FileExistsError:
             pass
         else:
@@ -465,7 +469,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
         report["checks"].append("occupied-instance-refuses-without-overwrite")
         wrong = dict(parameters, cell_id=identity_prefix + server_platform + "/" + network_cell + "/native-quic/" + other_algorithm)
         try:
-            materialize(ROOT, seed, PRIVATE / "wrong-signing", wrong, binary, env, arm64_component=arm64_component)
+            materialize(ROOT, seed, PRIVATE / "wrong-signing", wrong, binary, env, arm64_component=arm64_component, private_root=private_root)
         except FixtureError as error:
             assert str(error) == "fixture-signing-profile"
         else:
@@ -474,7 +478,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
         report["checks"].append("wrong-signing-seed-refuses-before-state-publication")
         browser = dict(parameters, cell_id=identity_prefix + server_platform + "/" + network_cell + "/chrome-wss-webrtc/" + signing_algorithm, browser_origin="https://browser.fixture.invalid")
         try:
-            materialize(ROOT, seed, PRIVATE / "missing-browser", browser, binary, env, arm64_component=arm64_component)
+            materialize(ROOT, seed, PRIVATE / "missing-browser", browser, binary, env, arm64_component=arm64_component, private_root=private_root)
         except FixtureError as error:
             assert str(error) == ("fixture-arm64-component" if arm64_component else "fixture-browser-transports")
         else:

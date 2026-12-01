@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {openSync,closeSync,fstatSync,readSync,writeSync,fsyncSync,lstatSync} from 'node:fs';
+import {openSync,closeSync,fstatSync,readSync,writeSync,fsyncSync,lstatSync,realpathSync} from 'node:fs';
+import {basename, isAbsolute} from 'node:path';
 export const NATIVE_PROGRAMME_PROFILE='connect/native-programme-worker/1';
 export const now=()=>Number(process.hrtime.bigint())/1e9;
 export const MAX_REPORT_BYTES=8*1024*1024;
+export function nativeProgrammePrivateRoot(defaultRoot) {
+ const scratch = process.env.CONNECT_G6_MAC_NATIVE_SCRATCH;
+ if (scratch === undefined) return realpathSync(defaultRoot);
+ assert.ok(process.platform === 'darwin' && isAbsolute(scratch) && basename(scratch) === '.local');
+ const info = lstatSync(scratch);
+ assert.ok(info.isDirectory() && info.uid === process.getuid() && (info.mode & 0o777) === 0o700);
+ assert.equal(realpathSync(scratch), scratch);
+ return scratch;
+}
 const finite=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
 export function originalWorkerOwner(value){
  assert.equal(value?.profile,NATIVE_PROGRAMME_PROFILE);

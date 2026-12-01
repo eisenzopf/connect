@@ -38,9 +38,15 @@ def private_file(path, limit=MAX_CONFIG):
     return path.read_bytes()
 
 
-def owned_path(root, path):
+def owned_path(root, path, *, private_root=None):
     path = Path(path)
-    if path.is_symlink() or not path.resolve().is_relative_to((root / ".local").resolve()):
+    private = (root / ".local").resolve() if private_root is None else Path(private_root)
+    if private_root is not None:
+        info = private.lstat()
+        if (private != private.resolve(strict=True) or private.name != ".local" or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            raise FixtureError("fixture-owned-path")
+    if path.is_symlink() or not path.resolve().is_relative_to(private):
         raise FixtureError("fixture-owned-path")
     return path.resolve()
 
@@ -95,7 +101,7 @@ def workload_capacity(root, server, workload):
         raise FixtureError("fixture-workload-message-limit")
 
 
-def inspect_seed(root, seed, parameters, *, arm64_component=False):
+def inspect_seed(root, seed, parameters, *, arm64_component=False, private_root=None):
     """Validate private preparation inputs; no runtime authority is inferred."""
     fields = {"cell_id", "candidate_source_revision", "candidate_binary_sha256", "seed_manifest_sha256", "topology", "browser_origin"}
     if (not isinstance(parameters, dict) or set(parameters) != fields
@@ -120,7 +126,7 @@ def inspect_seed(root, seed, parameters, *, arm64_component=False):
     if len(matches) != 1:
         raise FixtureError("fixture-cell")
     cell = matches[0]
-    seed = owned_path(root, seed)
+    seed = owned_path(root, seed, private_root=private_root)
     if not seed.is_dir() or seed.stat().st_mode & 0o077:
         raise FixtureError("fixture-seed-directory")
     try:
@@ -293,8 +299,8 @@ def publish(path, content):
         os.fsync(stream.fileno())
 
 
-def materialize(root, seed, output, parameters, binary, environment, *, arm64_component=False):
-    plan = inspect_seed(root, seed, parameters, arm64_component=arm64_component)
+def materialize(root, seed, output, parameters, binary, environment, *, arm64_component=False, private_root=None):
+    plan = inspect_seed(root, seed, parameters, arm64_component=arm64_component, private_root=private_root)
     host = (platform.system(), platform.machine())
     expected = (("Linux", "aarch64") if arm64_component else
         ("Darwin", "arm64") if plan["cell"]["server"] == "macos-arm64" else ("Linux", "aarch64"))
@@ -310,7 +316,7 @@ def materialize(root, seed, output, parameters, binary, environment, *, arm64_co
     binary = Path(binary)
     if binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111 or digest(binary) != parameters["candidate_binary_sha256"]:
         raise FixtureError("fixture-candidate-binary")
-    output = owned_path(root, output)
+    output = owned_path(root, output, private_root=private_root)
     output.mkdir(parents=True, mode=0o700, exist_ok=False)
     output.chmod(0o700)
     state = output / "state"

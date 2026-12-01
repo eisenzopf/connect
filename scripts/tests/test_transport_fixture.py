@@ -89,6 +89,20 @@ class FixtureBoundary(unittest.TestCase):
         self.assertEqual(plan["cell"]["status"], "not-run")
         self.assertIsNone(plan["cell"]["decoded_media"])
 
+    def test_seed_in_alternate_private_workspace_retains_explicit_path_custody(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            private_root = Path(temporary).resolve() / ".local"
+            private_root.mkdir(mode=0o700)
+            seed = private_root / "seed"
+            self.seed.rename(seed)
+            with self.assertRaisesRegex(FixtureError, "fixture-owned-path"):
+                inspect_seed(self.root, seed, self.parameters)
+            plan = inspect_seed(self.root, seed, self.parameters, private_root=private_root)
+            self.assertEqual(plan["seed"], seed)
+            private_root.chmod(0o755)
+            with self.assertRaisesRegex(FixtureError, "fixture-owned-path"):
+                inspect_seed(self.root, seed, self.parameters, private_root=private_root)
+
     def test_browser_cell_refuses_missing_media_or_enrollment_https_instead_of_degrading(self):
         self.parameters["cell_id"] = "G6-058/ubuntu24-arm64/local/chrome-wss-webrtc/EdDSA"
         self.parameters["browser_origin"] = "https://browser.fixture.invalid"

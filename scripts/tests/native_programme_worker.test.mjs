@@ -1,16 +1,37 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,openSync,closeSync,realpathSync,lstatSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,openSync,closeSync,realpathSync,lstatSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {NATIVE_PROGRAMME_PROFILE,now,sealedFile,workerJoinVerified} from '../lib/native_programme_profile.mjs';
+import {NATIVE_PROGRAMME_PROFILE,nativeProgrammePrivateRoot,now,sealedFile,workerJoinVerified} from '../lib/native_programme_profile.mjs';
 import {runNativeProgrammeWorker} from '../lib/native_programme_controller.mjs';
 const owner={profile:NATIVE_PROGRAMME_PROFILE,original_node_pid:42,logical_worker_thread_id:1,created_monotonic_seconds:1,started_monotonic_seconds:2,original_global_deadline_monotonic_seconds:300};
 const receipt=()=>({owner,original_terminal_monotonic_seconds:20,original_exit_observed:true,exit_code:0,forced:false,
  exit_monotonic_seconds:20.2,joined_monotonic_seconds:20.3,stdio_joined:true,report_digest_verified:true,
  report_sha256:'a'.repeat(64),report_bytes:1000,failure:null});
+test('both native worker layers can select only canonical owner-private Mac scratch', () => {
+ const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-private-scratch-')));
+ const scratch = join(root, '.local');
+ const previous = process.env.CONNECT_G6_MAC_NATIVE_SCRATCH;
+ try {
+  delete process.env.CONNECT_G6_MAC_NATIVE_SCRATCH;
+  assert.equal(nativeProgrammePrivateRoot(root), root);
+  mkdirSync(scratch, {mode: 0o700});
+  process.env.CONNECT_G6_MAC_NATIVE_SCRATCH = scratch;
+  if (process.platform === 'darwin') assert.equal(nativeProgrammePrivateRoot(root), scratch);
+  else assert.throws(() => nativeProgrammePrivateRoot(root));
+  chmodSync(scratch, 0o755);
+  assert.throws(() => nativeProgrammePrivateRoot(root));
+  process.env.CONNECT_G6_MAC_NATIVE_SCRATCH = './.local';
+  assert.throws(() => nativeProgrammePrivateRoot(root));
+ } finally {
+  if (previous === undefined) delete process.env.CONNECT_G6_MAC_NATIVE_SCRATCH;
+  else process.env.CONNECT_G6_MAC_NATIVE_SCRATCH = previous;
+  rmSync(root, {recursive: true, force: true});
+ }
+});
 test('only the exact original natural Worker join can qualify its unchanged terminal',()=>{
  assert.equal(workerJoinVerified(receipt(),owner,20),true);
  for(const [field,value]of [['original_exit_observed',false],['exit_code',1],['forced',true],['stdio_joined',false],

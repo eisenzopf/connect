@@ -4,7 +4,7 @@ import { nativeControlRecovery } from "./lib/native_control_recovery.mjs";
 import { nativeMatrixLifecycle } from "./lib/native_matrix_lifecycle.mjs";
 import { nativeProgrammeBridge } from "./lib/native_programme_bridge.mjs";
 import { originalSessionRetirement } from "./lib/native_session_retirement.mjs";
-import { NATIVE_PROGRAMME_PROFILE } from "./lib/native_programme_profile.mjs";
+import { NATIVE_PROGRAMME_PROFILE, nativeProgrammePrivateRoot } from "./lib/native_programme_profile.mjs";
 import { waitForProgrammeOffset } from "./lib/transport_programme_clock.mjs";
 import { liveVideoProgramFromManifest } from "./lib/transport_live_video_program.mjs";
 // Actual public Node SDK/native helper scenario. No Store or provider IO.
@@ -32,7 +32,7 @@ const dataWorkload = mediaWorkload || process.argv[4] === "--data-workload";
 assert.ok(process.argv.length === 4 || (process.argv.length === 5 && dataWorkload));
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const encode = value => JSON.stringify(value, null, 2) + "\n";
-const privateRoot = await realpath(join(root, ".local"));
+const privateRoot = nativeProgrammePrivateRoot(join(root, ".local"));
 assert.ok((await realpath(inputPath)).startsWith(privateRoot + "/") && output.startsWith(privateRoot + "/"));
 assert.equal((await stat(inputPath)).mode & 0o077, 0);
 const input = JSON.parse(await readFile(inputPath, "utf8"));
@@ -48,6 +48,9 @@ assert.ok(["EdDSA", "ES256"].includes(input.signing_algorithm));
 assert.equal(input.client_platform ?? input.server_platform, nativeHost().platform);
 assert.ok(input.server_platform===nativeHost().platform || input.server_platform==="macos-arm64" && input.network_profile==="remote" && input.server_ownership?.kind==="macos-linux-guest");
 assert.ok(["local", "remote"].includes(input.network_profile));
+if (process.env.CONNECT_G6_MAC_NATIVE_SCRATCH !== undefined) {
+    assert.ok(mediaWorkload && input.network_profile === "local" && input.server_platform === "macos-arm64");
+}
 const mediaRoles = ["participant-1", "participant-2", "participant-3", "participant-4", "replacement-1"];
 const controllerRoles = ["controller-1", "controller-2"];
 assert.deepEqual(Object.keys(input.actors).sort(), [...mediaRoles, ...(mediaWorkload ? controllerRoles : [])].sort());
