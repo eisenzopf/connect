@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G6-058 failure recovery plan</title>
+<style>
+body {font: 1rem/1.6 system-ui,sans-serif; max-width: 52rem; margin: auto; padding: 1.25rem; color: #172630; background: #fbfcfd}
+h1,h2,h3 {line-height: 1.2} h2 {margin-top: 2.1rem}
+article {border-top: 1px solid #d4dce1; padding-top: .6rem}
+a {color: #095b8d} code {overflow-wrap: anywhere}
+</style>
+</head>
+<body>
+<main>
+<h1>G6-058 failure recovery plan</h1>
+<p>The completed <code>98753311</code> run recorded <strong>6 passed, 5 failed and 21 blocked</strong>. Mac recorded 6 passes, 5 failures and 5 blocks. ARM recorded 16 blocks and produced no media verdicts. This plan holds the original media thresholds and preserves the original run as evidence.</p>
+<nav><a href="g6-058-matrix-status.html">Matrix status</a> · <a href="../connect-gate-6-implementation.html">Gate 6 implementation plan</a></nav>
+<h2>Failure analysis and development tasks</h2>
+<article id="storage">
+<h3>1. Restore ARM and remote-profile execution</h3>
+<p><strong>Confirmed root cause.</strong> The remote Chrome/WebTransport EdDSA cell failed entering its owned Linux topology. The ARM native QUIC EdDSA cell refused entry for the same reason. The effective backing-volume requirement was 27,330,417,876 bytes including the 8 GiB operating reserve. Remote topology admission observed 27,204,853,760 bytes free and ARM preflight observed 27,194,396,672. The evidence spool had over 7 TB available and uses a separate device. The scheduler then sent the unentered remote cell through the guest archive drain. That drain requires an original terminal guest run and rejected the request, leaving 20 subsequent cells blocked by a spurious archive backlog.</p>
+<p><strong>Change.</strong> Commit <code>9b22b80b</code> retains the refusal receipt and bypasses guest drainage for an unentered component. Keep evidence on LaCie. Put the ARM writable layer, source and Cargo output on a genuinely separate backing volume if internal capacity cannot maintain the original reserve after a cold build and closed archive. Verify the real device under each path. A bind mount for evidence alone does not move the VM disk.</p>
+<p><strong>Verification.</strong> Twelve scheduler tests passed. Before another matrix run, exercise preflight against simulated just-under and just-over thresholds, including a blocked remote cell followed by an independent Mac cell. On the real VM, capture guest, backing and spool free bytes and inodes before a cold build, during guest production and after a verified archive drain. Then run the exact Mac remote Chrome/WebTransport EdDSA and Linux local native QUIC EdDSA fixtures serially. Require successful topology checks and the original producer's evidence before closing this work.</p>
+</article>
+<article id="retirement">
+<h3>2. Finish both native QUIC retirement checks</h3>
+<p><strong>Confirmed failure boundary.</strong> Both Mac local signing cohorts exited during public SDK conversation retirement, before moving-capture evidence could be published. Optional Session observation reads could still start late enough to occupy shared SDK helpers across the retirement boundary.</p>
+<p><strong>Change.</strong> Commit <code>9b22b80b</code> stops new optional reads by the 54-second point so their full eight-second budget fits before retirement at 62 seconds. Preserve the in-flight request, exact operation ID, original media programme and existing 67-second join deadline.</p>
+<p><strong>Verification.</strong> Stress the last read near the cutoff, a genuinely slow read and uncertain retirement; require exact-original cleanup and final capture. EdDSA passed all three focused cycles and independent decode after the change. ES256 still requires equivalent proof on the integrated source; it is queued after the focused browser checks. If either fails, retain SDK queue and original owner timing and fix the blocked stage before changing any deadline.</p>
+</article>
+<article id="chrome">
+<h3>3. Remove Chrome startup signalling interference</h3>
+<p><strong>Confirmed packet behavior.</strong> Five inbound audio streams paused together for 205–220 ms while all six browser senders continued. Store logged <code>authority-busy</code> packet authorization refresh refusals. The receivers' audio jitter buffers remained deeper than video's and the first quality window crossed the p95 A/V threshold. Initial offer readiness had a conversation-wide Write fence despite modifying one connection. The archived logs do not identify the exact writer at each packet gap.</p>
+<p><strong>Change.</strong> Commits <code>ee94073b</code> and <code>37767185</code> together narrow the fence to the offered connection and authorize only its exact readiness SQL deltas. Keep current authorization at activation. Keep sibling media on published snapshots while unrelated control work runs.</p>
+<p><strong>Verification.</strong> All 39 Store activation regressions passed, including sibling readers across QUIC, WebTransport and WebRTC. Run focused Chrome WSS/WebRTC ES256 through all three cycles with original packet and decode checks. Compare outgoing and incoming RTP cadence, first-window skew, jitter-buffer delay and authorization refusals. If the pause recurs, correlate the writer scope and time with actual RTP departures before changing browser playout or thresholds.</p>
+</article>
+<article id="firefox">
+<h3>4. Restore decoded video continuity at Firefox sender switch</h3>
+<p><strong>Confirmed wire and receiver behavior.</strong> Presentation stalled for 347 ms at the sender move. The same output SSRC produced eight intermediate RTP timestamps; sequences 20980–20982 were missing at the boundary. Firefox reported three lost packets and 16 NACKs. The sender-switch reset discarded the old sequence boundary, so NACKs for the gap could not trigger recovery on the current source. The origin of the three missing packets still requires proof if they recur.</p>
+<p><strong>Change.</strong> Commit <code>23191fbb</code> retains a bounded gap marker on the same output SSRC and can request a fresh picture from the current authorized source. Keep the incumbent route sending while its successor prepares and require decoded readiness before retirement. Never send retired payload or allow feedback from a superseded generation to grant access.</p>
+<p><strong>Verification.</strong> Six RVOIP sender-switch tests passed. Run focused Firefox WSS/WebRTC ES256 with the native-source frame witness through all three cycles. Require old-route continuity until successor decode, prompt current-source keyframe recovery and original decoded FPS and gap checks. Correlate RTP sequence, keyframe requests and decoded presentation. If packets still disappear, compare pre-send and capture markers to locate sender queue, packetizer or transport loss before making a second fix.</p>
+</article>
+<h2 id="memory">Ephemeral runtime Store and one-hour history</h2>
+<p>The current Store opens a disk SQLite writer in WAL mode, separate read-only connections for packet observations, Session observations, events and native data, and a path-based installation ownership fence. The server uses that Store for credentials, operation IDs, the authoritative journal and restart recovery. Changing the filename to <code>:memory:</code> would give separately opened connections distinct databases. SQLite memory mode also changes the WAL concurrency model. Neither database size nor a database write was established as the cause of the archived media failures.</p>
+<p><strong>Local experiment.</strong> Two SQLite handles opened on a named shared in-memory database read the same schema. SQLite returned <code>memory</code> when asked for WAL. A reader failed with <code>database table is locked</code> during an uncommitted write. Closing both handles destroyed the database. This is a useful boundary test for the Store prototype.</p>
+<p><strong>Disk inventory.</strong> The Gate 6 LaCie working tree held roughly 112 MiB of live-format Connect fixture database files before cleanup. Four closed database files from a superseded rehearsal freed 6 MiB on LaCie. D2 contains about 10.6 GiB of database-format files across historical fixture, browser and recovery trees. Installed-state and retained recovery evidence need separate treatment. The checked internal Connect data directory contained about 13 MiB of diagnostic databases, so database cleanup there cannot materially increase VM headroom.</p>
+<ol>
+<li><strong>Define the runtime boundary.</strong> Add an explicit ephemeral server profile and a single Store database-opening abstraction. Bootstrap identity and configuration in the same server process from fixture inputs and keep any required installation lock separate from the database. Share exactly one in-memory database between its intended handles with a lifetime owner. Prevent a second runtime or an administrative CLI from creating or attaching to the active database by accident. Make a restart require a fresh bootstrap and reject old runtime handles.</li>
+<li><strong>Protect media from SQLite concurrency.</strong> Prototype the in-memory writer and snapshot readers under concurrent signalling. Measure writer progress, reader contention, query counts and sample latency. Preserve atomic projection publication and use current authorization snapshots off the media path. If shared-memory SQLite locks conflict with reader pools, publish immutable read projections or move the conflicting readers to bounded control-plane work before enabling the profile. Do not make media frames wait on a SQL lock.</li>
+<li><strong>Bound history to an hour.</strong> Age out completed runtime history in indexed, bounded batches on a maintenance worker. Advance the journal cursor floor atomically and test stale-cursor resnapshot. Keep active sessions, current permissions, pending effects, live ownership and dependencies required for cleanup even when their creation was more than an hour ago. Define expiry for replay IDs so an expired retry cannot launch a second action. Current disk-mode journal pruning and operation purging impose 30-day minima; introduce a separate ephemeral policy.</li>
+<li><strong>Bound memory and disable implicit persistence.</strong> Measure allocated SQLite pages, history growth, service RSS and ownership across repeated sessions. Exercise capacity refusal, rollback, maintenance cancellation and restart. Keep raw captures, logs and verification evidence in the current external spool. Inventory artifact blobs separately and include their backend and expiry in the profile before claiming all runtime data is memory-only.</li>
+<li><strong>Wire and verify normal entry points.</strong> Exercise server bootstrap, Store migrations, SDK enrollment and replay, moving media, stale authorization, old cursors, abrupt exit, runtime teardown and access from a second process. Hold the database writer and signalling authority while verifying actual audio and video still flow. Compare disk and ephemeral profiles with the same independently decoded media, packet proof and resource limits. Run a one-hour retention boundary using a controlled clock and sustained load with real memory observation.</li>
+</ol>
+<p>Progress. The database conversion is designed here. Existing server and database behavior remains in effect during the focused verification.</p>
+<h2 id="qualification">Qualification order</h2>
+<ol>
+<li>Collect focused local results for each failing cohort and retain original reports. A successful unit regression does not qualify a transport cell.</li>
+<li>Prove VM space admission and archive-drain recovery on the actual ARM backing. Every remaining blocked cell still needs its own producer evidence.</li>
+<li>Batch verified code and fixture changes on one revision. Record the source and executable hashes and review all failures, blocked cells and skipped checks.</li>
+<li>After owner approval, run the 32 cells serially, Mac Studio first and local ARM Linux second. Keep the live status page updated. Pass requires 32 complete original producers and all required media, authority, packet, resource and cleanup checks.</li>
+</ol>
+</main>
+</body>
+</html>
