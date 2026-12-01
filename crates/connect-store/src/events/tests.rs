@@ -14,6 +14,10 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Self::from_store(dir, store)
+    }
+
+    fn from_store(dir: tempfile::TempDir, store: Store) -> Self {
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -369,7 +373,11 @@ fn durable_retention_gaps_resync_but_filtered_gaps_and_duplicate_reads_do_not() 
 #[test]
 fn runtime_history_retention_prunes_with_conversation_reader_held() {
     use crate::{AuthorityMode, AuthorityScope};
-    let f = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ephemeral-state");
+    let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+    let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    let f = Fixture::from_store(dir, store);
     let cursor = f.snapshot(0, 1).cursor;
     let before = crate::now() - 3600;
     let write = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
