@@ -1,7 +1,7 @@
 {
-  "updated_at": "2026-12-01T21:31:50.083214+00:00",
+  "updated_at": "2026-12-01T21:35:28.014790+00:00",
   "scope": "Actual signed Mac Native QUIC SDK/server regressions; not original cell or matrix qualification",
-  "passed": 4,
+  "passed": 7,
   "checks": [
     {
       "command": [
@@ -86,6 +86,78 @@
       "fixture_note": "Debug libtest thread stack: finite signed HTTP setup overflowed the default stack; original application/cut deadlines unchanged. Original failed run retained separately.",
       "log_sha256": "24a39baa88c2bd4862cd715dbf4abb21165862758c1e57b276f8ca870958e379",
       "source": "2212df00 (production5c2ef43a)"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-7uvvs05p/gate6_canonical_runtime-65e81cb48913a683",
+        "--exact",
+        "canonical_native_connections::consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_writer_preserves_native_duplex",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "ae44de278a62761f571b36e21350df62eeacd0ce2abe829389456ccffc81c73b",
+      "pid": 56650,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 65.974,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-video-tail-live/production_paused_replacement_projection_writer_preserves_native_duplex.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "environment": {
+        "RUST_MIN_STACK": "8388608",
+        "RUST_LOG": "warn"
+      },
+      "source": "8552dc1e (production5c2ef43a; strict negotiated VP8 fixture tail correction)",
+      "log_sha256": "a78096227fc2266745cd5dd017f352f8f12c36a9c2ebe07773a7f3aa7b9be6c4"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-7uvvs05p/gate6_canonical_runtime-65e81cb48913a683",
+        "--exact",
+        "canonical_native_connections::consultation::groups::replacement::managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "ae44de278a62761f571b36e21350df62eeacd0ce2abe829389456ccffc81c73b",
+      "pid": 57197,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 41.167,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-video-tail-live/managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "environment": {
+        "RUST_MIN_STACK": "8388608",
+        "RUST_LOG": "warn"
+      },
+      "source": "8552dc1e (production5c2ef43a; strict negotiated VP8 fixture tail correction)",
+      "log_sha256": "12b85b8934cecf293b45ed29a1c8d7082055e69a05f3f74aab46a86e4047fefc"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-7uvvs05p/gate6_canonical_runtime-65e81cb48913a683",
+        "--exact",
+        "canonical_native_connections::consultation::groups::replacement::managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "ae44de278a62761f571b36e21350df62eeacd0ce2abe829389456ccffc81c73b",
+      "pid": 57401,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 18.5,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-video-tail-live/managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "environment": {
+        "RUST_MIN_STACK": "8388608",
+        "RUST_LOG": "warn"
+      },
+      "source": "8552dc1e (production5c2ef43a; strict negotiated VP8 fixture tail correction)",
+      "log_sha256": "452d6fa8791b5e0e16a1d7db7bc3e945b1a7b42c7abaf4b4bc26e42c6f4aa246"
     }
   ],
   "counterfactual": {
@@ -95,8 +167,6 @@
     "cleanup": "Baseline server/process joined; observer mutex poisoning caused secondary cleanup errors, corrected before positive tests"
   },
   "pending": [
-    "Post-cut held Writer/SQL after genuine VP8 fixture tail correction",
-    "Managed final-metadata retry cases",
     "Selected-format and private/retained-SIP source integration",
     "Actual Chrome, Firefox, WebTransport and SIP normal entry points",
     "Eight original Mac-local cells on final combined candidate"
@@ -107,5 +177,11 @@
     "passed": 6,
     "failed": 5,
     "blocked": 21
+  },
+  "corrected_failed_fixture": {
+    "source": "8552dc1e",
+    "original_failed_log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-live/production_paused_replacement_projection_writer_preserves_native_duplex.log",
+    "cause": "Actual VP8 proof left later fragments from the two negotiated routes queued for a subsequent audio-only observer; strict existing declared-handle drain was missing in this case",
+    "verification": "Same original held-writer/SQL test passed on corrected fixture, including exact original receipt, late cancel, revocation and teardown"
   }
 }

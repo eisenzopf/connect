@@ -14275,7 +14275,7 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T21:31:50.083214+00:00",
+    "updated_at": "2026-12-01T21:35:28.014790+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
@@ -14327,7 +14327,8 @@
         "reviewer": "/root",
         "state": "implemented-verifying",
         "verified": "25 Core publication primitive checks;4 packet checks;4 control cases",
-        "remaining": "Signed held-writer and actual shared-cut integration; browser/WT widening"
+        "remaining": "Signed held-writer and actual shared-cut integration; browser/WT widening",
+        "live_verified": "Seven exact Native SDK/server checks passed on production5c2ef43a, including same-conversation writer/SQL, shared-cut lifetime beyond preparation expiry, exact revocation, metadata retry, original publication expiry and generation-three handoff"
       },
       {
         "id": "RA-04",
@@ -14354,7 +14355,8 @@
             "implementation": "Store1826541d, ordinary/mixed Service8e4452dc",
             "remaining": "Retained SIP counterpart in exact Native final scene and same physical cut; ordinary directed Port change staging; build and live verification"
           }
-        ]
+        ],
+        "diagnostics_verified": "All runtime diagnostics use bounded sink;2 production-module checks and exact old-wiring negative witness passed. Actual Quinn module integration verification in progress."
       },
       {
         "id": "RA-05",
@@ -14377,7 +14379,7 @@
       "reason": "Owner requested local HTML instead of Google Doc"
     },
     "targeted_live": {
-      "passed": 4,
+      "passed": 7,
       "evidence": "docs/evidence/gate-6/installed-route-live-proof.json",
       "scope": "Actual signed Mac Native QUIC SDK/server regressions; not original cell or matrix qualification"
     }
