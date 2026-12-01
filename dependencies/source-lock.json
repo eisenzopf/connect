@@ -3634,14 +3634,20 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-own-dtmf-ingress-decoder.patch",
-      "sha256": "675165cd0b7e9cbaf02b97acb2b3dd03326bb7d589193f04284d5c5d337d644c",
+      "sha256": "fb72204df34a653a29bde1c3069fe7016b573efcd090c01c44b707423d7bd35d",
       "source": "G6-058 ordinary RTP classification uses the installed telephone-event table while the receive worker owns replay state and exact callbacks; control custody cannot stall following admitted audio."
     },
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-keep-admitted-sip-receiver-on-consumer-close.patch",
-      "sha256": "e6902da0bc73745166d6a0591b7d044fe0f83813fb1e2dd5e7711cab8404d634",
+      "sha256": "5cb4e5fd9fbcf91348297e6f8450a8a6faed4539446b9019f91a6fde6bd5010c",
       "source": "G6-058 SIP callback closure clears only the exact retired consumer without terminating its independently admitted receive worker."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-preserve-sip-packet-admission-through-codec-cut.patch",
+      "sha256": "f2cd44ee1299118db3667b1bcae83ccd8d2ca48ef83c29769a1885a49bf5190e",
+      "source": "G6-058 retain actual monotonic socket admission through RTP jitter/event queues and refuse queued predecessor packets at a negotiated SIP decoder cut without consulting control state."
     }
   ]
 }

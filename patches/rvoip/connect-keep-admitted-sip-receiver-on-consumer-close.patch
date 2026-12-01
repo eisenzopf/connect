@@ -1,7 +1,7 @@
 diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
 --- a/crates/media/media-core/src/relay/controller/mod.rs
 +++ b/crates/media/media-core/src/relay/controller/mod.rs
-@@ -785,9 +785,9 @@
+@@ -796,9 +796,9 @@
      collect_audio_quality: bool,
      skip_audio_frame_delivery: bool,
      state: &mut RtpDeliveryState,
@@ -13,7 +13,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
      };
      let decoded_len = audio_frame.samples.len();
  
-@@ -796,7 +796,7 @@
+@@ -807,7 +807,7 @@
              "Dropping received RTP audio for dialog {} due to media direction",
              dialog_id
          );
@@ -22,7 +22,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
      }
      if collect_audio_quality {
          diagnostics::record_audio_rx_decoded_frame();
-@@ -808,11 +808,11 @@
+@@ -819,11 +819,11 @@
              "media_core.audio.rx.decoded_without_frame_delivery",
              decoded_len * std::mem::size_of::<i16>(),
          );
@@ -39,7 +39,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
          state.decoded_audio_frame_count += 1;
          record_transient_allocation(
              "media_core.audio.rx.audio_frame.samples_vec",
-@@ -826,7 +826,7 @@
+@@ -837,7 +837,7 @@
                  .as_ref()
                  .is_some_and(|current| Arc::ptr_eq(sender, current))
          {
@@ -48,7 +48,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
          }
          match sender.try_send(audio_frame) {
              Ok(()) => {
-@@ -855,11 +855,11 @@
+@@ -866,11 +866,11 @@
                  );
              }
              Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
@@ -65,7 +65,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
              }
          }
      } else if !state.logged_missing_audio_callback {
-@@ -869,7 +869,6 @@
+@@ -880,7 +880,6 @@
          );
          state.logged_missing_audio_callback = true;
      }
@@ -73,7 +73,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
  }
  
  /// Negotiated physical telephone-event observation; no effect authorization.
-@@ -2471,7 +2470,7 @@
+@@ -2507,7 +2506,7 @@
                      {
                          break 'events;
                      }
@@ -82,7 +82,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
                          now,
                          &mut decoded_playout,
                          &dialog_id,
-@@ -2481,9 +2480,7 @@
+@@ -2517,9 +2516,7 @@
                          collect_audio_quality,
                          skip_audio_frame_delivery,
                          &mut delivery_state,
@@ -93,7 +93,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
                      continue;
                  }
                  match received.expect("received event checked above") {
-@@ -2594,7 +2591,7 @@
+@@ -2630,7 +2627,7 @@
                                  // it is queued, so this keeps first-frame
                                  // latency at the pre-pacing sub-millisecond
                                  // level; later frames still pace on the tick.
@@ -102,7 +102,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
                                      arrived_at,
                                      &mut decoded_playout,
                                      &dialog_id,
-@@ -2604,9 +2601,7 @@
+@@ -2640,9 +2637,7 @@
                                      collect_audio_quality,
                                      skip_audio_frame_delivery,
                                      &mut delivery_state,
@@ -116,7 +116,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
 diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
 --- a/crates/media/media-core/src/relay/controller/tests.rs
 +++ b/crates/media/media-core/src/relay/controller/tests.rs
-@@ -397,6 +397,74 @@
+@@ -656,6 +656,74 @@
      }
  
      #[tokio::test]
