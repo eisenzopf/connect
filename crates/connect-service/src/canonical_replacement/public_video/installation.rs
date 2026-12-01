@@ -68,6 +68,8 @@ impl Preparation {
             .map(Arc::new)
             .ok_or_else(Error::forbidden)?;
         let binding = selected.binding().clone();
+        let writer = scope.target().physical_writer_incarnation;
+        let warm = Arc::downgrade(warm);
         let physical_stop = physical.lifetime.clone();
         let stop = stop.clone();
         let original_stop = root.handle.cancellation();
@@ -80,6 +82,12 @@ impl Preparation {
                     && !physical_stop.is_cancelled()
                     && !stop.is_cancelled()
                     && !original_stop.is_cancelled()
+                    && warm.upgrade().is_some_and(|warm| {
+                        let scopes = warm.scopes();
+                        matches!(scopes.as_slice(), [current] if
+                            current.target().physical_writer_incarnation == writer
+                                && current.is_published() && current.is_current())
+                    })
             },
         );
         let delivery = owner
