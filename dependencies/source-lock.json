@@ -3896,6 +3896,12 @@
       "path": "patches/rvoip/connect-use-typed-refusal-test-revision.patch",
       "sha256": "02a96c80be889931d5e055e6adf2bfe8ac314412eb61cbb270a69cc191ff2051",
       "source": "G6-058 native-offer refusal fixture supplies the unsigned terminal operation revision required by the real UCTP decoder, preserving the three authority and reply assertions."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-prove-refusal-result-schema-denial.patch",
+      "sha256": "cabdf0a89543f6becbf5fd67ec5d9313a93d8f87389e31e8a6614fcd8b06191d",
+      "source": "G6-058 verify forged results on failed UCTP operation receipts are rejected by the real envelope decoder, while other structurally valid mismatches reach the exact reply authority checks."
     }
   ]
 }

@@ -1,0 +1,29 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+@@ -97,17 +97,18 @@
+         ("operation_id", json!("foreign")),
+         ("command_type", json!("connection.end")),
+         ("expected_revision", json!(2)),
+-        ("result", json!({})),
+     ] {
+         let mut v = terminal(&a).original().clone();
+         v["payload"][field] = value;
+-        assert!(
+-            a.reply_authority
+-                .for_replies(&[Envelope::from_value(v).unwrap()])
+-                .is_err(),
+-            "{field}"
+-        );
++        let changed = Envelope::from_value(v).unwrap_or_else(|error| panic!("{field}: {error:?}"));
++        assert!(a.reply_authority.for_replies(&[changed]).is_err(), "{field}");
+     }
++    let mut with_result = terminal(&a).original().clone();
++    with_result["payload"]["result"] = json!({});
++    assert!(matches!(
++        Envelope::from_value(with_result),
++        Err(crate::v2::WireError::InvalidPayload)
++    ));
+     let replies = a.reply_authority.clone();
+     let failed = terminal(&a);
+     let physical = a.origin.lifetime.clone();
