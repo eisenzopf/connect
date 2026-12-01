@@ -81,9 +81,7 @@ fn current_grant_and_backing_authority_apply_to_every_continuation_page() {
                 f.now
             }
             "membership" => {
-                f.store
-                    .connection()
-                    .unwrap()
+                f.change_fixture()
                     .execute(
                         "UPDATE participants SET active=0 WHERE conversation_id=?1",
                         [&f.cid],

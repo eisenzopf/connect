@@ -200,7 +200,7 @@ fn missing_message_source_is_explicit_and_does_not_prevent_later_recall() {
     send(&f, &f.cid, "retained", "still here");
     // Isolated damaged-source fixture: keep the retained journal reference while
     // removing its body. Normal public operations never bypass foreign keys.
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
     c.execute("DELETE FROM messages WHERE id=?1", [&missing])
         .unwrap();

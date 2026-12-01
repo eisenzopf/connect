@@ -117,7 +117,7 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
             .store
             .authenticate_task_grant(issued.expose_secret(), &issued.grant.binding)
             .unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         if membership {
             c.execute(
                 "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",

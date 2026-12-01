@@ -226,9 +226,7 @@ fn retained_inspection_still_requires_current_reader_scope_owner_membership_and_
             .code,
         "unauthorized"
     );
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE participants SET active=0 WHERE conversation_id=?1",
             [&f.cid],

@@ -42,6 +42,20 @@ impl Fixture {
             now,
         }
     }
+    pub(super) fn change_fixture(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
+        let scopes = {
+            let c = self.store.connection().unwrap();
+            crate::authority_admission::conversation_scopes(
+                &c,
+                &self.cid,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()
+        };
+        let writer = self.store.try_acquire_authority(&scopes).unwrap();
+        self.store.connection_with_authority(&writer).unwrap()
+    }
+
     pub(super) fn create(&self) -> TaskRequest {
         TaskRequest::new(TaskCommand::Create {
             request_id: "task-create".into(),

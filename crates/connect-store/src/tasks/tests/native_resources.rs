@@ -151,9 +151,7 @@ fn resource_reauthorization_observes_current_revocation_task_and_parent_state() 
                     .unwrap()
             }
             "grant-expiry" => {
-                m.f.store
-                    .connection()
-                    .unwrap()
+                m.f.change_fixture()
                     .execute("UPDATE task_grants SET expires_at=0", [])
                     .unwrap();
             }
@@ -166,12 +164,10 @@ fn resource_reauthorization_observes_current_revocation_task_and_parent_state() 
                 .unwrap();
             }
             "parent" => {
-                m.f.store.connection().unwrap().execute("UPDATE credentials SET operations='[\"task_grant\",\"session_get\"]' WHERE id=?1", [&m.f.key.id]).unwrap();
+                m.f.change_fixture().execute("UPDATE credentials SET operations='[\"task_grant\",\"session_get\"]' WHERE id=?1", [&m.f.key.id]).unwrap();
             }
             "membership" => {
-                m.f.store
-                    .connection()
-                    .unwrap()
+                m.f.change_fixture()
                     .execute(
                         "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
                         rusqlite::params![m.f.cid, m.f.owner],
@@ -179,9 +175,7 @@ fn resource_reauthorization_observes_current_revocation_task_and_parent_state() 
                     .unwrap();
             }
             "conversation" => {
-                m.f.store
-                    .connection()
-                    .unwrap()
+                m.f.change_fixture()
                     .execute("UPDATE conversations SET closed=1 WHERE id=?1", [&m.f.cid])
                     .unwrap();
             }

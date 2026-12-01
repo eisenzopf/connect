@@ -167,7 +167,7 @@ fn expiry_and_membership_loss_deny_before_physical_voice_dispatch() {
         f.run(&invoke(&t, "start", call_start(&f, "start")))
             .unwrap();
         let job = f.store.claim_voice_job().unwrap().unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         if expiry {
             c.execute(
                 "UPDATE tasks SET expires_at=?1 WHERE id=?2",

@@ -101,7 +101,7 @@ fn unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate(
         crate::Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap(),
         before
     );
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute(
         "DELETE FROM journal WHERE message_id=?1 AND recipient=?2",
         rusqlite::params![a, human],
@@ -124,7 +124,7 @@ fn unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate(
     )
     .unwrap();
     let two = task(&f, &human, "two");
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute("INSERT INTO task_effects SELECT 'ambiguous',?1,step_id,request_id,digest,operation_json,state,outcome_json,reply_to,created_at,updated_at FROM task_effects WHERE id='effect-a'",[&two.id]).unwrap();
     drop(c);
     assert_eq!(
