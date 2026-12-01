@@ -1042,7 +1042,7 @@ impl NativeQuicBindings {
     }
 }
 
-struct StagedRtpSet(Vec<StagedOrdinaryRtp>);
+struct StagedRtpSet(Vec<Box<dyn StagedRtpAuthority>>);
 
 impl StagedRtpAuthority for StagedRtpSet {
     fn commit(&mut self) {
@@ -1055,13 +1055,14 @@ impl StagedRtpAuthority for StagedRtpSet {
 pub(super) fn stage_command_rtp(
     policy: &Policy,
     connection: &Arc<Connection>,
-    target: &NativeMediaRead,
+    target_read: &NativeMediaRead,
     sources: &BTreeMap<ConnectionId, super::sources::StreamSource>,
     publishers: &[SelectedRtpPort],
     edges: &[SelectedRtpEdge],
 ) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
     let original = connection.origin.runtime_connection_id();
     let mut incoming = Vec::new();
+    let mut staged = StagedRtpSet(Vec::new());
     let mut outgoing = BTreeMap::<ConnectionId, Vec<SelectedRtpEdge>>::new();
     for edge in edges {
         if edge.target.connection.as_str() == original {
@@ -1069,7 +1070,11 @@ pub(super) fn stage_command_rtp(
                 Some(super::sources::StreamSource::Native(source, read)) => {
                     incoming.push((source.clone(), Some(read.clone()), edge.clone()));
                 }
-                Some(_) => {}
+                Some(phone) => {
+                    staged.0.extend(super::sip_installed::stage_sip_selected(
+                        policy, connection, target_read, edge, Some(phone),
+                    )?);
+                }
                 None => return Err(StreamControlError::Authority),
             }
         } else if edge.source.connection.as_str() == original {
@@ -1081,16 +1086,23 @@ pub(super) fn stage_command_rtp(
             return Err(StreamControlError::Authority);
         }
     }
-    let mut staged = StagedRtpSet(Vec::new());
     staged.0.extend(
         connection
-            .stage_selected_rtp(&policy.store, Some(target), publishers, incoming)
-            .map_err(packet_authority_error)?,
+            .stage_selected_rtp(&policy.store, Some(target_read), publishers, incoming)
+             .map_err(packet_authority_error)?
+            .map(|registration| Box::new(registration) as Box<dyn StagedRtpAuthority>),
     );
     for (target, edges) in outgoing {
         let receiver = match policy.entry(&target) {
             Ok(entry) => entry,
-            Err(_) if policy.legacy_packet_source(&target)? => continue,
+            Err(_) if policy.legacy_packet_source(&target)? => {
+                for edge in edges {
+                    staged.0.extend(super::sip_installed::stage_sip_selected(
+                        policy, connection, target_read, &edge, None,
+                    )?);
+                }
+                continue;
+            }
             Err(error) => return Err(error),
         };
         // The initiating connection cannot lend the other endpoint a signed
@@ -1102,7 +1114,8 @@ pub(super) fn stage_command_rtp(
         staged.0.extend(
             receiver
                 .stage_selected_rtp(&policy.store, None, &[], routes)
-                .map_err(packet_authority_error)?,
+                .map_err(packet_authority_error)?
+                .map(|registration| Box::new(registration) as Box<dyn StagedRtpAuthority>),
         );
     }
     Ok((!staged.0.is_empty()).then(|| Box::new(staged) as Box<dyn StagedRtpAuthority>))
