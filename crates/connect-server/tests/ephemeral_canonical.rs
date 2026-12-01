@@ -2,14 +2,103 @@
 #![allow(clippy::unwrap_used)]
 #![cfg(unix)]
 
-use connect_client::canonical::{CanonicalClient, CanonicalClientConfig};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use connect_client::{
+    application::{ApplicationClient, ApplicationClientConfig},
+    canonical::{CanonicalClient, CanonicalClientConfig},
+};
+use connect_protocol::{credential_issuance::CredentialIssueRequest, provisioning::*};
 use connect_server::{
     canonical::{CanonicalServerConfig, RunningCanonicalServer},
     cli::canonical_init,
 };
 use connect_store::Store;
-use std::{net::UdpSocket, process::Stdio, time::Duration};
+use std::{
+    net::{TcpListener, UdpSocket},
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
+
+async fn enroll_signed_peer(operator: &Path, key_root: &Path) -> CanonicalClientConfig {
+    let mut peer = CanonicalClientConfig::load(operator).unwrap();
+    let application =
+        ApplicationClientConfig::load(&operator.with_file_name("operator.application.toml"))
+            .unwrap();
+    let mut admin = ApplicationClient::open(application).await.unwrap();
+    let create = ProvisioningCommand::Identity {
+        operation_id: "ephemeral-public-provision".into(),
+        alias: "ephemeral-peer".into(),
+        kind: IdentityKind::Human,
+        display_name: None,
+    };
+    let first = admin.provision(create.clone()).await.unwrap();
+    assert_eq!(admin.provision(create).await.unwrap(), first);
+    let ProvisioningOutcome::Identity { identity_id, .. } = first else {
+        panic!("expected provisioned identity");
+    };
+    let expires_at = chrono::Utc::now().timestamp() + 600;
+    let request = CredentialIssueRequest {
+        operation_id: "ephemeral-public-credential".into(),
+        identity_id: identity_id.clone(),
+        operations: vec!["conversation.list".into()],
+        recipients: Vec::new(),
+        expires_at,
+    };
+    let credential = admin
+        .issue_scoped_credential(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.issue_scoped_credential(request).await.unwrap(),
+        credential
+    );
+    let device = DeviceSpec {
+        id: "ephemeral-peer-device".into(),
+        kind: "desktop".into(),
+        platform: std::env::consts::OS.into(),
+    };
+    admin
+        .provision(ProvisioningCommand::Endpoint {
+            operation_id: "ephemeral-public-device".into(),
+            identity_id: identity_id.clone(),
+            device: device.clone(),
+            transport: EndpointTransport::Quic,
+            address: format!("quic://localhost:{}/{}", peer.endpoint.port(), device.id),
+            capabilities: vec!["data".into()],
+            secret_ref: None,
+        })
+        .await
+        .unwrap();
+    let signer = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let key_id = "ephemeral-peer-key";
+    admin
+        .provision(ProvisioningCommand::SigningKey {
+            operation_id: "ephemeral-public-key".into(),
+            identity_id: identity_id.clone(),
+            credential_id: credential.credential_id,
+            device_id: device.id.clone(),
+            key_id: key_id.into(),
+            algorithm: SigningAlgorithm::EdDSA,
+            public_key: URL_SAFE_NO_PAD.encode(signer.public_key_raw()),
+            not_before: chrono::Utc::now().timestamp() - 1,
+            expires_at,
+            expected_revision: None,
+        })
+        .await
+        .unwrap();
+    let key_path = key_root.join("ephemeral-peer.der");
+    connect_server::cli::init::private_write(&key_path, &signer.serialize_der()).unwrap();
+    peer.identity_id = identity_id;
+    peer.credential = credential.credential;
+    peer.device_id = device.id;
+    peer.device_kind = device.kind;
+    peer.device_platform = device.platform;
+    peer.signing_key_id = key_id.into();
+    peer.signing_private_key = key_path;
+    peer
+}
 
 #[tokio::test]
 async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
@@ -23,6 +112,12 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     let original_disk = config.database.clone();
     config.database = config_directory.join("memory.sqlite3");
     config.ephemeral_bootstrap_directory = Some(root.path().into());
+    config.http_bind = Some(
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap(),
+    );
     let mut mistaken = config.clone();
     mistaken.database = original_disk.clone();
     let mistaken_path = config_directory.join("mistaken-memory.toml");
@@ -55,6 +150,10 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     let mut admin = CanonicalClient::open(first_config.clone()).await.unwrap();
     admin.list_conversations(Default::default()).await.unwrap();
     admin.close();
+    let mut enrolled = enroll_signed_peer(&first_path, root.path()).await;
+    let mut peer = CanonicalClient::open(enrolled.clone()).await.unwrap();
+    peer.list_conversations(Default::default()).await.unwrap();
+    peer.close();
     let config_path = config_directory.join("ephemeral.toml");
     std::fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
     let mut duplicate = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"));
@@ -80,6 +179,12 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     assert_ne!(next_config.identity_id, first_identity);
     assert_ne!(next.store.installation_id().unwrap(), first_installation);
     assert!(next.store.authenticate(&first_config.credential).is_err());
+    enrolled.trust_certificate = next_config.trust_certificate.clone();
+    enrolled.server_public_key = next_config.server_public_key.clone();
+    if let Ok(mut stale) = CanonicalClient::open(enrolled).await {
+        assert!(stale.list_conversations(Default::default()).await.is_err());
+        stale.close();
+    }
     let mut admin = CanonicalClient::open(next_config).await.unwrap();
     admin.list_conversations(Default::default()).await.unwrap();
     admin.close();
