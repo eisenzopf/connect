@@ -3720,6 +3720,12 @@
       "path": "patches/rvoip/connect-own-physical-socket-read-and-snapshot.patch",
       "sha256": "671207e7326d7637056fe31dbd813fc5e770ff49da1bdf2a14aff98d5266644c",
       "source": "G6-058 attribute actual RTP/SRTCP/raw-wrapper socket reads, received_at and immutable route/crypto owner under one short nonwaiting publication gate; explicitly count conservative contended drops and prove the physical read/snapshot seam."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-retain-original-bound-rtp-wire-owner.patch",
+      "sha256": "5265bbe36fb81b69bfd59cb3dada6165bc443349ebf5a3ab5d83ece63216822a",
+      "source": "G6-058 carry the exact pre-authorization RTP owner and destination through protection/wire admission; retire codec-only tuples under the same publication hook without replacing or rewinding directional SRTP state."
     }
   ]
 }
