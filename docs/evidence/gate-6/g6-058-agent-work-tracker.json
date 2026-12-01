@@ -14275,7 +14275,7 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T21:08:30.562694+00:00",
+    "updated_at": "2026-12-01T21:17:35.344909+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
@@ -14310,7 +14310,16 @@
             ],
             "required_verification": "Exact private audience and expiry; actual A/V during benign matching Writer/SQL holds; affected-only revoke and private return/cutoff; no widening to public routes"
           }
-        ]
+        ],
+        "fixture_regression": {
+          "source": "f69f40b4",
+          "evidence_source": "290ea425",
+          "passed": 37,
+          "failed": 0,
+          "ignored": 0,
+          "scope": "Original Store scene suite; adversarial external SQL fixture repairs only; production guards retained",
+          "evidence": "/Volumes/LaCie/Connect-G6-058/scene-fixture-owner/docs/evidence/gate-6/store-scene-adversarial-fixture.json"
+        }
       },
       {
         "id": "RA-03",
@@ -14329,7 +14338,7 @@
         ],
         "state": "component-verified-followup-in-progress",
         "verified": "8 SIP ingress wire checks with 2 exact negative counterexamples; 13 WebRTC DTMF wire, 24 WebRTC timeline and 6 shared authority checks; 6 earlier named SIP loopbacks",
-        "remaining": "Atomic SIP peer/key, original socket-read generation and queued RTCP verification; SIP shared-cut retained counterpart and ordinary selected-port wiring; combined candidate",
+        "remaining": "Atomic SIP peer/key; original socket-read generation; exact bound-sender owner across same-peer replacement; queued RTCP; SIP shared-cut retained counterpart; private consultation wiring; combined normal-entry verification",
         "subtasks": [
           {
             "id": "SIP-STORE",
