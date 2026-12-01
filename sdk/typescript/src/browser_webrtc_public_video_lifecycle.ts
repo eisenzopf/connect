@@ -1,5 +1,5 @@
 import { ReceiverVideoReleaseOwner, type ReceiverVideoReleaseLoan, type ReceiverVideoRelease } from "./browser_receiver_video_release.js";
-import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes, receiverScope, type WebRtcReceiverPostCut, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
+import { bridgeCanonical, parseWebRtcReceiverPostCut, parseWebRtcPreCutKeyframes, receiverScope, requireWebRtcBridgeRelease, type WebRtcReceiverPostCut, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserReplacementReceipt } from "./browser_replacement.js";
 import { ConnectError } from "./errors.js";
@@ -259,10 +259,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
                     const receipt=this.original.reservedCompleted(current);
                     const raw=this.original.reservedReceiverWitness(current,true);
                     if(raw===undefined)throw invalid();
-                    if(this.provisional) {
-                        const expected={...this.provisional,profile:"connect-receiver-video-release-v1"};
-                        if(bridgeCanonical(raw)!==bridgeCanonical(expected))throw invalid();
-                    }
+                    if (this.provisional)
+                        requireWebRtcBridgeRelease(raw, this.provisional, this.original.reservedContext().root, phase);
                     // Both paths release only the original decoder. An overlapping
                     // incumbent can advance its final floor after private readiness.
                     const peer=new WeakRef(this.peer!),roles=new WeakRef(this.roles!),binding=this.roles!.binding("public");if(!binding)throw invalid();

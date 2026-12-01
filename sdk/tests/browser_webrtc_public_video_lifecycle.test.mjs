@@ -281,7 +281,26 @@ test('explicit signed bridge prearms hidden B before private Ready and retains t
     const renderer=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});await f.renderFrame(renderer,picture);const lease=await renderer;
     assert.equal(f.canvasDraws[0],picture);assert.equal(f.elements.filter(e=>e.srcObject?.getVideoTracks()[0]?.id==='original-2').length,1);
     assert.equal(f.counts().privateCalls,1);assert.equal(f.counts().bridgeCalls,1);assert.equal(f.counts().publicCalls,1);lease.close();await lease.closed;
-},{bridge:true,omitBridgeKeys:true,bridgePlayPending:true}));
+},{bridge:true,omitBridgeKeys:true,bridgePlayPending:true,releaseChange:value=>({
+    ...value,
+    original_frame:{...value.original_frame,last_old_ordinal:'8',ordinal:'9'},
+    floor:{...value.floor,first_public_rtp_timestamp:24000},
+})}));
+
+test('signed bridge rejects an advanced release that rolls back the incumbent frontier',()=>scenario(async f=>{
+    await f.begun.prepared;
+    const picture=await f.publicElement();
+    await f.privateInput();await f.privateSeen();await f.publicInput();await f.bridgeSeen();
+    for(let i=0;i<3;i++)f.frame(picture);
+    await f.publicCaptured();
+    f.commit();
+    await assert.rejects(f.begun.completed,{code:'protocol'});
+    assert.equal(f.canvasDraws.length,0);
+},{bridge:true,releaseChange:value=>({
+    ...value,
+    original_frame:{...value.original_frame,last_old_ordinal:'6',ordinal:'9'},
+    floor:{...value.floor,first_public_rtp_timestamp:24000},
+})}));
 
 test('post-cut coordinate is retained across decoded-ready reads that omit the transient projection',()=>scenario(async f=>{
     await f.begun.prepared;const picture=await f.publicElement();await f.privateInput();await f.privateSeen();

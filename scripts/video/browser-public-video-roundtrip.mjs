@@ -380,7 +380,7 @@ try{
       incumbentVideoByConnection.set(id,sample);
      }
      const operation=await before.connection.replaceDevice({retain:retain.connection.id,target:{endpoint:targetEndpoint},expectedTopologyRevision:view.topologyRevision,
-      ...(spec.verifyBridgeOverlap?{receiverVideoBridge:true}:{}),
+      ...(spec.verifyBridgeOverlap?{receiverVideoBridge:"webrtc-precut-private-decode"}:{}),
       video:{publications:[{previous:before.send,replacement:streams.send}],receivers:[{previous:before.receive,replacement:streams.receive}]}},
       {...options(),operationId});
      const reference=operation.referenceJson();
@@ -445,7 +445,7 @@ try{
      return {operation_id:operationId,record_id:status.recordId,source:before.connection.id,target:next.connection.id,
       retained:retain.connection.id,source_actor:before.actor,target_actor:targetActor,generation:phase+2,
       source_generation:phase+1,endpoint_id:targetEndpoint,device_id:spec.actors[targetActor].device.id,
-      post_take_native_fault_same_lease_retry:postTakeNativeFault,readiness:evidence,public_ready:publicReady.marker,activated:activated.webrtc_public_video_phase,same_warmed_element:publicDraws.get(next.connection.id)>0,same_native_receiver:warm.get(next.connection.id).transceiver.receiver.track===warm.get(next.connection.id).track,reference,elapsed_ms:performance.now()-started,public_output:{audio:progress.get(next.connection.id).audio,video:progress.get(next.connection.id).video}};
+      post_take_native_fault_same_lease_retry:postTakeNativeFault,readiness:evidence,public_ready:publicReady.marker,activated:{...activated.webrtc_public_video_phase,...(activated.receiver_video_release?{receiver_video_release:activated.receiver_video_release}:{})},same_warmed_element:publicDraws.get(next.connection.id)>0,same_native_receiver:warm.get(next.connection.id).transceiver.receiver.track===warm.get(next.connection.id).track,reference,elapsed_ms:performance.now()-started,public_output:{audio:progress.get(next.connection.id).audio,video:progress.get(next.connection.id).video}};
     }));
     for(const outcome of outcomes)if(outcome.status==='rejected')throw outcome.reason;
     moves.push(...outcomes.map(value=>value.value));

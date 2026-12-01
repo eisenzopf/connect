@@ -86,6 +86,28 @@ export function parseWebRtcReceiverPostCut(value:unknown,root:BrowserReplacement
         ||f.carrier!=="webrtc-rtp"||f.physical_writer_incarnation!==phase.binding.physical_writer_incarnation||f.primary_ssrc!==phase.binding.primary_ssrc||!uint(f.first_public_rtp_timestamp))throw bad();
     return Object.freeze({...expected,profile:"connect-receiver-video-post-cut-v1",original_frame:Object.freeze(g),floor:Object.freeze(f)}) as unknown as Readonly<WebRtcReceiverPostCut>;
 }
+/** The signed release can advance past the provisional bridge floor while
+ * the same incumbent remains active. All operation and writer fields are exact. */
+export function requireWebRtcBridgeRelease(
+    raw: unknown,
+    provisional: WebRtcReceiverPostCut,
+    root: BrowserReplacementRoot,
+    phase: WebRtcPublicVideoPhase,
+): void {
+    const value = bridgeClosed(raw, ["profile", ...scopeFields, "original_frame", "floor"]);
+    if (value.profile !== "connect-receiver-video-release-v1") throw bad();
+    const final = parseWebRtcReceiverPostCut(
+        { ...value, profile: provisional.profile }, root, phase,
+    );
+    if (bridgeCanonical(final) === bridgeCanonical(provisional)) return;
+    const advance = (final.floor.first_public_rtp_timestamp - provisional.floor.first_public_rtp_timestamp) >>> 0;
+    if (
+        final.original_frame.realm !== provisional.original_frame.realm ||
+        BigInt(final.original_frame.last_old_ordinal) < BigInt(provisional.original_frame.last_old_ordinal) ||
+        BigInt(final.original_frame.ordinal) <= BigInt(provisional.original_frame.ordinal) ||
+        advance === 0 || advance >= 0x80000000
+    ) throw bad();
+}
 /** SAME physical writer only. Half-range/absence/negative/fraction never
  * becomes fresh output; no counter/mediaTime/generation substitution. */
 export function postCutRtpEligible(witness:WebRtcReceiverPostCut,output:ReceiverRtpOutput|undefined):boolean {

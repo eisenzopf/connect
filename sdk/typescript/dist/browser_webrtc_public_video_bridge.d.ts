@@ -54,6 +54,9 @@ export declare function parseWebRtcBridgeSnapshot(value: unknown, root: BrowserR
 export declare function parseWebRtcPreCutKeyframes(value: unknown): readonly number[] | undefined;
 export declare function receiverScope(root: BrowserReplacementRoot, phase: WebRtcPublicVideoPhase): Readonly<ReceiverVideoReleaseScope>;
 export declare function parseWebRtcReceiverPostCut(value: unknown, root: BrowserReplacementRoot, phase: WebRtcPublicVideoPhase): Readonly<WebRtcReceiverPostCut>;
+/** The signed release can advance past the provisional bridge floor while
+ * the same incumbent remains active. All operation and writer fields are exact. */
+export declare function requireWebRtcBridgeRelease(raw: unknown, provisional: WebRtcReceiverPostCut, root: BrowserReplacementRoot, phase: WebRtcPublicVideoPhase): void;
 /** SAME physical writer only. Half-range/absence/negative/fraction never
  * becomes fresh output; no counter/mediaTime/generation substitution. */
 export declare function postCutRtpEligible(witness: WebRtcReceiverPostCut, output: ReceiverRtpOutput | undefined): boolean;
