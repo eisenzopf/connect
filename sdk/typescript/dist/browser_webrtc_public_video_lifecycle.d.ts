@@ -1,3 +1,4 @@
+import { type ReceiverVideoRelease } from "./browser_receiver_video_release.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import type { BrowserReplacementReceipt } from "./browser_replacement.js";
 import { BrowserWebRtcReplacement, type WebRtcDecodedReadiness } from "./browser_webrtc_replacement.js";
@@ -10,6 +11,9 @@ export interface WebRtcAudioHandoffSelection {
     readonly sourceConnectionId: string;
     readonly targetConnectionId: string;
     readonly targetGeneration: number;
+}
+export interface WebRtcVideoHandoffSelection extends WebRtcAudioHandoffSelection {
+    readonly receiverVideoRelease: Readonly<ReceiverVideoRelease>;
 }
 interface AudioHandoff {
     readonly ready: Promise<WebRtcAudioHandoffSelection>;
@@ -35,6 +39,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private roles;
     private readonly budget;
     private readonly trackTask;
+    private readonly retire;
     private readonly phaseOwner;
     private readonly cancel;
     private readonly signal;
@@ -46,7 +51,14 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private audioHandoff?;
     private audioHandoffClosed;
     private stopped;
-    constructor(original: BrowserWebRtcReplacement, peer: RTCPeerConnection | undefined, roles: WebRtcReceiveRoles | undefined, scope: WebRtcReceiveReservationScope, budget: BrowserDeadline, signal: AbortSignal, trackTask: TrackTask);
+    private publicationUnavailable;
+    private publicationPhase?;
+    private publishedRelease?;
+    private stopPublications?;
+    private resolvePublication;
+    private rejectPublication;
+    private readonly publication;
+    constructor(original: BrowserWebRtcReplacement, peer: RTCPeerConnection | undefined, roles: WebRtcReceiveRoles | undefined, scope: WebRtcReceiveReservationScope, budget: BrowserDeadline, signal: AbortSignal, trackTask: TrackTask, retire: (error: Error) => void);
     private check;
     private options;
     private run;
@@ -55,9 +67,14 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     reserveAudioHandoff(): Pick<AudioHandoff, "ready" | "acknowledge" | "fail">;
     private phase;
     complete(observePrivate: () => Promise<WebRtcDecodedReadiness>, privateCurrent: () => boolean): Promise<BrowserReplacementReceipt>;
+    /** Refuse an unavailable lease before allocating or retiring a renderer. */
+    assertPublicationAvailable(): void;
+    /** Resolves at the physical cut. It never settles the logical operation. */
+    published(): Promise<WebRtcVideoHandoffSelection>;
+    private adopt;
     private perform;
-    /** No original operation budget check: this lease was transferred while
-     * actual Completed+Activated and that deadline were valid. */
+    /** No operation budget check after transfer: the exact physical publication
+     * (or original Completed+Activated) was verified within the original cap. */
     assertActivated(): void;
     borrow(track: MediaStreamTrack): WebRtcPublicVideoLoan;
     close(): Promise<void>;

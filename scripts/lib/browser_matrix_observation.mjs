@@ -773,13 +773,14 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
     }):null;
     Renderer.prototype.audio=function(binding,frame,native){observe(this,binding,frame,'audio',native);return originalAudio.call(this,binding,frame,native);};
     Renderer.prototype.video=function(binding,frame,native){observe(this,binding,frame,'video',native);return originalVideo.call(this,binding,frame,native);};
-    function render(binding,connection,options,onReplacementAudio){
+    function render(binding,connection,options,onReplacementAudio,onReplacementVideo){
         const work=(async()=>{
             const output=binding.surfaces[1];rtc?.attach(connection.id,output);
             const owner=await connection.render({audio:true,
                 ...(globalThis.connectRtcNativeOutputProof===true?{audioOutput:'element'}:{}),
                 video:[{stream:connection.streams.byId(binding.video),canvas:output}],
-                ...(onReplacementAudio?{onReplacementAudio}:{})},options);
+                ...(onReplacementAudio?{onReplacementAudio}:{}),
+                ...(onReplacementVideo?{onReplacementVideo}:{})},options);
             owners.push({owner,index:binding.index,connectionId:connection.id,finished:owner.finished,retirement:owner.retirement,
                 surfaces:binding.surfaces});
             binding.pendingConnection=undefined;
@@ -788,6 +789,33 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
         pendingRenders.add(work);
         void work.then(()=>pendingRenders.delete(work),()=>pendingRenders.delete(work));
         return work;
+    }
+    function recordCut(index,connectionId,publication){
+        const owner=bindings.get(connectionId);
+        const measure=routes[index].measure;if(measure.begin===null)return;
+        const cut={id:connectionId,atMs:performance.now()-measure.begin,
+            basis:Rtc?'validated-receipts-local-public-render-cut':'validated-native-public-cut-observed'};
+        if(rtcSourceFrameWitness){
+            const ledger=measure.publicOwnerIntervals,last=ledger.at(-1);
+            check(ledger.length<3&&last&&last.end_ms===null&&last.owner===routes[index].active
+                &&publication?.previous===last.owner&&typeof publication.operationId==='string'
+                &&publication.operationId.length>0&&publication.operationId.length<=256,
+                'Original validated publication owner chain required');
+            check(cut.atMs>last.start_ms,'Original public cut must advance');
+            last.end_ms=cut.atMs;
+            ledger.push({owner:connectionId,receive_stream_id:owner.video,send_stream_id:owner.sendVideo,start_ms:cut.atMs,end_ms:null,
+                previous:publication.previous,operation_id:publication.operationId,
+                basis:'validated-receipts-local-public-render-cut'});
+            publicBinding(ledger.at(-1),index,measure.begin);
+        }
+        for(const route of routes){
+            if(plan.routes[route.measure.index].session!==plan.routes[index].session)continue;
+            if(route.measure.index!==index||!owner.audioSelected){
+                check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
+                route.measure.audioCuts.push(cut);
+            }
+            if(route.measure.index===index||route.selected.index===index){route.measure.videoCuts.push(cut);route.rendered?.videoCuts.push(cut);}
+        }
     }
     return {
         async attach(index,connection,{audio,video,sendVideo,active=false},options){
@@ -883,48 +911,40 @@ export function browserMatrixObservation(Renderer,plan,Peer,Rtc,{webTransportSta
                     basis:'selected-replacement-audio-before-public-ready'});
                 route.activeAudio=connectionId;
                 owner.audioSelected=true;
+            },selection=>{
+                check(!closed&&!owner.videoSelected&&selection.operationId===publication.operationId
+                    &&selection.sourceConnectionId===publication.previous&&selection.targetConnectionId===connectionId
+                    &&route.active===publication.previous
+                    &&selection.receiverVideoRelease?.profile==='connect-receiver-video-release-v1',
+                    'Original signed physical public video selection required');
+                // This callback runs only after the SDK verifies the actual
+                // published cut and final floor, before the first public draw.
+                // Terminal operation receipt delivery may still be held.
+                recordCut(index,connectionId,publication);
+                route.active=connectionId;owner.videoSelected=selection;
             });
             void owner.renderWork.catch(()=>{});
         },
         activate(index,connectionId,options,publication){const owner=bindings.get(connectionId);check(!closed&&owner?.index===index,'Original prepared observer required');
-            const recordCut=()=>{
-                const measure=routes[index].measure;if(measure.begin===null)return;
-                const cut={id:connectionId,atMs:performance.now()-measure.begin,
-                    basis:Rtc?'validated-receipts-local-public-render-cut':'validated-native-public-cut-observed'};
-                if(rtcSourceFrameWitness){
-                    const ledger=measure.publicOwnerIntervals,last=ledger.at(-1);
-                    check(ledger.length<3&&last&&last.end_ms===null&&last.owner===routes[index].active
-                        &&publication?.previous===last.owner&&typeof publication.operationId==='string'
-                        &&publication.operationId.length>0&&publication.operationId.length<=256,
-                        'Original validated publication owner chain required');
-                    check(cut.atMs>last.start_ms,'Original public cut must advance');
-                    last.end_ms=cut.atMs;
-                    ledger.push({owner:connectionId,receive_stream_id:owner.video,send_stream_id:owner.sendVideo,start_ms:cut.atMs,end_ms:null,
-                        previous:publication.previous,operation_id:publication.operationId,
-                        basis:'validated-receipts-local-public-render-cut'});
-                    publicBinding(ledger.at(-1),index,measure.begin);
-                }
-                for(const route of routes){
-                    if(plan.routes[route.measure.index].session!==plan.routes[index].session)continue;
-                    if(route.measure.index!==index||!owner.audioSelected){
-                        check(route.measure.audioCuts.length<2,'Bounded original Session handoffs');
-                        route.measure.audioCuts.push(cut);
-                    }
-                    if(route.measure.index===index||route.selected.index===index){route.measure.videoCuts.push(cut);route.rendered?.videoCuts.push(cut);}
-                }
-            };
             if(!Rtc){const boundary=owner.readActivation?.();owner.readActivation=undefined;
                 check(!owner.activation,'One original public native observer activation');
                 check(boundary?.audience?.scope==='public'&&boundary.target_connection_id===connectionId,'Original completed public native cut required');owner.activation=boundary;
-                recordCut();routes[index].active=connectionId;return;}
+                recordCut(index,connectionId,publication);routes[index].active=connectionId;return;}
             check(!owner.activating&&(owner.renderWork?owner.audioSelected:owner.pendingConnection),
                 'One original public RTC renderer activation');
             owner.activating=true;
-            // This is the known local public-render cut, after signed receipt
-            // validation. Select before startup so its first actual output is
-            // observed even while render() is still resolving.
-            recordCut();routes[index].active=connectionId;
-            return (owner.renderWork??render(owner,owner.pendingConnection,options)).catch(error=>{
+            if(owner.renderWork){
+                // The original early render owns the physical cut. Settlement
+                // only validates that same selected owner; it cannot cut twice.
+                return owner.renderWork.then(()=>{
+                    check(owner.videoSelected?.operationId===publication?.operationId
+                        &&owner.videoSelected.sourceConnectionId===publication?.previous
+                        &&routes[index].active===connectionId,
+                        'Original physical video publication must precede terminal settlement');
+                });
+            }
+            recordCut(index,connectionId,publication);routes[index].active=connectionId;
+            return render(owner,owner.pendingConnection,options).catch(error=>{
                 if(routes[index].measure.invalid.length<16)routes[index].measure.invalid.push('Original public RTC render activation failed');
                 throw error;
             });},

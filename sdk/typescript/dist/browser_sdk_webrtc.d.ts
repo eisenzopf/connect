@@ -1,6 +1,6 @@
 import { type BrowserReplacementRoot } from "./browser_replacement.js";
 import { BrowserClient, type RequestOptions } from "./browser_client.js";
-import { type WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+import { type WebRtcAudioHandoffSelection, type WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import { type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { BrowserConnectionOptions } from "./browser_media.js";
 import type { BrowserCaptureHandle, BrowserCaptureInput, BrowserRenderHandle } from "./browser_sdk.js";
@@ -77,6 +77,7 @@ export declare class BrowserRtcConnection {
         volume?: number;
         audioOutput?: "element";
         onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
+        onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
     }, options: RequestOptions): Promise<BrowserRenderHandle>;
     close(error?: Error): void;
     shutdown(): Promise<void>;

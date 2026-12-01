@@ -536,6 +536,7 @@ test('activated replacement graph delivers requested volume during held audio pl
   owner.receiveReservation = {intent: {public_stream_id: 'receive'}};
   const lifecycle = Object.assign(Object.create(BrowserWebRtcPublicVideoLifecycle.prototype), {
    original: {reservedContext: () => ({})}, stopped: false,
+   signal: new AbortController().signal, publicationUnavailable: true,
   });
   owner.publicVideoLifecycle = lifecycle;
   const options = {timeoutMs: 500};
@@ -544,6 +545,8 @@ test('activated replacement graph delivers requested volume during held audio pl
   assert.equal(f.gains.length, 1);
   assert.equal(f.gains[0].gain.value, 0, 'original private graph is muted');
   lifecycle.completed = {};
+  lifecycle.publicationUnavailable = false;
+  lifecycle.publication = Promise.resolve({operationId: 'original-root', targetGeneration: 2});
   const playing = originalDeferred(), notification = originalDeferred(), abort = new AbortController();
   f.elements[0].play = () => { playing.resolve(); return notification.promise; };
   const pending = owner.render(input, {...options, signal: abort.signal});

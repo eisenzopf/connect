@@ -72,6 +72,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
     roles;
     budget;
     trackTask;
+    retire;
     phaseOwner;
     cancel = new AbortController();
     signal;
@@ -83,15 +84,47 @@ export class BrowserWebRtcPublicVideoLifecycle {
     audioHandoff;
     audioHandoffClosed = false;
     stopped = false;
-    constructor(original, peer, roles, scope, budget, signal, trackTask) {
+    publicationUnavailable = false;
+    publicationPhase;
+    publishedRelease;
+    stopPublications;
+    resolvePublication;
+    rejectPublication;
+    publication = new Promise((yes, no) => {
+        this.resolvePublication = yes;
+        this.rejectPublication = no;
+    });
+    constructor(original, peer, roles, scope, budget, signal, trackTask, retire) {
         this.original = original;
         this.peer = peer;
         this.roles = roles;
         this.budget = budget;
         this.trackTask = trackTask;
+        this.retire = retire;
         const context = original.reservedContext();
         this.phaseOwner = new WebRtcPublicVideoPhaseOwner(context.root, scope, context.reservation, context.challenge.target_generation, context.challenge.nonce, context.bridgeOptIn);
         this.signal = AbortSignal.any([signal, this.cancel.signal]);
+        void this.publication.catch(() => { });
+        const stopPublications = original.onReservedPublication(value => {
+            if (this.completed)
+                this.assertActivated();
+            else
+                this.check();
+            if (!this.publicationPhase)
+                throw invalid();
+            const raw = original.reservedPublication(value, this.publicationPhase);
+            this.adopt(raw, this.publicationPhase, value);
+        }, error => {
+            this.rejectPublication(error);
+            this.retire(error instanceof Error ? error : invalid());
+            void this.trackTask(this.close(), true).catch(() => { });
+        });
+        // onEvent may synchronously deliver a bounded retained notification.
+        // A refusal during registration still owns and removes this listener.
+        if (this.stopped)
+            stopPublications();
+        else
+            this.stopPublications = stopPublications;
     }
     check() {
         if (this.stopped || this.signal.aborted)
@@ -173,8 +206,54 @@ export class BrowserWebRtcPublicVideoLifecycle {
         void this.perform(observePrivate, privateCurrent).then(resolve, reject);
         return promise;
     }
+    /** Refuse an unavailable lease before allocating or retiring a renderer. */
+    assertPublicationAvailable() {
+        if (this.publicationUnavailable || this.stopped)
+            throw new ConnectError("unsupported-media-profile", "Reserved B has no original published decoded lease");
+    }
+    /** Resolves at the physical cut. It never settles the logical operation. */
+    published() {
+        if (this.signal.aborted)
+            return Promise.reject(cancelled());
+        this.assertPublicationAvailable();
+        return this.publication;
+    }
+    adopt(raw, phase, publication) {
+        if (this.provisional)
+            requireWebRtcBridgeRelease(raw, this.provisional, this.original.reservedContext().root, phase);
+        if (this.completed) {
+            if (bridgeCanonical(raw) !== bridgeCanonical(this.publishedRelease))
+                throw invalid();
+            return;
+        }
+        this.check();
+        if (!this.observation || !this.phaseOwner.accepts(phase))
+            throw invalid();
+        const peer = new WeakRef(this.peer), roles = new WeakRef(this.roles), binding = this.roles.binding("public");
+        if (!binding)
+            throw invalid();
+        const track = new WeakRef(binding.track), receiver = new WeakRef(binding.receiver), owner = this.phaseOwner, mid = phase.binding.mid;
+        const releaseOwner = new ReceiverVideoReleaseOwner(receiverScope(this.original.reservedContext().root, phase), { carrier: "webrtc-rtp", physical_writer_incarnation: phase.binding.physical_writer_incarnation, primary_ssrc: phase.binding.primary_ssrc }, () => {
+            const p = peer.deref(), r = roles.deref()?.binding("public");
+            return !!p && owner.exactLocalPeer(p) && !!r && r.track === track.deref() && r.receiver === receiver.deref() && r.mid === mid && r.track.readyState === "live" && !['closed', 'failed'].includes(p.connectionState);
+        });
+        const release = releaseOwner.observe(raw, { operationRecordId: phase.operation_record_id, operationId: phase.operation_id, targetConnectionId: phase.target_connection_id, releaseAuthorized: true });
+        const picture = publication
+            ? this.observation.takePublished(phase, binding.track, this.original, publication)
+            : this.observation.take(phase, binding.track);
+        if (!picture) {
+            releaseOwner.close();
+            throw invalid();
+        }
+        this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner);
+        this.publishedRelease = release;
+        this.observation = undefined;
+        const { root, challenge } = this.original.reservedContext();
+        this.resolvePublication(Object.freeze({ operationId: root.operationId, sourceConnectionId: root.sourceConnectionId,
+            targetConnectionId: root.targetConnectionId, targetGeneration: challenge.target_generation, receiverVideoRelease: release }));
+    }
     async perform(observePrivate, privateCurrent) {
-        let adopted = false, terminal;
+        let terminal;
         try {
             let current, phase;
             for (;;) {
@@ -296,6 +375,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
             this.prearmed = undefined;
             this.check();
             const marker = this.observation.readiness;
+            this.publicationPhase = phase;
             this.audioHandoffClosed = true;
             if (this.audioHandoff) {
                 // The verified status binds the exact receiving peer to the
@@ -324,6 +404,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
             let decodedReady = false;
             const sendPublic = async (original) => {
                 this.check();
+                if (this.completed)
+                    return;
                 this.observation.assertCurrent();
                 attempts++;
                 try {
@@ -363,28 +445,9 @@ export class BrowserWebRtcPublicVideoLifecycle {
                     const raw = this.original.reservedReceiverWitness(current, true);
                     if (raw === undefined)
                         throw invalid();
-                    if (this.provisional)
-                        requireWebRtcBridgeRelease(raw, this.provisional, this.original.reservedContext().root, phase);
-                    // Both paths release only the original decoder. An overlapping
-                    // incumbent can advance its final floor after private readiness.
-                    const peer = new WeakRef(this.peer), roles = new WeakRef(this.roles), binding = this.roles.binding("public");
-                    if (!binding)
-                        throw invalid();
-                    const track = new WeakRef(binding.track), receiver = new WeakRef(binding.receiver), owner = this.phaseOwner, mid = phase.binding.mid;
-                    const releaseOwner = new ReceiverVideoReleaseOwner(receiverScope(this.original.reservedContext().root, phase), { carrier: "webrtc-rtp", physical_writer_incarnation: phase.binding.physical_writer_incarnation, primary_ssrc: phase.binding.primary_ssrc }, () => {
-                        const p = peer.deref(), r = roles.deref()?.binding("public");
-                        return !!p && owner.exactLocalPeer(p) && !!r && r.track === track.deref() && r.receiver === receiver.deref() && r.mid === mid && r.track.readyState === "live" && !['closed', 'failed'].includes(p.connectionState);
-                    });
-                    releaseOwner.observe(raw, { operationRecordId: phase.operation_record_id, operationId: phase.operation_id, targetConnectionId: phase.target_connection_id, releaseAuthorized: true });
-                    this.check();
-                    const picture = this.observation.take(phase, binding.track);
-                    if (!picture)
-                        throw invalid();
-                    this.completed = new CompletedPublicVideo(picture, binding.track, releaseOwner);
-                    adopted = true;
-                    this.observation = undefined;
-                    this.peer = undefined;
-                    this.roles = undefined;
+                    this.adopt(raw, phase);
+                    this.stopPublications?.();
+                    this.stopPublications = undefined;
                     return receipt;
                 }
                 if (current.state === "completed")
@@ -403,12 +466,22 @@ export class BrowserWebRtcPublicVideoLifecycle {
         }
         catch (error) {
             terminal = error;
+            this.rejectPublication(error);
             this.audioHandoff?.fail(error);
             this.audioHandoff = undefined;
+            // An uncertain terminal read cannot withdraw an installed decoder.
+            // Explicit refusal, protocol corruption and physical cancellation do.
+            if (this.completed && !recoverableReadinessFailure(error)) {
+                this.retire(error instanceof Error ? error : invalid());
+                await this.close();
+            }
             throw error;
         }
         finally {
-            if (!adopted) {
+            if (!this.completed) {
+                this.publicationUnavailable = true;
+                this.stopPublications?.();
+                this.stopPublications = undefined;
                 const observation = this.observation ?? this.prearmed;
                 this.observation = undefined;
                 this.prearmed = undefined;
@@ -426,8 +499,8 @@ export class BrowserWebRtcPublicVideoLifecycle {
             }
         }
     }
-    /** No original operation budget check: this lease was transferred while
-     * actual Completed+Activated and that deadline were valid. */
+    /** No operation budget check after transfer: the exact physical publication
+     * (or original Completed+Activated) was verified within the original cap. */
     assertActivated() {
         if (this.stopped || !this.completed)
             throw new ConnectError("unsupported-media-profile", "Reserved B has no original activated decoded lease");
@@ -443,6 +516,9 @@ export class BrowserWebRtcPublicVideoLifecycle {
         this.stopped = true;
         this.cancel.abort();
         this.phaseOwner.close();
+        this.stopPublications?.();
+        this.stopPublications = undefined;
+        this.rejectPublication(cancelled());
         this.audioHandoff?.fail(cancelled());
         this.audioHandoff = undefined;
         const pending = this.observation ?? this.prearmed, completed = this.completed;

@@ -371,6 +371,15 @@ class OriginalVideoObservation {
     take(activated, track) {
         if (!this.marker || this.adopted || !this.owner?.activated(activated))
             return undefined;
+        return this.transfer(track);
+    }
+    takePublished(phase, track, original, publication) {
+        if (!this.marker || this.adopted || !this.owner?.accepts(phase))
+            return undefined;
+        original.reservedPublication(publication, phase);
+        return this.transfer(track);
+    }
+    transfer(track) {
         this.assertCurrent();
         if (this.original.track !== track || !this.picture || this.presented < 1)
             return undefined;

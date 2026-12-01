@@ -52,6 +52,7 @@ export interface ReceiverRtpOutput {
     readonly rtpTimestamp: number;
     readonly presentedFrames: number;
 }
+export declare function parseReceiverVideoRelease(value: unknown, expected: ReceiverVideoReleaseScope, identity: ExactReceiverIdentity): Readonly<ReceiverVideoRelease>;
 /** One owner for the actual warmed receiver/decoder and original operation.
  * ownsPhysical MUST perform only existing local identity/state checks, no SQL,
  * registry admission, network IO, or locks. State-change retirement closes owner.

@@ -28,7 +28,7 @@ function scope(value) {
 function sameScope(a, b) {
     return scopeFields.every(key => a[key] === b[key]);
 }
-function parse(value, expected, identity) {
+export function parseReceiverVideoRelease(value, expected, identity) {
     const v = closed(value, ["profile", ...scopeFields, "original_frame", "floor"]);
     if (v.profile !== "connect-receiver-video-release-v1" || !sameScope(v, expected))
         throw invalid();
@@ -98,7 +98,7 @@ export class ReceiverVideoReleaseOwner {
         this.check();
         if (original.operationRecordId !== this.scope.operation_record_id || original.operationId !== this.scope.operation_id || original.targetConnectionId !== this.scope.target_connection_id || original.releaseAuthorized !== true)
             throw invalid();
-        const parsed = parse(value, this.scope, this.identity);
+        const parsed = parseReceiverVideoRelease(value, this.scope, this.identity);
         const stable = canonicalJson(parsed);
         if (this.rawIdentity !== undefined && stable !== this.rawIdentity)
             throw invalid();

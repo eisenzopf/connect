@@ -18,7 +18,7 @@ import { BrowserClient, type RequestOptions } from "./browser_client.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveRoles } from "./browser_webrtc_receive_roles.js";
-import { BrowserWebRtcPublicVideoLifecycle, type WebRtcAudioHandoffSelection, type WebRtcPublicVideoLoan } from "./browser_webrtc_public_video_lifecycle.js";
+import { BrowserWebRtcPublicVideoLifecycle, type WebRtcAudioHandoffSelection, type WebRtcVideoHandoffSelection, type WebRtcPublicVideoLoan } from "./browser_webrtc_public_video_lifecycle.js";
 import { type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import { CanonicalWebRtcSignaling } from "./browser_webrtc_signaling.js";
 import { browserIceConfiguration } from "./browser_ice.js";
@@ -460,7 +460,7 @@ export class BrowserRtcConnection {
                             recordId:root.recordId,operationId:root.operationId,targetConnectionId:root.targetConnectionId,
                             audioStreamId:input.audio!,previewStreamId:owner.receiveReservation.intent.preview_stream_id,
                             publicStreamId:owner.receiveReservation.intent.public_stream_id,
-                        },budget,signal,(work,cleanup)=>owner.tasks.track(work,cleanup));
+                        },budget,signal,(work,cleanup)=>owner.tasks.track(work,cleanup),error=>owner.close(error));
                         owner.publicVideoLifecycle=lifecycle;
                         return lifecycle.complete(
                             ()=>observeWebRtcDecodedReadiness(owner.peer,{id:audio.streamId,track:audio.track},
@@ -938,6 +938,7 @@ export class BrowserRtcConnection {
             volume?: number;
             audioOutput?: "element";
             onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
+            onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
         },
         options: RequestOptions,
     ): Promise<BrowserRenderHandle> {
@@ -951,8 +952,8 @@ export class BrowserRtcConnection {
         const onReplacementAudio = input.onReplacementAudio;
         if (reservedVideo) {
             if (!this.publicVideoLifecycle) throw new ConnectError("unsupported-media-profile", "Reserved public B has no typed activated decoder lease");
-            if (!onReplacementAudio) this.publicVideoLifecycle.assertActivated();
-        } else if (onReplacementAudio) {
+            this.publicVideoLifecycle.assertPublicationAvailable();
+        } else if (onReplacementAudio || input.onReplacementVideo) {
             throw unsupported();
         }
         if (this.renderOwner && !this.renderOwner.diagnostics.closed)
@@ -969,7 +970,8 @@ export class BrowserRtcConnection {
             volume > 1 ||
             Object.keys(video).length > 8 ||
             (input.audioOutput !== undefined && (!directAudio || !audio)) ||
-            (onReplacementAudio !== undefined && (typeof onReplacementAudio !== "function" || !audio || volume === 0))
+            (onReplacementAudio !== undefined && (typeof onReplacementAudio !== "function" || !audio || volume === 0)) ||
+            (input.onReplacementVideo !== undefined && (typeof input.onReplacementVideo !== "function" || !Object.keys(video).length))
         )
             throw new ConnectError(
                 "invalid-request",
@@ -1169,6 +1171,7 @@ export class BrowserRtcConnection {
         };
         const audioPlaying = () => directAudio ? playout?.paused === false : context?.state === "running";
         let concurrentAudio: Promise<void> | undefined;
+        let videoSelection: WebRtcVideoHandoffSelection | undefined;
         let handoff: ReturnType<BrowserWebRtcPublicVideoLifecycle["reserveAudioHandoff"]> | undefined;
         signal.addEventListener("abort", cancelled, { once: true });
         try {
@@ -1179,6 +1182,10 @@ export class BrowserRtcConnection {
             const audioSelection = onReplacementAudio
                 ? await budget.run(() => (handoff = this.publicVideoLifecycle!.reserveAudioHandoff()).ready, signal)
                 : undefined;
+            // Without the explicit overlapping audio handoff, no public output
+            // starts until the original signed physical release is installed.
+            if (reservedVideo && !onReplacementAudio)
+                await budget.run(() => this.publicVideoLifecycle!.published(), signal);
             this.check();
             if (audio) {
                 const track = this.remote.get(this.input.audio!);
@@ -1244,9 +1251,12 @@ export class BrowserRtcConnection {
                     await startAudio();
                 }
             }
-            // The audio renderer may already be selected. The public video
-            // surface still waits for the exact signed completion.
-            if (Object.keys(video).length && this.replacementCompletion) {
+            // The same warmed B can be public as soon as the physical cut is
+            // signed. A delayed journal/operation receipt is not a media gate.
+            if (Object.keys(video).length && reservedVideo) {
+                videoSelection = await budget.run(() => this.publicVideoLifecycle!.published(), signal);
+                this.check();if (stopped) throw closed();
+            } else if (Object.keys(video).length && this.replacementCompletion) {
                 await budget.run(async () => {
                     try {
                         await this.replacementCompletion!;
@@ -1305,7 +1315,7 @@ export class BrowserRtcConnection {
                 const requirePresentationFloor = !!adopted ||
                     (replacement && !this.replacementVideoPresented);
                 // Read only for first-public eligibility, after validated
-                // completion AND return from the exact decoder take.
+                // physical publication AND return from the exact decoder take.
                 // Callback delivery alone cannot date native composition.
                 const presentationBoundary = requirePresentationFloor ? performance.now() : 0;
                 const element = adopted?.element ?? document.createElement("video");
@@ -1336,6 +1346,7 @@ export class BrowserRtcConnection {
                 if (requirePresentationFloor &&
                     (!Number.isFinite(presentationBoundary) || presentationBoundary < 0))
                     throw new ConnectError("media", "Original video presentation boundary unavailable");
+                if (videoSelection) input.onReplacementVideo?.(videoSelection);
                 let presented = adopted?.presentedFloor;
                 let firstPainted = false;
                 const paint: VideoFrameRequestCallback = (_now, metadata) => {

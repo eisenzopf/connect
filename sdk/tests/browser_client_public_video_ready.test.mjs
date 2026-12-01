@@ -175,3 +175,26 @@ test('canonical replacement status accepts a final receiver floor with either wa
     assert.throws(()=>validateBrowserCanonical(preCut));
     validateBrowserCanonical({...preCut,payload:{...preCut.payload,webrtc_public_video_bridge:bridge}});
 });
+
+for(const algorithm of ['EdDSA','ES256'])test(`${algorithm} verified physical publication is immutable before every listener and the bounded queue`,async()=>{
+    for(const queued of [false,true])await boundary(async({client,f})=>{
+        const release={profile:'connect-receiver-video-release-v1',operation_record_id:'record',operation_id:'move',reservation_id:'reservation',source_connection_id:'old',target_connection_id:'target',stream_id:'public-b',stream_generation:1,connection_generation:1,target_generation:2,source_cut_id:'cut',original_frame:{realm:'b'.repeat(32),ordinal:'8',last_old_ordinal:'7'},floor:{carrier:'webrtc-rtp',physical_writer_incarnation:'a'.repeat(32),primary_ssrc:44,first_public_rtp_timestamp:15000}};
+        const payload={streams:[{strm_id:'public-b',kind:'video',direction:'recvonly',stream_local_id:3,codec:{name:'vp8',params:{sample_rate:90000,channels:1,payload_type:96}}}],receiver_video_release:release};
+        let first,resolve;const observed=new Promise(yes=>{resolve=yes;});
+        const install=()=>client.onEvent(frame=>{
+            first=frame;
+            assert.throws(()=>{frame.payload.receiver_video_release.floor.first_public_rtp_timestamp=0;},TypeError);
+            assert.throws(()=>{frame.operation_id='foreign';},TypeError);
+            assert.throws(()=>{frame.payload.streams[0].direction='sendrecv';},TypeError);
+            if(queued)resolve(frame);
+        });
+        let stop;if(!queued)stop=install();
+        const stopSecond=queued?undefined:client.onEvent(resolve);
+        await f.socket().emit('connection.ready',payload,undefined,{cid:'room',sid:'session',connid:'target',operation_id:'move'});
+        if(queued){await new Promise(yes=>setTimeout(yes,0));stop=install();}
+        const frame=await observed;
+        assert.equal(frame,first);assert.equal(frame.payload.receiver_video_release.floor.first_public_rtp_timestamp,15000);
+        assert.equal(frame.payload.streams[0].direction,'recvonly');assert.equal(frame.operation_id,'move');
+        stop();stopSecond?.();
+    },{algorithm});
+});

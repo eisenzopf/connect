@@ -1,5 +1,7 @@
 import { postCutRtpEligible, type WebRtcBridgeFeeding, type WebRtcBridgeReadyMarker, type WebRtcReceiverPostCut } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserDeadline } from "./browser_deadline.js";
+import type { BrowserWebRtcReplacement } from "./browser_webrtc_replacement.js";
+import type { JsonObject } from "./uctp_json.js";
 import type { ReceiverRtpOutput } from "./browser_receiver_video_release.js";
 import { ConnectError } from "./errors.js";
 import type { WebRtcPreparedVideo } from "./browser_webrtc_readiness.js";
@@ -26,6 +28,7 @@ export interface WebRtcPreparedPublicVideo {
     /** SAME exact receiver callback. Absence cannot be replaced by stats or a clock. */
     lastDecodedRtpOutput(): Readonly<ReceiverRtpOutput> | undefined;
     take(activated: Readonly<WebRtcPublicVideoPhase>, track: MediaStreamTrack): WebRtcPreparedVideo | undefined;
+    takePublished(phase: Readonly<WebRtcPublicVideoPhase>, track: MediaStreamTrack, original: BrowserWebRtcReplacement, publication: JsonObject): WebRtcPreparedVideo | undefined;
     release(): Promise<void>;
 }
 export interface WebRtcPreCutPublicVideo extends WebRtcPreparedPublicVideo {
@@ -317,6 +320,14 @@ class OriginalVideoObservation implements WebRtcPreCutPublicVideo {
     }
     take(activated: Readonly<WebRtcPublicVideoPhase>, track: MediaStreamTrack): WebRtcPreparedVideo | undefined {
         if (!this.marker || this.adopted || !this.owner?.activated(activated)) return undefined;
+        return this.transfer(track);
+    }
+    takePublished(phase: Readonly<WebRtcPublicVideoPhase>, track: MediaStreamTrack, original: BrowserWebRtcReplacement, publication: JsonObject): WebRtcPreparedVideo | undefined {
+        if (!this.marker || this.adopted || !this.owner?.accepts(phase)) return undefined;
+        original.reservedPublication(publication, phase);
+        return this.transfer(track);
+    }
+    private transfer(track: MediaStreamTrack): WebRtcPreparedVideo | undefined {
         this.assertCurrent();
         if (this.original!.track !== track || !this.picture || this.presented < 1) return undefined;
         const element = this.picture;

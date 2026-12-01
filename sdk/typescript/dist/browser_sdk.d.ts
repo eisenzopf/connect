@@ -1,6 +1,6 @@
 import { type BrowserRawCanonical } from "./browser_sdk_raw.js";
-import type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
-export type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+import type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+export type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import { type BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRenderRetirement } from "./browser_render_retirement.js";
 export type { BrowserRawCanonical, BrowserValidatedEnvelope, } from "./browser_sdk_raw.js";
@@ -498,6 +498,9 @@ export declare class BrowserConnection {
         /** For a prepared WebRTC bridge target. Called when its original
          * decoded audio output starts, before the SDK submits public Ready. */
         onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
+        /** Synchronous selection of this exact public B output after its
+         * signed physical cut, independently of terminal operation settlement. */
+        onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
     }, options: BrowserSdkRequestOptions): Promise<BrowserRenderHandle>;
 }
 export declare class BrowserStream {

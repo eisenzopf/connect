@@ -19,6 +19,9 @@ import {
 import { identifier, type Scope } from "./uctp_wire.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
+import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
+import { receiverScope } from "./browser_webrtc_public_video_bridge.js";
+import { parseReceiverVideoRelease } from "./browser_receiver_video_release.js";
 
 export interface WebRtcReplacementChallenge {
     readonly nonce: string;
@@ -81,6 +84,7 @@ export class BrowserWebRtcReplacement {
     private bridgeReadyOffer?:JsonObject;
     private bridgeOptIn?:Readonly<WebRtcBridgeOptIn>;
     private readonly originalObservations = new WeakSet<JsonObject>();
+    private readonly originalPublications = new WeakSet<JsonObject>();
     constructor(
         private readonly client: BrowserClient,
         root: BrowserReplacementRoot,
@@ -302,6 +306,50 @@ export class BrowserWebRtcReplacement {
         if (!this.originalObservations.has(value) || value.state!=="completed" || !this.publicReadyOffer)
             throw protocol("Original public video completion is unproved");
         return this.completedReceipt(value);
+    }
+    /** A signed physical publication is independent of the operation journal.
+     * Only this original physical control client's verified event path can
+     * create its immutable identity. No status or caller option can create it. */
+    onReservedPublication(observe: (value: JsonObject) => void, fail: (error: unknown) => void): () => void {
+        this.reservedContext();
+        return this.client.onEvent(frame => {
+            if (frame.type !== "connection.ready" || frame.cid !== this.root.conversationId ||
+                frame.sid !== this.root.sessionId || frame.connid !== this.root.targetConnectionId ||
+                frame.operation_id !== this.root.operationId || frame.payload.receiver_video_release === undefined) return;
+            try {
+                if (frame.in_reply_to !== undefined || !this.publicReadyOffer || this.refused)
+                    throw protocol("Original public video publication preceded its readiness");
+                const value = originalStatusSnapshot(frame.payload);
+                this.originalPublications.add(value);
+                observe(value);
+            } catch (error) { fail(error); }
+        });
+    }
+    reservedPublication(value: JsonObject, phase: Readonly<WebRtcPublicVideoPhase>) {
+        const context = this.reservedContext();
+        if (!this.originalPublications.has(value) || !this.publicReadyOffer || this.refused ||
+            phase.reservation_id !== context.reservation.intent.reservation_id ||
+            phase.operation_record_id !== this.root.recordId || phase.operation_id !== this.root.operationId ||
+            phase.target_connection_id !== this.root.targetConnectionId || phase.target_generation !== context.challenge.target_generation)
+            throw protocol("Original public video publication is unproved");
+        const marker = this.publicReadyOffer.replacement_preparation;
+        if (!jsonObject(marker) || !jsonObject(marker.public_video_readiness) ||
+            marker.public_video_readiness.source_cut_id !== phase.source_cut_id ||
+            canonicalJson(marker.public_video_readiness.binding) !== canonicalJson(phase.binding as unknown as JsonObject))
+            throw protocol("Published public video changed the original decoded binding");
+        const streams = value.streams;
+        if (!Array.isArray(streams) || streams.length !== 1 || !jsonObject(streams[0]))
+            throw protocol("Publication must name only the original public B stream");
+        const stream = streams[0], codec = stream.codec;
+        if (stream.strm_id !== phase.binding.stream_id || stream.kind !== "video" || stream.direction !== "recvonly" ||
+            !positive(stream.stream_local_id) || stream.stream_local_id > 65535 || !jsonObject(codec) ||
+            codec.name !== phase.binding.codec || !jsonObject(codec.params) ||
+            codec.params.sample_rate !== phase.binding.clock_rate_hz || codec.params.payload_type !== phase.binding.payload_type)
+            throw protocol("Published public video stream differs from the original receiver");
+        return parseReceiverVideoRelease(value.receiver_video_release, receiverScope(this.root, phase), {
+            carrier: "webrtc-rtp", physical_writer_incarnation: phase.binding.physical_writer_incarnation,
+            primary_ssrc: phase.binding.primary_ssrc,
+        });
     }
     /** Same frozen private A/audio observation. Only an original signed
      * pre-cut read can permit replay; no decoder is observed again. */

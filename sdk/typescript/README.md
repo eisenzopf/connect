@@ -50,9 +50,15 @@ A WebRTC connection can select the browser's native audio element with
 The renderer owns playback, volume, pause, resume and cleanup. Omitting
 `audioOutput` selects the WebAudio graph. For a prepared WebRTC handoff target,
 `onReplacementAudio` lets the application select the successor's audio before the
-SDK submits public Ready. Keep the original connection active through the signed
-completion. Use the validated completion to switch public video and retire the
-original.
+SDK submits public Ready. Start that target's render before waiting for completion.
+Its synchronous `onReplacementVideo` callback selects the public surface only after
+the SDK validates the signed physical publication and exact final receiver floor.
+The same warmed decoder can then render while the first operation completion is
+still pending. Private decode readiness alone never releases public pixels.
+Keep the original operation reference and await its terminal receipt separately
+before retiring the original control owner; publication does not settle the journal.
+The original deadline is unchanged. Once published, the renderer remains owned by
+its exact live connection and stops when that physical authority retires.
 
 Source and API documentation: https://github.com/eisenzopf/connect
 

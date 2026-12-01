@@ -36,7 +36,7 @@ async function rtcRenderFixture(run){
         }
         capture(){return 'original-capture';}
         async render(input,options){
-            renders.push({id:this.input.connectionId,options});
+            renders.push({id:this.input.connectionId,input,options});
             if(this.failure)throw this.failure;
             const context=new AudioContext();context.createMediaStreamSource({}).connect(context.destination);
             if(this.wait)await rendering;
@@ -145,6 +145,25 @@ test('RTC public rendering waits for validated activation and observes its first
         'First actual public target output counts while startup resolves; retired old output is excluded');
     assert.throws(()=>f.observer.activate(0,'target',options),'One renderer activation per original binding');
     f.release();await activation;
+}));
+
+test('early RTC renderer records the signed physical video cut before terminal activation and never records it twice',()=>rtcRenderFixture(async f=>{
+    const old=f.connection('old'),target=f.connection('target',{wait:true});
+    await f.observer.attach(0,old,{audio:'old-audio',video:'old-video',active:true},{timeoutMs:500});
+    f.observer.start({originMs:performance.now()-2000});
+    await f.observer.attach(0,target,{audio:'target-audio',video:'target-video'},{timeoutMs:400});
+    const publication={operationId:'original-move',previous:'old'};
+    f.observer.prepareHandoff(0,'target',{timeoutMs:300},publication);await f.flush();
+    const input=f.renders.at(-1).input;
+    const selection={operationId:'original-move',sourceConnectionId:'old',targetConnectionId:'target',targetGeneration:2};
+    input.onReplacementAudio(selection);
+    const cuts=()=>f.observer.report().routes[0].video.transition_coverage.original_public_cuts;
+    assert.equal(cuts().length,0,'Selected audio and hidden decoded B do not publish video');
+    input.onReplacementVideo({...selection,receiverVideoRelease:{profile:'connect-receiver-video-release-v1'}});
+    const originalCuts=cuts();assert.equal(originalCuts.length,1);assert.equal(originalCuts[0].id,'target');
+    assert.throws(()=>input.onReplacementVideo({...selection,receiverVideoRelease:{profile:'connect-receiver-video-release-v1'}}));
+    f.release();await f.observer.activate(0,'target',{timeoutMs:200},publication);
+    assert.deepEqual(cuts(),originalCuts,'Later same-root completion cannot move the actual public cut');
 }));
 
 test('an unactivated RTC candidate releases surfaces without claiming a renderer or starting playback',()=>rtcRenderFixture(async f=>{

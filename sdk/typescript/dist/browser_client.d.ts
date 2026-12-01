@@ -76,7 +76,9 @@ export declare class BrowserClient {
     private check;
     private bound;
     private pump;
-    /** Notifications are hints. Use operation.get/snapshots for authoritative state. */
+    /** Notifications are hints for journal state; use operation.get/snapshots.
+     * A scoped connection.ready receiver release separately describes the exact
+     * published physical media owner. It never settles a logical operation. */
     onEvent(callback: (event: Envelope) => void): () => void;
     /** Owned capture, codecs and media routes retire with the physical control peer. */
     onClose(callback: (error: Error) => void): () => void;

@@ -2448,6 +2448,7 @@ export class BrowserConnection {
             (input.audio !== undefined && typeof input.audio !== "boolean") ||
             (input.audioOutput !== undefined && (input.audioOutput !== "element" || input.audio === false)) ||
             (input.onReplacementAudio !== undefined && typeof input.onReplacementAudio !== "function") ||
+            (input.onReplacementVideo !== undefined && typeof input.onReplacementVideo !== "function") ||
             (input.video !== undefined &&
                 (!Array.isArray(input.video) || input.video.length > 8)))
             invalid();
@@ -2460,15 +2461,15 @@ export class BrowserConnection {
                 invalid();
             video[v.stream.id] = v.canvas;
         }
-        const audio = input.audio, volume = input.volume, audioOutput = input.audioOutput, onReplacementAudio = input.onReplacementAudio, budget = new Budget(options), { native, s, peer, epoch } = await this.native(budget.options());
+        const audio = input.audio, volume = input.volume, audioOutput = input.audioOutput, onReplacementAudio = input.onReplacementAudio, onReplacementVideo = input.onReplacementVideo, budget = new Budget(options), { native, s, peer, epoch } = await this.native(budget.options());
         if (s.renderers.has(this.id))
             throw new BrowserSdkError("conflict", "read-only");
-        if ((audioOutput || onReplacementAudio) && !(native instanceof BrowserRtcConnection))
+        if ((audioOutput || onReplacementAudio || onReplacementVideo) && !(native instanceof BrowserRtcConnection))
             throw new BrowserSdkError("unsupported", "read-only");
         let renderer;
         try {
             renderer = await s.cleanup.track(native instanceof BrowserRtcConnection
-                ? native.render({ audio, video, volume, audioOutput, onReplacementAudio }, budget.options())
+                ? native.render({ audio, video, volume, audioOutput, onReplacementAudio, onReplacementVideo }, budget.options())
                 : BrowserMediaRenderer.open(native, {
                     audio,
                     video,

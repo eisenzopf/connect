@@ -149,6 +149,7 @@ export type {
     BrowserRenderHandle,
     BrowserRenderRetirement,
     WebRtcAudioHandoffSelection,
+    WebRtcVideoHandoffSelection,
     BrowserConnection,
     BrowserStream,
     BrowserNonEmpty,

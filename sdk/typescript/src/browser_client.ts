@@ -496,6 +496,18 @@ export class BrowserClient {
             for (const frame of codec.push(value)) {
                 await verifyEnvelope(frame, this.options.server);
                 this.check();
+                if (frame.type === "connection.ready" && frame.payload.receiver_video_release !== undefined) {
+                    // This receipt can release public pixels. Preserve its
+                    // signed bytes before any application listener sees it,
+                    // including when it waits in the bounded event queue.
+                    const freeze = (value: unknown): void => {
+                        if (value !== null && typeof value === "object") {
+                            for (const child of Object.values(value)) freeze(child);
+                            Object.freeze(value);
+                        }
+                    };
+                    freeze(frame);
+                }
                 const now = Date.now();
                 for (const [id, time] of this.seen)
                     if (time <= now - 60000) this.seen.delete(id);
@@ -549,7 +561,9 @@ export class BrowserClient {
             }
         }
     }
-    /** Notifications are hints. Use operation.get/snapshots for authoritative state. */
+    /** Notifications are hints for journal state; use operation.get/snapshots.
+     * A scoped connection.ready receiver release separately describes the exact
+     * published physical media owner. It never settles a logical operation. */
     onEvent(callback: (event: Envelope) => void): () => void {
         this.check();
         if (this.listeners.size >= 16)

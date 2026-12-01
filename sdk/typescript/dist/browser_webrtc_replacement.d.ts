@@ -6,6 +6,7 @@ import { type JsonObject } from "./uctp_json.js";
 import { type Scope } from "./uctp_wire.js";
 import type { OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
 import type { WebRtcPublicVideoReadyMarker } from "./browser_webrtc_public_video_readiness.js";
+import type { WebRtcPublicVideoPhase } from "./browser_webrtc_public_video_phase.js";
 export interface WebRtcReplacementChallenge {
     readonly nonce: string;
     readonly source_generation: number;
@@ -43,6 +44,7 @@ export declare class BrowserWebRtcReplacement {
     private bridgeReadyOffer?;
     private bridgeOptIn?;
     private readonly originalObservations;
+    private readonly originalPublications;
     constructor(client: BrowserClient, root: BrowserReplacementRoot, receiveReservation?: OriginalWebRtcReceiveReservation | undefined);
     get mayHaveCommitted(): boolean;
     get challenge(): WebRtcReplacementChallenge;
@@ -69,6 +71,11 @@ export declare class BrowserWebRtcReplacement {
     private checkReservedStatus;
     reservedStatus(options: RequestOptions): Promise<JsonObject>;
     reservedCompleted(value: JsonObject): BrowserReplacementReceipt;
+    /** A signed physical publication is independent of the operation journal.
+     * Only this original physical control client's verified event path can
+     * create its immutable identity. No status or caller option can create it. */
+    onReservedPublication(observe: (value: JsonObject) => void, fail: (error: unknown) => void): () => void;
+    reservedPublication(value: JsonObject, phase: Readonly<WebRtcPublicVideoPhase>): Readonly<import("./browser_receiver_video_release.js").ReceiverVideoRelease>;
     /** Same frozen private A/audio observation. Only an original signed
      * pre-cut read can permit replay; no decoder is observed again. */
     reservedPrivateReady(evidence: WebRtcDecodedReadiness, options: RequestOptions, original?: JsonObject): Promise<void>;

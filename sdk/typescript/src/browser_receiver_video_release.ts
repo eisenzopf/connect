@@ -77,7 +77,7 @@ function scope(value: ReceiverVideoReleaseScope): Readonly<ReceiverVideoReleaseS
 function sameScope(a: ReceiverVideoReleaseScope, b: ReceiverVideoReleaseScope): boolean {
     return scopeFields.every(key => a[key] === b[key]);
 }
-function parse(value: unknown, expected: ReceiverVideoReleaseScope, identity: ExactReceiverIdentity): Readonly<ReceiverVideoRelease> {
+export function parseReceiverVideoRelease(value: unknown, expected: ReceiverVideoReleaseScope, identity: ExactReceiverIdentity): Readonly<ReceiverVideoRelease> {
     const v = closed(value, ["profile", ...scopeFields, "original_frame", "floor"]);
     if (v.profile !== "connect-receiver-video-release-v1" || !sameScope(v as unknown as ReceiverVideoReleaseScope, expected)) throw invalid();
     const frame = closed(v.original_frame, ["realm", "ordinal", "last_old_ordinal"]);
@@ -134,7 +134,7 @@ export class ReceiverVideoReleaseOwner {
     observe(value: unknown, original: OriginalReceiverReleaseObservation): Readonly<ReceiverVideoRelease> {
         this.check();
         if (original.operationRecordId !== this.scope.operation_record_id || original.operationId !== this.scope.operation_id || original.targetConnectionId !== this.scope.target_connection_id || original.releaseAuthorized !== true) throw invalid();
-        const parsed = parse(value, this.scope, this.identity);
+        const parsed = parseReceiverVideoRelease(value, this.scope, this.identity);
         const stable = canonicalJson(parsed as unknown as JsonObject);
         if (this.rawIdentity !== undefined && stable !== this.rawIdentity) throw invalid();
         this.rawIdentity ??= stable;

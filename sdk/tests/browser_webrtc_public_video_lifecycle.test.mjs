@@ -25,7 +25,7 @@ const sdp=answer=>['v=0','o=- 1 1 IN IP4 127.0.0.1','s=original reserved B','c=I
 async function scenario(run,options={}){
     const saved=new Map(),peers=[],workers=[],elements=[],contexts=[],worklets=[],closeListeners=new Set(),eventListeners=new Set();
     const privateSink=deferred(),publicSink=deferred(),privateSeen=deferred(),publicAttempt=deferred(),publicCaptured=deferred(),decodedObserved=deferred(),receiverStarted=deferred();
-    const originalAbort=new AbortController();
+    const originalAbort=new AbortController(),heldPublicReply=deferred();
     let now=10,revision=0,phaseName,committed=false,privateFrames=1,privateBFrames=0,publicFrames=0,statusState,
         phaseChange=options.phaseChange,publicCalls=0,privateCalls=0,statusCalls=0,wholeQueries=0,receiverQueries=0,blockedStats;
     const requests=[],canvasDraws=[];
@@ -95,7 +95,7 @@ async function scenario(run,options={}){
         ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
     },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
-    const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){eventListeners.add(fn);return()=>eventListeners.delete(fn);},
+    const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){eventListeners.add(fn);if(options.queuedPublication&&phaseName==='negotiated-never-fed')fn(envelope('connection.ready',{receiver_video_release:witness('connect-receiver-video-release-v1')},{cid:'room',sid:'session',connid:'target',operation_id:'move'}));return()=>eventListeners.delete(fn);},
         async requestReplacementContinuation(type,body,sentScope){requests.push({type,body:structuredClone(body),scope:structuredClone(sentScope)});
             if(type==='operation.get'){statusCalls++;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
             assert.equal(type,'connection.offer');const marker=body.replacement_preparation;
@@ -112,6 +112,7 @@ async function scenario(run,options={}){
             assert.equal(marker.profile,'connect-replacement-public-video-ready-v1');publicCalls++;publicAttempt.resolve();
             if(options.public503&&publicCalls===1)throw new ConnectError('refused','controlled preeffect storage refusal',{code:503,category:'storage',reason:'storage_unavailable'});
             phaseName='decoded-ready';publicCaptured.resolve();
+            if(options.holdPublicReply)await heldPublicReply.promise;
             if(options.lostPublicReply)throw new ConnectError('transport','controlled original reply loss');
             return[record('target','preparing')];
         },
@@ -129,6 +130,13 @@ async function scenario(run,options={}){
             async publicInput(){const element=await wait(publicSink.promise);publicFrames=1;frame(element);return element;},
             keyframesPolled:()=>wait(keyframesPolled.promise),setKeyframes(value){keyframes=value;const read=deferred();keyframeReads.push(read);return read.promise;},
             bridgeSeen:()=>wait(bridgeSeen.promise),privateSeen:()=>wait(privateSeen.promise),publicAttempt:()=>wait(publicAttempt.promise),publicCaptured:()=>wait(publicCaptured.promise),decodedObserved:()=>wait(decodedObserved.promise),receiverStarted:()=>wait(receiverStarted.promise),
+            releasePublicReply(){heldPublicReply.resolve();},
+            publish(change=value=>value,scopeChange={}){
+                const payload=change({streams:[{strm_id:'public-b',kind:'video',codec:{name:'vp8',params:{sample_rate:90000,channels:1,payload_type:96}},direction:'recvonly',stream_local_id:3}],receiver_video_release:witness('connect-receiver-video-release-v1')});
+                const frame=envelope('connection.ready',payload,{cid:'room',sid:'session',connid:'target',operation_id:'move',...scopeChange});
+                for(const listener of [...eventListeners])listener(frame);
+                return payload;
+            },
             advance(value){now+=value;},expire(){now=5000;},commit(){committed=true;phaseName='activated';},unknown(){statusState='unknown';},
             phaseChange(fn){phaseChange=fn;},setPrivateFrames(value){privateFrames=value;},setPrivateBFrames(value){privateBFrames=value;},blockReceiver(){blockedStats=deferred();},releaseReceiver(){blockedStats?.resolve(receiverReport());blockedStats=undefined;},
             abort(){originalAbort.abort();},closeClient(){client.closed=true;for(const fn of [...closeListeners])fn();},
@@ -137,7 +145,7 @@ async function scenario(run,options={}){
             async renderFrame(work,element){for(;;){if(element.callbacks.size){frame(element);return;}await Promise.race([tick(),work.then(()=>{throw Error('render finished without actual frame');})]);}},
         });
     }catch(error){workError=error;}finally{
-        blockedStats?.resolve(receiverReport());
+        blockedStats?.resolve(receiverReport());heldPublicReply.resolve();
         if(begun){await begun.owner.shutdown();await begun.completed.catch(()=>{});}
         const closed=peers.every(peer=>peer.connectionState==='closed'&&peer.closes===1&&peer.transceivers.every(tx=>tx.receiver.track.stops===1));
         const decoderClean=elements.every(element=>element.srcObject===null&&element.callbacks.size===0)&&contexts.every(context=>context.closes===1)&&worklets.every(node=>node.port.closed);
@@ -491,3 +499,80 @@ test('audio startup refusal or cancellation closes the exact concurrent public B
         assert.equal(f.canvasDraws.length,1);
     });
 });
+
+
+test('signed original physical publication renders the same B while the FIRST public Ready reply and terminal receipt remain held',()=>scenario(async f=>{
+    await f.begun.prepared;
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    let settled=false;void f.begun.completed.finally(()=>{settled=true;}).catch(()=>{});
+    let selection;const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas},onReplacementVideo(value){selection=value;}},{timeoutMs:500});
+    void rendering.catch(()=>{});
+    await tick();assert.equal(f.canvasDraws.length,0);assert.equal(selection,undefined);
+    // A foreign operation's verified notification is not this target's release.
+    f.publish(value=>value,{operation_id:'foreign'});await tick();assert.equal(selection,undefined);
+    const original=f.begun.owner.signaling.originalPublicVideoReplacement();
+    const fake=f.publish();
+    const phase=(await original.reservedStatus({timeoutMs:100})).webrtc_public_video_phase;
+    assert.throws(()=>original.reservedPublication(structuredClone(fake),phase),{code:'protocol'});
+    for(let turn=0;!selection&&turn<20;turn++)await tick();
+    assert.ok(selection,'Exact published B must select before the first held completion');
+    await f.renderFrame(rendering,picture);const renderer=await rendering;
+    assert.equal(settled,false);assert.equal(f.canvasDraws[0],picture);assert.equal(f.counts().publicCalls,1);
+    assert.equal(selection.operationId,'move');assert.equal(selection.receiverVideoRelease.profile,'connect-receiver-video-release-v1');
+    assert.equal(selection.receiverVideoRelease.floor.first_public_rtp_timestamp,15000);
+    assert.ok(Object.isFrozen(selection)&&Object.isFrozen(selection.receiverVideoRelease.floor));
+    f.commit();f.releasePublicReply();await f.begun.completed;
+    f.frame(picture);assert.equal(f.canvasDraws.length,2);assert.equal(f.counts().publicCalls,1);
+    renderer.close();await renderer.retirement;
+},{holdPublicReply:true}));
+
+test('published public B survives original terminal read expiry and closes on original physical control retirement',()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
+    f.publish();await f.renderFrame(rendering,picture);const renderer=await rendering;
+    f.expire();f.releasePublicReply();await assert.rejects(f.begun.completed,{code:'timeout'});
+    f.publish(); // Repeated same physical truth cannot renew the expired operation or retire its live decoder.
+    f.frame(picture);assert.equal(f.canvasDraws.length,2,'Original operation cap cannot withdraw the installed decoder');
+    assert.equal(f.counts().publicCalls,1);f.closeClient();await renderer.retirement;
+    assert.equal(picture.srcObject,null);assert.equal(picture.callbacks.size,0);
+},{holdPublicReply:true}));
+
+for(const [name,change] of [
+    ['reservation',value=>({...value,receiver_video_release:{...value.receiver_video_release,reservation_id:'foreign'}})],
+    ['writer',value=>({...value,receiver_video_release:{...value.receiver_video_release,floor:{...value.receiver_video_release.floor,physical_writer_incarnation:'c'.repeat(32)}}})],
+    ['stream direction',value=>({...value,streams:[{...value.streams[0],direction:'sendrecv'}]})],
+    ['preparation witness',value=>({...value,receiver_video_release:{...value.receiver_video_release,profile:'connect-receiver-video-post-cut-v1'}})],
+])test(`published B rejects a changed ${name} without public output`,()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();await f.publicInput();await f.publicCaptured();
+    const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
+    const refused=assert.rejects(rendering);f.publish(change);await refused;f.releasePublicReply();await assert.rejects(f.begun.completed);
+    assert.equal(f.canvasDraws.length,0);assert.equal(f.counts().publicCalls,1);
+},{holdPublicReply:true}));
+
+test('a changed terminal release cannot retag a decoder already published by its original signed event',()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
+    f.publish();await f.renderFrame(rendering,picture);const renderer=await rendering;
+    f.commit();f.releasePublicReply();await assert.rejects(f.begun.completed,{code:'protocol'});await renderer.retirement;
+    assert.equal(f.canvasDraws.length,1);assert.equal(picture.srcObject,null);
+},{holdPublicReply:true,releaseChange:value=>({...value,floor:{...value.floor,first_public_rtp_timestamp:18000}})}));
+
+test('a physical publication before the original decoded public Ready is refused and joined',()=>scenario(async f=>{
+    await f.begun.prepared;f.publish();await assert.rejects(f.begun.completed);
+    assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+}));
+
+test('duplicate physical release is immutable and a changed signed floor retires the published decoder',()=>scenario(async f=>{
+    await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
+    const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
+    f.publish();await f.renderFrame(rendering,picture);const renderer=await rendering;
+    f.publish();f.frame(picture);assert.equal(f.canvasDraws.length,2);
+    f.publish(value=>({...value,receiver_video_release:{...value.receiver_video_release,floor:{...value.receiver_video_release.floor,first_public_rtp_timestamp:18000}}}));
+    f.releasePublicReply();await assert.rejects(f.begun.completed);await renderer.retirement;
+    assert.equal(picture.srcObject,null);assert.equal(f.counts().publicCalls,1);
+},{holdPublicReply:true}));
+
+
+test('a queued premature signed publication retires the listener even during its original registration',()=>scenario(async f=>{
+    await assert.rejects(f.begun.completed);assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);
+},{queuedPublication:true}));

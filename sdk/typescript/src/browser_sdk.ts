@@ -4,8 +4,8 @@ import {
 } from "./browser_sdk_raw.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebRtcReceiveReservationIntentOwner, type OriginalWebRtcReceiveReservation } from "./browser_webrtc_receive_reservation.js";
-import type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
-export type { WebRtcAudioHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+import type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
+export type { WebRtcAudioHandoffSelection, WebRtcVideoHandoffSelection } from "./browser_webrtc_public_video_lifecycle.js";
 import {
     preserveRenderRetirement,
     type BrowserRenderRetirement,
@@ -3926,6 +3926,9 @@ export class BrowserConnection {
             /** For a prepared WebRTC bridge target. Called when its original
              * decoded audio output starts, before the SDK submits public Ready. */
             onReplacementAudio?: (selection: WebRtcAudioHandoffSelection) => void | Promise<void>;
+            /** Synchronous selection of this exact public B output after its
+             * signed physical cut, independently of terminal operation settlement. */
+            onReplacementVideo?: (selection: WebRtcVideoHandoffSelection) => void;
         },
         options: BrowserSdkRequestOptions,
     ): Promise<BrowserRenderHandle> {
@@ -3934,6 +3937,7 @@ export class BrowserConnection {
             (input.audio !== undefined && typeof input.audio !== "boolean") ||
             (input.audioOutput !== undefined && (input.audioOutput !== "element" || input.audio === false)) ||
             (input.onReplacementAudio !== undefined && typeof input.onReplacementAudio !== "function") ||
+            (input.onReplacementVideo !== undefined && typeof input.onReplacementVideo !== "function") ||
             (input.video !== undefined &&
                 (!Array.isArray(input.video) || input.video.length > 8))
         )
@@ -3958,19 +3962,20 @@ export class BrowserConnection {
             volume = input.volume,
             audioOutput = input.audioOutput,
             onReplacementAudio = input.onReplacementAudio,
+            onReplacementVideo = input.onReplacementVideo,
             budget = new Budget(options),
             { native, s, peer, epoch } = await this.native(
                 budget.options() as BrowserSdkRequestOptions,
             );
         if (s.renderers.has(this.id))
             throw new BrowserSdkError("conflict", "read-only");
-        if ((audioOutput || onReplacementAudio) && !(native instanceof BrowserRtcConnection))
+        if ((audioOutput || onReplacementAudio || onReplacementVideo) && !(native instanceof BrowserRtcConnection))
             throw new BrowserSdkError("unsupported", "read-only");
         let renderer: BrowserMediaRenderer | BrowserRenderHandle | undefined;
         try {
             renderer = await s.cleanup.track(
                 native instanceof BrowserRtcConnection
-                    ? native.render({ audio, video, volume, audioOutput, onReplacementAudio }, budget.options())
+                    ? native.render({ audio, video, volume, audioOutput, onReplacementAudio, onReplacementVideo }, budget.options())
                     : BrowserMediaRenderer.open(native, {
                           audio,
                           video,
