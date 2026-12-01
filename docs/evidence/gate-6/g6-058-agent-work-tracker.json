@@ -14275,12 +14275,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T20:33:47.587675+00:00",
+    "updated_at": "2026-12-01T20:43:32.673219+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "4e3a6ce6 (production5c2ef43a)",
+    "current_source": "aac84e94 (production 5c2ef43a; additional reviewed transport and selected-route changes on isolated branches)",
     "tasks": [
       {
         "id": "RA-01",
@@ -14294,7 +14294,8 @@
         "owner": "/root/ephemeral_store",
         "state": "component-verified-followup-in-progress",
         "verified": "125 Store checks plus39 exact RTP/Data scope checks",
-        "remaining": "Exact selected-codec footprint through Core/Service and signed live qualification"
+        "remaining": "Selected physical Core/Service Port footprint a3042d81 compiling; browser transport widening and signed live qualification remain",
+        "recent_verified": "Selected-codec regression, 27 authority-writer checks, two retention checks and both corrected reconnect fixture cases passed"
       },
       {
         "id": "RA-03",
@@ -14312,20 +14313,21 @@
           "/root/integration_audit"
         ],
         "state": "component-verified-followup-in-progress",
-        "verified": "8 SIP ingress wire checks with2 exact negative counterexamples;13 WebRTC DTMF wire checks;6 earlier named SIP loopbacks",
-        "remaining": "AtomicSIPpeer/key+queuedRTCP exactsource runtime; ordinary andsuccessorSIP Storeinstalledepochs; combinedcandidate",
+        "verified": "8 SIP ingress wire checks with 2 exact negative counterexamples; 13 WebRTC DTMF wire, 24 WebRTC timeline and 6 shared authority checks; 6 earlier named SIP loopbacks",
+        "remaining": "Atomic SIP peer/key and queued RTCP runtime verification; ordinary and successor SIP installed epochs through Service; combined candidate",
         "subtasks": [
           {
             "id": "SIP-STORE",
             "owner": "/root/integration_audit",
-            "state": "cause-confirmed-implementing",
+            "state": "store-implemented-service-wiring-and-verification-pending",
             "source_evidence": [
               "crates/connect-store/src/initial_telephone_snapshot.rs",
               "crates/connect-store/src/telephone_media_snapshot.rs",
               "crates/connect-store/src/transitions/initial_telephone/tests/signal/snapshots.rs"
             ],
             "cause": "Ordinary SIP packet snapshot uses Prepared scoped readers and writer-intent epochs; current test explicitly requires invalidation on an unchanged Writer",
-            "required_verification": "Ordinary+mixed installed media continues during matchingWriter/SQL; actualcredential/selectedcodec/role/lifetime loss fences exactroute"
+            "required_verification": "Ordinary and mixed installed media continues during matching Writer/SQL holds; actual credential, selected codec, role and lifetime loss fences the exact route",
+            "implementation": "1826541d"
           }
         ]
       },
