@@ -175,9 +175,7 @@ fn operation_get_and_admission_replay_fence_lazy_recovery_without_resubmission()
             .unwrap();
         let lease = f.claim("one");
         f.effect(&lease, "effect");
-        f.store
-            .connection()
-            .unwrap()
+        fixture_write(&f.store, &f.cid)
             .execute(
                 "UPDATE operations SET lease_expires_at=0 WHERE operation_id='one'",
                 [],

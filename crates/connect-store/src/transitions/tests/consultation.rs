@@ -76,9 +76,7 @@ fn consultation_excludes_retained_remote_and_requires_an_explicit_primary_in_pri
 #[test]
 fn consultation_cannot_treat_a_declared_ready_row_as_a_settled_native_retained_route() {
     let f = Fixture::new();
-    f.store
-        .connection()
-        .unwrap()
+    fixture_write(&f.store, &f.cid)
         .execute(
             "UPDATE connections SET state='ready' WHERE id='conn-bob'",
             [],

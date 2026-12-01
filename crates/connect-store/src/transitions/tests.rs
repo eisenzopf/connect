@@ -16,6 +16,24 @@ struct Fixture {
     cid: String,
     sid: String,
 }
+// Exact fixture state edits retain the real installation and row fences.
+fn fixture_write<'a>(
+    store: &'a Store,
+    cid: &str,
+) -> crate::installation_ownership::ConnectionGuard<'a> {
+    let scopes = {
+        let c = store.connection().unwrap();
+        crate::authority_admission::conversation_scopes(&c, cid, crate::AuthorityMode::Write)
+            .unwrap()
+    };
+    let writer = store
+        .acquire_authority(
+            &scopes,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    store.connection_with_authority(&writer).unwrap()
+}
 impl Fixture {
     fn new() -> Self {
         Self::limits(Limits::default())
@@ -313,9 +331,7 @@ fn stable_owner_replay_conflict_current_scope_and_connection_epoch_are_enforced(
             .state,
         OperationState::Ready
     );
-    f.store
-        .connection()
-        .unwrap()
+    fixture_write(&f.store, &f.cid)
         .execute(
             "UPDATE connections SET generation=generation+1 WHERE id='conn-bob'",
             [],
@@ -447,7 +463,7 @@ fn backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_aga
     );
     // A restored graph needs a fresh trusted adapter observation. This local
     // fixture re-observes it explicitly; it cannot release the unknown reservation.
-    restored.connection().unwrap().execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END,readiness_json='{\"ingress\":true,\"egress\":true}'", [restored.runtime_epoch()]).unwrap();
+    fixture_write(&restored, &f.cid).execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END,readiness_json='{\"ingress\":true,\"egress\":true}'", [restored.runtime_epoch()]).unwrap();
     assert_eq!(
         restored
             .admit_transition(&f.keys[0], f.request("competing"))
@@ -769,7 +785,7 @@ fn local_decision_and_completion_are_atomic_and_cancel_after_commit_cannot_undo_
     assert_eq!(f.commit(&lease).unwrap_err().code, "forbidden");
 }
 #[test]
-fn administration_child_get_retry_and_claim_preserve_live_transition_worker() {
+fn administration_child_cannot_adopt_live_transition_worker() {
     use std::{
         process::{Command, Stdio},
         time::{Duration, Instant},
@@ -834,29 +850,42 @@ fn crash_worker() {
     let request: TransitionRequest =
         serde_json::from_str(&std::env::var("CONNECT_LEDGER_FIXTURE_REQUEST").unwrap()).unwrap();
     if stage == "administration" {
-        let row = store
-            .execute_operation_action(
-                &key,
-                OperationAction::Get {
-                    operation_id: request.operation_id.clone(),
-                },
-            )
-            .unwrap();
-        assert_eq!(row.state, OperationState::Preparing);
+        // Get can perform lazy durable reconciliation; a foreign administration
+        // handle must not borrow the active runtime's mutation ownership.
+        let before = Store::inspect_snapshot(&path).unwrap();
         assert_eq!(
-            store.admit_transition(&key, request.clone()).unwrap().state,
-            OperationState::Preparing
+            store
+                .execute_operation_action(
+                    &key,
+                    OperationAction::Get {
+                        operation_id: request.operation_id.clone(),
+                    }
+                )
+                .unwrap_err()
+                .code,
+            "installation-busy"
         );
-        assert!(store
-            .claim_transition(&key, &request.operation_id, 60)
-            .unwrap()
-            .is_none());
+        assert_eq!(
+            store
+                .admit_transition(&key, request.clone())
+                .unwrap_err()
+                .code,
+            "installation-busy"
+        );
+        assert_eq!(
+            store
+                .claim_transition(&key, &request.operation_id, 60)
+                .unwrap_err()
+                .code,
+            "installation-busy"
+        );
+        assert_eq!(Store::inspect_snapshot(&path).unwrap(), before);
         return;
     }
     // A fresh trusted fixture adapter re-observes its local rows. These are not
     // copied network handles and are never a real provider/media qualification.
     {
-        let c = store.connection().unwrap();
+        let c = fixture_write(&store, &request.conversation_id);
         c.execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END",[store.runtime_epoch()]).unwrap();
     }
     store.admit_transition(&key, request.clone()).unwrap();
@@ -1065,8 +1094,9 @@ fn crashed_fixture(stage: &str) -> (Fixture, TransitionRequest, std::path::PathB
     assert_eq!(
         status.status.code(),
         Some(86),
-        "{stage}: {}",
-        String::from_utf8_lossy(&status.stdout)
+        "{stage}: {}\n{}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
     );
     (f, request, counter)
 }
@@ -1481,7 +1511,7 @@ fn expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_id
         .unwrap()
         .is_none());
     {
-        let c = f.store.connection().unwrap();
+        let c = fixture_write(&f.store, &f.cid);
         c.execute("UPDATE conversations SET closed=1 WHERE id=?1", [&f.cid])
             .unwrap();
         c.execute(

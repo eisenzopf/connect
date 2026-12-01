@@ -147,9 +147,7 @@ fn status_transport_retains_retired_runtime_kernel_ownership_until_cleanup() {
 fn status_deadline_uses_original_source_credential_expiry_without_changing_the_attempt() {
     let (f, job) = fixture();
     let expiry = crate::now() + 3;
-    f.store
-        .connection()
-        .unwrap()
+    f.fixture_write(&f.cid)
         .execute(
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.key, expiry],

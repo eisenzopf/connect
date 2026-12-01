@@ -73,6 +73,23 @@ impl Fixture {
             cid: conv.id,
         }
     }
+    // Deliberate fixture mutations use the same guarded SQL boundary as runtime
+    // changes; exact future conversation IDs are admitted before inserting rows.
+    pub(crate) fn fixture_write(
+        &self,
+        cid: &str,
+    ) -> crate::installation_ownership::ConnectionGuard<'_> {
+        let scopes = [
+            AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap(),
+            AuthorityScope::identity(&self.sender, AuthorityMode::Write).unwrap(),
+            AuthorityScope::identity(&self.bot, AuthorityMode::Write).unwrap(),
+        ];
+        let writer = self
+            .store
+            .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(1)))
+            .unwrap();
+        self.store.connection_with_authority(&writer).unwrap()
+    }
     pub(crate) fn send(&self, id: &str) {
         self.store
             .execute(
@@ -359,10 +376,10 @@ fn restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches
     // Isolated persisted fixture: real queued source row, distinct current
     // Conversations/routes/messages, and the enqueue-time file identity stamp.
     {
-        let mut c = f.store.connection().unwrap();
-        let tx = c.transaction().unwrap();
         for n in 0..1029 {
             let cid = format!("recovery-cid-{n}");
+            let mut c = f.fixture_write(&cid);
+            let tx = c.transaction().unwrap();
             let route = format!("recovery-route-{n}");
             let msg = format!("recovery-msg-{n}");
             let job = format!("recovery-job-{n}");
@@ -377,8 +394,8 @@ fn restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches
                 params![job, f.store.authority.state_identity()],
             )
             .unwrap();
+            tx.commit().unwrap();
         }
-        tx.commit().unwrap();
     }
     let backup = f.dir.path().join("large-provider-copy.sqlite3");
     f.store.backup(&backup).unwrap();
@@ -424,9 +441,7 @@ fn restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches
 fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
     let f = Fixture::new();
     let expiry = crate::now() + 2;
-    f.store
-        .connection()
-        .unwrap()
+    f.fixture_write(&f.cid)
         .execute(
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.key, expiry],
