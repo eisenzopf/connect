@@ -2,6 +2,7 @@
 use super::*;
 mod private_consultation;
 mod private_replacement;
+mod private_return;
 mod replacement_cut;
 mod sip_peer;
 use crate::media_authorization::established::{Key, Route};
@@ -347,6 +348,7 @@ pub(super) struct Seal {
     replacement: Option<Arc<NativeReplacementActivation>>,
     private: Option<Arc<NativePrivateConsultationSeal>>,
     private_replacement: Option<Arc<private_replacement::PrivateReplacement>>,
+    private_return: Option<Arc<private_return::PrivateReturn>>,
 }
 impl Seal {
     fn checked(
@@ -377,6 +379,7 @@ impl Seal {
             replacement: None,
             private: None,
             private_replacement: None,
+            private_return: None,
         }))
     }
     fn selected(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Self>> {
@@ -453,6 +456,8 @@ impl Seal {
                 self.source.as_ref(),
                 owner,
             )?
+        } else if let Some(returned) = &self.private_return {
+            returned.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
         } else if let Some(private) = &self.private_replacement {
             private.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
         } else if let Some(private) = &self.private {

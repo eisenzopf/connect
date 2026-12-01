@@ -162,6 +162,7 @@ impl CutRoutes {
                     replacement: Some(activation.clone()),
                     private: None,
                     private_replacement: None,
+                    private_return: None,
                 });
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
