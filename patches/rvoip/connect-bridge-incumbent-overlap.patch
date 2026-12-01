@@ -1,0 +1,95 @@
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/pre_cut_public_video_bridge.rs
+@@ -44,7 +44,7 @@
+         bridge:&Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
+         held:&(dyn Any+Send+Sync),
+     )->ControlResult<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal> {
+-        self.withdraw_public_video_bridge_inner(plan, bridge, held, false)
++        self.withdraw_public_video_bridge_inner(plan, bridge, held, false, false)
+             .await?
+             .ok_or(ParticipantControlError::Media(StreamControlError::NotReady))
+     }
+@@ -56,7 +56,18 @@
+         bridge: &Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
+         held: &(dyn Any + Send + Sync),
+     ) -> ControlResult<Option<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal>> {
+-        self.withdraw_public_video_bridge_inner(plan, bridge, held, true).await
++        self.withdraw_public_video_bridge_inner(plan, bridge, held, true, false).await
++    }
++
++    /// Convert the temporary bridge with the incumbent still eligible.
++    /// The caller must seal the frontier after final receiver readiness.
++    pub async fn try_anchor_staged_pre_cut_public_video_bridge_with_held(
++        self: &Arc<Self>,
++        plan: &ManagedAudioDeviceReplacementPlan,
++        bridge: &Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<Option<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal>> {
++        self.withdraw_public_video_bridge_inner(plan, bridge, held, true, true).await
+     }
+ 
+     async fn withdraw_public_video_bridge_inner(
+@@ -65,6 +76,7 @@
+         bridge: &Arc<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeScope>,
+         held: &(dyn Any + Send + Sync),
+         defer_metadata: bool,
++        overlap: bool,
+     ) -> ControlResult<Option<crate::staged_streams::direct_subscriptions::PreCutPublicVideoBridgeWithdrawal>> {
+         let p=&plan.preparation;self.owns_replacement(p)?;p.check()?;
+         let _flight=p.flight.clone().try_acquire_owned().map_err(|_|ParticipantTransitionError::Conflict)?;
+@@ -94,7 +106,7 @@
+                     .ok_or(ParticipantControlError::Unsupported)?;
+                 if realm!=bridge.realm_incarnation() {return Err(ParticipantControlError::Authority);}
+                 let deadline=deadline_for(&p.principal,p.deadline.min(control.deadline).min(bridge.deadline()));
+-                let frozen=scene.freeze_old_video_pinned(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight).await?;
++                let frozen=scene.freeze_old_video_pinned_mode(&plan.media,realm,deadline,p.cancellation.clone(),held,&validate,&pin,old_flight,overlap).await?;
+                 self.owns_replacement(p)?;p.check()?;pin.validate_frozen(&frozen)?;
+                 Ok(scene.finish_pre_cut_bridge_withdrawal(&plan.media,bridge)?)
+             }.await;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_withdrawal_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/bridge_withdrawal_controls.rs
+@@ -64,3 +64,44 @@
+     }).await;
+     let a=room.close_originals().await;let b=foreign.close_originals().await;assert!(a.into_iter().chain(b).all(|done|done));if let Err(e)=result {resume_unwind(e)}
+ }
++
++#[tokio::test]
++async fn managed_bridge_anchor_keeps_incumbent_video_delivering() {
++    let mut room = ManagedRoom::with_video(true).await;
++    let result = catch_original(async {
++        let (alice, old, source) = actors(&mut room).await;
++        let ready = prepared(&mut room, &alice, &old, &source).await;
++        let (_owner, bridge) = install(&room, &ready);
++        let port = room.nodes[&old].backend.port(Medium::Video);
++        let ticket = port.0.ticket(TicketSide::Egress);
++        let mut output = port.take_egress().unwrap();
++        let held = Command::Audience {
++            root: ready.grant.clone(),
++            plan: ready.plan.media().audience().clone(),
++        };
++
++        let (packet, point) = video_packet(&room.nodes[&source], 45_000, None);
++        let exposure = room.nodes[&old].video_exposures[&desired(Medium::Video).logical_id].clone();
++        let point = point.unwrap();
++        publish_packet(&room.nodes[&source], packet, Some(point.clone())).await;
++        outgoing(&mut output).await.deliver(|_| async {
++            exposure.record_potential(point.frame_realm());
++            Ok(())
++        }).await.unwrap();
++
++        let withdrawal = room.orch
++            .try_anchor_staged_pre_cut_public_video_bridge_with_held(&ready.plan, &bridge, &held)
++            .await.unwrap().unwrap();
++        assert!(withdrawal.frontier().requires_final_seal());
++        assert!(withdrawal.frontier().final_ordinal().is_none());
++        assert!(!bridge.is_current());
++        assert!(ticket.is_active());
++        let (packet, point) = video_packet(&room.nodes[&source], 48_000, None);
++        publish_packet(&room.nodes[&source], packet, point).await;
++        outgoing(&mut output).await.deliver(|_| async { Ok(()) }).await.unwrap();
++    }).await;
++    assert!(room.close_originals().await.into_iter().all(|done| done));
++    if let Err(error) = result {
++        resume_unwind(error);
++    }
++}

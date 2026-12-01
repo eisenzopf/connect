@@ -90,7 +90,8 @@ impl Preparation {
         {
             return None;
         }
-        let (original, last_old_ordinal, first_public_rtp_timestamp) = if let Some(bridge) = bridge
+        let (original, last_old_ordinal, first_public_rtp_timestamp) = if let Some(bridge) =
+            bridge.filter(|_| !published || !cut.frontier.requires_final_seal())
         {
             let output = self.bridge.output.get()?;
             if !self.bridge_decoded_recorded()

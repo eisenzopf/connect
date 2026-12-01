@@ -282,7 +282,7 @@ impl Runtime {
                     drop(roles);
                     let attempt = self
                         .core
-                        .try_withdraw_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                        .try_anchor_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
                         .await;
                     drop(i);
                     match attempt {
@@ -527,7 +527,7 @@ impl Runtime {
                     terminal(root, "decoded-ready-phase-publication", &error.code);
                     error
                 })?;
-            if withdrawal.is_none() {
+            if frontier.requires_final_seal() {
                 // Readiness is durable and the original handler has released its
                 // readers. Take fresh drain-compatible authority for the exact
                 // old egress, then release it before waiting for the new picture.

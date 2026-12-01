@@ -3578,6 +3578,11 @@
       "path": "patches/rvoip/connect-native-ready-audio-supersession.patch",
       "sha256": "5e18295b47cee33960cd187c8801449059b2476c24f7d2983b56525f924309be",
       "source": "G6-058 release native packetizer ownership after definite pre-submission NotReady when another original is queued. Retain bounded retry without a successor and preserve MetadataBusy and submitted IO semantics."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bridge-incumbent-overlap.patch",
+      "sha256": "2c7b5a90e2fab2cb4e4ef424430a6c385bb4de3a60e374d303356bda995434cf"
     }
   ]
 }

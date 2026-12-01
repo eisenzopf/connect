@@ -473,10 +473,10 @@ impl Preparation {
         Ok(())
     }
     pub(super) fn require_final_keyframe_submission(&self) -> Result<()> {
-        if self.bridge_scope.get().is_some() {
+        let cut = self.cut.get().ok_or_else(Error::forbidden)?;
+        if !cut.frontier.requires_final_seal() {
             return Ok(());
         }
-        let cut = self.cut.get().ok_or_else(Error::forbidden)?;
         let warm = self.warm.get().ok_or_else(Error::forbidden)?;
         let scopes = warm.scopes();
         let [scope] = scopes.as_slice() else {
