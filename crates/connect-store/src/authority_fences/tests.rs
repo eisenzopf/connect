@@ -640,6 +640,11 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
     drop(c);
     drop(writer);
     let c = rusqlite::Connection::open(f.store.path()).unwrap();
+    let mut child = Process::start(&f, "admin-revoke");
+    child.line("FENCE READY");
+    child.go();
+    child.line("FENCE REFUSED");
+    child.finish();
     let read = f
         .store
         .read_authority(
@@ -648,11 +653,6 @@ fn external_administration_refuses_live_write_and_local_revoke_waits_for_deliver
             &AuthorityWait::new(Duration::from_secs(1)),
         )
         .unwrap();
-    let mut child = Process::start(&f, "admin-revoke");
-    child.line("FENCE READY");
-    child.go();
-    child.line("FENCE REFUSED");
-    child.finish();
     let current: (String, u64, String) = c
         .query_row(
             "SELECT state,generation,observed_runtime_id FROM connections WHERE id='connection'",
