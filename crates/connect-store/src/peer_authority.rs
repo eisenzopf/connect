@@ -41,10 +41,10 @@ pub use connection_media::{
     NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
     NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
-    NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter, NativeHandoffRead,
-    NativeHandoffSelection, NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot,
-    NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp, NativeReconciliationRead,
-    NativeReplacementActivation, NativeReplacementInstallationGuard,
+    NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter, NativeEstablishedMedia,
+    NativeEstablishedMediaFacts, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
+    NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
     NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
     NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
@@ -483,7 +483,10 @@ fn checked_for_admission(
                 )?);
                 if recover_due {
                     scopes.extend(crate::transitions::native_offer_replay_scopes(
-                        store, c, &meta.actor, intent,
+                        store,
+                        c,
+                        &meta.actor,
+                        intent,
                     )?);
                 }
             }
@@ -1031,10 +1034,15 @@ fn observe_peer_read_admission<T>(
     let elapsed_us = started.elapsed().as_micros() as u64;
     if (elapsed_us >= 20_000 || result.is_err())
         && SAMPLES
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 256).then_some(n + 1))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 256).then_some(n + 1)
+            })
             .is_ok()
     {
-        let code = result.as_ref().err().map_or("ok", |error| error.code.as_str());
+        let code = result
+            .as_ref()
+            .err()
+            .map_or("ok", |error| error.code.as_str());
         tracing::debug!(target: "connect_store::peer_admission",
             command, stage, elapsed_us, code, "Peer read admission stage");
     }

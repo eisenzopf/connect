@@ -841,6 +841,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
         for action in ["insert", "update", "delete"] {
             let name = format!("connect_writer_{table}_{action}");
             let mut body = format!("SELECT {};", guard("bookkeeping", "NULL"));
+            let mut replacement_victims = None;
             if let Some(policy) = policy {
                 let skip = if table == "journal" && action == "insert" {
                     "1".into()
@@ -910,6 +911,7 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                     // Correlated scalar aggregates visit every old collision's
                     // entire dependency footprint, before REPLACE can erase it.
                     let old = footprint(policy, "existing", "0")?;
+                    replacement_victims = Some(collision_rows.clone());
                     for statement in old.split(';').filter(|s| !s.is_empty()) {
                         body.push_str(&format!(
                             "SELECT ({statement}) FROM {quoted} existing WHERE {collision_rows};"
@@ -936,6 +938,11 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                 let collisions = collision_predicate(connection, &table)?;
                 body.push_str(&format!("SELECT RAISE(ABORT,'native replacement media phase binding conflicts') FROM {quoted} existing WHERE {collisions};"));
             }
+            body.push_str(&super::route_changes::sql(
+                &table,
+                action,
+                replacement_victims.as_deref(),
+            ));
             let sql = format!(
                 "CREATE TRIGGER {} BEFORE {} ON {quoted} BEGIN {body} END",
                 identifier(&name)?,

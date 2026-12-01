@@ -291,6 +291,7 @@ impl Store {
             native: NativeMediaRead {
                 _live: None,
                 _source_live: None,
+                established: None,
                 target: f.view,
                 source: None,
                 _scopes: held,

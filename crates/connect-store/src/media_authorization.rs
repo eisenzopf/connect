@@ -14,6 +14,8 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub(crate) mod established;
+
 #[cfg(feature = "test-support")]
 mod watcher_pause;
 #[cfg(feature = "test-support")]
@@ -131,32 +133,52 @@ impl Availability {
 /// Packet metadata only: retaining this cannot pin any authority Read fence.
 #[derive(Clone)]
 pub(crate) struct Epoch {
-    revoked: Arc<AtomicBool>,
+    state: Arc<AtomicU64>,
+    owner_retired: Option<Arc<AtomicBool>>,
     availability: Arc<Availability>,
     until: Instant,
     #[cfg(test)]
     first_revocation: Arc<std::sync::OnceLock<FirstRevocation>>,
 }
+const OPEN_EPOCH: u64 = 0;
+const RETIRED_EPOCH: u64 = u64::MAX;
 impl Epoch {
     pub(crate) fn current(&self) -> bool {
-        !self.revoked.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) == OPEN_EPOCH
             && Instant::now() < self.until
             && self.availability.current()
+            && self
+                .owner_retired
+                .as_ref()
+                .is_none_or(|flag| !flag.load(Ordering::Acquire))
     }
-    fn revoke(&self) {
+    fn is_revoked(&self) -> bool {
+        self.state.load(Ordering::Acquire) == RETIRED_EPOCH
+    }
+    pub(crate) fn suspend(&self) -> bool {
+        self.state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                (pending < RETIRED_EPOCH - 1).then(|| pending + 1)
+            })
+            .is_ok()
+    }
+    pub(crate) fn resume(&self) {
+        let _ = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                (pending > OPEN_EPOCH && pending < RETIRED_EPOCH).then(|| pending - 1)
+            });
+    }
+    pub(crate) fn revoke(&self) {
         #[cfg(not(test))]
-        self.revoked.store(true, Ordering::Release);
+        self.state.store(RETIRED_EPOCH, Ordering::Release);
         #[cfg(test)]
         {
             let before = Instant::now();
             // Only the actual first false-to-true winner records provenance.
             // Later Slot/Generation drops cannot overwrite that event. A
             // reader between this atomic and OnceLock publication sees pending.
-            if self
-                .revoked
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
+            if self.state.swap(RETIRED_EPOCH, Ordering::AcqRel) != RETIRED_EPOCH {
                 let after = Instant::now();
                 let _ = self.first_revocation.set(FirstRevocation {
                     until_minus_before_ns: self.until_minus_for_test(before),
@@ -178,7 +200,7 @@ impl Epoch {
     /// never retain a Generation, Reader, Registry or fresh admission.
     #[cfg(test)]
     pub(crate) fn sample_at_for_test(&self, sampled: Instant) -> EpochSample {
-        let revoked = self.revoked.load(Ordering::Acquire);
+        let revoked = self.is_revoked();
         let first_revocation = self.first_revocation.get().copied();
         let first_revocation_state = match (revoked, first_revocation) {
             (false, None) => "not_observed_revoked",
@@ -479,7 +501,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                     "deadline"
                 } else if !current.epoch.availability.current() {
                     "runtime-unavailable"
-                } else if current.epoch.revoked.load(Ordering::Acquire) {
+                } else if current.epoch.is_revoked() {
                     "already-invalidated"
                 } else {
                     "facts-no-longer-current"
@@ -638,7 +660,8 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             .store(Some(Arc::new(prepared.scopes.to_vec())));
         let epoch = Epoch {
             availability: self.availability.clone(),
-            revoked: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(AtomicU64::new(OPEN_EPOCH)),
+            owner_retired: None,
             until: prepared.until,
             #[cfg(test)]
             first_revocation: Arc::new(std::sync::OnceLock::new()),
@@ -741,6 +764,7 @@ impl Control {
     }
 }
 pub(crate) struct Registry {
+    pub(crate) established: established::Index,
     control: Mutex<Control>,
     changed: Condvar,
     probe: Box<Probe>,
@@ -768,6 +792,7 @@ impl Registry {
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
+            established: Default::default(),
             control: Mutex::new(Control {
                 slots: Vec::new(),
                 writers: Vec::new(),
@@ -787,6 +812,25 @@ impl Registry {
             original_idle_waits: AtomicUsize::new(0),
         })
     }
+    pub(crate) fn established_epoch(
+        &self,
+        until: Instant,
+        owner_retired: Arc<AtomicBool>,
+    ) -> Result<Epoch> {
+        self.availability.check()?;
+        if Instant::now() >= until || owner_retired.load(Ordering::Acquire) {
+            return Err(Error::forbidden());
+        }
+        Ok(Epoch {
+            state: Arc::new(AtomicU64::new(OPEN_EPOCH)),
+            owner_retired: Some(owner_retired),
+            availability: self.availability.clone(),
+            until,
+            #[cfg(test)]
+            first_revocation: Arc::new(std::sync::OnceLock::new()),
+        })
+    }
+
     /// Call only after the persistent coordinated-writer boundary is verified.
     /// Merely registering SQLite functions is not that proof.
     pub(crate) fn enable_after_writer_boundary(&self) -> Result<()> {
