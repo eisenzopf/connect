@@ -132,7 +132,7 @@ impl Store {
         &self,
         policy: &connect_protocol::record_retention::Policy,
     ) -> Result<()> {
-        let c = self.connection()?;
+        let c = self.connection_for_local_mutation()?;
         write_policy(&c, policy, self.is_ephemeral())
     }
     /// Pending decisions take priority over new due work. At most 32 records.
@@ -166,8 +166,8 @@ impl Store {
         {
             return Err(Error::storage());
         }
-        let _held = self.record_reservation(uuid, AuthorityMode::Write)?;
-        let mut c = self.connection()?;
+        let held = self.record_reservation(uuid, AuthorityMode::Write)?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
         let pending: Option<String> = tx
             .query_row(

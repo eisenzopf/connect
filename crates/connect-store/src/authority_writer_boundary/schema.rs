@@ -797,9 +797,16 @@ fn scoped_handoff(table: &str, action: &str) -> Option<String> {
         f = phase_ledger::FUNCTION
     ))
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriterPrograms {
+    Legacy,
+    EstablishedRoutes,
+    Current,
+}
+
 fn definitions(
     connection: &Connection,
-    established_routes: bool,
+    programs: WriterPrograms,
 ) -> Result<Vec<(String, String, String)>> {
     let map: Map =
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
@@ -855,6 +862,30 @@ fn definitions(
                     )
                 } else {
                     let mut ordinary = dormant(&table, action, &collisions);
+                    if programs == WriterPrograms::Current
+                        && table == "session_records"
+                        && action == "update"
+                    {
+                        // A frozen expiry worker owns the exact Record Write.
+                        // Birth, another record and ownership changes still
+                        // require the original Conversation mutation proof.
+                        let reservation = guard("owned-record-reservation", "OLD.uuid");
+                        ordinary = format!(
+                            "({ordinary}) OR (OLD.uuid IS NEW.uuid
+                             AND OLD.tenant_id IS NEW.tenant_id
+                             AND OLD.conversation_id IS NEW.conversation_id
+                             AND OLD.session_id IS NEW.session_id
+                             AND OLD.location IS NEW.location
+                             AND EXISTS(SELECT 1 FROM record_retention_jobs j
+                               WHERE j.uuid=OLD.uuid AND j.state='pending'
+                                 AND ((j.expected_revision=OLD.revision AND NEW.revision=OLD.revision+1)
+                                  OR (j.expected_revision=OLD.revision-1 AND NEW.revision=OLD.revision
+                                    AND OLD.body IS NEW.body AND OLD.manifest IS NEW.manifest
+                                    AND OLD.body_hash IS NEW.body_hash AND OLD.manifest_hash IS NEW.manifest_hash
+                                    AND OLD.deleted IS NEW.deleted)))
+                             AND {reservation})"
+                        );
+                    }
                     if table == "artifacts" && action == "update" {
                         ordinary = format!("({ordinary}) OR ({})", artifact_retention(&columns)?);
                     }
@@ -941,7 +972,7 @@ fn definitions(
                 let collisions = collision_predicate(connection, &table)?;
                 body.push_str(&format!("SELECT RAISE(ABORT,'native replacement media phase binding conflicts') FROM {quoted} existing WHERE {collisions};"));
             }
-            if established_routes {
+            if programs != WriterPrograms::Legacy {
                 body.push_str(&super::route_changes::sql(
                     &table,
                     action,
@@ -979,7 +1010,7 @@ fn definitions(
     Ok(definitions)
 }
 pub(crate) fn install(connection: &Connection) -> Result<()> {
-    for (_, _, sql) in definitions(connection, true)? {
+    for (_, _, sql) in definitions(connection, WriterPrograms::Current)? {
         connection
             .execute_batch(&sql)
             .map_err(|_| Error::storage())?;
@@ -987,7 +1018,7 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     validate(connection)
 }
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    validate_programs(connection, &definitions(connection, true)?)
+    validate_programs(connection, &definitions(connection, WriterPrograms::Current)?)
 }
 fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
     for (name, table, expected) in programs {
@@ -1013,12 +1044,15 @@ pub(crate) fn validate_or_upgrade(
     connection: &Connection,
     acquire_owner: impl FnOnce() -> Result<Arc<InstallationOwnership>>,
 ) -> Result<()> {
-    let current = definitions(connection, true)?;
+    let current = definitions(connection, WriterPrograms::Current)?;
     if validate_programs(connection, &current).is_ok() {
         return Ok(());
     }
-    let previous = definitions(connection, false)?;
-    validate_programs(connection, &previous)?;
+    let staged = definitions(connection, WriterPrograms::EstablishedRoutes)?;
+    if validate_programs(connection, &staged).is_err() {
+        let legacy = definitions(connection, WriterPrograms::Legacy)?;
+        validate_programs(connection, &legacy)?;
+    }
     let owner = acquire_owner()?;
     if !owner.current() {
         return Err(Error::forbidden());
@@ -1029,7 +1063,13 @@ pub(crate) fn validate_or_upgrade(
     // Another connection of this owner can finish the bounded upgrade while
     // this connection takes SQLite. Verify the exact winner before proceeding.
     if validate_programs(&tx, &current).is_err() {
-        validate_programs(&tx, &previous)?;
+        let previous = if validate_programs(&tx, &staged).is_ok() {
+            staged
+        } else {
+            let legacy = definitions(&tx, WriterPrograms::Legacy)?;
+            validate_programs(&tx, &legacy)?;
+            legacy
+        };
         replace_changed(&tx, &previous, &current)?;
         validate_programs(&tx, &current)?;
     }

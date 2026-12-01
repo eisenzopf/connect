@@ -14,8 +14,8 @@ fn exact_previous_writer_programs_upgrade_before_restored_database_admission() {
         // Reproduce the exact predecessor's persisted trigger programs on
         // intact ordinary data, without weakening or bypassing a live Store.
         let c = Connection::open(&source).unwrap();
-        let current = definitions(&c, true).unwrap();
-        let previous = definitions(&c, false).unwrap();
+        let current = definitions(&c, WriterPrograms::Current).unwrap();
+        let previous = definitions(&c, WriterPrograms::Legacy).unwrap();
         replace_changed(&c, &current, &previous).unwrap();
         validate_programs(&c, &previous).unwrap();
         assert!(validate(&c).is_err());
@@ -42,6 +42,22 @@ fn exact_previous_writer_programs_upgrade_before_restored_database_admission() {
         validate(&c).is_err(),
         "upgrade belongs only to the actual opened installation"
     );
+}
+
+#[test]
+fn exact_established_writer_programs_upgrade_before_local_record_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("established.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    {
+        let c = Connection::open(&path).unwrap();
+        let current = definitions(&c, WriterPrograms::Current).unwrap();
+        let previous = definitions(&c, WriterPrograms::EstablishedRoutes).unwrap();
+        replace_changed(&c, &current, &previous).unwrap();
+        assert!(validate(&c).is_err());
+    }
+    let store = Store::open(&path, Limits::default()).unwrap();
+    validate(&store.connection().unwrap()).unwrap();
 }
 
 #[test]
