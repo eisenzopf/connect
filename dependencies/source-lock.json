@@ -3617,6 +3617,12 @@
       "path": "patches/rvoip/connect-seal-selected-rtp-port-authority.patch",
       "sha256": "32d86dbe545fe4dd957e90f1d55e26e21b2615952ea6ec93f03fa21a3b5b10cd",
       "source": "G6-058 capture actual negotiated RTP Port bindings and generations for installed packet authority during original Core selection and replacement publication."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-selected-rtp-order.patch",
+      "sha256": "ea19cb2ca6c48793846b88963c57b6c1fe45990a8dcccd2dafdc0ac2f17c3dbf",
+      "source": "G6-058 prove selected PCMU and Opus Port formats match actual decoded transcoding and prepared native Port activation leaves the incumbent usable until commit or preserves it on cancellation."
     }
   ]
 }
