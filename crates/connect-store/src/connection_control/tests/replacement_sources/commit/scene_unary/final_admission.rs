@@ -1248,10 +1248,12 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
     };
     let expected = attempt.expected().unwrap();
     let observed = ready(&read, &expected);
+    let owner = store.require_runtime_owner().unwrap();
     let mut sql = store.connection().unwrap();
     let tx = sql
         .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
         .unwrap();
+    let physical_checks = owner.physical_check_count_for_test();
     assert!(
         store
             .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), request()])
@@ -1260,6 +1262,7 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
     let mut staged = store
         .stage_native_quic_replacement_cut(&attempt, &read, vec![request()])
         .unwrap();
+    assert_eq!(owner.physical_check_count_for_test(), physical_checks);
     let permit = staged.pop().unwrap();
     assert_eq!(permit.facts().target().connection.state, "ready");
     assert!(!permit.facts().target().publication_suspended);

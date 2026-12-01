@@ -46,6 +46,7 @@ type CutRoute = (
 
 pub(crate) struct CutRoutes {
     activation: Arc<NativeReplacementActivation>,
+    owner: std::sync::Weak<InstallationOwnership>,
     routes: BTreeMap<PairId, CutRoute>,
     deferred: BTreeSet<PairId>,
 }
@@ -65,8 +66,11 @@ impl CutRoutes {
         let mut routes = BTreeMap::new();
         let mut deferred = BTreeSet::new();
         let candidate = activation.origin();
+        let owner = &scene
+            .existing(candidate.runtime_connection_id(), None)
+            .ok_or_else(Error::forbidden)?
+            .owner;
         if activation.target().endpoint_transport == EndpointTransport::Quic {
-            let owner = store.require_runtime_owner()?;
             let old = &scene
                 .media()
                 .source()
@@ -109,7 +113,7 @@ impl CutRoutes {
                     &activation,
                     target,
                     source.map(Arc::as_ref),
-                    &owner,
+                    owner,
                 ) {
                     Ok(facts) => facts,
                     // The earlier scene Read may include sources absent from
@@ -158,6 +162,7 @@ impl CutRoutes {
         }
         Ok(Self {
             activation,
+            owner: Arc::downgrade(owner),
             routes,
             deferred,
         })
@@ -174,7 +179,11 @@ impl CutRoutes {
         {
             return Err(Error::forbidden());
         }
-        let owner = store.require_runtime_owner()?;
+        let owner = self
+            .owner
+            .upgrade()
+            .filter(|owner| owner.current())
+            .ok_or_else(Error::forbidden)?;
         let mut pairs = BTreeSet::new();
         requests
             .into_iter()
