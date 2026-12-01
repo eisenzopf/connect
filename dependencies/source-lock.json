@@ -3738,6 +3738,12 @@
       "path": "patches/rvoip/connect-retain-session-rtp-wire-owner.patch",
       "sha256": "de17cd9016ada91c16bfc65844e903757e85e5350349a822ea87ebcfe01cb8f4",
       "source": "G6-058 keep the ordered RTP session sender on one exact tuple and directional crypto publication across media admission and wire send. Verify a held old payload cannot use a new same-tuple key."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-sip-codec-cut-on-original-route.patch",
+      "sha256": "8a73213a744e6df7a2f149eb6bef6a207250320fae951e4be17f13022c3f019f",
+      "source": "G6-058 publish ordinary SIP codec changes at the owned UDP route boundary without relatching the peer or rekeying. Preserve SRTP sequence custody after protection and validate a held same-peer old packet against genuine secure loopback."
     }
   ]
 }
