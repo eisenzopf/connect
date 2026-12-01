@@ -48,8 +48,9 @@ export async function preparePhysicalReplacementPeers({ privateRoot, directory, 
     let closed;
     const close = () => closed ??= (async () => {
         const joined = await Promise.allSettled([...peers.values()].map(peer => peer.close()));
-        receipt.joined = joined.every(result => result.status === "fulfilled");
-        receipt.passed &&= receipt.joined && receipt.peers.every(peer => !peer.forced);
+        receipt.joined = receipt.peers.every(peer => peer.joined);
+        receipt.cleanup_passed = joined.every(result => result.status === "fulfilled");
+        receipt.passed &&= receipt.joined && receipt.cleanup_passed && receipt.peers.every(peer => !peer.forced);
         await save(join(directory, "joined.json"), receipt);
         observe(structuredClone(receipt));
         const failed = joined.find(result => result.status === "rejected");

@@ -166,6 +166,8 @@ test("sealed Rust peer bounded dormant expiry is an explicit readiness failure",
         const pool = await prepare();
         await sleep(11000);
         await assert.rejects(pool.close());
+        assert.equal(receipt().passed, false); assert.equal(receipt().cleanup_passed, false);
+        assert.equal(receipt().joined, true);
         for (const row of receipt().peers) { assert.equal(row.activated, false); assert.equal(row.exit.code, 1); gone(row.pid); }
     }, { actual: true, timeout: 10000 });
 });
