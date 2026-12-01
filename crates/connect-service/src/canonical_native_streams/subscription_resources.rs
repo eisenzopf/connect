@@ -263,6 +263,9 @@ impl Runtime {
             Ok(record) => (record, false),
             Err(_) => (started, true),
         };
+        if !unsettled && matches!(&captured, CapturedStreamOutcome::Committed(_)) {
+            self.refresh_native_quic_routes(&id);
+        }
         let response = if let Some(error) = original_error {
             Err(error)
         } else if let Some(resource) = resource {
@@ -293,7 +296,10 @@ impl Runtime {
             // Only an independently busy metadata writer reaches this path on
             // success. The ordinary response releases its fresh reader, while
             // this SAME worker retains and settles the original captured receipt.
-            captured.settle(&self.media.store, &self.stop).await;
+            let refresh_routes = matches!(&captured, CapturedStreamOutcome::Committed(_));
+            if captured.settle(&self.media.store, &self.stop).await && refresh_routes {
+                self.refresh_native_quic_routes(&id);
+            }
         }
     }
 }
