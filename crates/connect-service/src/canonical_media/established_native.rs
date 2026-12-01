@@ -480,7 +480,7 @@ impl NativeQuicBindings {
         }
         let owner = physical_owner(target, read.target(), source.is_some())?;
         let source = source
-            .map(|(source, state)| {
+            .map(|(source, state)| -> connect_protocol::Result<_> {
                 let view = read
                     .source()
                     .ok_or_else(connect_protocol::Error::forbidden)?;
