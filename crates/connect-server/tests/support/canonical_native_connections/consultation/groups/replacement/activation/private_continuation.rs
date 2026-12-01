@@ -489,7 +489,34 @@ async fn exercise(case: Case) {
         },
         payload_extensions: Default::default(),
     };
+    #[cfg(feature = "test-support")]
+    let return_pause = matches!(case, Case::PausedReplacement).then(|| {
+        f.server
+            .service
+            .pause_canonical_private_return_recording_for_test(&returning.operation_id)
+            .unwrap()
+    });
     controller.transition(returning.clone()).await.unwrap();
+    #[cfg(feature = "test-support")]
+    if let Some(pause) = return_pause {
+        tokio::time::timeout(Duration::from_secs(7), pause.entered())
+            .await
+            .unwrap();
+        assert_eq!(installed_private_endpoints(&f), 0);
+        assert!(status(&f, &key.id, &returning.operation_id)
+            .await
+            .result
+            .is_none());
+        with_private_writer_and_sql_held(&f, &cid, async {
+            probe(&mut peers, 0, &[3], "held-return-remote-to-new-device").await;
+            probe(&mut peers, 3, &[0], "held-return-new-device-to-remote").await;
+        })
+        .await;
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+    }
     let returned = wait_state(&f, &key.id, &returning.operation_id, true).await;
     assert_eq!(
         returned.result.as_ref().unwrap()["retired_connection_ids"],

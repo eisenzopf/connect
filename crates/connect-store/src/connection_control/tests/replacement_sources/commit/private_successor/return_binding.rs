@@ -1,6 +1,7 @@
 //! SQL provenance controls over real controlled Store replacement captures.
 //! These are metadata/authorization tests, not decoded-media evidence.
 use super::*;
+use crate::connection_control::tests::consultation_returns;
 use crate::NativeConsultationReturnOrigin;
 
 fn return_command(
@@ -189,6 +190,90 @@ fn probe(
             error => panic!("unexpected failure before return binding: {error}"),
         }
     }
+}
+
+#[test]
+fn installed_private_successor_return_keeps_public_pair_before_and_after_recording() {
+    let (m, parent) = private_scene();
+    let primary = complete(&m, &parent);
+    let (_, origin) = admitted_return(&m, &parent, &primary);
+    let mut actual = m.sources[1..].to_vec();
+    actual.push(primary.clone());
+    let store = &m.f.store;
+    let plan = consultation_returns::return_plan(&m.f, &origin, &actual);
+    let read = store.try_native_return_read(&origin, &actual, &[]).unwrap();
+    let lease = store
+        .prepare_native_consultation_return(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let read = store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, held) = store.begin_native_consultation_return(lease, read).unwrap();
+    let audio =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let route = |target: Arc<NativeMediaOrigin>, source: Option<Arc<NativeMediaOrigin>>| {
+        crate::NativeEstablishedRouteRequest {
+            target,
+            footprint: crate::EstablishedRtpFootprint {
+                target: audio.clone(),
+                source: source.as_ref().map(|_| audio.clone()),
+            },
+            source,
+        }
+    };
+    let remote = m.sources[2].clone();
+    for refused in [
+        route(primary.clone(), Some(m.sources[1].clone())),
+        route(m.sources[0].clone(), Some(remote.clone())),
+    ] {
+        assert!(store
+            .stage_native_private_return_rtp(&held, vec![refused])
+            .is_err());
+    }
+    let installed = store
+        .stage_native_private_return_rtp(
+            &held,
+            vec![
+                route(primary.clone(), None),
+                route(primary.clone(), Some(remote.clone())),
+                route(remote, Some(primary)),
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|permit| permit.into_binding(()))
+        .collect::<Vec<_>>();
+    drop(held);
+    let observed = consultation_returns::observation(&plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    {
+        let writer = m.f.controlled_conversation_writer(0);
+        let c = store.connection_with_authority(&writer).unwrap();
+        assert!(store
+            .try_acquire_authority(&[crate::AuthorityScope::conversation(
+                &m.f.cid,
+                crate::AuthorityMode::Read
+            )
+            .unwrap(),])
+            .is_err());
+        assert!(c.is_autocommit());
+        assert!(installed.iter().all(|route| route.packet_epoch().current()));
+    }
+    store
+        .record_native_consultation_return_applied(&receipt)
+        .unwrap();
+    assert!(installed.iter().all(|route| route.packet_epoch().current()));
+    let c = m.f.change_fixture();
+    c.execute(
+        "UPDATE credentials SET revoked=1 WHERE id=?1",
+        [&m.target_request.credentials[0]],
+    )
+    .unwrap();
+    assert!(installed.iter().all(|route| route.is_terminal()));
 }
 
 #[test]

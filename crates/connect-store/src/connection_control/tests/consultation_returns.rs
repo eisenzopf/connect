@@ -269,7 +269,7 @@ fn native_return_primary_departure_requires_original_retirement_observation_befo
     }
 }
 
-fn return_plan(
+pub(super) fn return_plan(
     f: &Fixture,
     origin: &crate::NativeConsultationReturnOrigin,
     sources: &[Arc<NativeMediaOrigin>],
@@ -320,7 +320,7 @@ fn prepared(
         .unwrap();
     (lease, origin)
 }
-fn observation(plan: &Value) -> Value {
+pub(super) fn observation(plan: &Value) -> Value {
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
         .unwrap()
