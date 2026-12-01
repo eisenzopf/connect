@@ -429,12 +429,11 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
     let seal = store
         .seal_native_private_consultation(&attempt, &read)
         .unwrap();
-    let pcmu = crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap();
     let request = crate::SipPrivateRequest {
         phone: crate::SipCutPeer::Initial(s.phone.clone()),
         native: s.native[0].clone(),
-        phone_audio: pcmu.clone(),
-        native_audio: pcmu,
+        phone_audio: crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap(),
+        native_audio: crate::EstablishedRtpFormat::new("audio", "opus").unwrap(),
     };
     let mut wrong_pair = request.clone();
     wrong_pair.native = s.native[1].clone();
@@ -445,6 +444,11 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
     wrong_codec.phone_audio = crate::EstablishedRtpFormat::new("audio", "PCMA").unwrap();
     assert!(store
         .stage_sip_private_audio(&wrong_codec, &seal, &read)
+        .is_err());
+    let mut wrong_native_codec = request.clone();
+    wrong_native_codec.native_audio = crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap();
+    assert!(store
+        .stage_sip_private_audio(&wrong_native_codec, &seal, &read)
         .is_err());
     assert!(store
         .install_confirmed_sip_private_audio(&request, &seal)

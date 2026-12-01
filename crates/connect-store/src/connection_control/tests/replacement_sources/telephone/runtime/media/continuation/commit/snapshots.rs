@@ -335,7 +335,7 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                     origin: &sources[1],
                     native_receives,
                     telephone_receives: true,
-                    native_audio: [crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap()].into(),
+                    native_audio: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()].into(),
                 }],
                 &AuthorityWait::new(Duration::from_secs(2)),
                 cut.clone(),
