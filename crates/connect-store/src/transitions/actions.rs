@@ -424,7 +424,36 @@ impl Store {
     /// Explicit retention maintenance. Closed state alone is not permission to erase
     /// unresolved effects; keep digests and scope tombstones permanently.
     pub fn purge_transition_results(&self, limit: u32) -> Result<u32> {
-        let kind = admission::BatchKind::Purge;
+        self.purge_transition_results_before(crate::now() - 30 * 86400, limit)
+    }
+
+    pub(crate) fn prune_runtime_transition_results(&self, cutoff: i64, limit: u32) -> Result<u32> {
+        let mut c = self.try_connection()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let (rows, permit) = self
+            .authority_writer_boundary
+            .capture_operation_retention(self, &tx, cutoff, limit)?;
+        let count = rows.len() as u32;
+        {
+            let mut update = tx.prepare_cached(
+                "UPDATE operations SET intent_json=NULL,result_json=NULL,problem_json=NULL,tombstoned=1
+                 WHERE record_id=?1",
+            ).map_err(|_| Error::storage())?;
+            for record in rows {
+                if update.execute([record]).map_err(|_| Error::storage())? != 1 {
+                    return Err(Error::storage());
+                }
+            }
+        }
+        drop(permit);
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(count)
+    }
+
+    fn purge_transition_results_before(&self, cutoff: i64, limit: u32) -> Result<u32> {
+        let kind = admission::BatchKind::Purge { cutoff };
         let (ids, authority) = self.transition_batch_authority(kind, limit)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;

@@ -391,7 +391,7 @@ impl Store {
 pub(super) enum BatchKind {
     Recover,
     Fence,
-    Purge,
+    Purge { cutoff: i64 },
 }
 impl BatchKind {
     fn predicate(self) -> &'static str {
@@ -400,7 +400,8 @@ impl BatchKind {
             Self::Fence => "o.ledger_version=1 AND o.state NOT IN ('completed','cancelled','failed') AND o.lease_owner IS NOT NULL AND o.worker_runtime IS NOT 'fenced'",
             // Keep this unsettled predicate equivalent to rows::unsettled: a
             // retained unresolved row must not starve later purgeable results.
-            Self::Purge => "o.ledger_version=1 AND o.tombstoned=0 AND o.state IN ('completed','cancelled','failed') AND o.updated_at<=?2-30*86400 AND EXISTS(SELECT 1 FROM conversations v WHERE v.id=o.conversation_id AND v.closed=1 AND v.closed_at<=?2-30*86400) AND NOT EXISTS(SELECT 1 FROM unsettled_transition_operations pending WHERE pending.operation_record_id=o.record_id)",
+            Self::Purge { .. } =>
+                crate::authority_writer_boundary::history_retention::PURGEABLE_TRANSITION,
         }
     }
 }
@@ -427,7 +428,7 @@ fn select(
         " AND o.record_id=?4"
     } else {
         match kind {
-            BatchKind::Purge => " ORDER BY o.updated_at,o.record_id LIMIT ?4",
+            BatchKind::Purge { .. } => " ORDER BY o.updated_at,o.record_id LIMIT ?4",
             _ => " ORDER BY o.created_at,o.record_id LIMIT ?4",
         }
     };
@@ -435,12 +436,16 @@ fn select(
     let fourth = record
         .map(|value| rusqlite::types::Value::Text(value.to_owned()))
         .unwrap_or_else(|| i64::from(limit).into());
+    let reference_time = match kind {
+        BatchKind::Purge { cutoff } => cutoff,
+        _ => crate::now(),
+    };
     let mut st = c.prepare(&sql).map_err(|_| Error::storage())?;
     let result = st
         .query_map(
             params![
                 store.transition_runtime,
-                crate::now(),
+                reference_time,
                 store.recover_foreign_runtime,
                 fourth
             ],

@@ -112,7 +112,10 @@ fn current(c: &Connection, actor: &Actor) -> Result<()> {
 impl Store {
     /// Hold the real Conversation reader capacity during one isolated control test.
     #[cfg(feature = "test-support")]
-    pub fn with_conversation_readers_held_for_test<T>(&self, test: impl FnOnce() -> T) -> Result<T> {
+    pub fn with_conversation_readers_held_for_test<T>(
+        &self,
+        test: impl FnOnce() -> T,
+    ) -> Result<T> {
         self.snapshot_reader.with_all_held_for_test(test)
     }
 
@@ -350,19 +353,35 @@ impl Store {
         tx.commit().map_err(|_| Error::storage())?;
         Ok(result)
     }
-    /// Explicit local retention policy, never selected by a client operation body.
-    /// Keep at least 30 days; deleting any committed prefix records a durable gap.
+    /// Keep at least 30 days on the persistent profile. The existing
+    /// journal DELETE trigger advances the cursor floor in the same transaction.
     pub fn prune_conversation_journal(&self, before: i64, maximum: u32) -> Result<u32> {
         if before > crate::now() - 30 * 86400 || maximum == 0 || maximum > 1000 {
             return Err(invalid());
         }
-        let mut c = self.connection()?;
+        self.prune_journal_before(before.saturating_sub(1), maximum)
+    }
+
+    pub(crate) fn prune_journal_before(&self, cutoff: i64, limit: u32) -> Result<u32> {
+        let mut c = self.try_connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let n=tx.execute("DELETE FROM journal WHERE sequence IN (SELECT sequence FROM journal WHERE observed_at<?1 ORDER BY sequence LIMIT ?2)", params![before,maximum]).map_err(|_|Error::storage())?;
+        let (rows, permit) = self
+            .authority_writer_boundary
+            .capture_journal_retention(self, &tx, cutoff, limit)?;
+        let mut count = 0;
+        {
+            let mut delete = tx
+                .prepare_cached("DELETE FROM journal WHERE sequence=?1")
+                .map_err(|_| Error::storage())?;
+            for sequence in rows {
+                count += delete.execute([sequence]).map_err(|_| Error::storage())?;
+            }
+        }
+        drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(n as u32)
+        Ok(count as u32)
     }
 }
 

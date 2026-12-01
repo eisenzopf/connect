@@ -792,8 +792,37 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
             if let Some(policy) = policy {
                 let skip = if table == "journal" && action == "insert" {
                     "1".into()
+                } else if table == "journal" && action == "delete" {
+                    format!(
+                        "{}('journal',OLD.sequence)",
+                        super::history_retention::FUNCTION
+                    )
                 } else {
-                    let ordinary = dormant(&table, action, &collisions);
+                    let mut ordinary = dormant(&table, action, &collisions);
+                    if table == "operations" && action == "update" {
+                        let unchanged = columns
+                            .iter()
+                            .filter(|column| {
+                                !matches!(
+                                    column.as_str(),
+                                    "intent_json" | "result_json" | "problem_json" | "tombstoned"
+                                )
+                            })
+                            .map(|column| {
+                                identifier(column).map(|name| format!("NEW.{name} IS OLD.{name}"))
+                            })
+                            .collect::<Result<Vec<_>>>()?
+                            .join(" AND ");
+                        // The capability is one-time and carries only eligible
+                        // record IDs. This trigger enforces the complete delta.
+                        let function = super::history_retention::FUNCTION;
+                        ordinary = format!(
+                            "({ordinary}) OR (CASE WHEN OLD.tombstoned=0 AND NEW.tombstoned=1
+                              AND NEW.intent_json IS NULL AND NEW.result_json IS NULL
+                              AND NEW.problem_json IS NULL AND {unchanged}
+                              THEN {function}('operation',OLD.record_id) ELSE 0 END)"
+                        );
+                    }
                     if let Some(exact) = scoped_handoff(&table, action) {
                         if phase_ledger::data_control::Table::from_name(&table).is_some() {
                             // A closed Data permit consumes each actual row once.

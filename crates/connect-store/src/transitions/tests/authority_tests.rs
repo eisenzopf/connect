@@ -627,13 +627,24 @@ fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
         }
         tx.commit().unwrap();
     }
+    // Runtime retention must clear terminal payloads without acquiring the
+    // broad owner Writer used by the persistent administrative maintenance.
+    let identity_read = owner(&f, AuthorityMode::Read);
+    let held = f.store.try_acquire_authority(&[identity_read]).unwrap();
+    assert_eq!(
+        f.store
+            .prune_runtime_transition_results(crate::now() - 3600, 1)
+            .unwrap(),
+        1
+    );
+    drop(held);
     assert_eq!(
         blocked(&f, owner(&f, AuthorityMode::Read), || f
             .store
             .purge_transition_results(1000)),
         63
     );
-    assert_eq!(f.store.purge_transition_results(1000).unwrap(), 6);
+    assert_eq!(f.store.purge_transition_results(1000).unwrap(), 5);
     assert_eq!(f.store.purge_transition_results(1000).unwrap(), 0);
     let c = f.store.connection().unwrap();
     assert_eq!(

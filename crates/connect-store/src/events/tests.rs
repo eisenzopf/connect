@@ -367,6 +367,99 @@ fn durable_retention_gaps_resync_but_filtered_gaps_and_duplicate_reads_do_not() 
     );
 }
 #[test]
+fn runtime_history_retention_prunes_with_conversation_reader_held() {
+    use crate::{AuthorityMode, AuthorityScope};
+    let f = Fixture::new();
+    let cursor = f.snapshot(0, 1).cursor;
+    let before = crate::now() - 3600;
+    let write = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+    let proof = f.store.try_acquire_authority(&[write]).unwrap();
+    {
+        let c = f.store.connection_with_authority(&proof).unwrap();
+        for (id, observed_at) in [
+            ("old-origin", before - 1),
+            ("old-reply", before - 1),
+            ("eligible", before),
+            ("recent", before + 1),
+        ] {
+            c.execute(
+                "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at)
+                 VALUES(?1,?2,?3,'conversation_changed',?4)",
+                rusqlite::params![id, f.ids[0], f.cid, observed_at],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO tasks(id,owner_id,credential_id,conversation_id,scope_json,state,
+                               revision,expires_at,initiating_event_id,created_at,updated_at)
+             VALUES('task',?1,?2,?3,'{}','running',0,?4,'old-origin',?5,?5)",
+            rusqlite::params![f.ids[0], f.keys[0], f.cid, before + 7200, before],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO task_replies(event_id,task_id) VALUES('old-reply','task')",
+            [],
+        )
+        .unwrap();
+    }
+    drop(proof);
+    let read = AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap();
+    let held = f.store.try_acquire_authority(&[read]).unwrap();
+    {
+        let mut c = f.store.try_connection().unwrap();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let (rows, permit) = f
+            .store
+            .authority_writer_boundary
+            .capture_journal_retention(&f.store, &tx, before, 1)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(tx
+            .execute("DELETE FROM journal WHERE id='recent'", [])
+            .is_err());
+        tx.execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
+            .unwrap();
+        tx.execute_batch("ROLLBACK").unwrap();
+        assert!(tx
+            .execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
+            .is_err());
+        drop(permit);
+    }
+    assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 1);
+    assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 0);
+    {
+        let c = f.store.connection().unwrap();
+        // General SQL still cannot use the history exception after the sweep.
+        assert!(c
+            .execute("DELETE FROM journal WHERE id='recent'", [])
+            .is_err());
+        for id in ["old-origin", "old-reply", "recent"] {
+            assert!(c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM journal WHERE id=?1)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap());
+        }
+        assert!(!c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM journal WHERE id='eligible')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap());
+    }
+    drop(held);
+    let page = f.events(0, &cursor, 1);
+    assert!(page.resync_required);
+    assert!(page.snapshot.is_some());
+    assert!(!f.events(0, &page.cursor, 1).resync_required);
+}
+
+#[test]
 fn eviction_and_restart_invalidate_bounded_snapshots_without_pinning_database_state() {
     let f = Fixture::new();
     let first = f.snapshot(0, 1);

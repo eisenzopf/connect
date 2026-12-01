@@ -17,6 +17,7 @@ use connect_protocol::{Error, Result};
 use rusqlite::{functions::FunctionFlags, Connection};
 use std::sync::{Arc, Mutex, Weak};
 
+pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 pub(crate) mod schema;
 
@@ -50,6 +51,7 @@ struct Slot {
     next_birth_nonce: u64,
     birth: Option<BirthKey>,
     phase_ledger: Option<phase_ledger::Active>,
+    history: Option<history_retention::Batch>,
 }
 
 /// One state for the sole primary SQL connection, never packet observers.
@@ -130,18 +132,20 @@ impl State {
             )
             .map_err(|_| Error::storage())?;
         self.register_phase_ledger(connection)?;
+        self.register_history_retention(connection)?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
         connection.commit_hook(Some(move || {
             state.slot.lock().map_or(true, |slot| {
-                slot.birth.is_some() || slot.phase_ledger.is_some()
+                slot.birth.is_some() || slot.phase_ledger.is_some() || slot.history.is_some()
             })
         }));
         let state = self.clone();
         connection.rollback_hook(Some(move || {
             let previous = if let Ok(mut slot) = state.slot.lock() {
                 slot.birth = None;
+                slot.history = None;
                 slot.phase_ledger.take()
             } else {
                 if let Some(registry) = state.registry.upgrade() {
@@ -225,6 +229,7 @@ impl State {
                 || slot.connection != connection_tag
                 || slot.birth.is_some()
                 || slot.phase_ledger.is_some()
+                || slot.history.is_some()
                 || connection.is_autocommit()
             {
                 return Err(Error::storage());
@@ -261,6 +266,7 @@ impl State {
             || slot.connection != connection_tag
             || slot.birth.is_some()
             || slot.phase_ledger.is_some()
+            || slot.history.is_some()
             || connection.is_autocommit()
         {
             return Err(Error::storage());
@@ -321,6 +327,7 @@ impl State {
             || !slot.proofs.is_empty()
             || slot.birth.is_some()
             || slot.phase_ledger.is_some()
+            || slot.history.is_some()
         {
             slot.failed = true;
             return Err(Error::storage());
@@ -403,8 +410,12 @@ impl Unit {
             }
         }
         let (proofs, phase) = if let Ok(mut slot) = self.state.slot.lock() {
-            slot.failed |= !clean || slot.birth.is_some() || slot.phase_ledger.is_some();
+            slot.failed |= !clean
+                || slot.birth.is_some()
+                || slot.phase_ledger.is_some()
+                || slot.history.is_some();
             slot.birth = None;
+            slot.history = None;
             let phase = slot.phase_ledger.take();
             slot.connection = 0;
             slot.active = false;
