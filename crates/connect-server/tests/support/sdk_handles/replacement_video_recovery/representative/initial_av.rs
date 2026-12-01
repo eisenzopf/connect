@@ -5,6 +5,8 @@ use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
 use tokio::sync::oneshot;
+#[path = "initial_av/revocation.rs"]
+mod revocation;
 const OPERATION: &str = "representative-initial-av-select-3-with-contention";
 const TARGET: usize = 3;
 const OLD: [usize; 2] = [0, 2];
@@ -256,15 +258,29 @@ async fn faults(
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn signed_initial_six_source_av_subscription_releases_both_busy_boundaries_without_replaying_original(
 ) {
-    initial_six_source_av(false).await;
+    initial_six_source_av(Scenario::Durable).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn ephemeral_signed_initial_six_source_av_keeps_decoding_with_exclusive_sql() {
-    initial_six_source_av(true).await;
+    initial_six_source_av(Scenario::EphemeralIsolation).await;
 }
 
-async fn initial_six_source_av(ephemeral: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn ephemeral_signed_initial_six_source_av_revokes_only_the_affected_route() {
+    initial_six_source_av(Scenario::EphemeralRevocation).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Durable,
+    EphemeralIsolation,
+    EphemeralRevocation,
+}
+
+async fn initial_six_source_av(scenario: Scenario) {
+    let ephemeral = scenario != Scenario::Durable;
+    let revoke = scenario == Scenario::EphemeralRevocation;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = tracing_subscriber::fmt()
@@ -285,6 +301,8 @@ async fn initial_six_source_av(ephemeral: bool) {
     let mut masters: Vec<programme::Source> = Vec::new();
     let mut prepared_encoders = Vec::with_capacity(6);
     let stop = CancellationToken::new();
+    let affected_stop = stop.child_token();
+    let mut affected_owners = Vec::new();
     let progress = (0..6)
         .map(|_| Arc::new(Mutex::new(Progress::default())))
         .collect::<Vec<_>>();
@@ -486,7 +504,14 @@ async fn initial_six_source_av(ephemeral: bool) {
         for i in 0..6 {
             let encoder=prepared_encoders.remove(0);
             let(master,owners)=programme::source(i,encoder,progress[i].clone(),stop.clone(),began,source_until);
-            works.extend(owners);works.extend(spawn_publisher(&connections[i],i,&master,progress[i].clone(),stop.clone(),retirements[i].clone(),began,source_until));masters.push(master);
+            works.extend(owners);
+            let (pool, cancel) = if revoke && i == revocation::AFFECTED {
+                (&mut affected_owners, &affected_stop)
+            } else {
+                (&mut works, &stop)
+            };
+            pool.extend(spawn_publisher(&connections[i], i, &master, progress[i].clone(), cancel.clone(), retirements[i].clone(), began, source_until));
+            masters.push(master);
         }
         // Pin the ONE original fault/read/command cap before baseline setup.
         // The deliberate CID Writer may withdraw authority for its bounded2s
@@ -496,7 +521,12 @@ async fn initial_six_source_av(ephemeral: bool) {
         for i in 0..TARGET {
             let revision=connections[i].refresh(programme::request(until)).await.unwrap().stream_revision.unwrap();
             connections[i].subscribe(av_selection(i),revision,programme::mutation_at(&format!("initial-av-baseline-select-{i}"),until)).await.unwrap().wait(programme::request(until)).await.unwrap();
-            works.push(spawn_original_receiver_with_read_cutoff(&connections[i],i,SOURCE_FOR_RECEIVER[i],&binary,progress[i].clone(),stop.clone(),retirements[i].clone(),began,source_until,Some(until)));
+            let (pool, cancel) = if revoke && i == revocation::AFFECTED {
+                (&mut affected_owners, &affected_stop)
+            } else {
+                (&mut works, &stop)
+            };
+            pool.push(spawn_original_receiver_with_read_cutoff(&connections[i], i, SOURCE_FOR_RECEIVER[i], &binary, progress[i].clone(), cancel.clone(), retirements[i].clone(), began, source_until, Some(until)));
             masters[SOURCE_FOR_RECEIVER[i]].force_key.store(true,Ordering::Release);
         }
         decoded(&progress,&OLD,None,until).await;
@@ -523,7 +553,14 @@ async fn initial_six_source_av(ephemeral: bool) {
         let done=match control {Ok(done)=>done,Err(p)=>std::panic::resume_unwind(p)};
         let held=match held {Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)};held.unwrap();
         assert_eq!(offers(&f).unwrap(),original_offers);
-        works.push(spawn_original_receiver_with_read_cutoff(&connections[TARGET],TARGET,SOURCE_FOR_RECEIVER[TARGET],&binary,progress[TARGET].clone(),stop.clone(),retirements[TARGET].clone(),began,source_until,Some(until)));
+        // This receiver follows the affected publisher. Its original decoder
+        // still has to prove the prepared subscription before retirement.
+        let (pool, cancel) = if revoke {
+            (&mut affected_owners, &affected_stop)
+        } else {
+            (&mut works, &stop)
+        };
+        pool.push(spawn_original_receiver_with_read_cutoff(&connections[TARGET], TARGET, SOURCE_FOR_RECEIVER[TARGET], &binary, progress[TARGET].clone(), cancel.clone(), retirements[TARGET].clone(), began, source_until, Some(until)));
         masters[SOURCE_FOR_RECEIVER[TARGET]].force_key.store(true,Ordering::Release);
         decoded(&progress,&[0,2,TARGET],Some(&before),until).await;
         f.server.store.with_committed_sql_reader_for_test(|sql| {
@@ -538,9 +575,31 @@ async fn initial_six_source_av(ephemeral: bool) {
         }).unwrap();
         assert!(Instant::now()<until,"all actual initial AV fault/SDK/decode/receipt proofs must finish before the ONE original eight-second cutoff");
         eprintln!("initial AV original subscription: actual_sources=6 sessions=2 identities=4 original_mutation_submissions=1 effect_attempts=1 admission_probe={} scene_probe={} decoded_old_routes=0,2 decoded_target=3; no full62/matrix claim",admission.load(Ordering::Acquire),scene.load(Ordering::Acquire));
+        if revoke {
+            let cutoff = Instant::now() + Duration::from_secs(5);
+            let retained = revocation::RETAINED;
+            let revision = connections[retained].refresh(programme::request(cutoff)).await.unwrap().stream_revision.unwrap();
+            connections[retained].subscribe(av_selection(retained), revision, programme::mutation_at("initial-ephemeral-revocation-retained", cutoff)).await.unwrap().wait(programme::request(cutoff)).await.unwrap();
+            works.push(spawn_original_receiver_with_read_cutoff(&connections[retained], retained, SOURCE_FOR_RECEIVER[retained], &binary, progress[retained].clone(), stop.clone(), retirements[retained].clone(), began, source_until, Some(cutoff)));
+            masters[SOURCE_FOR_RECEIVER[retained]].force_key.store(true, Ordering::Release);
+            decoded(&progress, &[retained], None, cutoff).await;
+
+            // Return the affected receive queues to the SAME SDK Connection.
+            // The original sending peer has different authority and stays live.
+            assert_eq!(SOURCE_FOR_RECEIVER[TARGET], revocation::AFFECTED);
+            affected_stop.cancel();
+            let mut joined = Vec::new();
+            for owner in affected_owners.drain(..) {
+                joined.push(owner.await);
+            }
+            assert!(joined.iter().all(|result| matches!(result, Ok(Ok(())))), "affected owner drain failed: {joined:?}");
+            let affected = revocation::AFFECTED;
+            revocation::verify(&f, &configs[OWNER[affected]].credential, &connections[affected], &progress, &masters[SOURCE_FOR_RECEIVER[affected]], cutoff).await;
+        }
     }).catch_unwind().await;
     let cleanup = Instant::now();
     stop.cancel();
+    works.append(&mut affected_owners);
     let mut failures = Vec::new();
     for (index, closed) in encoder_ready::close_all(prepared_encoders)
         .await
