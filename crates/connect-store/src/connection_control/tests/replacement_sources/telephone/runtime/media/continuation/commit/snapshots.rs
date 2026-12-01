@@ -56,6 +56,50 @@ fn fixture(
         std::panic::resume_unwind(panic);
     }
 }
+
+#[test]
+fn installed_replacement_sip_packets_survive_held_control_until_exact_cleanup() {
+    fixture(|store, phone, _| {
+        let until = Instant::now() + Duration::from_secs(2);
+        let installed = enroll(until, || {
+            store.try_install_replacement_sip_established(phone.clone(), None, |read, native| {
+                assert!(native.is_none());
+                Ok(read.snapshot().runtime_connection_id.clone())
+            })
+        });
+        let epoch = installed.packet_epoch();
+        assert!(installed.expires_at() > crate::now() + 5);
+        let held = store
+            .acquire_authority(
+                &[AuthorityScope::conversation(
+                    &phone.snapshot().conversation_id,
+                    AuthorityMode::Write,
+                )
+                .unwrap()],
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+            .unwrap();
+        {
+            let _sql = store.connection().unwrap();
+            for _ in 0..32 {
+                assert!(epoch.current());
+                assert_eq!(
+                    installed.admit().unwrap(),
+                    &phone.snapshot().runtime_connection_id
+                );
+            }
+        }
+        drop(held);
+        let absent = Absent {
+            id: phone.snapshot().runtime_connection_id.clone(),
+            generation: phone.snapshot().generation,
+        };
+        store
+            .settle_telephone_connection_cleanup(&phone, &absent)
+            .unwrap();
+        assert!(!epoch.current() && installed.admit().is_err());
+    });
+}
 #[test]
 fn established_sip_unary_and_pair_delivery_do_not_reenter_sql() {
     fixture(|store, phone, native| {

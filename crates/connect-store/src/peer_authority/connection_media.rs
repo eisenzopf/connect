@@ -6,6 +6,7 @@ mod admission;
 mod credential_refresh;
 mod established;
 pub(crate) use established::CutRoutes;
+pub(crate) use established::EstablishedSipPeer;
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,

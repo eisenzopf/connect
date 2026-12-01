@@ -1,6 +1,8 @@
 //! Bind signed ordinary Native, WebRTC and WebTransport RTP routes to process-owned epochs.
 use super::*;
 mod replacement_cut;
+mod sip_peer;
+pub(crate) use sip_peer::EstablishedSipPeer;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
 pub(crate) use replacement_cut::CutRoutes;

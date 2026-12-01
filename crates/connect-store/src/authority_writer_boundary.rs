@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 mod route_changes;
+mod sip_route_changes;
 pub(crate) mod schema;
 
 pub(crate) const FUNCTION: &str = "connect_store_writer_guard_v1";

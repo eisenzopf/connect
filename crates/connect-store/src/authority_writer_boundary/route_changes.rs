@@ -1,7 +1,7 @@
 //! Exact candidate stop notifications on coordinated Store writes.
 use super::*;
 
-const CHANGE: &str = "connect_store_established_route_change_v1";
+pub(super) const CHANGE: &str = "connect_store_established_route_change_v1";
 const CHANGE_RTP: &str = "connect_store_established_rtp_change_v1";
 const INSERT_CHANGE: &str = "connect_store_pending_insert_route_change_v1";
 const INSERT_CHANGE_RTP: &str = "connect_store_pending_insert_rtp_change_v1";

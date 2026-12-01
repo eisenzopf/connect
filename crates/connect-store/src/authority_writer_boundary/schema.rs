@@ -804,6 +804,7 @@ enum WriterPrograms {
     RecordRetention,
     SessionCeiling,
     RtpCeiling,
+    SelectedRtp,
     Current,
 }
 
@@ -870,6 +871,7 @@ fn definitions(
                         WriterPrograms::RecordRetention
                             | WriterPrograms::SessionCeiling
                             | WriterPrograms::RtpCeiling
+                            | WriterPrograms::SelectedRtp
                             | WriterPrograms::Current
                     ) && table == "session_records"
                         && action == "update"
@@ -986,13 +988,22 @@ fn definitions(
                     action,
                     replacement_victims.as_deref(),
                     match programs {
-                        WriterPrograms::Current => super::route_changes::MediaCeiling::SelectedRtp,
+                        WriterPrograms::Current | WriterPrograms::SelectedRtp => {
+                            super::route_changes::MediaCeiling::SelectedRtp
+                        }
                         WriterPrograms::RtpCeiling => super::route_changes::MediaCeiling::Rtp,
                         WriterPrograms::SessionCeiling => {
                             super::route_changes::MediaCeiling::Session
                         }
                         _ => super::route_changes::MediaCeiling::Legacy,
                     },
+                ));
+            }
+            if programs == WriterPrograms::Current {
+                body.push_str(&super::sip_route_changes::sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
                 ));
             }
             let sql = format!(
@@ -1002,7 +1013,7 @@ fn definitions(
             );
             definitions.push((name, table.clone(), sql));
         }
-        if programs == WriterPrograms::Current {
+        if matches!(programs, WriterPrograms::Current | WriterPrograms::SelectedRtp) {
             if let Some(body) = super::route_changes::selected_insert_completion(&table) {
                 let name = format!("connect_writer_{table}_selected_rtp_inserted");
                 let sql = format!(
@@ -1096,6 +1107,7 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::SelectedRtp,
         WriterPrograms::RtpCeiling,
         WriterPrograms::SessionCeiling,
         WriterPrograms::RecordRetention,
