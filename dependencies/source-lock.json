@@ -3684,6 +3684,12 @@
       "path": "patches/rvoip/connect-require-original-owner-for-protected-wire.patch",
       "sha256": "c4640c54b1be1b6a532e6d188bc2a8bb1df57303c47d66dee7659b532d658054",
       "source": "G6-058 secure wrappers retain the exact pre-crypto owner through authenticated wire send; remove unused unowned protected-byte entry points and restrict policy inspection helper to regression tests."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-join-held-crypto-control-witness.patch",
+      "sha256": "106bc6eb23da823987735b4290d9190245437d39890b08f1d163917ef8ab2fa1",
+      "source": "G6-058 the bounded held-receive regression releases its exact original cipher and joins its original rekey task even when the unchanged control deadline fails."
     }
   ]
 }

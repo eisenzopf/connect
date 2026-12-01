@@ -1,0 +1,47 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -99,7 +99,7 @@
+     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+     let destination = peer.local_addr().unwrap();
+     let mut events = transport.subscribe();
+-    let held = HeldCryptoOwner::receive(&transport);
++    let mut held = Some(HeldCryptoOwner::receive(&transport));
+     let (mut original_sender, _) = make_srtp_ctx_pair();
+     let prior = transport.received_packets.load(Ordering::Acquire);
+     peer.send_to(
+@@ -115,15 +115,19 @@
+     ownership_admitted(&transport, prior).await;
+ 
+     let rekey_transport = transport.clone();
+-    let rekey = tokio::spawn(async move {
++    let mut rekey = tokio::spawn(async move {
+         let (send, recv) = make_aes256_srtp_ctx_pair();
+         rekey_transport.replace_srtp_contexts(send, recv).await
+     });
+-    let rollback = tokio::time::timeout(Duration::from_millis(500), rekey)
+-        .await
+-        .expect("rekey must not wait for old receive crypto")
+-        .unwrap()
+-        .unwrap();
++    let rollback = match tokio::time::timeout(Duration::from_millis(500), &mut rekey).await {
++        Ok(result) => result.unwrap().unwrap(),
++        Err(_) => {
++            drop(held.take());
++            let _ = rekey.await.expect("failed-deadline control task joined");
++            transport.close().await.unwrap();
++            panic!("rekey must not wait for old receive crypto");
++        }
++    };
+     assert!(transport.srtp_enabled().await);
+     tokio::time::timeout(
+         Duration::from_millis(500),
+@@ -141,7 +145,7 @@
+             .timestamp,
+         640
+     );
+-    drop(held);
++    drop(held.take());
+     let (mut current_sender, _) = make_aes256_srtp_ctx_pair();
+     peer.send_to(
+         &current_sender
