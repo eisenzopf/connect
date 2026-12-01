@@ -3884,6 +3884,12 @@
       "path": "patches/rvoip/connect-release-native-refusal-authority.patch",
       "sha256": "72f6299ad15973dc37faf43a8a024bf9016717a77ab9fc41f5bb99c6791bf16b",
       "source": "G6-058 release both original domain readers for one dormant native offer refusal, retain original caller cutoff and cancellation, and admit only exact failed replies under fresh current same-instance authority."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-assert-both-handoff-observer-sources.patch",
+      "sha256": "5d72b441bb0993d1486e23ac8f70ffa2e7eeee68c2b0d0ab47099755e553431f",
+      "source": "G6-058 exact managed handoff fixture asserts the Observer receives the admitted-source marker before the following retained-source marker, preserving both authorized edges and all original sample assertions."
     }
   ]
 }

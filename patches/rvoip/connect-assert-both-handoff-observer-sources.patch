@@ -1,0 +1,14 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+index 05afc61a..778bb00e 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -563,6 +563,9 @@ async fn managed_handoff_same_model_cut_survives_busy_and_preserves_both_observe
+             assert_eq!(room.orch.session_of(&admitted),Some(room.session.clone()));
+             room.nodes.get_mut(&admitted).unwrap().publish(4310).unwrap();
+             room.nodes.get_mut(&retained).unwrap().hear(4310).await;
++            // The Observer receives BOTH newly public sources. Assert its first
++            // admitted marker before the following retained-source marker.
++            if disposition==OldHandoffDisposition::Observer { room.nodes.get_mut(&old).unwrap().hear(4310).await; }
+             room.nodes.get_mut(&retained).unwrap().publish(6110).unwrap();
+             room.nodes.get_mut(&admitted).unwrap().hear(6110).await;
+             if disposition==OldHandoffDisposition::Observer { room.nodes.get_mut(&old).unwrap().hear(6110).await; }
