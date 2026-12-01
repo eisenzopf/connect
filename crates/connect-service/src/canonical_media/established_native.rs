@@ -23,8 +23,7 @@ pub(super) struct NativeQuicBindings {
 
 struct InstalledRoute {
     authority: NativeEstablishedMedia<PacketBinding>,
-    epoch: Arc<Epoch>,
-    expires_at: chrono::DateTime<chrono::Utc>,
+    lease: Arc<Lease>,
 }
 
 type Route = Arc<InstalledRoute>;
@@ -66,7 +65,7 @@ impl NativeQuicCut {
     pub(crate) fn is_current(&self) -> bool {
         self.routes
             .iter()
-            .all(|entry| entry.route.epoch.live() && entry.route.epoch.store.current())
+            .all(|entry| entry.route.lease.epoch.live() && entry.route.lease.epoch.store.current())
     }
 }
 
@@ -525,7 +524,7 @@ impl NativeQuicBindings {
             .snapshot()
             .map_err(|_| connect_protocol::Error::storage())?
             .get(key.as_ref())
-            .is_some_and(|route| route.epoch.current())
+            .is_some_and(|route| route.lease.epoch.current())
         {
             return Ok(());
         }
@@ -563,7 +562,8 @@ impl NativeQuicBindings {
             return Err(connect_protocol::Error::forbidden());
         }
         if routes.get(key.as_ref()).is_some_and(|route| {
-            route.epoch.current() || (!route.epoch.visible() && route.epoch.live())
+            route.lease.epoch.current()
+                || (!route.lease.epoch.visible() && route.lease.epoch.live())
         }) {
             binding.authority.retire();
             return if staged {
@@ -575,7 +575,7 @@ impl NativeQuicBindings {
         let now = chrono::Utc::now();
         routes
             .receive
-            .retain(|_, route| route.epoch.live() && now < route.expires_at);
+            .retain(|_, route| route.lease.epoch.live() && now < route.lease.expires_at);
         if key.is_some()
             && routes.get(key.as_ref()).is_none()
             && routes.receive.len() >= super::native_snapshots::MAX_ROUTE_SNAPSHOTS
@@ -629,19 +629,23 @@ impl NativeQuicBindings {
             source: source.map(|source| source.alive.clone()),
             cut,
         });
-        Ok(Arc::new(InstalledRoute {
-            authority,
+        let lease = Arc::new(Lease {
+            owner: authority.admit()?.owner.clone(),
             epoch,
             expires_at,
-        }))
+        });
+        Ok(Arc::new(InstalledRoute { authority, lease }))
     }
 
-    fn admit(&self, source: Option<&MediaSource>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+    fn admit(
+        &self,
+        source: Option<&MediaSource>,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
         let routes = self.routes.snapshot().map_err(denied)?;
         let route = routes
             .get(source.map(|source| &source.connection))
             .ok_or(StreamControlError::NotReady)?;
-        if !route.epoch.live() || !route.epoch.visible() {
+        if !route.lease.epoch.live() || !route.lease.epoch.visible() {
             return Err(StreamControlError::Authority);
         }
         let binding = route.authority.admit().map_err(|error| {
@@ -657,11 +661,7 @@ impl NativeQuicBindings {
             (None, None) => return Err(StreamControlError::NotReady),
             _ => return Err(StreamControlError::Authority),
         }
-        Ok(Box::new(Lease {
-            owner: binding.owner.clone(),
-            epoch: route.epoch.clone(),
-            expires_at: route.expires_at,
-        }))
+        Ok(route.lease.clone())
     }
 }
 
@@ -749,7 +749,7 @@ impl Policy {
     pub(super) fn current_native_quic_packet(
         &self,
         scope: &MediaScope<'_>,
-    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         let source = match scope.purpose {
             MediaPurpose::Publish => None,
             MediaPurpose::Receive { source } => Some(source),
