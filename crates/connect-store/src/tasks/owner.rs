@@ -80,7 +80,7 @@ impl Store {
         make_request: impl FnOnce(&rusqlite::Connection, &crate::Actor, i64) -> Result<TaskRequest>,
     ) -> Result<TaskOutcome> {
         let authority = self.task_owner_authority(credential_id, &hint, clock)?;
-        let mut connection = self.connection()?;
+        let mut connection = self.connection_with_authority(&authority)?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
