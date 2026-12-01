@@ -118,6 +118,7 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
 #[test]
 fn installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required() {
     let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
     let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
     let read = f.store.native_handoff_attempt_read(&lease).unwrap();
     let (attempt, cut) = f.store.begin_native_handoff(lease, read).unwrap();
