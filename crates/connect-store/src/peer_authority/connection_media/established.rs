@@ -96,8 +96,8 @@ impl Rights {
     }
 }
 
-// Native Service permits a format only in the intersection of the endpoint,
-// enabled Session media, Session offer and this participant's acceptance.
+// The installed RTP grant uses the endpoint, enabled Session media, Session
+// offer and participant acceptance. Reliable Data has separate authority.
 fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, String)> {
     let codec_names = |values: &serde_json::Value| {
         values
@@ -118,7 +118,9 @@ fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, S
     };
     let mut enabled = BTreeSet::new();
     for medium in &session.media {
-        if !view.endpoint_capabilities.contains(medium) {
+        if !matches!(medium.as_str(), "audio" | "video" | "screen")
+            || !view.endpoint_capabilities.contains(medium)
+        {
             continue;
         }
         let offered = codec_names(&offered[medium]);
