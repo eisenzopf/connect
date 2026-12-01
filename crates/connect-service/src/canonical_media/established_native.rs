@@ -754,10 +754,8 @@ fn physical_owner(
 
 impl NativeQuicBindings {
     pub(super) fn for_view(view: &PeerConnectionProjection, ordinary: bool) -> Option<Self> {
-        (supports_installed_transport(&view.endpoint_transport)
-            && view.private_consultation.is_none()
-            && !view.handoff_preparation)
-            .then(|| Self::new(ordinary, false))
+        supports_installed_transport(&view.endpoint_transport)
+            .then(|| Self::new(ordinary && established_view(view), false))
     }
 
     fn new(ordinary: bool, credential_successor: bool) -> Self {

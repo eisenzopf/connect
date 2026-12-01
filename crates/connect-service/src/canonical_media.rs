@@ -1254,6 +1254,20 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
+    fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
+        self.needs_restored_rtp(held)
+    }
+
+    fn stage_private_audio_restore(
+        &self,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        publishers: &[rvoip_core::staged_streams::SelectedRtpPort],
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.stage_restored_rtp(plan, edges, publishers, held)
+    }
+
     fn stage_private_audio_publication(
         &self,
         plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,

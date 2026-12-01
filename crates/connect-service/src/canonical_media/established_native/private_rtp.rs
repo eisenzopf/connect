@@ -1,7 +1,7 @@
 //! Installed private duplex audio tied to the actual Core audience cut.
 use super::*;
 use crate::canonical_media::consultation::{AudienceInvocation, AudienceRead};
-use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal};
+use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal, NativeReturnRead};
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
 type Pair = (ConnectionId, Option<ConnectionId>);
@@ -196,6 +196,21 @@ impl PrivateAudioPublication for Reselection {
     }
 }
 
+struct Restored {
+    cut: NativeQuicCut,
+    previous: Staged,
+}
+
+impl PrivateAudioPublication for Restored {
+    fn publication(&self) -> PeerCutPublication {
+        self.cut.publication()
+    }
+
+    fn current(&self) -> bool {
+        self.cut.is_current() && self.previous.current()
+    }
+}
+
 impl Policy {
     fn remove_private_group(&self, group: &Arc<PrivateGroup>) {
         let mut registered = self.private_rtp.lock().unwrap_or_else(|e| e.into_inner());
@@ -203,6 +218,183 @@ impl Policy {
             choices.retain(|value| !Arc::ptr_eq(value, group));
             !choices.is_empty()
         });
+    }
+
+    pub(in crate::canonical_media) fn needs_restored_rtp(
+        &self,
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<bool> {
+        let Some(invocation) = held.downcast_ref::<AudienceInvocation>() else {
+            return Ok(false);
+        };
+        let AudienceRead::Return(read) = &invocation.read else {
+            return Ok(false);
+        };
+        Ok(self
+            .private_group(read.consultation_record_id())?
+            .is_some_and(|group| group.successor))
+    }
+
+    pub(in crate::canonical_media) fn stage_restored_rtp(
+        &self,
+        plan: &AudioAudiencePlan,
+        edges: &[SelectedRtpEdge],
+        publishers: &[SelectedRtpPort],
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Option<Box<dyn PrivateAudioPublication>>> {
+        let Some(invocation) = held.downcast_ref::<AudienceInvocation>() else {
+            return Ok(None);
+        };
+        let AudienceRead::Return(read) = &invocation.read else {
+            return Ok(None);
+        };
+        if !std::ptr::eq(self, Arc::as_ptr(&invocation.policy))
+            || !invocation.plan.same_intent(plan)
+            || !read.current()
+            || invocation.cancel.is_cancelled()
+        {
+            return Err(StreamControlError::Authority);
+        }
+        let Some(group) = self.private_group(read.consultation_record_id())? else {
+            return Ok(None);
+        };
+        if !group.successor {
+            return self.stage_private_rtp(plan, edges, held);
+        }
+        let Some(current_primary) = group
+            .members
+            .get(&group.primary)
+            .and_then(|member| member.connection.upgrade())
+        else {
+            // A return can still close a private group whose original primary
+            // has already departed. There is no successor Port to grant.
+            return self.stage_private_rtp(plan, edges, held);
+        };
+        let signal = PeerCutPublication::default();
+        let cut = self
+            .stage_remapped_public_audio(
+                &group,
+                &current_primary,
+                read,
+                edges,
+                publishers,
+                signal.clone(),
+            )
+            .map_err(packet_authority_error)?;
+        let retained = BTreeSet::from([group.primary.clone()]);
+        let previous = invocation
+            .policy
+            .stage_private_exit(group, retained, signal)?;
+        Ok(Some(Box::new(Restored { cut, previous })))
+    }
+
+    fn stage_remapped_public_audio(
+        &self,
+        group: &PrivateGroup,
+        primary: &Arc<Connection>,
+        read: &NativeReturnRead,
+        edges: &[SelectedRtpEdge],
+        publishers: &[SelectedRtpPort],
+        publication: PeerCutPublication,
+    ) -> connect_protocol::Result<NativeQuicCut> {
+        let mut cut = NativeQuicCut {
+            visibility: Arc::new(CutVisibility {
+                publication,
+                staged: AtomicBool::new(true),
+            }),
+            routes: Vec::new(),
+        };
+        let mut selections = Vec::new();
+        for publisher in publishers
+            .iter()
+            .filter(|port| port.connection == group.primary)
+        {
+            selections.push((
+                primary.clone(),
+                None,
+                RtpRouteSelection::Publish(vec![publisher.clone()]),
+            ));
+        }
+        for edge in edges {
+            let target = &edge.target.connection;
+            let source = &edge.source.connection;
+            if (target != &group.primary && source != &group.primary)
+                || (target != &group.primary && group.members.contains_key(target))
+                || (source != &group.primary && group.members.contains_key(source))
+            {
+                continue;
+            }
+            let target_entry = self.entry(target).map_err(established_preparation_error)?;
+            let source_entry = self.entry(source).map_err(established_preparation_error)?;
+            selections.push((
+                target_entry,
+                Some(source_entry),
+                RtpRouteSelection::Receive(vec![edge.clone()]),
+            ));
+        }
+        if selections.is_empty() {
+            return Ok(cut);
+        }
+        let requests = selections
+            .iter()
+            .map(|(target, source, selection)| {
+                Ok(NativeEstablishedRouteRequest {
+                    target: target.origin.clone(),
+                    source: source.as_ref().map(|entry| entry.origin.clone()),
+                    footprint: selection.footprint()?,
+                })
+            })
+            .collect::<connect_protocol::Result<_>>()?;
+        let permits = self.store.stage_native_private_return_rtp(read, requests)?;
+        for ((target, source, selection), permit) in selections.into_iter().zip(permits) {
+            let state = target
+                .established_quic
+                .as_ref()
+                .ok_or_else(connect_protocol::Error::forbidden)?;
+            let source = source
+                .as_ref()
+                .map(|entry| {
+                    entry
+                        .established_quic
+                        .as_ref()
+                        .map(|state| (entry.as_ref(), state))
+                        .ok_or_else(connect_protocol::Error::forbidden)
+                })
+                .transpose()?;
+            let ports = selection
+                .ports(false)
+                .into_iter()
+                .map(|port| port.binding.transport_id.clone())
+                .collect::<BTreeSet<_>>();
+            let payload = state.prepare(&target, source, &permit.facts(), selection)?;
+            let route = state.bind(
+                permit.into_binding(payload),
+                source.map(|(_, state)| state),
+                Some(cut.visibility.clone()),
+            )?;
+            let source = source
+                .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
+            cut.routes.push(StagedRoute {
+                target: Arc::downgrade(&target),
+                source: source.clone(),
+                ports: ports.clone(),
+                route: route.clone(),
+            });
+            for port in ports {
+                if !state.publish_selected(source.as_ref(), &port, &route)? {
+                    return Err(connect_protocol::Error::forbidden());
+                }
+            }
+        }
+        let state = primary
+            .established_quic
+            .as_ref()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        if state.is_ordinary() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        state.replacement_cut.store(Some(cut.visibility.clone()));
+        Ok(cut)
     }
 
     pub(in crate::canonical_media) fn stage_private_rtp(

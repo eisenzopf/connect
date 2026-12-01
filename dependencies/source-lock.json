@@ -3659,6 +3659,12 @@
       "path": "patches/rvoip/connect-publish-private-audio-handoff-exit.patch",
       "sha256": "bd15fef052037b82218454917f0c7f29c71924a6f9c9e8b6cd3ec310deed7374",
       "source": "G6-058 retire installed private audio using the physical Handoff audience publication, without waiting for its historical SQL projection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-returned-private-audio.patch",
+      "sha256": "52f0c2873dc8c788b744400925a4df1482dde3402b77465a3135d3e71f162ebf",
+      "source": "G6-058 expose exact selected restored audio Ports so a prior private-device move can stage its first public grants before the same Core restoration cut."
     }
   ]
 }
