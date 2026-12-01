@@ -1,4 +1,5 @@
 //! The normal canonical runtime bootstraps and retires ephemeral state locally.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #![cfg(unix)]
 
