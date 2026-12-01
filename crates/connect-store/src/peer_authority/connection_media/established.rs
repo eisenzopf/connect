@@ -37,21 +37,23 @@ impl<T> NativeEstablishedMedia<T> {
 
 /// Immutable control-time facts without the scoped Read owner that validated them.
 pub struct NativeEstablishedMediaFacts<'a> {
-    read: &'a NativeMediaRead,
+    target: &'a PeerConnectionProjection,
+    source: Option<&'a PeerConnectionProjection>,
     expires_at: i64,
+    may_subscribe: bool,
 }
 impl NativeEstablishedMediaFacts<'_> {
     pub fn target(&self) -> &PeerConnectionProjection {
-        self.read.target()
+        self.target
     }
     pub fn source(&self) -> Option<&PeerConnectionProjection> {
-        self.read.source()
+        self.source
     }
     pub fn expires_at(&self) -> i64 {
         self.expires_at
     }
     pub fn permits_subscriptions(&self) -> bool {
-        self.read.may_subscribe
+        self.may_subscribe
     }
 }
 
@@ -97,10 +99,7 @@ impl Rights {
 }
 
 fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {
-    let NativeMediaAdmission::Offer(offer) = &origin.attempt else {
-        return Err(Error::forbidden());
-    };
-    if offer.current(c, store)?.is_some()
+    if origin.attempt.current(c, store)?.is_some()
         || handoff_lifetime::current(store, c, origin)?.is_some()
         || crate::connection_control::private_consultation::private_partner(
             c,
@@ -172,6 +171,15 @@ struct Capture {
     source: Option<Rights>,
     expires_at: i64,
 }
+struct CheckedFacts {
+    captured: Capture,
+    target: PeerConnectionProjection,
+    source: Option<PeerConnectionProjection>,
+    scopes: Vec<AuthorityScope>,
+    keys: BTreeSet<Key>,
+    may_subscribe: bool,
+}
+
 impl Capture {
     fn checked(
         store: &Store,
@@ -179,11 +187,12 @@ impl Capture {
         target: &NativeMediaOrigin,
         source: Option<&NativeMediaOrigin>,
         owner: &Arc<InstallationOwnership>,
-    ) -> Result<(Self, Vec<AuthorityScope>, BTreeSet<Key>)> {
+    ) -> Result<CheckedFacts> {
         ordinary_origin(store, c, target)?;
+        let may_subscribe = subscription_permission(c, target)?;
         if let Some(source) = source {
             ordinary_origin(store, c, source)?;
-            if !subscription_permission(c, target)? {
+            if !may_subscribe {
                 return Err(Error::forbidden());
             }
         }
@@ -194,15 +203,18 @@ impl Capture {
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
         }
-        Ok((
-            Self {
+        Ok(CheckedFacts {
+            captured: Self {
                 target: Rights::capture(&target_view)?,
                 source: source_view.as_ref().map(Rights::capture).transpose()?,
                 expires_at,
             },
+            target: target_view,
+            source: source_view,
             scopes,
             keys,
-        ))
+            may_subscribe,
+        })
     }
 }
 
@@ -220,7 +232,12 @@ impl Seal {
         source: Option<&NativeMediaOrigin>,
         read: &NativeMediaRead,
     ) -> Result<Arc<Self>> {
-        let (captured, scopes, keys) = Capture::checked(store, c, target, source, &read.owner)?;
+        let CheckedFacts {
+            captured,
+            scopes,
+            keys,
+            ..
+        } = Capture::checked(store, c, target, source, &read.owner)?;
         if !store.authority_covers(read.interval(), &scopes)
             || captured.target != Rights::capture(read.target())?
             || captured.source != read.source().map(Rights::capture).transpose()?
@@ -249,8 +266,11 @@ impl Seal {
         c: &Connection,
         owner: &Arc<InstallationOwnership>,
     ) -> Result<()> {
-        let (current, _, current_keys) =
-            Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?;
+        let CheckedFacts {
+            captured: current,
+            keys: current_keys,
+            ..
+        } = Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?;
         if current_keys.is_subset(&self.keys)
             && self.captured.target.covered_by(&current.target)
             && match (&self.captured.source, &current.source) {
@@ -331,31 +351,152 @@ impl Store {
             return Err(Error::forbidden());
         }
         let expires_at = seal.captured.expires_at;
-        let expiry =
-            chrono::DateTime::from_timestamp(expires_at, 0).ok_or_else(Error::forbidden)?;
+        let payload = install(&NativeEstablishedMediaFacts {
+            target: read.target(),
+            source: read.source(),
+            expires_at,
+            may_subscribe: read.may_subscribe,
+        })?;
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        let route = self.build_established_route(seal, &read.owner, true)?;
+        Ok(NativeEstablishedMedia {
+            route,
+            payload,
+            expires_at,
+        })
+    }
+    fn build_established_route(
+        &self,
+        seal: Arc<Seal>,
+        owner: &Arc<InstallationOwnership>,
+        active: bool,
+    ) -> Result<Arc<Route>> {
+        let expiry = chrono::DateTime::from_timestamp(seal.captured.expires_at, 0)
+            .ok_or_else(Error::forbidden)?;
         let remaining = (expiry - chrono::Utc::now())
             .to_std()
             .map_err(|_| Error::forbidden())?;
         let until = Instant::now()
             .checked_add(remaining)
             .ok_or_else(Error::forbidden)?;
-        let payload = install(&NativeEstablishedMediaFacts { read, expires_at })?;
-        if !read.current() {
-            return Err(Error::forbidden());
-        }
         let registry = self.media_authorization_registry();
         let recheck = seal.clone();
         let route = Route::new(
-            registry.established_epoch(until, read.owner.media_retirement_flag())?,
+            registry.established_epoch(until, owner.media_retirement_flag())?,
+            active,
             move |store, c, owner| recheck.recheck(store, c, owner),
         );
-        // The exact admission's original file Reads cover this publication.
-        // Once returned, neither the payload's epoch nor the index retains them.
         registry.established.insert(seal.keys.clone(), &route)?;
-        Ok(NativeEstablishedMedia {
-            route,
+        Ok(route)
+    }
+
+    pub(crate) fn stage_established_replacement_routes(
+        &self,
+        c: &Connection,
+        held: &Arc<AuthorityGuardSet>,
+        owner: &Arc<InstallationOwnership>,
+        activation: &NativeReplacementActivation,
+        committed: &Arc<NativeMediaOrigin>,
+        requests: Vec<NativeEstablishedRouteRequest>,
+    ) -> Result<(Vec<NativeEstablishedReplacementPermit>, Vec<Arc<Route>>)> {
+        if requests.len() > self.limits.connections.saturating_mul(2).saturating_add(1) {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Replacement media route capacity exceeded",
+            ));
+        }
+        let candidate = activation.origin();
+        let mut pairs = BTreeSet::new();
+        let mut permits = Vec::with_capacity(requests.len());
+        let mut routes = Vec::with_capacity(requests.len());
+        for request in requests {
+            let target_is_candidate = Arc::ptr_eq(candidate, &request.target);
+            let source_is_candidate = request
+                .source
+                .as_ref()
+                .is_some_and(|source| Arc::ptr_eq(candidate, source));
+            if !target_is_candidate && !source_is_candidate {
+                return Err(Error::forbidden());
+            }
+            let target = if target_is_candidate {
+                committed.as_ref()
+            } else {
+                request.target.as_ref()
+            };
+            let source = if source_is_candidate {
+                Some(committed.as_ref())
+            } else {
+                request.source.as_deref()
+            };
+            if !pairs.insert((
+                target.runtime_connection_id().to_owned(),
+                source.map(|source| source.runtime_connection_id().to_owned()),
+            )) {
+                return Err(Error::forbidden());
+            }
+            let CheckedFacts {
+                captured,
+                target: target_view,
+                source: source_view,
+                scopes,
+                keys,
+                may_subscribe,
+            } = Capture::checked(self, c, target, source, owner)?;
+            if !self.authority_covers(held, &scopes) {
+                return Err(Error::forbidden());
+            }
+            let expires_at = captured.expires_at;
+            let seal = Arc::new(Seal {
+                captured,
+                target: target.clone(),
+                source: source.cloned(),
+                keys,
+            });
+            let route = self.build_established_route(seal, owner, false)?;
+            routes.push(route.clone());
+            permits.push(NativeEstablishedReplacementPermit {
+                route,
+                target: target_view,
+                source: source_view,
+                expires_at,
+                may_subscribe,
+            });
+        }
+        Ok((permits, routes))
+    }
+}
+
+/// One known physical route involving the exact installed replacement candidate.
+pub struct NativeEstablishedRouteRequest {
+    pub target: Arc<NativeMediaOrigin>,
+    pub source: Option<Arc<NativeMediaOrigin>>,
+}
+
+/// The private Store publication issued for a staged Service route. Its epoch
+/// stays closed through rollback and is enabled only after the owning commit.
+pub struct NativeEstablishedReplacementPermit {
+    route: Arc<Route>,
+    target: PeerConnectionProjection,
+    source: Option<PeerConnectionProjection>,
+    expires_at: i64,
+    may_subscribe: bool,
+}
+impl NativeEstablishedReplacementPermit {
+    pub fn facts(&self) -> NativeEstablishedMediaFacts<'_> {
+        NativeEstablishedMediaFacts {
+            target: &self.target,
+            source: self.source.as_ref(),
+            expires_at: self.expires_at,
+            may_subscribe: self.may_subscribe,
+        }
+    }
+    pub fn into_binding<T: Send + Sync + 'static>(self, payload: T) -> NativeEstablishedMedia<T> {
+        NativeEstablishedMedia {
+            route: self.route,
             payload,
-            expires_at,
-        })
+            expires_at: self.expires_at,
+        }
     }
 }

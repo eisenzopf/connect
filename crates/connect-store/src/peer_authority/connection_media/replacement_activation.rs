@@ -57,6 +57,22 @@ pub trait NativeReplacementInstallationGuard {
     {
         Ok(None)
     }
+    /// Bounded selected ordinary Native QUIC routes that involve this exact
+    /// candidate. The default retains existing adapters' installation flow.
+    fn native_quic_route_requests(&self) -> Result<Vec<NativeEstablishedRouteRequest>> {
+        Ok(Vec::new())
+    }
+    /// Stage matching typed payloads before commit. The original Service guard
+    /// keeps the candidate's release barrier hidden through the SQL callback.
+    fn stage_native_quic_routes(
+        &self,
+        routes: Vec<NativeEstablishedReplacementPermit>,
+    ) -> Result<()> {
+        if !routes.is_empty() {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
     /// Recheck and order native retirement around the final synchronous commit.
     /// The callback is already prepared local SQL work, never native IO or an
     /// authorization acquisition. Failure before it runs must leave no Ready.

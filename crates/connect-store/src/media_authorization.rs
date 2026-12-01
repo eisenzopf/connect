@@ -144,8 +144,10 @@ const OPEN_EPOCH: u64 = 0;
 const RETIRED_EPOCH: u64 = u64::MAX;
 impl Epoch {
     pub(crate) fn current(&self) -> bool {
-        self.state.load(Ordering::Acquire) == OPEN_EPOCH
-            && Instant::now() < self.until
+        self.state.load(Ordering::Acquire) == OPEN_EPOCH && self.lifetime_current()
+    }
+    pub(super) fn lifetime_current(&self) -> bool {
+        Instant::now() < self.until
             && self.availability.current()
             && self
                 .owner_retired

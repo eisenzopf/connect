@@ -6,7 +6,10 @@ mod admission;
 mod credential_refresh;
 mod established;
 mod retired_source;
-pub use established::{NativeEstablishedMedia, NativeEstablishedMediaFacts};
+pub use established::{
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest,
+};
 mod webrtc;
 pub use credential_refresh::{
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
