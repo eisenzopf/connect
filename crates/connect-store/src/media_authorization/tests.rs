@@ -28,7 +28,7 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("fences.sqlite3");
         std::fs::write(&database, b"snapshot fence test").unwrap();
-        let manager = Manager::open(&database, "snapshot-fence-test").unwrap();
+        let manager = Manager::open(&database, "snapshot-fence-test", false).unwrap();
         let registry = manager.media_snapshot_registry().unwrap();
         Self {
             _dir: dir,

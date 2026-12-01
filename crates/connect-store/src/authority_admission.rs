@@ -20,7 +20,11 @@ pub(crate) fn passive_projection_wait() -> AuthorityWait {
 }
 use std::{path::Path, sync::Arc};
 impl Store {
-    pub(crate) fn authority_manager(path: &Path, c: &Connection) -> Result<Arc<Manager>> {
+    pub(crate) fn authority_manager(
+        path: &Path,
+        c: &Connection,
+        ephemeral: bool,
+    ) -> Result<Arc<Manager>> {
         let secret: String = c
             .query_row(
                 "SELECT cursor_key FROM installation WHERE singleton=1",
@@ -28,7 +32,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        Manager::open(path, &secret)
+        Manager::open(path, &secret, ephemeral)
     }
     /// Protected backend composition. A guard is not admission by itself:
     /// recheck the principal, exact resource and signed intent while it is held.

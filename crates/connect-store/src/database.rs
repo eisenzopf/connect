@@ -204,6 +204,48 @@ mod tests {
     }
 
     #[test]
+    fn ephemeral_authority_directory_retires_after_the_last_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join("memory.sqlite3");
+        let namespaces = || {
+            std::fs::read_dir(root.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".connect-ephemeral-authority-")
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let owner = Store::acquire_ephemeral_ownership(&database).unwrap();
+        let store = Store::initialize_ephemeral(&database, Default::default(), &owner).unwrap();
+        let guard = store
+            .try_acquire_authority(&[
+                AuthorityScope::identity("fixture", AuthorityMode::Read).unwrap()
+            ])
+            .unwrap();
+        let old = namespaces();
+        assert_eq!(old.len(), 1);
+        owner.retire();
+        drop(owner);
+        drop(store);
+        assert_eq!(namespaces(), old);
+        let next_owner = Store::acquire_ephemeral_ownership(&database).unwrap();
+        let next = Store::initialize_ephemeral(&database, Default::default(), &next_owner).unwrap();
+        let both = namespaces();
+        assert_eq!(both.len(), 2);
+        assert!(old.is_subset(&both));
+        drop(guard);
+        assert_eq!(namespaces().len(), 1);
+        assert!(old.is_disjoint(&namespaces()));
+        drop(next);
+        drop(next_owner);
+        assert!(namespaces().is_empty());
+    }
+
+    #[test]
     fn ephemeral_and_durable_installation_cannot_both_reserve_one_path() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("shared.sqlite3");

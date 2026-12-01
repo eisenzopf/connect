@@ -868,7 +868,7 @@ impl Store {
         } else {
             Self::create_blob_directory(path)?
         };
-        let authority = Self::authority_manager(path, &connection)?;
+        let authority = Self::authority_manager(path, &connection, ephemeral)?;
         let media_authorization = authority.media_snapshot_registry()?;
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);

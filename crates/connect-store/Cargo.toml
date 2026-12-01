@@ -32,6 +32,7 @@ p256 = { workspace = true, features = ["ecdsa"] }
 ed25519-dalek.workspace = true
 fs2.workspace = true
 tracing.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
@@ -42,7 +43,6 @@ async-trait.workspace = true
 rvoip-core = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
 tokio-util.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

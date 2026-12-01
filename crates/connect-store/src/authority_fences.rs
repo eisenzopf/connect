@@ -262,7 +262,6 @@ impl Drop for LockFile {
     }
 }
 pub struct AuthorityGuardSet {
-    manager: Arc<Manager>,
     scopes: BTreeMap<(Kind, String), AuthorityMode>,
     _held: Vec<Held>,
     // Report only after the original file guards have been released. Disabled
@@ -270,6 +269,8 @@ pub struct AuthorityGuardSet {
     _timing: Option<AuthorityTiming>,
     // Ends notification only after original resource guards have released.
     _media_writers: Vec<crate::media_authorization::WriterNotice>,
+    // Drop the last Manager after all of this guard's file owners.
+    manager: Arc<Manager>,
 }
 struct AuthorityTiming {
     started: Instant,
@@ -390,6 +391,7 @@ type Readers = ArcSwap<BTreeMap<String, Weak<LockFile>>>;
 pub(crate) struct Manager {
     database: PathBuf,
     directory: PathBuf,
+    _ephemeral_directory: Option<tempfile::TempDir>,
     secret: Vec<u8>,
     fingerprint: (u64, u64, u32),
     state_identity: String,
@@ -425,7 +427,7 @@ impl Manager {
         *saved = Arc::downgrade(&registry);
         Ok(registry)
     }
-    pub(crate) fn open(path: &Path, secret: &str) -> Result<Arc<Self>> {
+    pub(crate) fn open(path: &Path, secret: &str, ephemeral: bool) -> Result<Arc<Self>> {
         static MANAGERS: OnceLock<Mutex<BTreeMap<String, Weak<Manager>>>> = OnceLock::new();
         let database = fs::canonicalize(path).map_err(|_| Error::storage())?;
         let fingerprint = fingerprint(&database)?;
@@ -437,10 +439,6 @@ impl Manager {
         identity.extend_from_slice(&fingerprint.1.to_be_bytes());
         identity.extend_from_slice(&fingerprint.2.to_be_bytes());
         let name = opaque(secret.as_bytes(), b"namespace", &identity)?;
-        let directory = database
-            .parent()
-            .ok_or_else(Error::storage)?
-            .join(format!(".connect-authority-{name}"));
         let mut managers = MANAGERS
             .get_or_init(Default::default)
             .lock()
@@ -463,12 +461,31 @@ impl Manager {
                 "Active authority namespace capacity exceeded",
             ));
         }
+        let parent = database.parent().ok_or_else(Error::storage)?;
+        // Persistent Stores share the stable file namespace across processes.
+        // Ephemeral Stores own a private directory for the Manager lifetime,
+        // including any guards that legitimately outlive runtime retirement.
+        let ephemeral_directory = if ephemeral {
+            Some(
+                tempfile::Builder::new()
+                    .prefix(".connect-ephemeral-authority-")
+                    .tempdir_in(parent)
+                    .map_err(|_| Error::storage())?,
+            )
+        } else {
+            None
+        };
+        let directory = ephemeral_directory.as_ref().map_or_else(
+            || parent.join(format!(".connect-authority-{name}")),
+            |directory| directory.path().to_path_buf(),
+        );
         create_directory(&directory, fingerprint.2)?;
         let manager = Arc::new(Self {
             database,
             state_identity: name.clone(),
             media_snapshots: Mutex::new(Weak::new()),
-            directory: directory.clone(),
+            directory,
+            _ephemeral_directory: ephemeral_directory,
             secret: secret.as_bytes().to_vec(),
             fingerprint,
             names: Mutex::new(BTreeMap::new()),
