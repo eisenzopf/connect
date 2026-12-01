@@ -1,0 +1,72 @@
+{
+  "format": "connect/g6-058-retained-port-component-proof/1",
+  "source": "38bbcd25",
+  "integration": "abef9351",
+  "scope": "Actual shipping SuccessorFence module using Core compound peer tickets. Per-Port Service wiring independently reviewed; final signed server qualification pending.",
+  "positive": {
+    "scope": "exact shipping successor fence module with actual Core compound ticket unit tests; not Service integration or media",
+    "directory": "/private/tmp/g6058-port-fence-bbdv7x4k",
+    "command": [
+      "rustc",
+      "--edition=2021",
+      "--test",
+      "/private/tmp/g6058-port-fence-bbdv7x4k/harness.rs",
+      "-L",
+      "dependency=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps",
+      "-o",
+      "/private/tmp/g6058-port-fence-bbdv7x4k/proof",
+      "--extern",
+      "arc_swap=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libarc_swap-885aba212fbdf253.rlib",
+      "--extern",
+      "rvoip_core_traits=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/librvoip_core_traits-f541f678d6f0278b.rlib",
+      "--extern",
+      "connect_protocol=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libconnect_protocol-5513a01d223e30e1.rlib"
+    ],
+    "module": "/Volumes/LaCie/Connect-G6-058/installed-public-handoff/crates/connect-service/src/canonical_media/established_native/successor_fence.rs",
+    "module_sha256": "873a8e2df0b06d5e7fa71ddbf33ac60c6913a7e43e2167583caf4d38fef67c97",
+    "cut_struct": "struct CutVisibility {\n    publication: PeerCutPublication,\n    staged: AtomicBool,\n}",
+    "libraries": {
+      "arc_swap": {
+        "path": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libarc_swap-885aba212fbdf253.rlib",
+        "sha256": "ac81fd6bb17c9cb19408df99b38989abe16513074b1898ca908b4aca5105c596"
+      },
+      "rvoip_core_traits": {
+        "path": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/librvoip_core_traits-f541f678d6f0278b.rlib",
+        "sha256": "a1aa28e7719619b392902696fd4b086b470cc8f9eb2b0576172ff94267dd2570"
+      },
+      "connect_protocol": {
+        "path": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libconnect_protocol-5513a01d223e30e1.rlib",
+        "sha256": "d101bec50e8a4a393471e900aefd26c148d82334ad36693edbca9cf646a35c75"
+      }
+    },
+    "expected_tests": 3,
+    "build_exit": 0,
+    "tests_exit": 0,
+    "tests_seconds": 1.072,
+    "joined": true,
+    "passed": true,
+    "binary_sha256": "266aaae0a91e507edcc81c45bf33e293c856bf3d258f4899f5eea773000e8732"
+  },
+  "counterexamples": {
+    "scope": "exact shipping successor fence module with actual Core compound ticket unit tests; not Service integration or media",
+    "original_module_unchanged": true,
+    "cases": [
+      {
+        "case": "old-grant-not-fenced",
+        "exit_code": 101,
+        "joined": true,
+        "failure_observed": true,
+        "log": "/private/tmp/g6058-port-fence-bbdv7x4k/old-grant-not-fenced/test.log",
+        "module_sha256": "b9a7b65793cead42a347489f678940729a312b427bdf41981be4abd5885265a4"
+      },
+      {
+        "case": "local-retirement-removed",
+        "exit_code": 101,
+        "joined": true,
+        "failure_observed": true,
+        "log": "/private/tmp/g6058-port-fence-bbdv7x4k/local-retirement-removed/test.log",
+        "module_sha256": "ab543b3bcc21d4947fda24958809d7eec1ce5633efb8f60748f4e850b148cebf"
+      }
+    ]
+  }
+}
