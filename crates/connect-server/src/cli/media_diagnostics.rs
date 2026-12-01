@@ -1,4 +1,4 @@
-//! Keep diagnostic sink I/O off the realtime media executors.
+//! Keep diagnostic sink I/O off every runtime task, including shared media workers.
 use std::{
     io::{self, Write},
     sync::{
@@ -8,22 +8,10 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
-use tracing::Metadata;
 use tracing_subscriber::fmt::MakeWriter;
 
 const QUEUE_DEPTH: usize = 1024;
 const MAX_EVENT_BYTES: usize = 4096;
-
-pub fn is_media_event(metadata: &Metadata<'_>) -> bool {
-    // Quinn can retire a datagram queue from a caller as well as its driver.
-    // Other enabled diagnostics must also be buffered when emitted on a
-    // media executor so an unrelated log on that lane cannot block packets.
-    metadata.target() == "quinn_proto::datagram_queue"
-        || matches!(
-            thread::current().name(),
-            Some("connect-quic-io" | "connect-webrtc-io" | "uctp-native-media")
-        )
-}
 
 enum Message {
     Event(Vec<u8>),
@@ -149,7 +137,6 @@ pub(crate) fn buffered(
 mod tests {
     use super::*;
     use std::{sync::Mutex, time::Duration};
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
 
     struct HeldSink {
         bytes: Arc<Mutex<Vec<u8>>>,
@@ -202,8 +189,15 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_on_each_media_executor_bypass_a_held_sink() {
-        for lane in ["connect-quic-io", "connect-webrtc-io", "uctp-native-media"] {
+    fn diagnostics_on_dedicated_shared_and_unnamed_workers_bypass_a_held_sink() {
+        for lane in [
+            Some("connect-quic-io"),
+            Some("connect-webrtc-io"),
+            Some("uctp-native-media"),
+            Some("tokio-runtime-worker"),
+            Some("sip-rtp"),
+            None,
+        ] {
             let (entered, busy) = sync_channel(1);
             let (release, waiting) = sync_channel(1);
             let (media_done, observed) = sync_channel(1);
@@ -220,18 +214,21 @@ mod tests {
             let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .without_time()
-                .with_writer(output.with_filter(is_media_event).or_else(io::sink))
+                .with_writer(output)
                 .finish();
             let dispatch = tracing::Dispatch::new(subscriber);
             tracing::dispatcher::with_default(&dispatch, || {
                 tracing::info!(target: "quinn_proto::datagram_queue", "hold the sink");
             });
             busy.recv_timeout(Duration::from_secs(1)).unwrap();
-            let worker = thread::Builder::new()
-                .name(lane.into())
+            let mut worker = thread::Builder::new();
+            if let Some(lane) = lane {
+                worker = worker.name(lane.into());
+            }
+            let worker = worker
                 .spawn(move || {
                     tracing::dispatcher::with_default(&dispatch, || {
-                        tracing::info!(target: "fixture::media", "media lane event");
+                        tracing::info!(target: "rvoip_sip::media", "media lane event");
                     });
                     media_done.send(()).unwrap();
                 })
@@ -240,7 +237,7 @@ mod tests {
             release.send(()).unwrap();
             worker.join().unwrap();
             drop(reporter);
-            progress.expect(lane);
+            progress.expect(lane.unwrap_or("unnamed worker"));
             assert!(String::from_utf8_lossy(&bytes.lock().unwrap()).contains("media lane event"));
         }
     }

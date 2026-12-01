@@ -105,7 +105,6 @@ mod regression {
         time::{Duration, Instant},
     };
     use tokio::runtime::{Builder, Runtime};
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
 
     fn rt(name: &str) -> Runtime {
         Builder::new_multi_thread()
@@ -296,11 +295,7 @@ mod regression {
             let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_env_filter(filter())
-                .with_writer(
-                    output
-                        .with_filter(media_diagnostics::is_media_event)
-                        .or_else(io::sink),
-                )
+                .with_writer(output)
                 .finish();
             (tracing::Dispatch::new(subscriber), Some(reporter))
         } else {

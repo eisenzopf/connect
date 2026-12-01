@@ -327,16 +327,13 @@ enum ProviderCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     use connect_server::cli::media_diagnostics;
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
 
     // Default logs retain no tokens, private key material or application bodies.
     let (media_logs, _media_reporter) = media_diagnostics::stderr();
     tracing_subscriber::fmt()
-        .with_writer(
-            media_logs
-                .with_filter(media_diagnostics::is_media_event)
-                .or_else(std::io::stderr),
-        )
+        // Any runtime task can carry media work, including shared Tokio and
+        // SIP packet tasks. Never choose synchronous sink IO by thread name.
+        .with_writer(media_logs)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "connect_server=info".into()),
