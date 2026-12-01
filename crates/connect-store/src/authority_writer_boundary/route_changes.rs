@@ -71,7 +71,7 @@ type Fact = (
     Option<&'static str>,
     &'static [&'static str],
 );
-fn fact(table: &str) -> Option<Fact> {
+fn fact(table: &str, media_ceiling: bool) -> Option<Fact> {
     Some(match table {
         "identities" => (
             "identity",
@@ -195,6 +195,12 @@ fn fact(table: &str) -> Option<Fact> {
                 "media",
                 "audience_mode",
             ],
+        ),
+        "session_control" if media_ceiling => (
+            "session",
+            "session_id",
+            None,
+            &["session_id", "capabilities_json"],
         ),
         "session_participants" => (
             "session-participant",
@@ -355,10 +361,31 @@ fn loses_values(field: &str, wildcard: bool) -> String {
         "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))"
     )
 }
-fn update_changes(table: &str, fields: &[&str]) -> String {
+fn loses_codec(field: &str) -> String {
+    let normalized = |value: &str| {
+        format!(
+        "CASE lower({value}) WHEN 'pcmu' THEN 'g.711-mu' WHEN 'pcma' THEN 'g.711-a' ELSE lower({value}) END"
+    )
+    };
+    format!(
+        "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original_medium
+           JOIN json_each(CASE WHEN original_medium.type='array' THEN original_medium.value ELSE '[]' END) original
+           WHERE original.type='text' AND NOT EXISTS(
+             SELECT 1 FROM json_each(NEW.{field}) desired_medium
+             JOIN json_each(CASE WHEN desired_medium.type='array' THEN desired_medium.value ELSE '[]' END) desired
+             WHERE desired_medium.key IS original_medium.key AND desired.type='text'
+               AND {desired} IS {original}))",
+        desired = normalized("desired.value"),
+        original = normalized("original.value"),
+    )
+}
+
+fn update_changes(table: &str, fields: &[&str], media_ceiling: bool) -> String {
     fields.iter().map(|field| match (table, *field) {
         ("credentials", "operations" | "recipients") => loses_values(field, true),
         ("endpoints", "capabilities_json") => loses_values(field, false),
+        ("sessions", "media") if media_ceiling => loses_values(field, false),
+        ("session_control" | "session_presence_capabilities", "capabilities_json") if media_ceiling => loses_codec(field),
         ("credentials" | "peer_signing_keys", "expires_at") => "NEW.expires_at<OLD.expires_at".into(),
         ("peer_signing_keys", "not_before") => "NEW.not_before>OLD.not_before".into(),
         ("connections", "state") => "OLD.state IS NOT NEW.state AND NOT (OLD.state IN ('ready','active') AND NEW.state IN ('ready','active'))".into(),
@@ -369,15 +396,20 @@ fn update_changes(table: &str, fields: &[&str]) -> String {
 
 /// This is appended after the existing footprint checks. No-op UPDATE and
 /// ordinary metadata columns cannot announce an established-route change.
-pub(super) fn sql(table: &str, action: &str, collision_rows: Option<&str>) -> String {
-    let Some((relation, id, subject, fields)) = fact(table) else {
+pub(super) fn sql(
+    table: &str,
+    action: &str,
+    collision_rows: Option<&str>,
+    media_ceiling: bool,
+) -> String {
+    let Some((relation, id, subject, fields)) = fact(table, media_ceiling) else {
         return String::new();
     };
     let record = |row: &str| {
         let subject = subject.map_or_else(|| "NULL".into(), |field| format!("{row}.{field}"));
         format!("{CHANGE}('{relation}',{row}.{id},{subject})")
     };
-    let changes = update_changes(table, fields);
+    let changes = update_changes(table, fields, media_ceiling);
     let mut result = match action {
         "insert" => {
             let extra = ordinary_insert_is_relevant(table);
