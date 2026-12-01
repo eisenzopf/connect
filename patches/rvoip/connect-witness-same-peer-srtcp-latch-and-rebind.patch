@@ -1,0 +1,104 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -1105,3 +1105,100 @@
+     assert_eq!(transport.symmetric_rtp_diagnostics().probation_packets, 2);
+     transport.close().await.unwrap();
+ }
++
++#[tokio::test]
++async fn first_same_peer_rtp_latch_preserves_authenticated_rtcp_but_rebind_retires_it() {
++    let transport = UdpRtpTransport::new(RtpTransportConfig {
++        local_rtp_addr: "127.0.0.1:0".parse().unwrap(),
++        local_rtcp_addr: None,
++        symmetric_rtp: true,
++        rtcp_mux: true,
++        session_id: Some("same-peer-rtcp-latch".into()),
++        use_port_allocator: false,
++        buffer_config: Default::default(),
++    })
++    .await
++    .unwrap();
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let incumbent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let candidate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let incumbent_addr = incumbent.local_addr().unwrap();
++    let candidate_addr = candidate.local_addr().unwrap();
++    let local = transport.local_rtp_addr().unwrap();
++    transport
++        .set_remote_media_peers(incumbent_addr, incumbent_addr, true)
++        .await
++        .unwrap();
++    let mut events = transport.subscribe();
++    let (mut sender, _) = make_srtp_ctx_pair();
++    let report = test_receiver_report(17).serialize().unwrap();
++    incumbent
++        .send_to(&sender.protect_rtcp(&report).unwrap(), local)
++        .await
++        .unwrap();
++    let prior = match tokio::time::timeout(Duration::from_secs(1), events.recv())
++        .await
++        .unwrap()
++        .unwrap()
++    {
++        RtpEvent::RtcpReceived {
++            owner: Some(owner), ..
++        } => owner,
++        other => panic!("expected real authenticated report, got {other:?}"),
++    };
++    incumbent
++        .send_to(
++            &sender
++                .protect(&ownership_packet(100, 480))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 480).await;
++    assert!(
++        prior.current(),
++        "confirming the same physical mux peer must preserve its report"
++    );
++    assert!(prior.try_admit().is_some());
++    for seq in [101, 102, 103] {
++        candidate
++            .send_to(
++                &sender
++                    .protect(&ownership_packet(seq, 640))
++                    .unwrap()
++                    .serialize()
++                    .unwrap(),
++                local,
++            )
++            .await
++            .unwrap();
++    }
++    ownership_media(&mut events, 640).await;
++    assert_eq!(transport.remote_rtcp_addr().await, Some(candidate_addr));
++    assert!(
++        !prior.current(),
++        "a real physical RTCP peer change retires the queued report"
++    );
++    assert!(prior.try_admit().is_none());
++    candidate
++        .send_to(&sender.protect_rtcp(&report).unwrap(), local)
++        .await
++        .unwrap();
++    let successor = match tokio::time::timeout(Duration::from_secs(1), events.recv())
++        .await
++        .unwrap()
++        .unwrap()
++    {
++        RtpEvent::RtcpReceived {
++            owner: Some(owner), ..
++        } => owner,
++        other => panic!("expected current authenticated report, got {other:?}"),
++    };
++    assert!(successor.current() && successor.try_admit().is_some());
++    assert_eq!(transport.local_rtp_addr().unwrap(), local);
++    transport.close().await.unwrap();
++}

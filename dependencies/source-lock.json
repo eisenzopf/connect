@@ -3756,6 +3756,12 @@
       "path": "patches/rvoip/connect-preserve-same-peer-rtcp-on-initial-latch.patch",
       "sha256": "a34caf3edf1736e94eb52848343b5170a005fc422df096cbc62b3e1fb43b69c9",
       "source": "G6-058 preserve original sender reports when initial symmetric RTP confirms the same physical mux RTCP peer, while real peer changes still retire queued owners; prove an unwired protected SRTP index is never reused."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-witness-same-peer-srtcp-latch-and-rebind.patch",
+      "sha256": "2def341bc9df327ecd6947e196a46dda0a6ad934ad4ff309130083a8e91aa9d1",
+      "source": "G6-058 actual authenticated SRTCP before RTP remains admitted on initial same-peer latch; a bounded real RTP/RTCP rebind retires that original queue owner and admits only a fresh successor report."
     }
   ]
 }
