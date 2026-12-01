@@ -25,6 +25,19 @@ fn positive(c: &Connection, row: &rows::Saved) -> Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=0 AND n.effect_started=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL AND NOT EXISTS(SELECT 1 FROM session_codec_targets batch WHERE batch.native_operation_record_id=n.operation_record_id))", [&row.record.record_id], |r| r.get(0)).map_err(|_| Error::storage())
 }
 
+fn observe<T>(record: &str, stage: &'static str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !tracing::enabled!(target: "connect_store::native_data_receipt", tracing::Level::DEBUG) {
+        return run();
+    }
+    let started = std::time::Instant::now();
+    let result = run();
+    tracing::debug!(target: "connect_store::native_data_receipt", record, stage,
+        elapsed_us = started.elapsed().as_micros() as u64,
+        problem = result.as_ref().err().map(|error| error.code.as_str()),
+        "Original native Data receipt settlement");
+    result
+}
+
 impl Store {
     /// None selects the existing Writer path BEFORE DML. In particular Unknown,
     /// cancellation and lifecycle reconciliation never use the positive permit.
@@ -42,8 +55,14 @@ impl Store {
         }
         let owner = self.require_runtime_owner()?;
         let result = serde_json::json!({"connection_id":lease.connection,"message_id":message_id,"core_queue_admission":true});
+        let sql = || match wait {
+            Some(wait) => self.try_connection_with_wait(wait),
+            None => self.try_connection(),
+        };
         let required = {
-            let c = self.try_connection()?;
+            // Only the owned settlement worker supplies a wait. Its original
+            // budget covers SQL admission as well as the file Reads.
+            let c = observe(&lease.record, "initial-primary-sql", sql)?;
             let row = exact(&c, self, lease)?;
             let completed = row.record.state == OperationState::Completed;
             if !completed && !positive(&c, &row)? {
@@ -51,11 +70,11 @@ impl Store {
             }
             scopes(&c, &row, completed)?
         };
-        let authority = match wait {
-            Some(wait) => self.acquire_authority(&required, wait)?,
-            None => self.try_acquire_authority(&required)?,
-        };
-        let mut c = self.try_connection()?;
+        let authority = observe(&lease.record, "file-authority", || match wait {
+            Some(wait) => self.acquire_authority(&required, wait),
+            None => self.try_acquire_authority(&required),
+        })?;
+        let mut c = observe(&lease.record, "final-primary-sql", sql)?;
         if let Some(wait) = wait {
             wait.check()?;
         }
@@ -86,7 +105,9 @@ impl Store {
             if !owner.current() {
                 return Err(Error::forbidden());
             }
-            tx.commit().map_err(|_| Error::storage())?;
+            observe(&lease.record, "read-commit", || {
+                tx.commit().map_err(|_| Error::storage())
+            })?;
             return Ok(Some(row.record));
         }
         if !positive(&tx, &row)?
@@ -135,7 +156,9 @@ impl Store {
         }
         let result = rows::by_record(&tx, &lease.record)?.record;
         drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
+        observe(&lease.record, "receipt-commit", || {
+            tx.commit().map_err(|_| Error::storage())
+        })?;
         Ok(Some(result))
     }
 }

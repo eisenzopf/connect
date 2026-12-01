@@ -71,9 +71,57 @@ fn original_data_queue_receipt_waits_for_authority_and_records_once() {
         completed.state,
         connect_protocol::transitions::OperationState::Completed
     );
-    assert_eq!(completed.result.as_ref().unwrap()["core_queue_admission"], true);
+    assert_eq!(
+        completed.result.as_ref().unwrap()["core_queue_admission"],
+        true
+    );
     assert_eq!(completed.effects.len(), 1);
     assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
+}
+
+#[test]
+fn owned_original_data_receipt_waits_for_short_primary_sql_custody() {
+    let (f, _, lease) = prepared();
+    let receipt = lease.queued().unwrap();
+    let primary = f.store.connection().unwrap();
+    assert_eq!(
+        f.store.complete_native_stream(&receipt).unwrap_err().code,
+        "authority-busy"
+    );
+    let record = std::thread::scope(|threads| {
+        let (started, worker_started) = std::sync::mpsc::sync_channel(1);
+        let (finished, worker_finished) = std::sync::mpsc::sync_channel(1);
+        let store = &f.store;
+        let original = &receipt;
+        threads.spawn(move || {
+            let wait = crate::AuthorityWait::new(Duration::from_secs(2));
+            started.send(()).unwrap();
+            finished
+                .send(store.complete_native_queued_with_wait(original, &wait))
+                .unwrap();
+        });
+        worker_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        let before_release = worker_finished.recv_timeout(Duration::from_millis(40));
+        drop(primary);
+        assert!(matches!(
+            before_release,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        worker_finished
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(
+        record.state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    assert_eq!(
+        record.result.as_ref().unwrap()["core_queue_admission"],
+        true
+    );
+    assert_eq!(record.effects.len(), 1);
+    assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), record);
 }
 
 fn publication(
