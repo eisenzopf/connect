@@ -18,7 +18,7 @@ diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/
 +                                // codec merely because PT, SSRC and socket were reused.
 +                                if !packet
 +                                    .received_at
-+                                    .is_some_and(|at| at >= epoch.admitted_after)
++                                    .is_some_and(|at| at > epoch.admitted_after)
 +                                    || !audio.receive_current(epoch)
 +                                {
 +                                    continue;

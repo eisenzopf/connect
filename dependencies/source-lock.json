@@ -3646,7 +3646,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-preserve-sip-packet-admission-through-codec-cut.patch",
-      "sha256": "f2cd44ee1299118db3667b1bcae83ccd8d2ca48ef83c29769a1885a49bf5190e",
+      "sha256": "0edc57822f3efbe033e406aceaec4ea0cbabf607978b9e769f4a412d56d2a9f9",
       "source": "G6-058 retain actual monotonic socket admission through RTP jitter/event queues and refuse queued predecessor packets at a negotiated SIP decoder cut without consulting control state."
     }
   ]
