@@ -227,9 +227,7 @@ impl Store {
         }
         drop(memory);
         original_runtime(self, context)?;
-        let held = self.runtime_conversation_authority(|_| {
-            Ok(vec![context.origin.conversation_id().into()])
-        })?;
+        let held = self.native_assistant_reservation_authority(&context.origin)?;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)

@@ -348,6 +348,31 @@ impl Store {
             expires_at: expires,
         })
     }
+    /// Control reservation writes the Conversation's provider ledger and
+    /// depends on the same live physical Connection from the selected context.
+    /// Acquire both once, before opening its SQL transaction.
+    fn native_assistant_reservation_authority(
+        &self,
+        origin: &NativeMediaOrigin,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        self.stable_authority(
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || {
+                let c = self.connection()?;
+                let mut scopes = crate::authority_admission::conversation_scopes(
+                    &c,
+                    origin.conversation_id(),
+                    AuthorityMode::Write,
+                )?;
+                scopes.push(AuthorityScope::connection(
+                    origin.connection_id(),
+                    AuthorityMode::Read,
+                )?);
+                AuthorityScope::merged(&scopes)
+            },
+        )
+    }
+
     /// Reserve before any provider IO. Drop the selection's read interval before
     /// taking metadata writers, then resolve again under the complete writer.
     pub fn prepare_native_assistant_provider(
@@ -386,8 +411,7 @@ impl Store {
         let endpoint = read.endpoint_id.clone();
         let routing = read.routing.clone();
         drop(read);
-        let held =
-            self.runtime_conversation_authority(|_| Ok(vec![origin.conversation_id().into()]))?;
+        let held = self.native_assistant_reservation_authority(&origin)?;
         let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
