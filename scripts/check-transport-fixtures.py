@@ -324,7 +324,7 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             if native_replacement_commit_trace:
                 # Original phase/error events and terminal audio counters. No per-frame observer,
                 # authority backtrace, SQL custody or helper timing trace.
-                server_env["RUST_LOG"] += ",connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug"
+                server_env["RUST_LOG"] += ",connect_service::canonical_replacement=debug,rvoip_core::replacement_commit=debug,rvoip_core::audio_summary=debug,connect_store::native_data_receipt=debug"
             if native_authority_summary:
                 # Bounded slow-interval and failed projection metadata only; no stacks or per-packet trace.
                 server_env["RUST_LOG"] += ",connect_store::authority_summary=debug,connect_service::peer_authority_lifetime=debug"
