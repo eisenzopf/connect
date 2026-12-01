@@ -1,0 +1,65 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -532,12 +532,26 @@
+             .as_ref()
+             .map_or(default_mux, |rtcp| rtcp.mux)
+         {
++            let effective_peer = |route: &RouteSnapshot| {
++                route
++                    .negotiated_rtcp
++                    .as_ref()
++                    .map(|rtcp| rtcp.peer)
++                    .or(route.rtcp)
++                    .or(route.rtp)
++            };
++            let prior_peer = effective_peer(&original.route);
+             route.rtcp = Some(peer);
+-            route.rtcp_epoch = Arc::new(());
+             if let Some(rtcp) = route.negotiated_rtcp.as_mut() {
+                 if Arc::ptr_eq(&rtcp.rtp_epoch, &original.route.rtp_epoch) {
+                     rtcp.peer = peer;
+                 }
++            }
++            // First RTP can confirm a mux peer whose SR already arrived.
++            // Learning leaves the cipher and socket policy unchanged; retire
++            // queued reports only if it actually changes the RTCP peer.
++            if effective_peer(&route) != prior_peer {
++                route.rtcp_epoch = Arc::new(());
+             }
+         }
+         let previous = self.state.compare_and_swap(
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -558,18 +558,23 @@
+         .send_rtp(&ownership_packet(2, 640), old_addr)
+         .await
+         .is_err());
+-    transport
++    // The rejected cached destination was checked after protection and
++    // consumed index 2. Never rewind it merely because no bytes were sent.
++    assert!(transport
+         .send_rtp(&ownership_packet(2, 640), new_addr)
+         .await
++        .is_err());
++    transport
++        .send_rtp(&ownership_packet(3, 640), new_addr)
++        .await
+         .unwrap();
+     let (_, mut new_receiver) = make_aes256_srtp_ctx_pair();
++    let fresh = new_receiver
++        .unprotect(&ownership_wire(&new_peer).await)
++        .unwrap();
+     assert_eq!(
+-        new_receiver
+-            .unprotect(&ownership_wire(&new_peer).await)
+-            .unwrap()
+-            .header
+-            .timestamp,
+-        640
++        (fresh.header.sequence_number, fresh.header.timestamp),
++        (3, 640)
+     );
+     drop(held);
+     let (mut new_sender, _) = make_aes256_srtp_ctx_pair();

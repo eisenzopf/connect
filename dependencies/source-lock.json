@@ -3750,6 +3750,12 @@
       "path": "patches/rvoip/connect-unwrap-started-rtp-sender-in-race-proofs.patch",
       "sha256": "215565933edea32c6e48496d8d2c6759fdd5f20a67812b457a157c5c7c1d4202",
       "source": "G6-058 actual same-peer RTP race proofs assert the existing optional send handle is present after start; test setup only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-preserve-same-peer-rtcp-on-initial-latch.patch",
+      "sha256": "a34caf3edf1736e94eb52848343b5170a005fc422df096cbc62b3e1fb43b69c9",
+      "source": "G6-058 preserve original sender reports when initial symmetric RTP confirms the same physical mux RTCP peer, while real peer changes still retire queued owners; prove an unwired protected SRTP index is never reused."
     }
   ]
 }
