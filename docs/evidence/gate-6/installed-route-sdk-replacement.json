@@ -1,0 +1,29 @@
+{
+  "format": "connect/g6-058-sdk-replacement-checkpoint/1",
+  "source_revision": "819cdc6641b0ba56516876ab4ad427104ea7b56a",
+  "scope": "TypeScript SDK mocked browser/codec lifecycle and signed synthetic control fixtures; not actual browser media or matrix qualification",
+  "build": "npm run build --prefix sdk/typescript",
+  "command": [
+    "node",
+    "--test",
+    "--test-concurrency=1",
+    "sdk/tests/browser_webrtc_replacement.test.mjs",
+    "sdk/tests/browser_sdk_webrtc_replacement.test.mjs",
+    "sdk/tests/browser_replacement.test.mjs",
+    "sdk/tests/browser_sdk_replacement_target.test.mjs"
+  ],
+  "summary": {
+    "tests": 82,
+    "pass": 82,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0
+  },
+  "source_and_output_hashes": {
+    "sdk/typescript/src": "6a5037546ff240f3adf65f805918a0287a5395bf415b0173c2e382cfe2ff740a",
+    "sdk/typescript/dist": "1db175ed3da49212b24dcd5b9b723fc06527cf19ced37759f04cb6563a0f347c"
+  },
+  "raw_evidence_private": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/sdk-replacement-installed-routes.log",
+  "remaining": "Actual integrated server/browser handoff, control holds, media decoding and matrix qualification"
+}
