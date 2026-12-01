@@ -68,6 +68,11 @@ impl Preparation {
             .map(Arc::new)
             .ok_or_else(Error::forbidden)?;
         let binding = selected.binding().clone();
+        let now = tokio::time::Instant::now();
+        let remaining = (selected.expires_at() - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| Error::forbidden())?;
+        let deadline = now + remaining.min(owner.dispatch.deadline().saturating_duration_since(now));
         let writer = scope.target().physical_writer_incarnation;
         let warm = Arc::downgrade(warm);
         let physical_stop = physical.lifetime.clone();
@@ -76,7 +81,7 @@ impl Preparation {
         let valid = selected.clone();
         let lease = AuthorityLease::checking(
             selected,
-            owner.dispatch.deadline(),
+            deadline,
             move || {
                 valid.current()
                     && !physical_stop.is_cancelled()

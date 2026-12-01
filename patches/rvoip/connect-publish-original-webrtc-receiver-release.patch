@@ -36,10 +36,10 @@ index 04776aab..85f23991 100644
      }
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
 new file mode 100644
-index 00000000..6d05b001
+index 00000000..02f9017f
 --- /dev/null
 +++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,415 @@
 +//! The original signed B Ready request seals one exact physical delivery origin.
 +//! Its current installed route lease is supplied separately at publication.
 +use super::*;
@@ -65,6 +65,18 @@ index 00000000..6d05b001
 +    payload_type: u8,
 +}
 +
++fn publication_deadline(
++    now: Instant,
++    ready_reader: Instant,
++    original: Instant,
++    credential_remaining: Duration,
++) -> Result<Instant, DispatchError> {
++    if now >= ready_reader || now >= original || credential_remaining.is_zero() {
++        return Err(DispatchError::Authority);
++    }
++    Ok(now + credential_remaining.min(original.duration_since(now)))
++}
++
 +impl AuthorizedEnvelope {
 +    /// Capture only the original physical route and signed B Ready identity.
 +    /// This holds neither an invocation Reader nor a future permission.
@@ -83,7 +95,7 @@ index 00000000..6d05b001
 +            Identifier::try_from(value.ok_or(DispatchError::ReplyMismatch)?.to_owned())
 +                .map_err(DispatchError::from)
 +        };
-+        let deadline = self.origin.deadline.min(requested);
++        let now = Instant::now();
 +        if envelope.kind() != "connection.offer"
 +            || envelope.scope(Scope::Reply).is_some()
 +            || offer["substrate"] != "websocket+webrtc"
@@ -93,10 +105,17 @@ index 00000000..6d05b001
 +            || !self.supports_native_negotiation()
 +            || self.peer.is_none()
 +            || self.origin.lifetime.is_cancelled()
-+            || Instant::now() >= deadline
 +        {
 +            return Err(DispatchError::Authority);
 +        }
++        // The invocation's Reader expires independently of its installed
++        // result. Seal only while that invocation is valid, then keep the
++        // original operation and authenticated credential cutoffs.
++        let active = (super::super::auth_peer::effective_expiry(&self.principal)?
++            - chrono::Utc::now())
++        .to_std()
++        .map_err(|_| DispatchError::Closed)?;
++        let deadline = publication_deadline(now, self.origin.deadline, requested, active)?;
 +        Ok(Arc::new(ReceiverVideoReleaseOrigin {
 +            origin: RequestOrigin {
 +                incarnation: self.origin.incarnation,
@@ -348,6 +367,31 @@ index 00000000..6d05b001
 +            Arc::new(origin).delivery(&binding, release, AuthorityLease::holding(())),
 +            Err(DispatchError::Authority)
 +        ));
++    }
++
++    #[test]
++    fn publication_outlives_its_ready_reader_but_never_the_original_or_credential() {
++        let now = Instant::now();
++        let ready_reader = now + Duration::from_secs(5);
++        let original = now + Duration::from_secs(8);
++        let after_reader = now + Duration::from_secs(6);
++        let published =
++            publication_deadline(now, ready_reader, original, Duration::from_secs(30)).unwrap();
++        assert!(ready_reader < after_reader && after_reader < published);
++        assert_eq!(published, original);
++        assert_eq!(
++            publication_deadline(now, ready_reader, original, Duration::from_secs(3)).unwrap(),
++            now + Duration::from_secs(3)
++        );
++        assert_eq!(
++            publication_deadline(
++                ready_reader,
++                ready_reader,
++                original,
++                Duration::from_secs(30)
++            ),
++            Err(DispatchError::Authority)
++        );
 +    }
 +
 +    #[tokio::test]

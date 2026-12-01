@@ -39,6 +39,7 @@ type Route = Arc<InstalledRoute>;
 pub(crate) struct PublishedReceiverVideo {
     edge: SelectedRtpEdge,
     epoch: Arc<Epoch>,
+    expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl PublishedReceiverVideo {
@@ -50,6 +51,10 @@ impl PublishedReceiverVideo {
         self.epoch.current()
             && !self.edge.source.is_retired()
             && !self.edge.target.is_retired()
+    }
+
+    pub(crate) fn expires_at(&self) -> chrono::DateTime<chrono::Utc> {
+        self.expires_at
     }
 }
 
@@ -875,6 +880,7 @@ impl NativeQuicBindings {
                 let candidate = PublishedReceiverVideo {
                     edge: edge.clone(),
                     epoch: route.lease.epoch.clone(),
+                    expires_at: route.lease.expires_at,
                 };
                 candidate.current().then_some(candidate)
             });
