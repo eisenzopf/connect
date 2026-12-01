@@ -3671,6 +3671,12 @@
       "path": "patches/rvoip/connect-stage-public-handoff-rtp.patch",
       "sha256": "eeaf0cccef959e4a47480b37e8abdb5248c0d3f9df3720e693ba9ab1114e107c",
       "source": "G6-058 capture actual selected handoff RTP ports before the single Core publication, so public successors carry installed authority independent of receipt writers."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-prove-only-selected-public-handoff-publishers.patch",
+      "sha256": "517e1527a9ba12bd6af9e600572a1e70dd717f7378b7aba6c35009485454a603",
+      "source": "G6-058 resolve and validate a physical public handoff publisher only when its logical Stream is in the actual prepared recipient programme; a receive-only outgoing observer cannot block the selected incoming and retained routes."
     }
   ]
 }

@@ -1,0 +1,19 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1333,10 +1333,11 @@
+             let selected = target.audio.try_lock()?;
+             for (id, member) in members {
+                 if !self.plan.request.private_connections.contains(id) || id == &target.controller.connection { continue; }
+-                let Some(descriptor) = member.view().current_descriptor(&member.state, true)? else { continue; };
+-                if selected.selects_source(&target.audio, &member.controller, &descriptor.logical_id) {
+-                    edges.insert((target.controller.connection.clone(), id.clone()));
+-                }
++                let view = member.view();
++                let Some(logical) = view.current_logical() else { continue; };
++                if !selected.selects_source(&target.audio, &member.controller, &logical) { continue; }
++                view.current_descriptor(&member.state, true)?.ok_or(StreamControlError::NotReady)?;
++                edges.insert((target.controller.connection.clone(), id.clone()));
+             }
+         }
+         Ok(edges)
