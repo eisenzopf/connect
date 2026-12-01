@@ -3666,6 +3666,12 @@
       "path": "patches/rvoip/connect-verify-sip-rtcp-queue-ownership.patch",
       "sha256": "7f09370176a649ef5da00c3c43744babe3bcb255347c3bb817b0f1de1dbfd50c",
       "source": "G6-058 verify genuine authenticated SRTCP ownership through queued transport and RTP Session reports, including a legal joint rollback restoring fresh delivery while the original report stays retired. Preserve RTCP example consumers."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-qualify-secure-peer-owner-publication.patch",
+      "sha256": "40eac66314df3ea5141230d732f522697312e9b9eadc3bc998bd10cba1a56c66",
+      "source": "G6-058 compile qualification imports the exact SRTP context type used by the joint peer publication boundary."
     }
   ]
 }
