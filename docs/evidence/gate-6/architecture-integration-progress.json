@@ -1,0 +1,54 @@
+{
+  "format": "connect/g6-058-architecture-integration-progress/1",
+  "updated_at": "2026-12-01T21:58:03.019411+00:00",
+  "qualification": "not-ready-for-matrix",
+  "matrix_rerun_authorized": false,
+  "baseline": {
+    "source": "98753311",
+    "passed": 6,
+    "failed": 5,
+    "blocked": 21
+  },
+  "signed_native_regressions": {
+    "passed": 7,
+    "production": "5c2ef43a",
+    "fixture": "8552dc1e",
+    "receipt": "installed-route-live-proof.json"
+  },
+  "pending": [
+    {
+      "task": "RA-02/RA-03",
+      "owner": "/root",
+      "scope": "Installed public handoff lifetime and exact Core port staging",
+      "source": "14a79d92",
+      "status": "implemented-unverified"
+    },
+    {
+      "task": "RA-02/RA-04",
+      "owner": "/root/ephemeral_store",
+      "scope": "Private Native admission/replacement/return lifetimes",
+      "source": "66bcbf84",
+      "status": "implemented-unverified; remapped public Return staging in progress"
+    },
+    {
+      "task": "RA-04",
+      "owner": "/root/integration_audit",
+      "scope": "Ordinary and mixed SIP, private SIP, telephone successor before receipt",
+      "source": "b4dd3983",
+      "status": "combined typecheck corrections; telephone cut in progress"
+    },
+    {
+      "task": "RA-04",
+      "owner": "/root/mac_fixture_readiness",
+      "scope": "Actual SRTP peer/key owner, send/receive/RTCP cut races",
+      "source": "e17184d2",
+      "status": "test binary compilation; wire and counterfactual proofs pending"
+    },
+    {
+      "task": "RA-05",
+      "owner": "/root",
+      "scope": "Final integrated signed server/SDK/Chrome/Firefox/WebTransport/SIP proof then eight Mac-local cells",
+      "status": "pending dependencies"
+    }
+  ]
+}
