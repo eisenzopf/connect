@@ -1,0 +1,146 @@
+{
+  "task": "G6-058",
+  "architecture_plan": "docs/developer/g6-058-architecture-assessment.html#fix-order",
+  "reviewed_source": "fabf125e3245a19db799d73fef2b17bbf82c637b",
+  "reviewed_fixture_additions": ["d0912182", "c39c3c23"],
+  "qualification_source": null,
+  "state": "Inventory only. Exact combined-source runs and cell verdicts are pending.",
+  "previous_matrix": {
+    "source": "987533112339e562ce32948e7a371beb4302f50e",
+    "cells": {"passed": 6, "failed": 5, "blocked": 21},
+    "requirements": {"passed": 128, "failed": 5, "blocked": 299}
+  },
+  "preflight": {
+    "host": "Mac Studio, macOS arm64, loopback. Run timed owners serially.",
+    "inputs": [
+      "Prepare tracked dependency patches with scripts/prepare-dependencies.sh. Record the final tree and source lock before compiling.",
+      "Build the normal release connect CLI and independent rust-sdk-journey peer from that tree. Seal digests and verify actual process entry and join from private internal scratch.",
+      "Build the TypeScript SDK against the exact package manifests and lock. Check the retained Node dependency tree and browser modules against those inputs.",
+      "Verify the approved local Chrome 158.0.8127.88 and Firefox 158.0.1 executable paths and digests, required Node/FFmpeg/Opus/VP8 tools, and actual loopback packet capture access.",
+      "Recheck bytes and inodes on internal scratch and LaCie. Keep timed browser/native control mailboxes and processes on admitted internal scratch. Retain PCAP, joined-owner logs and verified durable archives on LaCie."
+    ],
+    "build": {
+      "release": [
+        "cargo build --release --locked -p connect-server --bin connect",
+        "cargo build --release --locked --manifest-path examples/rust-sdk-journey/Cargo.toml"
+      ],
+      "focused_server_tests": "cargo test --locked -p connect-server --features test-support --test ephemeral_canonical --test gate6_replacement_video --test gate6_canonical_runtime --test gate6_canonical_webtransport --test gate6_enrollment --no-run",
+      "selection": "Use each exact libtest name below. Enable ignored tests only for the explicit installed-browser case. Record the original binary digest, result and child joins for each timed test."
+    }
+  },
+  "serial_system_checks": [
+    {
+      "plan_items": ["RA-01"],
+      "failure_patterns": ["A4"],
+      "target": "ephemeral_canonical",
+      "cases": [
+        "canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart",
+        "canonical_ephemeral_state_is_lost_after_abrupt_process_exit"
+      ],
+      "evidence": "Real shipped CLI process, new ephemeral authority, old identity denied and cleanup after normal restart and abrupt exit. Also retain separate peer-entry, timeout reaping and archive-flush fault receipts."
+    },
+    {
+      "plan_items": ["RA-02", "RA-03"],
+      "failure_patterns": ["A1", "A2"],
+      "target": "gate6_replacement_video",
+      "module": "sdk_handles::replacement_video_recovery::readiness::representative::initial_av",
+      "cases": [
+        "durable_established_av_keeps_decoding_while_matching_writer_and_sql_are_held",
+        "ephemeral_established_av_keeps_decoding_while_matching_writer_and_sql_are_held",
+        "ephemeral_signed_initial_six_source_av_revokes_only_the_affected_route",
+        "diagnostic_pressure::ephemeral_established_six_source_av_survives_full_production_diagnostic_sink"
+      ],
+      "evidence": "Real independently decoded six-source duplex Opus/VP8 across two signed SDK sessions, including actual authority and SQL holds, exact revocation and continuing disjoint media. The dedicated child also proves the unchanged production diagnostic mailbox stays full through decoding and cleanup.",
+      "historical_receipts": ["docs/evidence/gate-6/installed-route-live-proof.json", "docs/evidence/gate-6/runtime-diagnostics-isolation.json"]
+    },
+    {
+      "plan_items": ["RA-02", "RA-03"],
+      "failure_patterns": ["A1", "A2", "A3"],
+      "target": "gate6_canonical_runtime",
+      "module": "canonical_native_connections",
+      "cases": [
+        "joint_packet_isolation::production_selected_audio_video_cross_all_three_held_control_boundaries",
+        "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_writer_preserves_native_duplex",
+        "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_target_revocation_refuses_without_old_revival",
+        "consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_original_target_grant_expiry_stops_without_replay",
+        "consultation::groups::replacement::managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut",
+        "consultation::groups::replacement::managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed",
+        "consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media",
+        "consultation::groups::production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently",
+        "consultation::groups::production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route",
+        "consultation::groups::handoff::production_native_private_handoff_commits_roles_and_retains_remote_audio",
+        "consultation::groups::preparation::chain::production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer",
+        "consultation::groups::sdk_movements::production_public_rust_sdk_handoff_scopes_and_dispositions_keep_actual_remote_audio",
+        "crash_recovery::production_sigkill_native_answer_before_confirmation_never_becomes_ready_eddsa",
+        "negotiation::production_native_preflight_refusal_retires_dormant_slot_and_replays_exact_failure"
+      ],
+      "evidence": "Keep incumbent media until selected successor is live. Preserve private audience and exact physical endpoint custody across cut, delayed receipt, Return and repeated handoff. Require original operation identity and one physical effect through recovery. Attribute expiry, revoke and refused offers separately from unsuccessful observation."
+    },
+    {
+      "plan_items": ["RA-04"],
+      "failure_patterns": ["A1", "A2", "A3"],
+      "target": "gate6_canonical_webtransport",
+      "cases": [
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::established::signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held",
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_replacement_waits_for_decoded_target_before_retiring_original_eddsa",
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::signed_webrtc_av_ready_busy_releases_exact_custody_before_real_credential_revocation",
+        "canonical_websocket_control::webrtc::subscriptions::av::configured_signed_av_picture_requests_follow_current_selection_eddsa",
+        "canonical_webtransport_mixed::actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held"
+      ],
+      "evidence": "Real signed protocol and transport peers, exact selected port and decoded owner transition under authority contention. The WebRTC peer is Rust. Installed Chrome and Firefox still require real browser evidence."
+    },
+    {
+      "plan_items": ["RA-04"],
+      "failure_patterns": ["A1", "A3"],
+      "target": "gate6_enrollment",
+      "module": "browser_handoff",
+      "cases": [
+        "installed_chrome_prepared_handoff_switches_decoded_audio_on_wt_and_wss",
+        "installed_chrome_fallback_decodes_public_audio"
+      ],
+      "evidence": "Installed Chrome and production SDK, actual prepared handoff on each browser transport and owned UDP failure selecting authorized WSS fallback. Original transport paths retain their identity and effect counts."
+    },
+    {
+      "plan_items": ["RA-04"],
+      "failure_patterns": ["A2", "A3", "A5"],
+      "target": "gate6_canonical_runtime",
+      "module": "canonical_native_connections",
+      "cases": [
+        "consultation::groups::replacement::telephone::programme_playout::pcmu_successor_carries_both_speakers_through_the_original_projection_hold",
+        "consultation::groups::replacement::telephone::programme_playout::pcma_successor_carries_both_speakers_through_the_original_projection_hold",
+        "consultation::groups::replacement::telephone::programme_playout::revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held",
+        "consultation::groups::replacement::telephone::initial::native_cut::production_native_device_cut_preserves_unchanged_sip_duplex_before_ready_receipt",
+        "consultation::groups::replacement::telephone::initial::private_candidate::production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa",
+        "consultation::groups::replacement::telephone::initial::production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once",
+        "dtmf::production_native_dtmf_metadata_contention_waits_without_io_readers_and_keeps_original_intent"
+      ],
+      "evidence": "Real local SIP peers and decoded duplex PCMU/PCMA. Include exact existing transport transaction controls for negotiated re-INVITE, stale queued RTP, same-socket payload reuse, RTCP BYE and SRTP rekey. Keep DTMF evidence distinct and require primary media continuity."
+    }
+  ],
+  "mac_prequalification": {
+    "plan_items": ["RA-04", "RA-05"],
+    "contract": "contracts/gate6-transport-matrix.json",
+    "command": "python3 scripts/run-gate6-transport-matrix.py --phase run --stage full --mac-local-only --chrome <approved Chrome> --firefox <approved Firefox> --mac-local-scratch-parent <admitted internal owner> --output <fresh private LaCie status directory>",
+    "cycles_per_cell": 3,
+    "required_checks": 108,
+    "cell_prefix": "G6-058/macos-arm64/local/",
+    "cells": [
+      {"id": "native-quic/EdDSA", "checks": 12, "previous": "failed"},
+      {"id": "native-quic/ES256", "checks": 12, "previous": "failed"},
+      {"id": "chrome-webtransport/EdDSA", "checks": 14, "previous": "passed"},
+      {"id": "chrome-webtransport/ES256", "checks": 14, "previous": "passed"},
+      {"id": "chrome-wss-webrtc/EdDSA", "checks": 14, "previous": "passed"},
+      {"id": "chrome-wss-webrtc/ES256", "checks": 14, "previous": "failed"},
+      {"id": "firefox-wss-webrtc/EdDSA", "checks": 14, "previous": "passed"},
+      {"id": "firefox-wss-webrtc/ES256", "checks": 14, "previous": "failed"}
+    ],
+    "requirements": "Current revision only. Keep original four moves per cycle, two-Session overlap, independent decoded output, strict Firefox source-frame and packet capture checks, and joined process/cleanup evidence. Refresh status.html and matrix.json as each actual result lands."
+  },
+  "unclosed_proofs": [
+    "Exact integrated build and system test results for the final source, including diagnostic sink pressure and restored private hold/revoke fixtures.",
+    "Installed-browser delayed original receipt and real revoke proof through the actual browser SDK. Signed Rust-peer and synthetic SDK tests qualify their own boundaries.",
+    "Actual signed WebTransport both-path failure remains separate from the verified source inventory for preferred-path failure with authorized WSS fallback.",
+    "The historical three missing Firefox RTP sequences still need capture attribution if the same sender-switch failure reproduces.",
+    "The eight fresh Mac-local verdicts remain pending. Mac remote-profile and Linux ARM rows require separate authorizations and real evidence. Full exit remains 32 original passing cells and 432 passing checks."
+  ]
+}
