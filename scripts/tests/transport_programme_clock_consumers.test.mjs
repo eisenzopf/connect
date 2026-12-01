@@ -16,7 +16,7 @@ test("warmup and observer share the source clock even when process-relative time
     const session = index => ({ id: "session-" + index, async refresh({ timeoutMs }) {
         timeouts.push(timeoutMs); return { id: "session-" + index, state: "accepted", isMain: index === 0 };
     } });
-    const now = () => origin + 61500;
+    const now = () => origin + 53500;
     const result = await observeMovementSessions({
         workload: { startedAt: origin, now, signal: parent.signal },
         primarySessions: [0, 1].map(session), controllerSessions: [0, 1].map(session),
@@ -31,7 +31,7 @@ test("warmup and observer share the source clock even when process-relative time
             await runGate; return "same-original-programme";
         },
     });
-    assert.deepEqual(timeouts, [5500, 5500, 5500, 5500]); assert.deepEqual(waits, [500]);
+    assert.deepEqual(timeouts, [8000, 8000, 8000, 8000]); assert.deepEqual(waits, [500]);
     assert.equal(result.value, "same-original-programme");
     assert.equal(result.observation.original_cutoff_monotonic_ms, origin + 67000);
     assert.equal(result.observation.observers_joined, true);

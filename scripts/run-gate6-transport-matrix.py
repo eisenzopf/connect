@@ -188,6 +188,23 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                 failure = report.get("failure") or {}
                 cell["execution"].update(attempted=True, component=dict(report_sha256=report_sha256,
                     exit_code=code, failure_phase=failure.get("phase"), failure_kind=failure.get("name")))
+                guest = report.get("remote_client_owner") or {}
+                if (cell["server"] == "macos-arm64" and cell["network"] == "remote-profile-fixture"
+                        and failure.get("name") == "StorageAdmissionError"
+                        and guest.get("format") == "connect/mac-linux-owner/1"
+                        and guest.get("preflight_only") is True
+                        and guest.get("guest_job_started") is False
+                        and guest.get("unentered_custody_confirmed") is True
+                        and guest.get("all_guest_owners_joined") is True
+                        and guest.get("original_vm_lease_joined") is True):
+                    # The expanded preflight receipt is the evidence. There is
+                    # no guest payload or joined media programme to archive.
+                    cell.update(status="blocked", reason="storage-preflight-before-guest-entry")
+                    cell["check_results"] = {
+                        name: blocked("storage-preflight", category="environment")
+                        for name in cell["required_checks"]
+                    }
+                    continue
                 evaluate_cell(cell, report, report_sha256, environment=matrix["execution_environment"], revision=matrix["source_revision"])
                 from lib.matrix_archive import archive_joined
                 directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]

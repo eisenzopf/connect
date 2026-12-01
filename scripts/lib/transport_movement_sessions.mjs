@@ -1,7 +1,6 @@
 import { recordReadObserverFailure, isolatedProgrammeFailure, emitOriginalObservation } from "./transport_failure_isolation.mjs";
-// Current authorization/topology reads keep all three control owners observed
-// through the original62s source programme. In-flight reads and all original
-// media/control owners retain the existing67s join deadline.
+// Sample all three original control owners during the source programme.
+// Leave the shared helpers available for retirement at the 62s boundary.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -30,22 +29,22 @@ export async function observeMovementSessions({ workload, primarySessions, contr
     };
     const observationUntil = workload.startedAt + 62000;
     const cutoff = workload.startedAt + 67000;
-    // Stop only admission/sleep at the source programme boundary. Never cancel
-    // an original SDK read: active cancellation fences its shared helper.
-    const observationTimer = setTimer(() => stopObserving.abort(), Math.max(0, observationUntil - now()));
+    const readBudgetMs = 8000;
+    const lastReadStart = observationUntil - readBudgetMs;
+    // Stop admission early enough for a whole read budget. Never cancel an
+    // original SDK read: active cancellation fences its shared helper.
+    const observationTimer = setTimer(() => stopObserving.abort(), Math.max(0, lastReadStart - now()));
     const observing = (async () => {
         while (!stopObserving.signal.aborted && !stop.signal.aborted) {
             const current = now();
             assert.ok(current < cutoff, "original-movement-observation-cutoff");
-            if (current >= observationUntil) { stopObserving.abort(); break; }
-            const timeoutMs = Math.min(8000, Math.floor(cutoff - current));
-            assert.ok(timeoutMs > 0, "original-movement-observation-cutoff");
+            if (current >= lastReadStart) { stopObserving.abort(); break; }
             // The shared primary SDK and both independent controller SDKs each
             // perform current-authorized reads. No identity/helper is replaced.
             const active = originalSessions.map((session, index) => ({ session, index }))
                 .filter(owner => !failedObservers.has(owner.index));
             const results = await Promise.allSettled(active.map(({ session }) =>
-                Promise.resolve().then(() => session.refresh({ timeoutMs }))));
+                Promise.resolve().then(() => session.refresh({ timeoutMs: readBudgetMs }))));
             reads += results.length;
             for (const [offset, result] of results.entries()) {
                 const owner = active[offset];
@@ -65,9 +64,9 @@ export async function observeMovementSessions({ workload, primarySessions, contr
                 assert.equal(results.slice(0, 2).filter(result => result.value.isMain).length, 1);
                 cycles++;
             }
-            if (now() >= observationUntil) stopObserving.abort();
+            if (now() >= lastReadStart) stopObserving.abort();
             if (!stopObserving.signal.aborted && !stop.signal.aborted) {
-                try { await wait(Math.min(8000, Math.max(0, observationUntil - now())), stopObserving.signal); }
+                try { await wait(Math.min(readBudgetMs, Math.max(0, lastReadStart - now())), stopObserving.signal); }
                 catch (failure) { if (!stopObserving.signal.aborted) throw failure; }
             }
         }

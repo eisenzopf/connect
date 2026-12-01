@@ -267,6 +267,36 @@ class FullMatrix(unittest.TestCase):
         evaluate_cell(cell, changed, "c" * 64, environment=matrix["execution_environment"], revision="a" * 40)
         self.assertEqual(cell["check_results"]["participant-add-update-remove-and-current-audiences"]["status"], "failed")
 
+    def test_joined_remote_preflight_refusal_does_not_drain_or_block_next_cell(self):
+        matrix = self.configured("macos-arm64")
+        selected = [cell for cell in matrix["cells"]
+                    if cell["execution"]["runnable"] and cell["network"] == "remote-profile-fixture"][:2]
+        visited = []
+
+        def execute(cell):
+            visited.append(cell["id"])
+            directory = output / "cells" / cell["server"] / cell["network"] / cell["transport"] / cell["signing"]
+            directory.mkdir(parents=True)
+            return {
+                "failure": {"name": "StorageAdmissionError"},
+                "remote_client_owner": {
+                    "format": "connect/mac-linux-owner/1",
+                    "preflight_only": True, "guest_job_started": False,
+                    "unentered_custody_confirmed": True, "all_guest_owners_joined": True,
+                    "original_vm_lease_joined": True,
+                },
+            }, "b" * 64, 1
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            with patch.object(driver.platform, "system", return_value="Darwin"), \
+                    patch("lib.matrix_archive.archive_joined") as archive:
+                driver.execute_selected(matrix, [cell["id"] for cell in selected], output, execute,
+                                        drain_guest=lambda *_: self.fail("unentered payload drained"))
+                archive.assert_not_called()
+        self.assertEqual(visited, [cell["id"] for cell in selected])
+        self.assertTrue(all(cell["reason"] == "storage-preflight-before-guest-entry" for cell in selected))
+
     def test_environment_block_is_not_a_failed_or_executed_behavior_check(self):
         matrix = configure_execution(inventory(ROOT, "a" * 40),
             dict(server="ubuntu24-arm64", execution_blockers=["missing-tool-cargo"], browsers={}), "full")

@@ -106,8 +106,8 @@ test("a failed original observer is never retried while the remaining original o
 });
 
 
-test("the original62s boundary stops sleeping observers while current retirement continues", async () => {
-    let clock = 56000, boundary, finishRun, enteredSleep;
+test("the final read start boundary stops observers before current retirement", async () => {
+    let clock = 53000, boundary, finishRun, enteredSleep;
     const runGate = new Promise(resolve => { finishRun = resolve; });
     const sleeping = new Promise(resolve => { enteredSleep = resolve; });
     const parent = new AbortController(), calls = [], cleared = [];
@@ -116,14 +116,14 @@ test("the original62s boundary stops sleeping observers while current retirement
     } });
     const pending = observeMovementSessions({ workload: { startedAt: 0, signal: parent.signal },
         primarySessions: [0, 1].map(session), controllerSessions: [0, 1].map(session), now: () => clock,
-        setTimer(fn, ms) { assert.equal(ms, 6000); boundary = fn; return "original-boundary"; },
+        setTimer(fn, ms) { assert.equal(ms, 1000); boundary = fn; return "original-boundary"; },
         clearTimer(timer) { cleared.push(timer); },
         async wait(ms, signal) {
-            assert.equal(ms, 6000); enteredSleep();
+            assert.equal(ms, 1000); enteredSleep();
             await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
         }, async run(current) { await runGate; assert.equal(current.signal.aborted, false); return "retired-originals"; } });
     await sleeping;
-    clock = 62000; boundary(); await Promise.resolve(); await Promise.resolve();
+    clock = 54000; boundary(); await Promise.resolve(); await Promise.resolve();
     clock = 65968; await Promise.resolve();
     assert.equal(calls.length, 4, "no retirement-phase refresh may be started");
     assert.ok(calls.every(options => options.timeoutMs === 8000 && options.signal === undefined));
@@ -137,8 +137,8 @@ test("the original62s boundary stops sleeping observers while current retirement
 });
 
 for (const mode of ["success", "read-failure", "work-failure"]) {
-    test("a refresh in flight at62s is joined without SDK cancellation or losing first failure: " + mode, async () => {
-        let clock = 61000, boundary, finishRun, reportWorkFailure, settled = false;
+    test("a refresh in flight at the last start boundary is joined without SDK cancellation or losing first failure: " + mode, async () => {
+        let clock = 53000, boundary, finishRun, reportWorkFailure, settled = false;
         const runGate = new Promise(resolve => { finishRun = resolve; });
         const workReported = new Promise(resolve => { reportWorkFailure = resolve; });
         const parent = new AbortController(), pendingReads = [], calls = [];
@@ -158,8 +158,8 @@ for (const mode of ["success", "read-failure", "work-failure"]) {
         pending.then(() => { settled = true; }, () => { settled = true; });
         await Promise.resolve(); await Promise.resolve();
         assert.equal(pendingReads.length, 4);
-        assert.ok(calls.every(options => options.timeoutMs === 6000 && options.signal === undefined));
-        clock = 62000; boundary();
+        assert.ok(calls.every(options => options.timeoutMs === 8000 && options.signal === undefined));
+        clock = 54000; boundary();
         if (mode !== "read-failure") finishRun();
         await Promise.resolve(); await Promise.resolve();
         assert.equal(settled, false, "stopping observation must not abandon original reads");
