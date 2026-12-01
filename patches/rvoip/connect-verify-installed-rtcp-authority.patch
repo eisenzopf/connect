@@ -1,0 +1,28 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+index 2ad9690..575f95c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -320,6 +320,23 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+             .unwrap();
+     }
+     video.try_publish(&frame(&video, 3)).unwrap();
++    receive(&mut video_in).await
++        .try_forward_to(&f.b, &desired(Medium::Video).logical_id).unwrap();
++    let feedback = outgoing(&mut video_out).await
++        .deliver_video_with_feedback(|_, _, _| async { Ok(()) }).await.unwrap();
++    feedback.dispatch_current(deadline(), |physical, source| async move {
++        assert_eq!(physical.binding().transport_id, source.transport_id);
++        Ok(())
++    }).await.unwrap();
++    for owner in ["alice", "bob"] {
++        let epoch = bank[owner].epoch.load_full();
++        epoch.0.store(false, Ordering::Release);
++        assert!(matches!(feedback.dispatch_current(deadline(), |_, _| async {
++            panic!("revoked original sender or receiver reached feedback IO")
++        }).await, Err(StreamControlError::Authority)));
++        epoch.0.store(true, Ordering::Release);
++    }
++    video.try_publish(&frame(&video, 4)).unwrap();
+     receive(&mut video_in)
+         .await
+         .try_forward_to(&f.b, &desired(Medium::Video).logical_id)

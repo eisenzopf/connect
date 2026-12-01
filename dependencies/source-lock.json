@@ -3623,6 +3623,12 @@
       "path": "patches/rvoip/connect-verify-selected-rtp-order.patch",
       "sha256": "ea19cb2ca6c48793846b88963c57b6c1fe45990a8dcccd2dafdc0ac2f17c3dbf",
       "source": "G6-058 prove selected PCMU and Opus Port formats match actual decoded transcoding and prepared native Port activation leaves the incumbent usable until commit or preserves it on cancellation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-installed-rtcp-authority.patch",
+      "sha256": "e1678dfc0d7ec3367504004b32b9ff57c35ef179d62b005dacb01ac3b0f3e560",
+      "source": "G6-058 verify a delivered video route can dispatch RTCP while original signaling and legacy policy are held, and either exact installed epoch revocation refuses feedback IO."
     }
   ]
 }
