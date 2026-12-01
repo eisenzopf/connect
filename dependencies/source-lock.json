@@ -3696,6 +3696,12 @@
       "path": "patches/rvoip/connect-witness-nonwaiting-final-media-admission.patch",
       "sha256": "16ae3b6b899b33e8aa75349350dce856c20e1de3d7f3b105d0ce2bb3d70a4d25",
       "source": "G6-058 hold the actual publication writer and prove a final media owner refuses within the original bounded control witness while every exact thread joins."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-use-compound-bye-builder-in-regression.patch",
+      "sha256": "258b261fb1999662100915ef097b13c2c5d4eedddfd126d8bd128a3bdcbb9631",
+      "source": "G6-058 construct the authenticated compound BYE using the existing typed RTCP builder."
     }
   ]
 }
