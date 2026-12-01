@@ -36,17 +36,23 @@ pub(super) async fn verify_held_matching_writer(
     timeout_at(until, async {
         loop {
             let advanced = watermarks.iter().all(|&(i, timestamp)| {
-                let p = progress[i].lock().unwrap();
-                let now = Instant::now();
-                let current = [p.last_video, p.last_audio]
-                    .iter()
-                    .all(|at| at.is_some_and(|at| now.saturating_duration_since(at) < AGE));
+                let (current, advanced) = {
+                    let p = progress[i].lock().unwrap();
+                    let now = Instant::now();
+                    let current = [p.last_video, p.last_audio]
+                        .iter()
+                        .all(|at| at.is_some_and(|at| now.saturating_duration_since(at) < AGE));
+                    let advanced = !p.video_waiting_key
+                        && p.fragmented_keys > 0
+                        && p.frames >= before[i].frames + 3
+                        && p.audio_samples >= before[i].audio_samples + 2880
+                        && p.timestamp.is_some_and(|observed| observed >= timestamp);
+                    (current, advanced)
+                };
+                // A genuine media failure must not poison the observers that
+                // the original publishers and decoders still need to join.
                 assert!(current, "established route {i} stopped decoding during unchanged control authority");
-                !p.video_waiting_key
-                    && p.fragmented_keys > 0
-                    && p.frames >= before[i].frames + 3
-                    && p.audio_samples >= before[i].audio_samples + 2880
-                    && p.timestamp.is_some_and(|observed| observed >= timestamp)
+                advanced
             });
             if advanced && Instant::now() >= observe_until {
                 break;
@@ -54,5 +60,8 @@ pub(super) async fn verify_held_matching_writer(
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }).await.expect("original independently decoded A/V must advance BEFORE the matching control writer is released");
-    eprintln!("established AV matching writer held: retained_routes={OLD:?} fresh_video_watermarks={watermarks:?} observed_ms={}; original publishers and decoders retained", observe_until.duration_since(writer_entered).as_millis());
+    eprintln!(
+        "established AV matching writer held: retained_routes={OLD:?} fresh_video_watermarks={watermarks:?} observed_ms={}; original publishers and decoders retained",
+        observe_until.duration_since(writer_entered).as_millis()
+    );
 }
