@@ -801,6 +801,7 @@ fn scoped_handoff(table: &str, action: &str) -> Option<String> {
 enum WriterPrograms {
     Legacy,
     EstablishedRoutes,
+    RecordRetention,
     Current,
 }
 
@@ -862,7 +863,7 @@ fn definitions(
                     )
                 } else {
                     let mut ordinary = dormant(&table, action, &collisions);
-                    if programs == WriterPrograms::Current
+                    if matches!(programs, WriterPrograms::RecordRetention | WriterPrograms::Current)
                         && table == "session_records"
                         && action == "update"
                     {
@@ -977,6 +978,7 @@ fn definitions(
                     &table,
                     action,
                     replacement_victims.as_deref(),
+                    programs == WriterPrograms::Current,
                 ));
             }
             let sql = format!(
@@ -1048,11 +1050,7 @@ pub(crate) fn validate_or_upgrade(
     if validate_programs(connection, &current).is_ok() {
         return Ok(());
     }
-    let staged = definitions(connection, WriterPrograms::EstablishedRoutes)?;
-    if validate_programs(connection, &staged).is_err() {
-        let legacy = definitions(connection, WriterPrograms::Legacy)?;
-        validate_programs(connection, &legacy)?;
-    }
+    let previous = recognized_previous(connection)?;
     let owner = acquire_owner()?;
     if !owner.current() {
         return Err(Error::forbidden());
@@ -1063,18 +1061,26 @@ pub(crate) fn validate_or_upgrade(
     // Another connection of this owner can finish the bounded upgrade while
     // this connection takes SQLite. Verify the exact winner before proceeding.
     if validate_programs(&tx, &current).is_err() {
-        let previous = if validate_programs(&tx, &staged).is_ok() {
-            staged
-        } else {
-            let legacy = definitions(&tx, WriterPrograms::Legacy)?;
-            validate_programs(&tx, &legacy)?;
-            legacy
-        };
+        validate_programs(&tx, &previous)?;
         replace_changed(&tx, &previous, &current)?;
         validate_programs(&tx, &current)?;
     }
     tx.commit().map_err(|_| Error::storage())
 }
+fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
+    for programs in [
+        WriterPrograms::RecordRetention,
+        WriterPrograms::EstablishedRoutes,
+        WriterPrograms::Legacy,
+    ] {
+        let previous = definitions(connection, programs)?;
+        if validate_programs(connection, &previous).is_ok() {
+            return Ok(previous);
+        }
+    }
+    Err(Error::storage())
+}
+
 fn replace_changed(
     connection: &Connection,
     previous: &[(String, String, String)],

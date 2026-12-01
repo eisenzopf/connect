@@ -68,19 +68,14 @@ impl NativeEstablishedMediaFacts<'_> {
 struct Rights {
     role: String,
     endpoint_address: String,
-    endpoint_capabilities: Vec<String>,
-    accepted_capabilities: serde_json::Value,
+    media_formats: BTreeSet<(String, String)>,
     offer: serde_json::Value,
 }
 impl Rights {
     fn covered_by(&self, current: &Self) -> bool {
         self.role == current.role
             && self.endpoint_address == current.endpoint_address
-            && self
-                .endpoint_capabilities
-                .iter()
-                .all(|original| current.endpoint_capabilities.contains(original))
-            && self.accepted_capabilities == current.accepted_capabilities
+            && self.media_formats.is_subset(&current.media_formats)
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
@@ -92,17 +87,49 @@ impl Rights {
         {
             return Err(Error::forbidden());
         }
-        let mut endpoint_capabilities = view.endpoint_capabilities.clone();
-        endpoint_capabilities.sort_unstable();
-        endpoint_capabilities.dedup();
         Ok(Self {
             role: view.presence_role.clone(),
             endpoint_address: view.endpoint_address.clone(),
-            endpoint_capabilities,
-            accepted_capabilities: view.accepted_capabilities.clone(),
+            media_formats: session_media_formats(view),
             offer: view.offer.clone(),
         })
     }
+}
+
+// Native Service permits a format only in the intersection of the endpoint,
+// enabled Session media, Session offer and this participant's acceptance.
+fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<(String, String)> {
+    let codec_names = |values: &serde_json::Value| {
+        values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|codec| codec.as_str())
+            .map(|codec| match codec.to_ascii_lowercase().as_str() {
+                "pcmu" => "g.711-mu".to_owned(),
+                "pcma" => "g.711-a".to_owned(),
+                codec => codec.to_owned(),
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let session = &view.session.session;
+    let Some(offered) = &session.capabilities_offer else {
+        return BTreeSet::new();
+    };
+    let mut enabled = BTreeSet::new();
+    for medium in &session.media {
+        if !view.endpoint_capabilities.contains(medium) {
+            continue;
+        }
+        let offered = codec_names(&offered[medium]);
+        let accepted = codec_names(&view.accepted_capabilities[medium]);
+        enabled.extend(
+            offered
+                .intersection(&accepted)
+                .map(|codec| (medium.clone(), codec.clone())),
+        );
+    }
+    enabled
 }
 
 fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {

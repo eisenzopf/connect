@@ -275,3 +275,56 @@ fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
     assert_eq!(route.admit().unwrap(), target.connection_id());
     drop(writer);
 }
+
+#[test]
+fn established_route_preserves_additive_codec_changes_and_stops_on_effective_loss() {
+    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let route = installed(&f.store, &origin, None);
+    let epoch = route.packet_epoch();
+    let c = f.change_fixture();
+    c.execute(
+        "UPDATE session_control SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','g.711-mu') WHERE session_id=?1",
+        [origin.session_id()],
+    ).unwrap();
+    c.execute(
+        "UPDATE session_presence_capabilities SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','PCMU') WHERE session_id=?1 AND participant_id=?2",
+        params![origin.session_id(), origin.participant_id()],
+    ).unwrap();
+    assert!(
+        epoch.current(),
+        "pure format expansion must never suspend the incumbent"
+    );
+    drop(c);
+    assert!(route.admit().is_ok());
+
+    for fact in ["session-media", "session-offer", "accepted-codec"] {
+        let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
+        let _watcher = f.store.start_media_authorization_watcher().unwrap();
+        let route = installed(&f.store, &origin, None);
+        let epoch = route.packet_epoch();
+        let c = f.change_fixture();
+        let rows = match fact {
+            "session-media" => c.execute(
+                "UPDATE sessions SET media='[\"video\"]' WHERE id=?1",
+                [origin.session_id()],
+            ),
+            "session-offer" => c.execute(
+                "UPDATE session_control SET capabilities_json=json_remove(capabilities_json,'$.audio') WHERE session_id=?1",
+                [origin.session_id()],
+            ),
+            "accepted-codec" => c.execute(
+                "UPDATE session_presence_capabilities SET capabilities_json=json_remove(capabilities_json,'$.audio') WHERE session_id=?1 AND participant_id=?2",
+                params![origin.session_id(), origin.participant_id()],
+            ),
+            _ => unreachable!(),
+        }.unwrap();
+        assert_eq!(rows, 1, "{fact}");
+        assert!(!epoch.current(), "{fact} did not fence the active epoch");
+        drop(c);
+        assert!(
+            route.is_terminal(),
+            "{fact} did not retire the affected route"
+        );
+    }
+}
