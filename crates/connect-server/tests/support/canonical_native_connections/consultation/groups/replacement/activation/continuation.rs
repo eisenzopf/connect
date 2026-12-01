@@ -91,8 +91,22 @@ async fn production_native_replacement_reuses_pending_audio_snapshot_at_ordinary
 }
 
 #[tokio::test]
-async fn production_paused_replacement_projection_keeps_current_duplex_during_matching_writer() {
-    exercise(Case::Writer).await;
+async fn production_paused_replacement_projection_writer_preserves_native_duplex() {
+    exercise_replacement_with_av_transfer(
+        true,
+        true,
+        false,
+        true,
+        false,
+        Some("EdDSA"),
+        false,
+        Some((false, false, false)),
+        false,
+        true,
+        ActivationAudit::Continuation(Case::Writer),
+        true,
+    )
+    .await;
 }
 #[tokio::test]
 async fn production_paused_replacement_projection_target_revocation_refuses_without_old_revival() {
@@ -265,28 +279,44 @@ pub(in super::super) async fn paused(
         .await
         .unwrap()
         .unwrap();
-        probe(
-            peers,
-            0,
-            &[2],
-            "paused-held-writer-retained-to-selected-target",
+        let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+        sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // Release the real final Ready worker into the held SQL/authority.
+        // Assert on the same physical routes after its old metadata retry
+        // allowance and the original preparation reservation both elapse.
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        let remaining = projection_expiry.saturating_sub(chrono::Utc::now().timestamp());
+        assert!((0..=35).contains(&remaining));
+        tokio::time::sleep(Duration::from_secs((remaining as u64 + 1).max(6))).await;
+        assert!(chrono::Utc::now().timestamp() >= projection_expiry);
+        probe(peers, 0, &[2], "held-writer-retained-to-selected-target").await;
+        probe(peers, 2, &[0], "held-writer-selected-publisher-to-retained").await;
+        let (original_publisher, replacement_publisher, retained_receiver, replacement_receiver) =
+            video.expect("the focused writer witness requires actual signed video transfer");
+        let (retained, rest) = peers.split_at_mut(1);
+        assert_vp8_routes_from(
+            &rest[1].client,
+            &mut retained[0].client,
+            replacement_publisher,
+            retained_receiver,
+            20,
         )
         .await;
-        probe(
-            peers,
-            2,
-            &[0],
-            "paused-held-writer-selected-target-to-retained",
+        assert_vp8_routes_from(
+            &retained[0].client,
+            &mut rest[1].client,
+            original_publisher,
+            replacement_receiver,
+            *original_video_sequence,
         )
         .await;
+        *original_video_sequence = original_video_sequence.wrapping_add(29);
+        unpublished(f, candidate, &current.record_id);
+        sql.execute_batch("ROLLBACK").unwrap();
         drop(held);
-        probe(
-            peers,
-            2,
-            &[0],
-            "paused-writer-release-keeps-selected-target",
-        )
-        .await;
     }
     if matches!(case, Case::Revoke) {
         let admin = f.server.store.authenticate(&f.admin).unwrap();
@@ -352,8 +382,10 @@ pub(in super::super) async fn paused(
             "the expiry witness must precede the unchanged projection-pause deadline"
         );
     }
-    unpublished(f, candidate, &current.record_id);
-    if !matches!(case, Case::Expire) {
+    if !matches!(case, Case::Writer) {
+        unpublished(f, candidate, &current.record_id);
+    }
+    if !matches!(case, Case::Expire | Case::Writer) {
         assert_eq!(
             status(f, credential, &command.operation_id).await.effects,
             effects,
