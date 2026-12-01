@@ -45,11 +45,20 @@ async fn refused_media(
                 if error.kind == sdk::ErrorKind::Deadline
                     && error.certainty == sdk::Certainty::ReadOnly => {}
             Err(error)
-                if matches!(
-                    error.kind,
-                    sdk::ErrorKind::Authentication | sdk::ErrorKind::Unsupported
-                ) =>
+                if error.certainty == sdk::Certainty::ReadOnly
+                    && matches!(
+                        error.kind,
+                        sdk::ErrorKind::Authentication
+                            | sdk::ErrorKind::Unsupported
+                            | sdk::ErrorKind::Cancelled
+                    ) =>
             {
+                // With a new uncancelled request, Cancelled is the owned
+                // SDK peer's closed flag or its terminal media inbox.
+                eprintln!(
+                    "revoked original {medium} receive stopped: {:?}",
+                    error.kind
+                );
                 return;
             }
             Err(error) => panic!("revoked original {medium} receive is indeterminate: {error:?}"),

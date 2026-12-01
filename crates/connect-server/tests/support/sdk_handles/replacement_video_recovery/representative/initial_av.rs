@@ -301,8 +301,8 @@ async fn initial_six_source_av(scenario: Scenario) {
     let mut masters: Vec<programme::Source> = Vec::new();
     let mut prepared_encoders = Vec::with_capacity(6);
     let stop = CancellationToken::new();
-    let affected_stop = stop.child_token();
-    let mut affected_owners = Vec::new();
+    let initial_phase_stop = stop.child_token();
+    let mut initial_phase_owners = Vec::new();
     let progress = (0..6)
         .map(|_| Arc::new(Mutex::new(Progress::default())))
         .collect::<Vec<_>>();
@@ -506,7 +506,7 @@ async fn initial_six_source_av(scenario: Scenario) {
             let(master,owners)=programme::source(i,encoder,progress[i].clone(),stop.clone(),began,source_until);
             works.extend(owners);
             let (pool, cancel) = if revoke && i == revocation::AFFECTED {
-                (&mut affected_owners, &affected_stop)
+                (&mut initial_phase_owners, &initial_phase_stop)
             } else {
                 (&mut works, &stop)
             };
@@ -521,8 +521,8 @@ async fn initial_six_source_av(scenario: Scenario) {
         for i in 0..TARGET {
             let revision=connections[i].refresh(programme::request(until)).await.unwrap().stream_revision.unwrap();
             connections[i].subscribe(av_selection(i),revision,programme::mutation_at(&format!("initial-av-baseline-select-{i}"),until)).await.unwrap().wait(programme::request(until)).await.unwrap();
-            let (pool, cancel) = if revoke && i == revocation::AFFECTED {
-                (&mut affected_owners, &affected_stop)
+            let (pool, cancel) = if revoke {
+                (&mut initial_phase_owners, &initial_phase_stop)
             } else {
                 (&mut works, &stop)
             };
@@ -556,7 +556,7 @@ async fn initial_six_source_av(scenario: Scenario) {
         // This receiver follows the affected publisher. Its original decoder
         // still has to prove the prepared subscription before retirement.
         let (pool, cancel) = if revoke {
-            (&mut affected_owners, &affected_stop)
+            (&mut initial_phase_owners, &initial_phase_stop)
         } else {
             (&mut works, &stop)
         };
@@ -576,6 +576,16 @@ async fn initial_six_source_av(scenario: Scenario) {
         assert!(Instant::now()<until,"all actual initial AV fault/SDK/decode/receipt proofs must finish before the ONE original eight-second cutoff");
         eprintln!("initial AV original subscription: actual_sources=6 sessions=2 identities=4 original_mutation_submissions=1 effect_attempts=1 admission_probe={} scene_probe={} decoded_old_routes=0,2 decoded_target=3; no full62/matrix claim",admission.load(Ordering::Acquire),scene.load(Ordering::Acquire));
         if revoke {
+            // The initial phase's receive deadline stays unchanged. Join its
+            // observers there and keep the original independent senders live.
+            // The negative reads the SAME affected SDK queues afterward.
+            assert_eq!(SOURCE_FOR_RECEIVER[TARGET], revocation::AFFECTED);
+            initial_phase_stop.cancel();
+            let mut joined = Vec::new();
+            for owner in initial_phase_owners.drain(..) {
+                joined.push(owner.await);
+            }
+            assert!(joined.iter().all(|result| matches!(result, Ok(Ok(())))), "initial phase owners did not join: {joined:?}");
             let cutoff = Instant::now() + Duration::from_secs(5);
             let retained = revocation::RETAINED;
             let revision = connections[retained].refresh(programme::request(cutoff)).await.unwrap().stream_revision.unwrap();
@@ -584,22 +594,13 @@ async fn initial_six_source_av(scenario: Scenario) {
             masters[SOURCE_FOR_RECEIVER[retained]].force_key.store(true, Ordering::Release);
             decoded(&progress, &[retained], None, cutoff).await;
 
-            // Return the affected receive queues to the SAME SDK Connection.
-            // The original sending peer has different authority and stays live.
-            assert_eq!(SOURCE_FOR_RECEIVER[TARGET], revocation::AFFECTED);
-            affected_stop.cancel();
-            let mut joined = Vec::new();
-            for owner in affected_owners.drain(..) {
-                joined.push(owner.await);
-            }
-            assert!(joined.iter().all(|result| matches!(result, Ok(Ok(())))), "affected owner drain failed: {joined:?}");
             let affected = revocation::AFFECTED;
             revocation::verify(&f, &configs[OWNER[affected]].credential, &connections[affected], &progress, &masters[SOURCE_FOR_RECEIVER[affected]], cutoff).await;
         }
     }).catch_unwind().await;
     let cleanup = Instant::now();
     stop.cancel();
-    works.append(&mut affected_owners);
+    works.append(&mut initial_phase_owners);
     let mut failures = Vec::new();
     for (index, closed) in encoder_ready::close_all(prepared_encoders)
         .await
