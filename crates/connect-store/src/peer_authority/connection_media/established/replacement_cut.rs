@@ -47,6 +47,7 @@ type CutRoute = (
 pub(crate) struct CutRoutes {
     activation: Arc<NativeReplacementActivation>,
     routes: BTreeMap<PairId, CutRoute>,
+    deferred: BTreeSet<PairId>,
 }
 impl CutRoutes {
     pub(crate) fn is_empty(&self) -> bool {
@@ -62,6 +63,7 @@ impl CutRoutes {
         sources: &[Arc<NativeMediaOrigin>],
     ) -> Result<Self> {
         let mut routes = BTreeMap::new();
+        let mut deferred = BTreeSet::new();
         let candidate = activation.origin();
         if activation.target().endpoint_transport == EndpointTransport::Quic {
             let owner = store.require_runtime_owner()?;
@@ -91,6 +93,48 @@ impl CutRoutes {
                 {
                     continue;
                 }
+                if source.is_some() {
+                    let peer = if Arc::ptr_eq(target, candidate) {
+                        read.source()
+                    } else {
+                        Some(read.target())
+                    };
+                    if peer.is_none_or(|view| Rights::capture(view).is_err()) {
+                        continue;
+                    }
+                }
+                let facts = match check_route(
+                    store,
+                    c,
+                    &activation,
+                    target,
+                    source.map(Arc::as_ref),
+                    &owner,
+                ) {
+                    Ok(facts) => facts,
+                    // The earlier scene Read may include sources absent from
+                    // the exact Core route selection. Keep their denial local.
+                    Err(error)
+                        if source.is_some()
+                            && matches!(error.code.as_str(), "forbidden" | "unauthorized") =>
+                    {
+                        continue
+                    }
+                    Err(error)
+                        if source.is_some()
+                            && matches!(
+                                error.code.as_str(),
+                                "authority-busy"
+                                    | "handoff-pending"
+                                    | "not-ready"
+                                    | "reconciliation-required"
+                            ) =>
+                    {
+                        deferred.insert(key);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let CheckedFacts {
                     captured,
                     target: view,
@@ -98,14 +142,7 @@ impl CutRoutes {
                     scopes,
                     keys,
                     may_subscribe,
-                } = check_route(
-                    store,
-                    c,
-                    &activation,
-                    target,
-                    source.map(Arc::as_ref),
-                    &owner,
-                )?;
+                } = facts;
                 if !store.authority_covers(held, &scopes) {
                     return Err(Error::forbidden());
                 }
@@ -119,7 +156,11 @@ impl CutRoutes {
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
         }
-        Ok(Self { activation, routes })
+        Ok(Self {
+            activation,
+            routes,
+            deferred,
+        })
     }
 
     pub(crate) fn stage(
@@ -128,7 +169,9 @@ impl CutRoutes {
         activation: &Arc<NativeReplacementActivation>,
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
-        if !Arc::ptr_eq(&self.activation, activation) || requests.len() > self.routes.len() {
+        if !Arc::ptr_eq(&self.activation, activation)
+            || requests.len() > self.routes.len().saturating_add(self.deferred.len())
+        {
             return Err(Error::forbidden());
         }
         let owner = store.require_runtime_owner()?;
@@ -144,7 +187,16 @@ impl CutRoutes {
                         .map(|source| source.runtime_connection_id().to_owned()),
                 );
                 let (seal, target, source, may_subscribe) =
-                    self.routes.get(&key).ok_or_else(Error::forbidden)?;
+                    self.routes.get(&key).ok_or_else(|| {
+                        if self.deferred.contains(&key) {
+                            Error::new(
+                                "authority-busy",
+                                "Selected replacement route authority is not current",
+                            )
+                        } else {
+                            Error::forbidden()
+                        }
+                    })?;
                 if !pairs.insert(key) || !seal.names(&request.target, request.source.as_deref()) {
                     return Err(Error::forbidden());
                 }
