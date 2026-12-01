@@ -7,7 +7,7 @@ fn request(
     target: usize,
     source: Option<usize>,
 ) -> NativeEstablishedRouteRequest {
-    let audio = BTreeSet::from([EstablishedRtpFormat::new("audio", "PCMU").unwrap()]);
+    let audio = BTreeSet::from([EstablishedRtpFormat::new("audio", "opus").unwrap()]);
     NativeEstablishedRouteRequest {
         target: sources[target].clone(),
         source: source.map(|id| sources[id].clone()),
