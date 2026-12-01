@@ -1407,8 +1407,7 @@ fn exact_published_native_replacement_settles_after_original_reservation_expiry(
     assert!(route.admit().is_ok());
 }
 
-#[test]
-fn replacement_after_settled_handoff_carries_only_exact_predecessor_directions() {
+fn settled_handoff_replacement(extra_operations: &[&str]) -> Movement {
     use connect_protocol::transitions::OutgoingDisposition;
     let disposition = OutgoingDisposition::Observe;
     let (f, handoff_sources, handoff) = handoff_reads::fixture(disposition, [2, 1, 0], true);
@@ -1454,10 +1453,34 @@ fn replacement_after_settled_handoff_carries_only_exact_predecessor_directions()
         .native_replacement_origin(&key, command.clone())
         .unwrap();
     let prepared = super::super::super::allocation::prepared_target_for_scene(
-        &["session.handoff", "stream.subscribe"],
+        extra_operations,
         (f, key, command, origin, sources),
     );
-    let m = fixture_prepared(true, prepared);
+    fixture_prepared(true, prepared)
+}
+
+#[test]
+fn settled_handoff_replacement_denies_missing_inherited_role_before_cut() {
+    let m = settled_handoff_replacement(&["stream.subscribe"]);
+    let store = &m.f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
+    let incumbent = store
+        .try_install_native_established_media(&m.sources[1], Some(&m.sources[0]), |_| Ok(()))
+        .unwrap();
+    let prepared = prepare(&m);
+    let attempt = begin(&m, &prepared);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let error = store
+        .try_native_replacement_commit_attempt_physical_cut(&attempt.admission(), &m.sources, &wait)
+        .err()
+        .expect("the new credential cannot borrow the incumbent's handoff operation entitlement");
+    assert_eq!(error.code, "forbidden");
+    assert!(incumbent.packet_epoch().current());
+}
+
+#[test]
+fn replacement_after_settled_handoff_carries_only_exact_predecessor_directions() {
+    let m = settled_handoff_replacement(&["session.handoff", "stream.subscribe"]);
     let store = &m.f.store;
     let _watch = store.start_media_authorization_watcher().unwrap();
     let original = store

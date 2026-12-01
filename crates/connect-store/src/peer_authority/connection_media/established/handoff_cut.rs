@@ -61,6 +61,33 @@ impl HandoffSeal {
         })))
     }
 
+    pub(super) fn require_successor_role(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+    ) -> Result<()> {
+        use connect_protocol::transitions::{OutgoingDisposition, TransitionIntent};
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            outgoing,
+            ..
+        } = &self.request.intent
+        else {
+            return Err(Error::storage());
+        };
+        let actor = subscription_actor(c, origin)?;
+        if origin.participant_id() == target_participant {
+            actor.require("session.handoff")?;
+        } else if origin.participant_id() == source_participant {
+            if *outgoing != OutgoingDisposition::Observe {
+                return Err(Error::forbidden());
+            }
+            actor.require("session.observation")?;
+        }
+        Ok(())
+    }
+
     pub(super) fn public_projection(view: &PeerConnectionProjection) -> PeerConnectionProjection {
         let mut public = view.clone();
         public.private_consultation = None;

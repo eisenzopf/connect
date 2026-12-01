@@ -330,6 +330,9 @@ pub(super) fn check_route(
     }
     let canonical = |origin: &NativeMediaOrigin| {
         if Arc::ptr_eq(&origin.metadata, &candidate.metadata) {
+            if let Some(inherited) = inherited {
+                inherited.handoff.require_successor_role(c, origin)?;
+            }
             pending_candidate(store, c, activation, owner)
         } else if let Some(inherited) = inherited {
             let (view, scopes, expiry, _) = inherited.handoff.physical(store, c, origin, owner)?;
