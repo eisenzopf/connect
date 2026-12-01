@@ -752,7 +752,7 @@ async fn with_private_writer_and_sql_held(
 ) {
     use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
     use futures_util::FutureExt;
-    use std::panic::{AssertUnwindSafe, resume_unwind};
+    use std::panic::{resume_unwind, AssertUnwindSafe};
 
     let store = f.server.store.clone();
     let read = AuthorityScope::conversation(cid, AuthorityMode::Read).unwrap();

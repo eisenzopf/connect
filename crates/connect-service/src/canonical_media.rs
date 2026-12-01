@@ -25,8 +25,8 @@ pub(crate) mod reconciliation;
 pub(crate) mod replacement;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
-pub(crate) mod source_binding_witness;
 pub(crate) mod sip_installed;
+pub(crate) mod source_binding_witness;
 mod sources;
 #[cfg(feature = "test-support")]
 pub(crate) mod video_preparation_fixture;
@@ -824,7 +824,11 @@ impl Policy {
         &self,
         original: &connect_store::NativeOfferLease,
     ) -> Option<tokio_util::sync::CancellationToken> {
-        self.telephone_targets.snapshot().ok()?.values().filter_map(Weak::upgrade)
+        self.telephone_targets
+            .snapshot()
+            .ok()?
+            .values()
+            .filter_map(Weak::upgrade)
             .find_map(|target| target.incumbent_projection_for(original))
     }
     pub(crate) fn remove_telephone_target(&self, id: &ConnectionId) {
@@ -1035,7 +1039,10 @@ impl Policy {
     }
     pub(crate) fn remove(&self, id: &ConnectionId) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(binding) = entries.get(id).and_then(|entry| entry.established_quic.as_ref()) {
+        if let Some(binding) = entries
+            .get(id)
+            .and_then(|entry| entry.established_quic.as_ref())
+        {
             binding.retire();
         }
         entries.remove(id);

@@ -5,13 +5,13 @@ use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
 use tokio::sync::oneshot;
-#[path = "initial_av/revocation.rs"]
-mod revocation;
-#[path = "initial_av/established.rs"]
-mod established;
 #[cfg(all(unix, feature = "test-support"))]
 #[path = "initial_av/diagnostic_pressure.rs"]
 mod diagnostic_pressure;
+#[path = "initial_av/established.rs"]
+mod established;
+#[path = "initial_av/revocation.rs"]
+mod revocation;
 const OPERATION: &str = "representative-initial-av-select-3-with-contention";
 const TARGET: usize = 3;
 const OLD: [usize; 2] = [0, 2];
