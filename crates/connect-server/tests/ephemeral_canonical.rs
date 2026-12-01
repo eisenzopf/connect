@@ -8,7 +8,8 @@ use connect_server::{
     cli::canonical_init,
 };
 use connect_store::Store;
-use std::net::UdpSocket;
+use std::{net::UdpSocket, process::Stdio, time::Duration};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[tokio::test]
 async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
@@ -54,6 +55,19 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     let mut admin = CanonicalClient::open(first_config.clone()).await.unwrap();
     admin.list_conversations(Default::default()).await.unwrap();
     admin.close();
+    let config_path = config_directory.join("ephemeral.toml");
+    std::fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+    let mut duplicate = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"));
+    duplicate
+        .args(["serve", "--config"])
+        .arg(&config_path)
+        .kill_on_drop(true);
+    let refused = tokio::time::timeout(Duration::from_secs(8), duplicate.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("installation is already in use"));
     assert!(RunningCanonicalServer::start(config.clone()).await.is_err());
     assert!(Store::open_administration(&config.database, Default::default()).is_err());
     first.shutdown().await.unwrap();
@@ -74,4 +88,73 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     assert!(Store::open_administration(&config.database, Default::default()).is_err());
     assert!(!config.database.with_extension("sqlite3-wal").exists());
     assert!(original_disk.exists());
+}
+
+#[tokio::test]
+async fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let config_directory = root.path().join("config");
+    let address = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    canonical_init::initialize(&config_directory, false, address).unwrap();
+    let config_path = config_directory.join("server.toml");
+    let mut config = CanonicalServerConfig::load(&config_path).unwrap();
+    config.database = config_directory.join("memory.sqlite3");
+    config.ephemeral_bootstrap_directory = Some(root.path().into());
+    std::fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
+
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+        .args(["serve", "--config"])
+        .arg(&config_path)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first_path = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("ephemeral startup outcome");
+            if let Some(path) = line.strip_prefix("ephemeral_operator_config=") {
+                break std::path::PathBuf::from(path);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let first = CanonicalClientConfig::load(&first_path).unwrap();
+    let mut operator = CanonicalClient::open(first.clone()).await.unwrap();
+    let room = operator
+        .create_conversation(
+            "before-process-death",
+            connect_protocol::conversations::CreateRequest::persistent(vec![]),
+        )
+        .await
+        .unwrap();
+    operator.close();
+    child.kill().await.unwrap();
+    assert!(!child.wait().await.unwrap().success());
+
+    let next = RunningCanonicalServer::start(config.clone()).await.unwrap();
+    assert!(next.store.authenticate(&first.credential).is_err());
+    let next_config =
+        CanonicalClientConfig::load(&next.ephemeral_operator_config().unwrap()).unwrap();
+    let mut new_operator = CanonicalClient::open(next_config).await.unwrap();
+    let listed = new_operator
+        .list_conversations(Default::default())
+        .await
+        .unwrap();
+    assert!(!listed
+        .conversations
+        .iter()
+        .any(|conversation| conversation.id == room.id));
+    new_operator.close();
+    next.shutdown().await.unwrap();
+    assert!(!config.database.with_extension("sqlite3-wal").exists());
 }

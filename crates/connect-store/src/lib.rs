@@ -1093,6 +1093,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        assert_sqlite_full_rolls_back_without_acceptance(&store);
+    }
+
+    #[test]
+    fn ephemeral_sqlite_full_rolls_back_without_acceptance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite3");
+        let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+        let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+        assert_sqlite_full_rolls_back_without_acceptance(&store);
+    }
+
+    fn assert_sqlite_full_rolls_back_without_acceptance(store: &Store) {
         let app = store.create_identity("app").unwrap();
         let key = store.issue(&app.id, Scope::operator(), now() + 60).unwrap();
         let id = match store
