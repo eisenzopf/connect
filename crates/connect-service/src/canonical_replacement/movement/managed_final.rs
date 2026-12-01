@@ -153,8 +153,8 @@ impl Runtime {
                             Error::forbidden()
                         }
                     })?;
-                let mut edges = std::mem::take(&mut requirements.replacement_audio_edges);
-                edges.append(&mut requirements.replacement_direct_edges);
+                let edges = std::mem::take(&mut requirements.replacement_rtp_edges);
+                let publishers = std::mem::take(&mut requirements.replacement_rtp_publishers);
                 let entries = self
                     .media
                     .scene_entries(&root.origin.request().session_id)
@@ -326,7 +326,7 @@ impl Runtime {
                 }
                 let original = attempt.as_ref().expect("same actual started attempt");
                 let installed = if native_quic {
-                    adoption.stage_native_quic_cut(entries, &edges, original, &i.read)?
+                    adoption.stage_native_quic_cut(entries, &edges, publishers, original, &i.read)?
                 } else {
                     None
                 };

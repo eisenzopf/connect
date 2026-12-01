@@ -784,12 +784,13 @@ impl ReplacementAdoption {
     pub(crate) fn stage_native_quic_cut(
         &self,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,
-        edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        publishers: Vec<rvoip_core::staged_streams::SelectedRtpPort>,
         attempt: &connect_store::NativeReplacementCommitAttempt,
         read: &connect_store::NativeReplacementSceneRead,
     ) -> connect_protocol::Result<Option<super::NativeQuicCut>> {
         super::established_native::NativeQuicCutPlan::stage_replacement(
-            &self.target.base.store, self.entry.clone(), entries, edges, attempt, read,
+            &self.target.base.store, self.entry.clone(), entries, edges, publishers, attempt, read,
         )
     }
 

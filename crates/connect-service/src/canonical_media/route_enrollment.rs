@@ -67,16 +67,36 @@ impl Policy {
 
     pub(super) fn enroll_selected_route(
         &self,
+        core: &rvoip_core::Orchestrator,
+        session: &SessionId,
         target: &ConnectionId,
         source: Option<&ConnectionId>,
     ) -> ControlResult<()> {
         use Endpoint::*;
+        let target_id = target;
         let target = self.enrollment_endpoint(target)?;
         let source = source.map(|id| self.enrollment_endpoint(id)).transpose()?;
         match (target, source) {
-            (Native(target, None), None) if target.install_established_unary(&self.store).map_err(packet_authority_error)? => Ok(()),
+            (Native(target, None), None) if target.has_ordinary_established_rtp() => {
+                let publishers = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                target.install_selected_rtp_publishers(&self.store, &publishers)
+                    .map_err(packet_authority_error)?;
+                Ok(())
+            }
             (Native(target, None), Some(Native(source, None)))
-                if target.install_established_receive(&self.store, &source).map_err(packet_authority_error)? => Ok(()),
+                if target.has_ordinary_established_rtp() && source.has_ordinary_established_rtp() =>
+            {
+                let source_id = ConnectionId::from_string(source.origin.runtime_connection_id());
+                let edges = core.try_selected_rtp_pair(session, target_id, &source_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                let routes = edges.into_iter().map(|edge| (source.clone(), None, edge));
+                if let Some(mut staged) = target.stage_selected_rtp(&self.store, None, &[], routes)
+                    .map_err(packet_authority_error)? {
+                    rvoip_core::staged_streams::StagedRtpAuthority::commit(&mut staged);
+                }
+                Ok(())
+            }
             (Native(target, phase), None) => target
                 .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
                 .map_err(packet_authority_error),
@@ -144,7 +164,7 @@ impl Runtime {
         if let Ok(entry) = self.media.entry(id) {
             if entry.established_quic.as_ref().is_some_and(|mode| mode.awaiting_credential_routes()) {
                 if let Some(prepared) = super::established_native::NativeQuicCutPlan::prepare(&self.media, entry, &routes)? {
-                    prepared.prepare_credential_routes(&self.media.store)?;
+                    prepared.prepare_credential_routes(&self.media.store, &self.core, session)?;
                     if clock.generation() != observed {
                         return Err(connect_protocol::Error::new("authority-busy", "The selected media routes changed during credential enrollment"));
                     }
@@ -154,7 +174,7 @@ impl Runtime {
         }
         let mut incomplete = None;
         for (target, source) in routes {
-            if let Err(error) = self.media.enroll_selected_route(&target, source.as_ref()) {
+            if let Err(error) = self.media.enroll_selected_route(&self.core, session, &target, source.as_ref()) {
                 tracing::debug!(target:"connect_service::route_enrollment", ?error, receiving = source.is_some(), "Selected media registration refused");
                 let error = match error {
                     StreamControlError::NotReady | StreamControlError::MetadataBusy =>

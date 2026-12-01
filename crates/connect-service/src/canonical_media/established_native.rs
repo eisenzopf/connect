@@ -4,12 +4,13 @@ use super::*;
 use arc_swap::ArcSwapOption;
 use connect_protocol::provisioning::EndpointTransport;
 use connect_store::{
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedRouteRequest,
+    EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedRouteRequest,
     NativeMediaSnapshotEpoch, NativeReplacementCommitAttempt, NativeReplacementSceneRead,
 };
 use rvoip_core::{
     ids::StreamId, orchestrator::participant_control::PeerCutPublication,
-    staged_streams::PacketEpoch,
+    staged_streams::{PacketEpoch, SelectedRtpEdge, SelectedRtpPort, StagedRtpAuthority},
+    stream_lifecycle::ReadyMediaBinding,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,6 +25,7 @@ pub(super) struct NativeQuicBindings {
 struct InstalledRoute {
     authority: NativeEstablishedMedia<PacketBinding>,
     lease: Arc<Lease>,
+    selection: Arc<RtpRouteSelection>,
 }
 
 type Route = Arc<InstalledRoute>;
@@ -36,6 +38,105 @@ pub(crate) struct NativeQuicCutPlan {
 struct QuicCutRoute {
     target: Arc<Connection>,
     source: Option<Arc<Connection>>,
+}
+
+#[derive(Clone)]
+enum RtpRouteSelection {
+    Publish(Vec<SelectedRtpPort>),
+    Receive(Vec<SelectedRtpEdge>),
+}
+impl RtpRouteSelection {
+    fn footprint(&self) -> connect_protocol::Result<EstablishedRtpFootprint> {
+        let format = |port: &SelectedRtpPort| {
+            EstablishedRtpFormat::new(
+                kind(port.binding.negotiated.requested.medium),
+                codec_name(&port.binding.negotiated.format),
+            )
+        };
+        match self {
+            Self::Publish(ports) => Ok(EstablishedRtpFootprint {
+                target: ports.iter().map(format).collect::<connect_protocol::Result<_>>()?,
+                source: None,
+            }),
+            Self::Receive(edges) if !edges.is_empty() => Ok(EstablishedRtpFootprint {
+                target: edges.iter().map(|edge| format(&edge.target)).collect::<connect_protocol::Result<_>>()?,
+                source: Some(edges.iter().map(|edge| format(&edge.source)).collect::<connect_protocol::Result<_>>()?),
+            }),
+            Self::Receive(_) => Err(connect_protocol::Error::forbidden()),
+        }
+    }
+
+    fn is_retired(&self) -> bool {
+        match self {
+            Self::Publish(ports) => !ports.is_empty() && ports.iter().all(SelectedRtpPort::is_retired),
+            Self::Receive(edges) => edges.iter().all(|edge| edge.source.is_retired() || edge.target.is_retired()),
+        }
+    }
+
+    fn ports(&self, receiving_source: bool) -> Vec<&SelectedRtpPort> {
+        match self {
+            Self::Publish(ports) => ports.iter().collect(),
+            Self::Receive(edges) => edges.iter().map(|edge| {
+                if receiving_source { &edge.source } else { &edge.target }
+            }).collect(),
+        }
+    }
+
+    fn target_port(&self) -> Option<&SelectedRtpPort> {
+        match self {
+            Self::Publish(ports) => ports.first(),
+            Self::Receive(edges) => edges.first().map(|edge| &edge.target),
+        }
+    }
+
+    fn same_port(&self, other: &Self) -> bool {
+        let same = |a: &SelectedRtpPort, b: &SelectedRtpPort| {
+            a.connection == b.connection && a.matches(b.transport, &b.binding)
+        };
+        match (self, other) {
+            (Self::Publish(a), Self::Publish(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|(a,b)| same(a,b)),
+            (Self::Receive(a), Self::Receive(b)) => a.len() == b.len()
+                && a.iter().zip(b).all(|(a,b)| same(&a.target, &b.target) && same(&a.source, &b.source)),
+            _ => false,
+        }
+    }
+
+    fn matches(
+        &self,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+        source: Option<&MediaSource>,
+    ) -> bool {
+        match (self, source) {
+            (Self::Publish(ports), None) => ports.iter().any(|port| port.matches(transport, binding)),
+            (Self::Receive(edges), Some(source)) => edges.iter().any(|edge|
+                edge.target.matches(transport, binding) && edge.source.matches_source(source)),
+            _ => false,
+        }
+    }
+}
+
+// Control stages registrations next to the old physical ids. Core still owns
+// actual access and queued generation checks on every selected Port/ticket.
+pub(crate) struct StagedOrdinaryRtp {
+    target: Arc<Connection>,
+    inserted: Vec<(Option<ConnectionId>, StreamId, Route)>,
+    committed: bool,
+}
+impl StagedRtpAuthority for StagedOrdinaryRtp {
+    fn commit(&mut self) { self.committed = true; }
+}
+impl Drop for StagedOrdinaryRtp {
+    fn drop(&mut self) {
+        if self.committed { return; }
+        if let Some(state) = &self.target.established_quic {
+            for (source, port, route) in &self.inserted {
+                route.authority.retire();
+                state.discard_selected(source.as_ref(), port, route);
+            }
+        }
+    }
 }
 
 struct CutVisibility {
@@ -163,26 +264,44 @@ impl NativeQuicCutPlan {
         store: &Store,
         candidate: Arc<Connection>,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,
-        edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+        edges: &[SelectedRtpEdge],
+        publishers: Vec<SelectedRtpPort>,
         attempt: &NativeReplacementCommitAttempt,
         read: &NativeReplacementSceneRead,
     ) -> connect_protocol::Result<Option<NativeQuicCut>> {
         if candidate.established_quic.is_none() || !read.supports_native_quic_established_cut() {
             return Ok(None);
         }
+        let mut selected = BTreeMap::<(ConnectionId, ConnectionId), Vec<SelectedRtpEdge>>::new();
+        for edge in edges {
+            selected.entry((edge.target.connection.clone(), edge.source.connection.clone()))
+                .or_default()
+                .push(edge.clone());
+        }
         let plan = Self::select(
             candidate,
             entries,
-            edges.iter().map(|(target, source)| (target, source)),
+            selected.keys().map(|(target, source)| (target, source)),
         )?;
-        let requests = plan
-            .pairs
-            .iter()
-            .map(|pair| NativeEstablishedRouteRequest {
+        let selections = plan.pairs.iter().map(|pair| {
+            match &pair.source {
+                Some(source) => {
+                    let key = (
+                        ConnectionId::from_string(pair.target.origin.runtime_connection_id()),
+                        ConnectionId::from_string(source.origin.runtime_connection_id()),
+                    );
+                    Ok(RtpRouteSelection::Receive(selected.remove(&key).ok_or_else(connect_protocol::Error::forbidden)?))
+                }
+                None => Ok(RtpRouteSelection::Publish(publishers.clone())),
+            }
+        }).collect::<connect_protocol::Result<Vec<_>>>()?;
+        let requests = plan.pairs.iter().zip(&selections)
+            .map(|(pair, selection)| Ok(NativeEstablishedRouteRequest {
                 target: pair.target.origin.clone(),
                 source: pair.source.as_ref().map(|source| source.origin.clone()),
-            })
-            .collect();
+                footprint: selection.footprint()?,
+            }))
+            .collect::<connect_protocol::Result<Vec<_>>>()?;
         let permits = store.stage_native_quic_replacement_cut(attempt, read, requests)?;
         if permits.len() != plan.pairs.len() {
             return Err(connect_protocol::Error::storage());
@@ -194,7 +313,7 @@ impl NativeQuicCutPlan {
             }),
             routes: Vec::with_capacity(permits.len()),
         };
-        for (pair, permit) in plan.pairs.into_iter().zip(permits) {
+        for ((pair, selection), permit) in plan.pairs.into_iter().zip(selections).zip(permits) {
             let target = pair
                 .target
                 .established_quic
@@ -211,7 +330,7 @@ impl NativeQuicCutPlan {
                         .ok_or_else(connect_protocol::Error::forbidden)
                 })
                 .transpose()?;
-            let payload = target.prepare(&pair.target, source, &permit.facts())?;
+            let payload = target.prepare(&pair.target, source, &permit.facts(), selection)?;
             let route = target.bind(
                 permit.into_binding(payload),
                 source.map(|(_, state)| state),
@@ -240,25 +359,33 @@ impl NativeQuicCutPlan {
         Ok(Some(cut))
     }
 
-    pub(super) fn prepare_credential_routes(&self, store: &Store) -> connect_protocol::Result<()> {
+    pub(super) fn prepare_credential_routes(
+        &self,
+        store: &Store,
+        core: &rvoip_core::Orchestrator,
+        session: &SessionId,
+    ) -> connect_protocol::Result<()> {
         for pair in &self.pairs {
-            let target = pair
-                .target
-                .established_quic
-                .as_ref()
-                .ok_or_else(connect_protocol::Error::forbidden)?;
-            let source = pair
-                .source
-                .as_ref()
-                .map(|entry| {
-                    entry
-                        .established_quic
-                        .as_ref()
-                        .map(|source| (entry.as_ref(), source))
-                        .ok_or_else(connect_protocol::Error::forbidden)
-                })
-                .transpose()?;
-            target.install(store, &pair.target, source, None)?;
+            let target = pair.target.established_quic.as_ref().ok_or_else(connect_protocol::Error::forbidden)?;
+            let target_id = ConnectionId::from_string(pair.target.origin.runtime_connection_id());
+            match pair.source.as_ref() {
+                Some(source) => {
+                    let source_state = source.established_quic.as_ref().ok_or_else(connect_protocol::Error::forbidden)?;
+                    let source_id = ConnectionId::from_string(source.origin.runtime_connection_id());
+                    let edges = core.try_selected_rtp_pair(session, &target_id, &source_id)
+                        .map_err(core_rtp_metadata_error).map_err(established_preparation_error)?;
+                    for edge in edges {
+                        target.install_selected(store, &pair.target, Some((source, source_state)), None, RtpRouteSelection::Receive(vec![edge]))?;
+                    }
+                }
+                None => {
+                    let publishers = core.try_selected_rtp_publishers(session, &target_id)
+                        .map_err(core_rtp_metadata_error).map_err(established_preparation_error)?;
+                    for publisher in publishers {
+                        target.install_selected(store, &pair.target, None, None, RtpRouteSelection::Publish(vec![publisher]))?;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -274,9 +401,44 @@ impl NativeQuicCutPlan {
 struct Routes {
     publish: Option<Route>,
     receive: BTreeMap<ConnectionId, Route>,
+    selected_publish: BTreeMap<StreamId, Vec<Route>>,
+    selected_receive: BTreeMap<ConnectionId, BTreeMap<StreamId, Vec<Route>>>,
 }
 
 impl Routes {
+    fn selected(&self, source: Option<&ConnectionId>, port: &StreamId) -> &[Route] {
+        match source {
+            None => self.selected_publish.get(port),
+            Some(source) => self.selected_receive.get(source).and_then(|routes| routes.get(port)),
+        }.map_or(&[], Vec::as_slice)
+    }
+
+    fn selected_mut(&mut self, source: Option<&ConnectionId>) -> Option<&mut BTreeMap<StreamId, Vec<Route>>> {
+        match source {
+            None => Some(&mut self.selected_publish),
+            Some(source) => self.selected_receive.get_mut(source),
+        }
+    }
+
+    fn prune_selected(&mut self) {
+        let prune = |ports: &mut BTreeMap<StreamId, Vec<Route>>| {
+            ports.retain(|_, routes| {
+                routes.retain(|route| {
+                    if route.selection.is_retired() {
+                        route.authority.retire();
+                    }
+                    !route.authority.is_terminal() && route.lease.epoch.live()
+                });
+                !routes.is_empty()
+            });
+        };
+        prune(&mut self.selected_publish);
+        self.selected_receive.retain(|_, ports| {
+            prune(ports);
+            !ports.is_empty()
+        });
+    }
+
     fn get(&self, source: Option<&ConnectionId>) -> Option<&Route> {
         match source {
             Some(source) => self.receive.get(source),
@@ -287,24 +449,24 @@ impl Routes {
 
 struct PacketBinding {
     owner: Arc<MediaOwner>,
-    source: Option<BoundSource>,
+    source: Option<Arc<NativeMediaOrigin>>,
     may_publish: bool,
+    selection: Arc<RtpRouteSelection>,
 }
-
-struct BoundSource {
-    origin: Arc<NativeMediaOrigin>,
-    streams: BTreeSet<StreamId>,
-}
-
-impl BoundSource {
-    fn matches(&self, source: &MediaSource) -> bool {
-        source.conversation.as_str() == self.origin.conversation_id()
-            && source.session.as_str() == self.origin.session_id()
-            && source.connection.as_str() == self.origin.runtime_connection_id()
-            && source.participant.as_str() == self.origin.participant_id()
-            && source.membership_epoch == self.origin.membership_epoch()
-            && source.connection_generation == self.origin.generation()
-            && self.streams.contains(&source.logical_id)
+impl PacketBinding {
+    fn matches(&self, transport: Transport, binding: &ReadyMediaBinding, source: Option<&MediaSource>) -> bool {
+        let right_owner = match (&self.source, source) {
+            (Some(origin), Some(source)) =>
+                source.conversation.as_str() == origin.conversation_id()
+                && source.session.as_str() == origin.session_id()
+                && source.connection.as_str() == origin.runtime_connection_id()
+                && source.participant.as_str() == origin.participant_id()
+                && source.membership_epoch == origin.membership_epoch()
+                && source.connection_generation == origin.generation(),
+            (None, None) => self.may_publish,
+            _ => false,
+        };
+        right_owner && self.selection.matches(transport, binding, source)
     }
 }
 
@@ -361,6 +523,15 @@ impl MediaAuthorityLease for Lease {
     }
 }
 
+pub(super) fn core_rtp_metadata_error(
+    error: rvoip_core::orchestrator::participant_control::ParticipantControlError,
+) -> StreamControlError {
+    match error {
+        rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(error) => error,
+        _ => StreamControlError::Authority,
+    }
+}
+
 fn established_preparation_error(error: StreamControlError) -> connect_protocol::Error {
     match error {
         StreamControlError::NotReady | StreamControlError::MetadataBusy => {
@@ -381,12 +552,44 @@ fn physical_owner(
     entry: &Connection,
     view: &PeerConnectionProjection,
     receive: bool,
+    ports: &[&SelectedRtpPort],
 ) -> connect_protocol::Result<MediaOwner> {
     if !established_view(view) {
         return Err(connect_protocol::Error::forbidden());
     }
-    let owner = entry
-        .owner(view, &entry.principal, receive)
+    let physical = crate::canonical_runtime::core_transport(&view.endpoint_transport)?;
+    let configured = entry.profile.engine_capabilities();
+    let mut remote = EndpointMediaCapabilities {
+        send: Vec::new(),
+        receive: Vec::new(),
+        max_streams: configured.max_streams,
+        renegotiation: configured.renegotiation,
+    };
+    for port in ports {
+        if port.transport != physical || port.connection.as_str() != entry.origin.runtime_connection_id()
+            || port.binding.connection_generation != entry.origin.generation() || port.is_retired() {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let stream = &port.binding.negotiated;
+        let medium = stream.requested.medium;
+        let add = |capabilities: &mut Vec<MediaCapability>| {
+            if let Some(capability) = capabilities.iter_mut().find(|c| c.medium == medium) {
+                if !capability.formats.contains(&stream.format) {
+                    capability.formats.push(stream.format.clone());
+                }
+            } else {
+                capabilities.push(MediaCapability { medium, formats: vec![stream.format.clone()] });
+            }
+        };
+        use rvoip_core::stream_lifecycle::StreamDirection;
+        if matches!(stream.requested.direction, StreamDirection::Receive | StreamDirection::Both) {
+            add(&mut remote.send);
+        }
+        if matches!(stream.requested.direction, StreamDirection::Send | StreamDirection::Both) {
+            add(&mut remote.receive);
+        }
+    }
+    let owner = entry.owner_with_remote(view, &entry.principal, receive, Some(&remote))
         .map_err(established_preparation_error)?;
     entry
         .activation()
@@ -471,78 +674,104 @@ impl NativeQuicBindings {
         target: &Connection,
         source: Option<(&Connection, &NativeQuicBindings)>,
         read: &NativeEstablishedMediaFacts<'_>,
+        selection: RtpRouteSelection,
     ) -> connect_protocol::Result<PacketBinding> {
         if !self.alive.load(Ordering::Acquire)
             || (source.is_some() && !read.permits_subscriptions())
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        let owner = physical_owner(target, read.target(), source.is_some())?;
+        let owner = physical_owner(target, read.target(), source.is_some(), &selection.ports(false))?;
         let source = source
             .map(|(source, state)| -> connect_protocol::Result<_> {
                 let view = read
                     .source()
                     .ok_or_else(connect_protocol::Error::forbidden)?;
-                physical_owner(source, view, false)?;
+                physical_owner(source, view, false, &selection.ports(true))?;
                 if !state.alive.load(Ordering::Acquire) {
                     return Err(connect_protocol::Error::forbidden());
                 }
-                let streams = source
-                    .plan
-                    .selected()
-                    .iter()
-                    .filter_map(|stream| {
-                        (!view.publication_suspended
-                            && allows(view, stream.requested.medium, &stream.format))
-                        .then(|| stream.requested.logical_id.clone())
-                    })
-                    .collect();
-                Ok(BoundSource {
-                    origin: source.origin.clone(),
-                    streams,
-                })
+                Ok(source.origin.clone())
             })
             .transpose()?;
         Ok(PacketBinding {
             owner: Arc::new(owner),
             source,
             may_publish: !read.target().publication_suspended,
+            selection: Arc::new(selection),
         })
     }
 
-    pub(super) fn install(
+    fn install_selected(
         &self,
         store: &Store,
         target: &Connection,
         source: Option<(&Connection, &NativeQuicBindings)>,
-        held: Option<&NativeMediaRead>,
-    ) -> connect_protocol::Result<()> {
-        let key = source
-            .map(|(source, _)| ConnectionId::from_string(source.origin.runtime_connection_id()));
-        if self
-            .routes
-            .snapshot()
-            .map_err(|_| connect_protocol::Error::storage())?
-            .get(key.as_ref())
-            .is_some_and(|route| route.lease.epoch.current())
-        {
-            return Ok(());
+        read: Option<&NativeMediaRead>,
+        selection: RtpRouteSelection,
+    ) -> connect_protocol::Result<Option<(Option<ConnectionId>, StreamId, Route)>> {
+        let target_port = selection.target_port().ok_or_else(connect_protocol::Error::forbidden)?;
+        if target_port.connection.as_str() != target.origin.runtime_connection_id()
+            || target_port.binding.connection_generation != target.origin.generation() {
+            return Err(connect_protocol::Error::forbidden());
         }
+        let port = target_port.binding.transport_id.clone();
+        let key = source.map(|(source, _)| ConnectionId::from_string(source.origin.runtime_connection_id()));
+        let already = |route: &Route| {
+            !route.authority.is_terminal() && route.selection.same_port(&selection)
+        };
+        let dirs = self.routes.snapshot().map_err(|_| connect_protocol::Error::storage())?;
+        if dirs.selected(key.as_ref(), &port).iter().any(already) {
+            return Ok(None);
+        }
+        let footprint = selection.footprint()?;
         let source_origin = source.map(|(source, _)| source.origin.as_ref());
-        let prepare = |facts: &NativeEstablishedMediaFacts<'_>| self.prepare(target, source, facts);
-        let authority = match held {
-            Some(held) => store.try_install_native_established_media_with_read(
-                &target.origin,
-                source_origin,
-                held,
-                prepare,
+        let prepare = |facts: &NativeEstablishedMediaFacts<'_>| {
+            self.prepare(target, source, facts, selection.clone())
+        };
+        let authority = match read {
+            Some(read) => store.try_install_native_selected_rtp_with_read(
+                &target.origin, source_origin, read, &footprint, prepare,
             ),
-            None => {
-                store.try_install_native_established_media(&target.origin, source_origin, prepare)
-            }
+            None => store.try_install_native_selected_rtp(
+                &target.origin, source_origin, &footprint, prepare,
+            ),
         }?;
-        let binding = self.bind(authority, source.map(|(_, state)| state), None)?;
-        self.publish_route(key, binding, false)
+        let route = self.bind(authority, source.map(|(_, state)| state), None)?;
+        let mut dirs = self.routes.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => established_preparation_error(StreamControlError::MetadataBusy),
+            std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::storage(),
+        })?;
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        dirs.prune_selected();
+        if dirs.selected(key.as_ref(), &port).iter().any(already) {
+            return Ok(None);
+        }
+        if dirs.selected_receive.len() >= super::native_snapshots::MAX_ROUTE_SNAPSHOTS
+            && key.as_ref().is_some_and(|key| !dirs.selected_receive.contains_key(key))
+        {
+            return Err(connect_protocol::Error::new("capacity-exceeded", "Selected RTP route capacity exceeded"));
+        }
+        let map = match &key {
+            Some(key) => dirs.selected_receive.entry(key.clone()).or_default(),
+            None => &mut dirs.selected_publish,
+        };
+        let bucket = map.entry(port.clone()).or_default();
+        if bucket.len() >= 32 {
+            return Err(connect_protocol::Error::new("capacity-exceeded", "Selected RTP Port versions exceeded"));
+        }
+        bucket.push(route.clone());
+        Ok(Some((key, port, route)))
+    }
+
+    fn discard_selected(&self, source: Option<&ConnectionId>, port: &StreamId, route: &Route) {
+        if let Ok(mut dirs) = self.routes.try_lock() {
+            if let Some(routes) = dirs.selected_mut(source).and_then(|ports| ports.get_mut(port)) {
+                routes.retain(|existing| !Arc::ptr_eq(existing, route));
+            }
+        }
     }
 
     fn publish_route(
@@ -629,89 +858,114 @@ impl NativeQuicBindings {
             source: source.map(|source| source.alive.clone()),
             cut,
         });
+        let packet = authority.admit()?;
         let lease = Arc::new(Lease {
-            owner: authority.admit()?.owner.clone(),
+            owner: packet.owner.clone(),
             epoch,
             expires_at,
         });
-        Ok(Arc::new(InstalledRoute { authority, lease }))
+        let selection = packet.selection.clone();
+        Ok(Arc::new(InstalledRoute { authority, lease, selection }))
     }
 
     fn admit(
         &self,
         source: Option<&MediaSource>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
     ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
         let routes = self.routes.snapshot().map_err(denied)?;
+        for route in routes.selected(source.map(|source| &source.connection), &binding.transport_id) {
+            if !route.lease.epoch.live() || !route.lease.epoch.visible() {
+                continue;
+            }
+            if let Ok(packet) = route.authority.admit() {
+                if packet.matches(transport, binding, source) {
+                    return Ok(route.lease.clone());
+                }
+            }
+        }
         let route = routes
             .get(source.map(|source| &source.connection))
             .ok_or(StreamControlError::NotReady)?;
         if !route.lease.epoch.live() || !route.lease.epoch.visible() {
             return Err(StreamControlError::Authority);
         }
-        let binding = route.authority.admit().map_err(|error| {
+        let packet = route.authority.admit().map_err(|error| {
             if error.code == "authority-busy" {
                 StreamControlError::NotReady
             } else {
                 StreamControlError::Authority
             }
         })?;
-        match (source, &binding.source) {
-            (Some(source), Some(binding)) if binding.matches(source) => (),
-            (None, None) if binding.may_publish => (),
-            (None, None) => return Err(StreamControlError::NotReady),
-            _ => return Err(StreamControlError::Authority),
+        if !packet.matches(transport, binding, source) {
+            return Err(StreamControlError::Authority);
         }
         Ok(route.lease.clone())
     }
 }
 
 impl Connection {
+    pub(crate) fn stage_selected_rtp(
+        self: &Arc<Self>,
+        store: &Store,
+        held_target: Option<&NativeMediaRead>,
+        publishers: &[SelectedRtpPort],
+        sources: impl IntoIterator<Item = (Arc<Connection>, Option<Arc<NativeMediaRead>>, SelectedRtpEdge)>,
+    ) -> connect_protocol::Result<Option<StagedOrdinaryRtp>> {
+        let Some(target) = self.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+            return Ok(None);
+        };
+        let mut staged = StagedOrdinaryRtp {
+            target: self.clone(),
+            inserted: Vec::new(),
+            committed: false,
+        };
+        for publisher in publishers {
+            let selection = RtpRouteSelection::Publish(vec![publisher.clone()]);
+            staged.inserted.extend(target.install_selected(store, self, None, held_target, selection)?);
+        }
+        for (source, read, edge) in sources {
+            let Some(state) = source.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+                continue;
+            };
+            if edge.source.connection.as_str() != source.origin.runtime_connection_id()
+                || edge.source.binding.connection_generation != source.origin.generation() {
+                return Err(connect_protocol::Error::forbidden());
+            }
+            staged.inserted.extend(target.install_selected(store, self, Some((&source, state)),
+                read.as_deref(), RtpRouteSelection::Receive(vec![edge]))?);
+        }
+        Ok(Some(staged))
+    }
+
+    pub(crate) fn install_selected_rtp_publishers(
+        self: &Arc<Self>, store: &Store, publishers: &[SelectedRtpPort],
+    ) -> connect_protocol::Result<bool> {
+        if let Some(mut staged) = self.stage_selected_rtp(store, None, publishers, [])? {
+            staged.commit();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
+        self.established_quic.as_ref().is_some_and(|s| s.is_ordinary())
+    }
+
     pub(crate) fn install_established_unary(
-        &self,
+        self: &Arc<Self>,
         store: &Store,
+        controller: &rvoip_core::staged_streams::StreamController,
     ) -> connect_protocol::Result<bool> {
-        let Some(target) = self
-            .established_quic
-            .as_ref()
-            .filter(|state| state.is_ordinary())
-        else {
+        if !self.has_ordinary_established_rtp() {
             return Ok(false);
-        };
-        target.install(store, self, None, None)?;
-        Ok(true)
+        }
+        let publishers = controller.try_selected_rtp_publishers().map_err(established_preparation_error)?;
+        self.install_selected_rtp_publishers(store, &publishers)
     }
 
-    pub(super) fn install_established_receive(
-        &self,
-        store: &Store,
-        source: &Connection,
-    ) -> connect_protocol::Result<bool> {
-        self.install_established_receive_with_read(store, source, None)
-    }
-
-    pub(super) fn install_established_receive_with_read(
-        &self,
-        store: &Store,
-        source: &Connection,
-        held: Option<&NativeMediaRead>,
-    ) -> connect_protocol::Result<bool> {
-        let Some(target) = self
-            .established_quic
-            .as_ref()
-            .filter(|state| state.is_ordinary())
-        else {
-            return Ok(false);
-        };
-        let Some(source_state) = source
-            .established_quic
-            .as_ref()
-            .filter(|state| state.is_ordinary())
-        else {
-            return Ok(false);
-        };
-        target.install(store, self, Some((source, source_state)), held)?;
-        Ok(true)
-    }
 }
 
 impl Policy {
@@ -749,6 +1003,8 @@ impl Policy {
     pub(super) fn current_native_quic_packet(
         &self,
         scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         let source = match scope.purpose {
             MediaPurpose::Publish => None,
@@ -800,7 +1056,7 @@ impl Policy {
         }
         Some(
             self.scope(scope, target)
-                .and_then(|()| established.admit(source)),
+                .and_then(|()| established.admit(source, transport, binding)),
         )
     }
 }

@@ -1486,7 +1486,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         let c = self.try_connection()?;
         let projected = self.validate_native_stream_attempt_at(&c, credential, proof, lease)?;
-        let target_read = self.native_stream_media_read_at(
+        let mut target_read = self.native_stream_media_read_at(
             &c,
             target,
             None,
@@ -1494,6 +1494,7 @@ impl Store {
             lease.expires_at(),
             &projected,
         )?;
+        self.seal_native_establishment(&c, target, None, &mut target_read)?;
         let reads = sources
             .iter()
             .map(|source| {
@@ -1505,7 +1506,10 @@ impl Store {
                     lease.expires_at(),
                     &projected,
                 ) {
-                    Ok(read) => Ok(Some(read)),
+                    Ok(mut read) => {
+                        self.seal_native_establishment(&c, target, Some(source), &mut read)?;
+                        Ok(Some(read))
+                    },
                     Err(error) if error.code == "forbidden" => Ok(None),
                     Err(error) => Err(error),
                 }

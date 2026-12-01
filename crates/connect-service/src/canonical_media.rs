@@ -1245,11 +1245,13 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
-    fn current_established_packet(
+    fn current_established_rtp_packet(
         &self,
         scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.current_native_quic_packet(scope)
+        self.current_native_quic_packet(scope, transport, binding)
     }
     fn current_original_old_video_restore(
         &self,

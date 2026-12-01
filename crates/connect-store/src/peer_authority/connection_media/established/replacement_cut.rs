@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub struct NativeEstablishedRouteRequest {
     pub target: Arc<NativeMediaOrigin>,
     pub source: Option<Arc<NativeMediaOrigin>>,
+    pub footprint: EstablishedRtpFootprint,
 }
 
 /// A Store route sealed for Service's private Core cut staging. The binding
@@ -209,7 +210,7 @@ impl CutRoutes {
                 if !pairs.insert(key) || !seal.names(&request.target, request.source.as_deref()) {
                     return Err(Error::forbidden());
                 }
-                let route = store.build_established_route(seal.clone(), &owner)?;
+                let route = store.build_established_route(seal.selected(&request.footprint)?, &owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
                     target: target.clone(),

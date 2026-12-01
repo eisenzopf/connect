@@ -450,6 +450,7 @@ impl Seal {
 impl Store {
     /// Control-plane publication only. `install` receives exact immutable facts.
     /// A caller builds new resources on a new epoch after a relevant change.
+    #[cfg(test)]
     pub fn try_install_native_established_media<T: Send + Sync + 'static>(
         &self,
         target: &NativeMediaOrigin,
@@ -480,6 +481,7 @@ impl Store {
     /// Publish from the exact original signed preflight. Only that capture can
     /// supply the uncapped ordinary media expiry. This performs no SQL or file
     /// admission, and an ordinary temporary Read cannot become a stable grant.
+    #[cfg(test)]
     pub fn try_install_native_established_media_with_read<T: Send + Sync + 'static>(
         &self,
         target: &NativeMediaOrigin,

@@ -1245,6 +1245,7 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
     let request = || crate::NativeEstablishedRouteRequest {
         target: candidate.clone(),
         source: None,
+        footprint: crate::EstablishedRtpFootprint::default(),
     };
     let expected = attempt.expected().unwrap();
     let observed = ready(&read, &expected);
@@ -1365,6 +1366,7 @@ fn exact_published_native_replacement_settles_after_original_reservation_expiry(
             vec![crate::NativeEstablishedRouteRequest {
                 target: candidate.clone(),
                 source: None,
+                footprint: crate::EstablishedRtpFootprint::default(),
             }],
         )
         .unwrap()

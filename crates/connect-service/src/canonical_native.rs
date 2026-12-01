@@ -1019,7 +1019,7 @@ impl Runtime {
         drop(current);
         drop(activation_proof);
         *stage = "established-media-binding";
-        self.native_preflight(&a, deadline, || entry.install_established_unary(&self.media.store))
+        self.native_preflight(&a, deadline, || entry.install_established_unary(&self.media.store, &evidence.controller))
             .await?;
         self.enroll_selected_media_routes(&sid, &id, &entry.enrollment);
         if handoff_preparation {

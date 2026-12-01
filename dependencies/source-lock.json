@@ -3611,6 +3611,12 @@
       "path": "patches/rvoip/connect-native-reuse-installed-packet-lease.patch",
       "sha256": "1319d3e1a971af70fed8687c97906414a0f9b175abf64e3067ccd3092e3cc310",
       "source": "G6-058 share one installed immutable packet lease per admitted route while preserving the original queued epoch. Typed Data and control keep their separate current custody."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-seal-selected-rtp-port-authority.patch",
+      "sha256": "32d86dbe545fe4dd957e90f1d55e26e21b2615952ea6ec93f03fa21a3b5b10cd",
+      "source": "G6-058 capture actual negotiated RTP Port bindings and generations for installed packet authority during original Core selection and replacement publication."
     }
   ]
 }
