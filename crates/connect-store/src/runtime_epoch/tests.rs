@@ -27,8 +27,11 @@ impl Fixture {
             tx.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('epoch-endpoint',?1,'tnt_default','epoch-device','webrtc','fixture-address','[\"audio\",\"video\"]','verified','fixture-proof',?2)", params![identity,crate::now()]).unwrap();
             tx.commit().unwrap();
         }
-        for index in (0..count).step_by(60) {
-            let rows = index..(index + 60).min(count);
+        // Bound synthetic seeding work separately from actual startup's
+        // production admission. This fixture still writes all 1,030 rows.
+        const FIXTURE_SEED_BATCH: usize = 16;
+        for index in (0..count).step_by(FIXTURE_SEED_BATCH) {
+            let rows = index..(index + FIXTURE_SEED_BATCH).min(count);
             let scopes = Self::conversations(rows.clone());
             let mut c = Self::writer(&store, &scopes);
             let tx = c.transaction().unwrap();
