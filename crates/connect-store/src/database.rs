@@ -139,6 +139,118 @@ mod tests {
         assert_eq!(count, 0);
     }
 
+    #[test]
+    fn ephemeral_artifact_payload_survives_finalize_and_stays_in_memory() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use connect_protocol::{
+            conversations::CreateRequest, messages::MessageAudience, Operation, Outcome,
+        };
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.sqlite3");
+        let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+        let store = Store::initialize_ephemeral(&path, Default::default(), &owner).unwrap();
+        let identity = store.create_identity("artifact-owner").unwrap();
+        let credential = store
+            .issue(
+                &identity.id,
+                crate::Scope::collaboration(vec!["*".into()]),
+                crate::now() + 3600,
+            )
+            .unwrap();
+        let Outcome::Conversation(room) = store
+            .execute(
+                &credential.id,
+                &Operation::Create {
+                    request_id: "artifact-room".into(),
+                    request: CreateRequest::persistent(vec![]),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected conversation")
+        };
+        let bytes = [0, 3, 17, 255, 0, 2];
+        let Outcome::Artifact(artifact) = store
+            .execute(
+                &credential.id,
+                &Operation::ArtifactBegin {
+                    request_id: "memory-artifact".into(),
+                    conversation_id: room.id.clone(),
+                    name: "fixture.bin".into(),
+                    media_type: "application/octet-stream".into(),
+                    size: bytes.len() as u64,
+                    sha256: hex::encode(Sha256::digest(bytes)),
+                    to: MessageAudience::all(),
+                    expires_at: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected artifact")
+        };
+        store
+            .execute(
+                &credential.id,
+                &Operation::ArtifactAppend {
+                    request_id: "memory-append".into(),
+                    conversation_id: room.id.clone(),
+                    artifact_id: artifact.id.clone(),
+                    offset: 0,
+                    data: STANDARD.encode(bytes),
+                },
+            )
+            .unwrap();
+        store
+            .execute(
+                &credential.id,
+                &Operation::ArtifactFinish {
+                    request_id: "memory-finish".into(),
+                    conversation_id: room.id.clone(),
+                    artifact_id: artifact.id.clone(),
+                },
+            )
+            .unwrap();
+        let Outcome::ArtifactChunk(chunk) = store
+            .execute(
+                &credential.id,
+                &Operation::ArtifactGet {
+                    conversation_id: room.id.clone(),
+                    artifact_id: artifact.id.clone(),
+                    offset: 2,
+                    limit: 3,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected artifact chunk")
+        };
+        assert_eq!(STANDARD.decode(chunk.data).unwrap(), bytes[2..5]);
+        assert!(!chunk.eof);
+        assert!(!store.blob_directory().exists());
+        store
+            .execute(
+                &credential.id,
+                &Operation::ArtifactDelete {
+                    request_id: "memory-delete".into(),
+                    conversation_id: room.id,
+                    artifact_id: artifact.id.clone(),
+                },
+            )
+            .unwrap();
+        let remaining: u64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT length(content) FROM artifacts WHERE id=?1",
+                [artifact.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
     struct RouteRevision(u64);
     impl SnapshotFacts for RouteRevision {
         fn current(&self) -> bool {
