@@ -1,0 +1,12 @@
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -721,7 +721,7 @@
+                 true,
+                 send,
+                 recv,
+-                || {
++                move || {
+                     ready.send(()).unwrap();
+                     let _ = release.recv();
+                 },
