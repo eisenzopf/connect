@@ -3593,6 +3593,12 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-publish-webrtc-audio-sender-metadata.patch",
       "sha256": "971606b3db29ffc92ccf2cde1d48693e727b91dfe2fafe311014c0fbc25ba65d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-dispatch-installed-native-media-authority.patch",
+      "sha256": "c06c1feacf3335b08f293ff06e3179965be92302ec4d4c1f25e9e00f0e89d51e",
+      "source": "G6-058 dispatch established Native media using its installed packet authority and exact queued epoch. An authoritative route refusal cannot re-enter the legacy policy."
     }
   ]
 }

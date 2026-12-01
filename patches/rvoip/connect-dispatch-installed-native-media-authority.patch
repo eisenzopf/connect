@@ -1,0 +1,217 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 471e502..dd20113 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -401,6 +401,16 @@ pub trait MediaPolicy: Send + Sync {
+     /// lease from this domain. Never block or reenter engine state; use bounded
+     /// nonblocking authority acquisition and refuse a contended read.
+     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>>;
++    /// Installed packet route for an opted-in active media lane. The local
++    /// publication must remain current through this lease's exact packet epoch.
++    /// `None` selects a different transport or preparation lane. Once opted in,
++    /// an explicit refusal may never re-enter an ordinary policy callback.
++    fn current_established_packet(
++        &self,
++        _scope: &MediaScope<'_>,
++    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
++        None
++    }
+     /// Fresh current authorization for an already retained realtime packet
+     /// when no active packet-context custody exists. The engine owns bounded
+     /// retry under original packet metadata; this callback must not park that
+@@ -3579,6 +3589,11 @@ impl StreamController {
+             } else if let Some(warm)=direct.and_then(|stamp|stamp.post_cut.as_ref()).filter(|warm|!warm.is_published()) {
+                 if !sending || source.is_none() || data.is_some() || !warm.is_current() {return Err(StreamControlError::Authority);}
+                 self.policy.current_public_video_warm(&scope,warm,held)
++            } else if let Some(installed) = (published && data.is_none())
++                .then(|| self.policy.current_established_packet(&scope))
++                .flatten()
++            {
++                installed
+             } else { match (data, packet_context) {
+                 (None, None) if original.is_some() => self.policy.current_original_ingress(&scope),
+                 (Some(data), None) => self.policy.current_data(&scope, data, held),
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+index d98abe4..7d45c81 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -165,3 +165,179 @@ async fn queued_audio_recipient_epoch_is_not_renewed_after_revocation_and_restor
+ async fn queued_video_recipient_epoch_is_not_renewed_after_revocation_and_restoration() {
+     target_epoch_case(Medium::Video).await;
+ }
++
++struct InstalledOwner {
++    owner: Arc<MediaOwner>,
++    epoch: Arc<arc_swap::ArcSwap<Epoch>>,
++}
++
++struct InstalledLease {
++    owner: Arc<MediaOwner>,
++    epoch: Arc<Epoch>,
++}
++
++impl MediaAuthorityLease for InstalledLease {
++    fn authority(&self) -> &MediaOwner {
++        &self.owner
++    }
++    fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
++        Some(self.epoch.clone())
++    }
++}
++
++struct InstalledPolicy {
++    legacy: Arc<Policy>,
++    installed: Arc<arc_swap::ArcSwapOption<HashMap<String, InstalledOwner>>>,
++    legacy_packets: Arc<AtomicUsize>,
++}
++
++impl MediaPolicy for InstalledPolicy {
++    fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
++        if !matches!(scope.purpose, MediaPurpose::Control) {
++            self.legacy_packets.fetch_add(1, Ordering::Relaxed);
++        }
++        self.legacy.current(scope)
++    }
++
++    fn current_established_packet(
++        &self,
++        scope: &MediaScope<'_>,
++    ) -> Option<ControlResult<Box<dyn MediaAuthorityLease>>> {
++        let routes = self.installed.load_full()?;
++        Some((|| {
++            let route = routes
++                .get(scope.connection.as_str())
++                .ok_or(StreamControlError::Authority)?;
++            let epoch = route.epoch.load_full();
++            if !epoch.current() {
++                return Err(StreamControlError::Authority);
++            }
++            Ok(Box::new(InstalledLease {
++                owner: route.owner.clone(),
++                epoch,
++            }) as Box<dyn MediaAuthorityLease>)
++        })())
++    }
++
++    fn current_participant_receive(
++        &self,
++        scope: &MediaScope<'_>,
++        source: &MediaParticipantSource,
++    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
++        self.legacy.current_participant_receive(scope, source)
++    }
++}
++
++#[tokio::test]
++async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_egress() {
++    let installed = Arc::new(arc_swap::ArcSwapOption::empty());
++    let legacy_packets = Arc::new(AtomicUsize::new(0));
++    let f = Fixture::with_policy(
++        8,
++        Some(Box::new({
++            let installed = installed.clone();
++            let legacy_packets = legacy_packets.clone();
++            move |legacy| {
++                Arc::new(InstalledPolicy {
++                    legacy,
++                    installed,
++                    legacy_packets,
++                })
++            }
++        })),
++    );
++    f.start(&[Medium::Audio, Medium::Video]).await;
++    let bank = Arc::new(
++        f.policy
++            .0
++            .read()
++            .await
++            .owners
++            .iter()
++            .map(|(id, owner)| {
++                (
++                    id.clone(),
++                    InstalledOwner {
++                        owner: Arc::new(owner.clone()),
++                        epoch: Arc::new(arc_swap::ArcSwap::from_pointee(Epoch(AtomicBool::new(
++                            true,
++                        )))),
++                    },
++                )
++            })
++            .collect::<HashMap<_, _>>(),
++    );
++    let audio = f.aa.port(Medium::Audio);
++    let video = f.aa.port(Medium::Video);
++    let mut audio_in =
++        f.a.take_ingress(&desired(Medium::Audio).logical_id)
++            .unwrap();
++    let mut video_in =
++        f.a.take_ingress(&desired(Medium::Video).logical_id)
++            .unwrap();
++    let mut audio_out = f.ba.port(Medium::Audio).take_egress().unwrap();
++    let mut video_out = f.ba.port(Medium::Video).take_egress().unwrap();
++    let held = f.policy.0.write().await;
++    assert!(matches!(
++        audio.try_publish(&frame(&audio, 1)),
++        Err(StreamControlError::Authority)
++    ));
++    let before = legacy_packets.load(Ordering::Relaxed);
++    assert!(before > 0, "old engine dispatch must enter the held policy");
++    installed.store(Some(bank.clone()));
++    let source_signaling = f.a.state.lock().unwrap();
++    let target_signaling = f.b.state.lock().unwrap();
++
++    for (medium, port, input, output) in [
++        (Medium::Audio, &audio, &mut audio_in, &mut audio_out),
++        (Medium::Video, &video, &mut video_in, &mut video_out),
++    ] {
++        port.try_publish(&frame(port, 2)).unwrap();
++        receive(input)
++            .await
++            .try_forward_to(&f.b, &desired(medium).logical_id)
++            .unwrap();
++        outgoing(output)
++            .await
++            .deliver(|packet| async move {
++                assert_eq!(packet.timestamp_rtp, 2);
++                Ok(())
++            })
++            .await
++            .unwrap();
++    }
++    video.try_publish(&frame(&video, 3)).unwrap();
++    receive(&mut video_in)
++        .await
++        .try_forward_to(&f.b, &desired(Medium::Video).logical_id)
++        .unwrap();
++    let original = outgoing(&mut video_out).await;
++    revoke_and_restore(&bank["bob"].epoch);
++    let result = original
++        .deliver(|_| async { panic!("retired destination generation reached IO") })
++        .await;
++    assert!(matches!(result, Err(StreamControlError::Authority)));
++    audio.try_publish(&frame(&audio, 4)).unwrap();
++    let original = receive(&mut audio_in).await;
++    revoke_and_restore(&bank["alice"].epoch);
++    assert!(matches!(
++        original.try_forward_to(&f.b, &desired(Medium::Audio).logical_id),
++        Err(StreamControlError::Authority)
++    ));
++    assert!(audio_out.try_recv().is_err());
++    audio.try_publish(&frame(&audio, 5)).unwrap();
++    receive(&mut audio_in)
++        .await
++        .try_forward_to(&f.b, &desired(Medium::Audio).logical_id)
++        .unwrap();
++    outgoing(&mut audio_out)
++        .await
++        .deliver(|_| async { Ok(()) })
++        .await
++        .unwrap();
++    assert_eq!(legacy_packets.load(Ordering::Relaxed), before);
++    drop(target_signaling);
++    drop(source_signaling);
++    drop(held);
++    tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
++}
