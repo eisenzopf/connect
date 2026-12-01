@@ -3624,6 +3624,12 @@
       "path": "patches/rvoip/connect-import-sip-callback-slot-atomics.patch",
       "sha256": "75e4231d505b338d38c6627f050bd5593a1ed9b49df730db7906e6f3c938cac3",
       "source": "Import the atomic control-independent callback slot ownership primitives on all media-core configurations."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-witness-sip-ingress-generation.patch",
+      "sha256": "4eda93eeb21f3b71ce0c23a1b01b1ee77550ba8b08feaa9bbf28020a116e7fcd",
+      "source": "G6-058 exact regression witnesses for locally queued original media across a real PCMU peer replacement or configured Opus stream-format replacement on the same RTP socket."
     }
   ]
 }
