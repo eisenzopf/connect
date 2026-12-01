@@ -1,0 +1,12 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/resource_preparation/refusal_tests.rs
+@@ -39,7 +39,7 @@
+ }
+ fn terminal(a: &AuthorizedEnvelope) -> Envelope {
+     let mut v = result(a).original().clone();
+-    v["payload"] = json!({"operation_id":a.envelope.scope(Scope::Operation),"record_id":"failed-record","command_type":"connection.offer","expected_revision":0,"state":"failed","revision":null,"problem":{"code":"unsupported-media-profile"}});
++    v["payload"] = json!({"operation_id":a.envelope.scope(Scope::Operation),"record_id":"failed-record","command_type":"connection.offer","expected_revision":0,"state":"failed","revision":0,"problem":{"code":"unsupported-media-profile"}});
+     Envelope::from_value(v).unwrap()
+ }
+ fn completed(a: &AuthorizedEnvelope) -> Envelope {

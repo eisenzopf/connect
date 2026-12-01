@@ -3890,6 +3890,12 @@
       "path": "patches/rvoip/connect-assert-both-handoff-observer-sources.patch",
       "sha256": "5d72b441bb0993d1486e23ac8f70ffa2e7eeee68c2b0d0ab47099755e553431f",
       "source": "G6-058 exact managed handoff fixture asserts the Observer receives the admitted-source marker before the following retained-source marker, preserving both authorized edges and all original sample assertions."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-use-typed-refusal-test-revision.patch",
+      "sha256": "02a96c80be889931d5e055e6adf2bfe8ac314412eb61cbb270a69cc191ff2051",
+      "source": "G6-058 native-offer refusal fixture supplies the unsigned terminal operation revision required by the real UCTP decoder, preserving the three authority and reply assertions."
     }
   ]
 }
