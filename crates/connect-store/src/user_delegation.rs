@@ -299,10 +299,15 @@ mod tests {
             }
         }
     }
-    fn change_bound_rows(f: &Fixture) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scopes = write_scopes(&f.store.connection().unwrap(), &f.user).unwrap();
-        let held = f.store.acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2))).unwrap();
-        f.store.connection_with_authority(&held).unwrap()
+    fn change_bound_rows<'a>(
+        store: &'a Store,
+        user_id: &str,
+    ) -> crate::installation_ownership::ConnectionGuard<'a> {
+        let scopes = write_scopes(&store.connection().unwrap(), user_id).unwrap();
+        let held = store
+            .acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
+        store.connection_with_authority(&held).unwrap()
     }
 
     #[test]
@@ -409,7 +414,7 @@ mod tests {
                 .code,
             "request-conflict"
         );
-        let c = change_bound_rows(&f);
+        let c = change_bound_rows(&f.store, &f.user);
         c.execute("UPDATE identities SET kind='ai' WHERE id=?1", [&f.user])
             .unwrap();
         drop(c);
@@ -428,7 +433,7 @@ mod tests {
         ] {
             let f = Fixture::new();
             let issued = f.store.issue_user_delegation(&f.issuer, f.request).unwrap();
-            let c = change_bound_rows(&f);
+            let c = change_bound_rows(&f.store, &f.user);
             match change {
                 "scope" => {
                     c.execute(
