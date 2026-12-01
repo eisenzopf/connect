@@ -496,13 +496,13 @@ impl PacketRoutes {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Admit {
-        let (key, source) = match (direction, scope.purpose) {
+        let (key, source) = match (direction, &scope.purpose) {
             (Direction::Publish, MediaPurpose::Publish) => (None, None),
             (Direction::IntoSip, MediaPurpose::Receive { source }) => {
-                (Some(&source.connection), Some(source))
+                (Some(&source.connection), Some(*source))
             }
             (Direction::OutOfSip, MediaPurpose::Receive { source }) => {
-                (Some(scope.connection), Some(source))
+                (Some(scope.connection), Some(*source))
             }
             _ => return Err(StreamControlError::Authority),
         };
@@ -771,7 +771,7 @@ impl Policy {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> Option<Admit> {
-        let (id, direction) = match (transport, scope.purpose) {
+        let (id, direction) = match (transport, &scope.purpose) {
             (Transport::Sip, MediaPurpose::Publish) => (scope.connection, Direction::Publish),
             (Transport::Sip, MediaPurpose::Receive { .. }) => {
                 (scope.connection, Direction::IntoSip)
