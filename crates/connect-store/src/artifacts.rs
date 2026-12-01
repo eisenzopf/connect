@@ -90,6 +90,10 @@ pub(crate) fn begin(
         created_at,
         expires_at: retention::upload_deadline(store, created_at, expires_at),
     };
+    let _birth =
+        store
+            .authority_writer_boundary
+            .new_artifact_birth(c, &artifact.id, conversation_id)?;
     c.execute(
         "INSERT INTO artifacts(id,conversation_id,owner_id,name,media_type,expected_size,expected_sha256,state,created_at,expires_at,audience_mode) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'explicit')",
         params![artifact.id, artifact.conversation_id, artifact.owner_id, artifact.name, artifact.media_type, artifact.size, artifact.sha256, artifact.state, artifact.created_at, artifact.expires_at],
@@ -145,6 +149,10 @@ pub(crate) fn append(
     if artifact.received.saturating_add(decoded.len() as u64) > artifact.size {
         return Err(invalid("Artifact chunk exceeds declared size"));
     }
+    let _upload =
+        store
+            .authority_writer_boundary
+            .artifact_upload(c, artifact_id, conversation_id)?;
     let changed = c
         .execute(
             "UPDATE artifacts SET content=CAST(content || ?1 AS BLOB) WHERE id=?2 AND conversation_id=?3 AND state='uploading' AND length(content)=?4",
@@ -205,6 +213,10 @@ pub(crate) fn finish(
             "Durable event capacity exceeded",
         ));
     }
+    let _upload =
+        store
+            .authority_writer_boundary
+            .artifact_upload(c, artifact_id, conversation_id)?;
     c.execute(
         "UPDATE artifacts SET state='ready',blob_name=?1,content=CASE WHEN ?4 THEN content ELSE X'' END,finalized_at=?2 WHERE id=?3",
         params![blob_name, now(), artifact_id, store.is_ephemeral()],

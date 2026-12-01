@@ -585,6 +585,31 @@ fn pending_sip_birth() -> String {
     )
 }
 
+fn artifact_upload_update() -> String {
+    // The exact uploading Artifact, published bytes and revision may change.
+    // Audience, ownership, expiry and erasure still need Conversation Write.
+    let same = [
+        "id",
+        "conversation_id",
+        "owner_id",
+        "name",
+        "media_type",
+        "expected_size",
+        "expected_sha256",
+        "created_at",
+        "expires_at",
+        "audience_mode",
+    ]
+    .iter()
+    .map(|column| format!("OLD.{column} IS NEW.{column}"))
+    .collect::<Vec<_>>()
+    .join(" AND ");
+    let same_payload = "NEW.content IS OLD.content AND NEW.blob_name IS OLD.blob_name AND NEW.finalized_at IS OLD.finalized_at AND NEW.state IS OLD.state";
+    let appended = "NEW.state='uploading' AND NEW.blob_name IS OLD.blob_name AND NEW.finalized_at IS OLD.finalized_at AND length(NEW.content)>length(OLD.content) AND length(NEW.content)<=OLD.expected_size AND substr(NEW.content,1,length(OLD.content)) IS OLD.content";
+    let finished = "NEW.state='ready' AND NEW.blob_name=OLD.id||'.blob' AND OLD.blob_name IS NULL AND OLD.finalized_at IS NULL AND NEW.finalized_at IS NOT NULL AND length(OLD.content)=OLD.expected_size AND (NEW.content IS OLD.content OR NEW.content IS X'')";
+    format!("({same}) AND {PARENT_BIRTH_FUNCTION}('artifact-upload',OLD.id,OLD.conversation_id) AND ((OLD.state='uploading' AND NEW.state_revision=OLD.state_revision AND (({appended}) OR ({finished}))) OR (({same_payload}) AND NEW.state_revision=OLD.state_revision+1))")
+}
+
 fn dormant(table: &str, action: &str, collisions: &str) -> String {
     if action == "insert" {
         let no_collision =
@@ -601,7 +626,9 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
             // transaction; COMMIT refuses it and rollback invalidates its nonce.
             "messages" => format!("{MESSAGE_BIRTH_FUNCTION}(NEW.id,NEW.conversation_id)"),
             "message_audiences" | "message_attachments" => format!("{MESSAGE_BIRTH_FUNCTION}(NEW.message_id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM messages message WHERE message.id=NEW.message_id AND message.conversation_id=NEW.conversation_id)"),
-            "audience_resources" => format!("(NEW.kind='message' AND {MESSAGE_BIRTH_FUNCTION}(NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM messages message WHERE message.id=NEW.id AND message.conversation_id=NEW.conversation_id AND message.sender=NEW.owner_id)) OR (NEW.kind='call' AND {PARENT_BIRTH_FUNCTION}('call',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM voice_calls born JOIN credentials credential ON credential.id=born.credential_id WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='pending' AND born.state_revision=0 AND born.provider_id IS NULL AND born.control_url IS NULL AND born.ended_reason IS NULL AND born.end_requested=0 AND credential.identity_id=NEW.owner_id)) OR (NEW.kind='session' AND {PARENT_BIRTH_FUNCTION}('invited-session',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM sessions born WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='invited' AND born.state_revision=0 AND born.initiator_id=NEW.owner_id)) OR (NEW.kind='sip_leg' AND {sip_birth} AND EXISTS(SELECT 1 FROM sip_legs born WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.actor_id=NEW.owner_id))", sip_birth=pending_sip_birth()),
+            "artifacts" => format!("{PARENT_BIRTH_FUNCTION}('artifact',NEW.id,NEW.conversation_id) AND NEW.state='uploading' AND NEW.audience_mode='explicit' AND NEW.state_revision=0 AND NEW.content IS X'' AND NEW.blob_name IS NULL AND NEW.finalized_at IS NULL"),
+            "artifact_audiences" => format!("{PARENT_BIRTH_FUNCTION}('artifact',NEW.artifact_id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM artifacts born JOIN participants viewer ON viewer.conversation_id=born.conversation_id WHERE born.id=NEW.artifact_id AND born.conversation_id=NEW.conversation_id AND born.state='uploading' AND born.state_revision=0 AND viewer.participant_id=NEW.participant_id AND viewer.membership_epoch=NEW.membership_epoch AND viewer.active=1)"),
+            "audience_resources" => format!("(NEW.kind='artifact' AND {PARENT_BIRTH_FUNCTION}('artifact',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM artifacts born WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.owner_id=NEW.owner_id AND born.state='uploading' AND born.state_revision=0)) OR (NEW.kind='message' AND {MESSAGE_BIRTH_FUNCTION}(NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM messages message WHERE message.id=NEW.id AND message.conversation_id=NEW.conversation_id AND message.sender=NEW.owner_id)) OR (NEW.kind='call' AND {PARENT_BIRTH_FUNCTION}('call',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM voice_calls born JOIN credentials credential ON credential.id=born.credential_id WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='pending' AND born.state_revision=0 AND born.provider_id IS NULL AND born.control_url IS NULL AND born.ended_reason IS NULL AND born.end_requested=0 AND credential.identity_id=NEW.owner_id)) OR (NEW.kind='session' AND {PARENT_BIRTH_FUNCTION}('invited-session',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM sessions born WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='invited' AND born.state_revision=0 AND born.initiator_id=NEW.owner_id)) OR (NEW.kind='sip_leg' AND {sip_birth} AND EXISTS(SELECT 1 FROM sip_legs born WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.actor_id=NEW.owner_id))", sip_birth=pending_sip_birth()),
             "resource_audiences" => format!("(NEW.kind='call' AND {PARENT_BIRTH_FUNCTION}('call',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM voice_calls born JOIN participants viewer ON viewer.conversation_id=born.conversation_id WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='pending' AND born.state_revision=0 AND born.provider_id IS NULL AND born.control_url IS NULL AND born.ended_reason IS NULL AND born.end_requested=0 AND viewer.participant_id=NEW.participant_id AND viewer.membership_epoch=NEW.membership_epoch AND viewer.active=1)) OR (NEW.kind='session' AND {PARENT_BIRTH_FUNCTION}('invited-session',NEW.id,NEW.conversation_id) AND EXISTS(SELECT 1 FROM sessions born JOIN participants viewer ON viewer.conversation_id=born.conversation_id WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND born.state='invited' AND born.state_revision=0 AND viewer.identity_id IN (born.initiator_id,born.participant_id) AND viewer.participant_id=NEW.participant_id AND viewer.membership_epoch=NEW.membership_epoch AND viewer.active=1)) OR (NEW.kind='sip_leg' AND {sip_birth} AND EXISTS(SELECT 1 FROM sip_legs born JOIN resource_audiences original ON original.kind='session' AND original.id=born.session_id AND original.conversation_id=born.conversation_id WHERE born.id=NEW.id AND born.conversation_id=NEW.conversation_id AND original.participant_id=NEW.participant_id AND original.membership_epoch=NEW.membership_epoch))", sip_birth=pending_sip_birth()),
             "sessions" => format!("{PARENT_BIRTH_FUNCTION}('invited-session',NEW.id,NEW.conversation_id) AND NEW.state='invited' AND NEW.state_revision=0 AND NEW.topology_revision=0 AND NEW.audience_mode='participants' AND NEW.ended_reason IS NULL AND NEW.terminal_reason_code IS NULL"),
             "session_participants" => format!("{PARENT_BIRTH_FUNCTION}('invited-session',NEW.session_id,NEW.conversation_id) AND NEW.role='participant' AND EXISTS(SELECT 1 FROM sessions born JOIN participants viewer ON viewer.conversation_id=born.conversation_id WHERE born.id=NEW.session_id AND born.conversation_id=NEW.conversation_id AND born.state='invited' AND born.state_revision=0 AND viewer.identity_id IN (born.initiator_id,born.participant_id) AND viewer.participant_id=NEW.participant_id AND viewer.membership_epoch=NEW.membership_epoch AND viewer.tenant_id=NEW.tenant_id AND viewer.active=1 AND NEW.state=CASE WHEN viewer.identity_id=born.initiator_id THEN 'present' ELSE 'invited' END)"),
@@ -620,6 +647,9 @@ fn dormant(table: &str, action: &str, collisions: &str) -> String {
             _ => "0".into(),
         };
         return format!("({no_collision}) AND ({condition})");
+    }
+    if action == "update" && table == "artifacts" {
+        return artifact_upload_update();
     }
     if action == "update" && table == "operation_effects" {
         return format!(

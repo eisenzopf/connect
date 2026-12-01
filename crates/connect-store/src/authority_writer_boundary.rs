@@ -29,6 +29,8 @@ pub(crate) const PARENT_BIRTH_FUNCTION: &str = "connect_store_parent_birth_v1";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BirthKind {
     Message,
+    Artifact,
+    ArtifactUpload,
     Call,
     SipLeg,
     InvitedSession,
@@ -120,6 +122,8 @@ impl State {
                     let id = context.get::<String>(1)?;
                     let conversation = context.get::<String>(2)?;
                     let kind = match kind.as_str() {
+                        "artifact" => Some(BirthKind::Artifact),
+                        "artifact-upload" => Some(BirthKind::ArtifactUpload),
                         "call" => Some(BirthKind::Call),
                         "sip-leg" => Some(BirthKind::SipLeg),
                         "invited-session" => Some(BirthKind::InvitedSession),
@@ -177,6 +181,22 @@ impl State {
         conversation: &str,
     ) -> Result<NamespaceBirth<'a>> {
         self.new_birth(connection, BirthKind::Message, id, conversation)
+    }
+    pub(crate) fn new_artifact_birth<'a>(
+        self: &Arc<Self>,
+        connection: &'a Connection,
+        id: &str,
+        conversation: &str,
+    ) -> Result<NamespaceBirth<'a>> {
+        self.new_birth(connection, BirthKind::Artifact, id, conversation)
+    }
+    pub(crate) fn artifact_upload<'a>(
+        self: &Arc<Self>,
+        connection: &'a Connection,
+        id: &str,
+        conversation: &str,
+    ) -> Result<NamespaceBirth<'a>> {
+        self.new_birth(connection, BirthKind::ArtifactUpload, id, conversation)
     }
     pub(crate) fn new_call_birth<'a>(
         self: &Arc<Self>,
@@ -239,6 +259,10 @@ impl State {
             .query_row(
                 match kind {
                     BirthKind::Message => "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1)",
+                    BirthKind::Artifact => "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1)",
+                    BirthKind::ArtifactUpload => {
+                        "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1 AND state='uploading')"
+                    }
                     BirthKind::Call => "SELECT EXISTS(SELECT 1 FROM voice_calls WHERE id=?1)",
                     BirthKind::SipLeg => "SELECT EXISTS(SELECT 1 FROM sip_legs WHERE id=?1)",
                     BirthKind::InvitedSession => {
@@ -249,10 +273,12 @@ impl State {
                 |row| row.get(0),
             )
             .map_err(|_| Error::storage())?;
-        if exists {
+        if exists != (kind == BirthKind::ArtifactUpload) {
             return Err(Error::new(
                 "conflict",
                 match kind {
+                    BirthKind::Artifact => "Artifact identity is unavailable",
+                    BirthKind::ArtifactUpload => "Artifact is not accepting uploads",
                     BirthKind::Message => "Message identity is unavailable",
                     BirthKind::Call => "Call identity is unavailable",
                     BirthKind::SipLeg => "SIP leg identity is unavailable",

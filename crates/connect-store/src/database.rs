@@ -294,6 +294,26 @@ mod tests {
         else {
             panic!("expected artifact")
         };
+        {
+            let mut writer = store.connection().unwrap();
+            let tx = writer
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            let upload = store
+                .authority_writer_boundary
+                .artifact_upload(&tx, &artifact.id, &room.id)
+                .unwrap();
+            assert!(
+                tx.execute(
+                    "UPDATE artifacts SET owner_id=?2 WHERE id=?1",
+                    rusqlite::params![artifact.id, recipient.id],
+                )
+                .is_err(),
+                "upload permit must never change ownership"
+            );
+            drop(upload);
+            tx.rollback().unwrap();
+        }
         store
             .execute(
                 &credential.id,
