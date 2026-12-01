@@ -328,6 +328,15 @@ impl crate::media_authorization::SnapshotFacts for NativeMediaRead {
             && self.owner.current()
             && crate::now() < self.expires_at
     }
+
+    fn diagnostic_route(&self) -> Option<(&str, Option<&str>)> {
+        Some((
+            self.target.connection.connection_id.as_str(),
+            self.source
+                .as_ref()
+                .map(|source| source.connection.connection_id.as_str()),
+        ))
+    }
 }
 impl Store {
     /// Trusted backend factory; callers capture only Weak<Store> and immutable

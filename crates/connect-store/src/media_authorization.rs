@@ -39,6 +39,11 @@ type Refresh<T> = dyn Fn() -> Result<Prepared<T>> + Send + Sync;
 /// registry lookup, contended mutex acquisition, or mutable authorization work.
 pub(crate) trait SnapshotFacts: Send + Sync + 'static {
     fn current(&self) -> bool;
+
+    /// Called only during opt-in control-plane publication tracing.
+    fn diagnostic_route(&self) -> Option<(&str, Option<&str>)> {
+        None
+    }
 }
 
 pub(crate) struct Prepared<T: SnapshotFacts> {
@@ -432,7 +437,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         if let Some(generation) = withdrawn {
             let number = generation.number;
             drop(generation);
-            trace_snapshot::<T>(self.id, number, "withdraw", reason, scope);
+            trace_snapshot::<T>(self.id, number, "withdraw", reason, scope, None);
         }
         if had_publication || refused.is_some() {
             if let Ok(mut attempt) = self.attempt.lock() {
@@ -634,11 +639,31 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // The same control mutex orders this exact-scope check against local
         // writer notification. A disjoint writer/sequence change cannot make
         // these fenced facts stale; unknown-footprint failures stay global.
+        let route = if snapshot_tracing_enabled() {
+            next.prepared
+                .facts
+                .diagnostic_route()
+                .map(|(target, source)| (target.to_owned(), source.map(str::to_owned)))
+        } else {
+            None
+        };
         self.publication.store(Some(next));
         drop(state);
-        if previous > 0 {
-            trace_snapshot::<T>(self.id, previous + 1, "publish", "refreshed", None);
-        }
+        let reason = if previous == 0 {
+            "initial"
+        } else {
+            "refreshed"
+        };
+        trace_snapshot::<T>(
+            self.id,
+            previous + 1,
+            "publish",
+            reason,
+            None,
+            route
+                .as_ref()
+                .map(|(target, source)| (target.as_str(), source.as_deref())),
+        );
     }
 }
 impl<T: SnapshotFacts> Drop for Slot<T> {
@@ -655,10 +680,11 @@ fn trace_snapshot<T>(
     event: &'static str,
     reason: &'static str,
     scope_class: Option<&'static str>,
+    route: Option<(&str, Option<&str>)>,
 ) {
     const MAX_EVENTS: usize = 8192;
     static TRACED: AtomicUsize = AtomicUsize::new(0);
-    if tracing::enabled!(target: "connect_store::snapshot_lifecycle", tracing::Level::DEBUG)
+    if snapshot_tracing_enabled()
         && TRACED
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |events| {
                 (events < MAX_EVENTS).then_some(events + 1)
@@ -667,8 +693,12 @@ fn trace_snapshot<T>(
     {
         tracing::debug!(target: "connect_store::snapshot_lifecycle",
             slot, generation, event, reason, scope_class = scope_class.unwrap_or("none"),
-            facts_type = std::any::type_name::<T>(), "Media authorization publication");
+            route_target = route.map(|(target, _)| target),
+            route_source = route.and_then(|(_, source)| source), facts_type = std::any::type_name::<T>(), "Media authorization publication");
     }
+}
+fn snapshot_tracing_enabled() -> bool {
+    tracing::enabled!(target: "connect_store::snapshot_lifecycle", tracing::Level::DEBUG)
 }
 struct Pending {
     id: u64,
