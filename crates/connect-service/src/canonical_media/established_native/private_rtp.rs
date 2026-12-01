@@ -4,16 +4,18 @@ use crate::canonical_media::consultation::{AudienceInvocation, AudienceRead};
 use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal};
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
-type Pair = (ConnectionId, Option<ConnectionId>);
-type Restoration = Arc<ArcSwapOption<Exit>>;
+mod sip;
 
-pub(super) struct Exit {
+type Pair = (ConnectionId, Option<ConnectionId>);
+pub(in crate::canonical_media) type Restoration = Arc<ArcSwapOption<Exit>>;
+
+pub(in crate::canonical_media) struct Exit {
     signal: PeerCutPublication,
     retained: BTreeSet<ConnectionId>,
 }
 
 impl Exit {
-    pub(super) fn published(&self) -> bool {
+    pub(in crate::canonical_media) fn published(&self) -> bool {
         self.signal.is_published()
     }
 }
@@ -24,10 +26,31 @@ pub(in crate::canonical_media) struct PrivateGroup {
     members: BTreeMap<ConnectionId, Arc<AtomicBool>>,
     cut: Arc<CutVisibility>,
     restoration: Restoration,
-    routes: Published<BTreeMap<Pair, Route>>,
-    previous: std::sync::OnceLock<Arc<BTreeMap<Pair, Route>>>,
+    routes: Published<BTreeMap<Pair, PrivateRoute>>,
+    previous: std::sync::OnceLock<Arc<BTreeMap<Pair, PrivateRoute>>>,
     seal: Arc<NativePrivateConsultationSeal>,
     alive: Arc<AtomicBool>,
+}
+
+enum PrivateRoute {
+    Signed(Route),
+    Sip(sip::Route),
+}
+
+impl PrivateRoute {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Signed(route) => route.lease.epoch.store.current(),
+            Self::Sip(route) => route.packet.ready(),
+        }
+    }
+
+    fn retire(&self) {
+        match self {
+            Self::Signed(route) => route.authority.retire(),
+            Self::Sip(route) => route.packet.retire(),
+        }
+    }
 }
 
 impl PrivateGroup {
@@ -49,12 +72,12 @@ impl PrivateGroup {
         self.alive.store(false, Ordering::Release);
         if let Ok(routes) = self.routes.snapshot() {
             for route in routes.values() {
-                route.authority.retire();
+                route.retire();
             }
         }
         if let Some(previous) = self.previous.get() {
             for route in previous.values() {
-                route.authority.retire();
+                route.retire();
             }
         }
     }
@@ -65,7 +88,7 @@ impl PrivateGroup {
 
     fn admit(
         &self,
-        target: &ConnectionId,
+        scope: &MediaScope<'_>,
         source: Option<&MediaSource>,
         transport: Transport,
         binding: &ReadyMediaBinding,
@@ -74,19 +97,24 @@ impl PrivateGroup {
         let route = routes
             .iter()
             .find_map(|((receiver, publisher), route)| {
-                (receiver == target
+                (receiver == scope.connection
                     && publisher.as_ref() == source.map(|source| &source.connection))
                 .then_some(route)
             })
             .ok_or(StreamControlError::Authority)?;
-        let packet = route
-            .authority
-            .admit()
-            .map_err(|_| StreamControlError::Authority)?;
-        if !route.lease.epoch.current() || !packet.matches(transport, binding, source) {
-            return Err(StreamControlError::Authority);
+        match route {
+            PrivateRoute::Signed(route) => {
+                let packet = route
+                    .authority
+                    .admit()
+                    .map_err(|_| StreamControlError::Authority)?;
+                if !route.lease.epoch.current() || !packet.matches(transport, binding, source) {
+                    return Err(StreamControlError::Authority);
+                }
+                Ok(route.lease.clone())
+            }
+            PrivateRoute::Sip(route) => route.packet.admit(scope, source, transport, binding),
         }
-        Ok(route.lease.clone())
     }
 }
 
@@ -115,11 +143,11 @@ impl PrivateAudioPublication for Staged {
 
     fn current(&self) -> bool {
         match &self.stage {
-            Stage::Start { .. } => self.group.routes.snapshot().is_ok_and(|routes| {
-                routes
-                    .values()
-                    .all(|route| route.lease.epoch.store.current())
-            }),
+            Stage::Start { .. } => self
+                .group
+                .routes
+                .snapshot()
+                .is_ok_and(|routes| routes.values().all(PrivateRoute::ready)),
             // Returning from a stopped private pair remains safe if the
             // original return owns the actual scene. Its use is rechecked by Core.
             Stage::Exit { .. } => {
@@ -187,14 +215,6 @@ impl Policy {
         }
         let stage = match &invocation.read {
             AudienceRead::Consult(read, Some(seal)) => {
-                if edges.iter().any(|edge| {
-                    edge.target.transport == Transport::Sip
-                        || edge.source.transport == Transport::Sip
-                }) {
-                    // The separately owned SIP grant must stage both mixed
-                    // peers before this shared cut can become installed.
-                    return Ok(None);
-                }
                 self.stage_private_start(invocation, edges, read, seal)?
             }
             AudienceRead::Return(read) => {
@@ -227,68 +247,78 @@ impl Policy {
         });
         let restoration = Arc::new(ArcSwapOption::empty());
         let alive = Arc::new(AtomicBool::new(true));
-        let mut routes = BTreeMap::new();
-        let mut members = BTreeMap::new();
-        let mut primary = None;
-        for edge in edges {
-            let target = self.entry(&edge.target.connection)?;
-            let source = self.entry(&edge.source.connection)?;
-            if target.has_ordinary_established_rtp() {
-                if primary.replace(edge.target.connection.clone()).is_some() {
+        let (routes, members, primary) = if edges.iter().any(|edge| {
+            edge.target.transport == Transport::Sip || edge.source.transport == Transport::Sip
+        }) {
+            sip::stage_mixed_routes(self, read, seal, edges, &alive, &cut, &restoration)?
+        } else {
+            let mut routes = BTreeMap::new();
+            let mut members = BTreeMap::new();
+            let mut primary = None;
+            for edge in edges {
+                let target = self.entry(&edge.target.connection)?;
+                let source = self.entry(&edge.source.connection)?;
+                if target.has_ordinary_established_rtp() {
+                    if primary.replace(edge.target.connection.clone()).is_some() {
+                        return Err(StreamControlError::Authority);
+                    }
+                }
+                if members
+                    .insert(
+                        edge.target.connection.clone(),
+                        target.private_audio_retired.clone(),
+                    )
+                    .is_some()
+                    || edge.target.connection == edge.source.connection
+                {
                     return Err(StreamControlError::Authority);
                 }
-            }
-            if members
-                .insert(
-                    edge.target.connection.clone(),
-                    target.private_audio_retired.clone(),
+                let route = build_private_route(
+                    &self.store,
+                    Some(read),
+                    seal,
+                    &target,
+                    Some(&source),
+                    RtpRouteSelection::Receive(vec![edge.clone()]),
+                    &alive,
+                    &cut,
+                    &restoration,
                 )
-                .is_some()
-                || edge.target.connection == edge.source.connection
+                .map_err(packet_authority_error)?;
+                routes.insert(
+                    (
+                        edge.target.connection.clone(),
+                        Some(edge.source.connection.clone()),
+                    ),
+                    PrivateRoute::Signed(route),
+                );
+                let unary = build_private_route(
+                    &self.store,
+                    Some(read),
+                    seal,
+                    &source,
+                    None,
+                    RtpRouteSelection::Publish(vec![edge.source.clone()]),
+                    &alive,
+                    &cut,
+                    &restoration,
+                )
+                .map_err(packet_authority_error)?;
+                routes.insert(
+                    (edge.source.connection.clone(), None),
+                    PrivateRoute::Signed(unary),
+                );
+            }
+            let primary = primary.ok_or(StreamControlError::Authority)?;
+            if edges
+                .iter()
+                .any(|edge| !members.contains_key(&edge.source.connection))
+                || routes.len() != 4
             {
                 return Err(StreamControlError::Authority);
             }
-            let route = build_private_route(
-                &self.store,
-                Some(read),
-                seal,
-                &target,
-                Some(&source),
-                RtpRouteSelection::Receive(vec![edge.clone()]),
-                &alive,
-                &cut,
-                &restoration,
-            )
-            .map_err(packet_authority_error)?;
-            routes.insert(
-                (
-                    edge.target.connection.clone(),
-                    Some(edge.source.connection.clone()),
-                ),
-                route,
-            );
-            let unary = build_private_route(
-                &self.store,
-                Some(read),
-                seal,
-                &source,
-                None,
-                RtpRouteSelection::Publish(vec![edge.source.clone()]),
-                &alive,
-                &cut,
-                &restoration,
-            )
-            .map_err(packet_authority_error)?;
-            routes.insert((edge.source.connection.clone(), None), unary);
-        }
-        let primary = primary.ok_or(StreamControlError::Authority)?;
-        if edges
-            .iter()
-            .any(|edge| !members.contains_key(&edge.source.connection))
-            || routes.len() != 4
-        {
-            return Err(StreamControlError::Authority);
-        }
+            (routes, members, primary)
+        };
         let group = Arc::new(PrivateGroup {
             record: seal.record_id().into(),
             primary,
@@ -344,32 +374,31 @@ impl Policy {
             .map_err(|_| connect_protocol::Error::storage())?;
         let mut routes = BTreeMap::new();
         for ((target, source), route) in old.iter() {
-            let target = self.entry(target).map_err(established_preparation_error)?;
-            let source = source
-                .as_ref()
-                .map(|source| self.entry(source))
-                .transpose()
-                .map_err(established_preparation_error)?;
-            let renewed = build_private_route(
-                &self.store,
-                None,
-                &group.seal,
-                &target,
-                source.as_deref(),
-                route.selection.as_ref().clone(),
-                &group.alive,
-                &group.cut,
-                &group.restoration,
-            )?;
-            routes.insert(
-                (
-                    ConnectionId::from_string(target.origin.runtime_connection_id()),
-                    source.map(|source| {
-                        ConnectionId::from_string(source.origin.runtime_connection_id())
-                    }),
-                ),
-                renewed,
-            );
+            let renewed = match route {
+                PrivateRoute::Signed(route) => {
+                    let target = self.entry(target).map_err(established_preparation_error)?;
+                    let source = source
+                        .as_ref()
+                        .map(|source| self.entry(source))
+                        .transpose()
+                        .map_err(established_preparation_error)?;
+                    PrivateRoute::Signed(build_private_route(
+                        &self.store,
+                        None,
+                        &group.seal,
+                        &target,
+                        source.as_deref(),
+                        route.selection.as_ref().clone(),
+                        &group.alive,
+                        &group.cut,
+                        &group.restoration,
+                    )?)
+                }
+                PrivateRoute::Sip(route) => {
+                    PrivateRoute::Sip(route.renew(&self.store, &group.seal)?)
+                }
+            };
+            routes.insert((target.clone(), source.clone()), renewed);
         }
         if !group.selected() || !group.alive.load(Ordering::Acquire) {
             return Ok(());
@@ -475,17 +504,19 @@ impl Policy {
         group.retire();
         // One live member can still take an authorized Return. Once none
         // remains, no public successor or physical private route can exist.
-        if self.entries.snapshot().is_ok_and(|entries| {
-            !group
-                .members
-                .keys()
-                .any(|member| entries.contains_key(member))
-        }) {
+        let registered = group.members.keys().any(|member| {
+            self.entries
+                .snapshot()
+                .is_ok_and(|v| v.contains_key(member))
+                || self.initial_target(member).ok().flatten().is_some()
+                || self.telephone_target(member).ok().flatten().is_some()
+        });
+        if !registered {
             groups.retain(|_, existing| !Arc::ptr_eq(existing, &group));
         }
     }
 
-    pub(in crate::canonical_media) fn current_private_rtp_packet(
+    pub(crate) fn current_private_rtp_packet(
         &self,
         scope: &MediaScope<'_>,
         transport: Transport,
@@ -522,10 +553,12 @@ impl Policy {
             .get(scope.connection)
             .filter(|group| group.selected())
         {
-            return Some(
-                self.scope(scope, entries.get(scope.connection)?)
-                    .and_then(|()| group.admit(scope.connection, source, transport, binding)),
-            );
+            let current = match entries.get(scope.connection) {
+                Some(entry) => self.scope(scope, entry),
+                None if transport == Transport::Sip => Ok(()),
+                None => Err(StreamControlError::Authority),
+            };
+            return Some(current.and_then(|()| group.admit(scope, source, transport, binding)));
         }
         source
             .and_then(|source| groups.get(&source.connection))

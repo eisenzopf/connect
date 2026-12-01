@@ -498,6 +498,16 @@ impl MediaPolicy for Leg {
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         use crate::canonical_media::sip_installed::Direction;
+        if self.installed_routes().private_audio_is_retired() {
+            return Some(Err(StreamControlError::Authority));
+        }
+        if let Some(private) = self.runtime.upgrade().and_then(|runtime| {
+            runtime
+                .media
+                .current_private_rtp_packet(scope, transport, binding)
+        }) {
+            return Some(private);
+        }
         if !self.uses_installed_rtp() {
             return None;
         }

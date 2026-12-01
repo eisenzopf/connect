@@ -15,11 +15,11 @@ type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
 type Route = Arc<Installed>;
 
 pub(crate) struct Sides {
-    target: MediaOwner,
-    source: Option<MediaOwner>,
-    phone_role: String,
+    pub(super) target: MediaOwner,
+    pub(super) source: Option<MediaOwner>,
+    pub(super) phone_role: String,
 }
-struct Installed {
+pub(super) struct Installed {
     permit: SipEstablishedMedia<Sides>,
     target: SelectedRtpPort,
     source: Option<SelectedRtpPort>,
@@ -41,9 +41,14 @@ struct Epoch {
 }
 
 #[derive(Clone)]
-enum Visibility {
+pub(super) enum Visibility {
     Managed(PeerCutPublication),
     Control(Arc<AtomicBool>),
+    Private {
+        start: PeerCutPublication,
+        alive: Arc<AtomicBool>,
+        exit: super::established_native::private_rtp::Restoration,
+    },
 }
 
 impl Visibility {
@@ -51,6 +56,11 @@ impl Visibility {
         match self {
             Self::Managed(publication) => publication.is_published(),
             Self::Control(publication) => publication.load(Ordering::Acquire),
+            Self::Private { start, alive, exit } => {
+                start.is_published()
+                    && alive.load(Ordering::Acquire)
+                    && !exit.load().as_ref().is_some_and(|exit| exit.published())
+            }
         }
     }
 }
@@ -95,6 +105,7 @@ struct Paths {
 #[derive(Default)]
 pub(crate) struct PacketRoutes {
     paths: Published<Paths>,
+    private_retired: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -107,6 +118,10 @@ pub(crate) struct CutOwner {
 impl CutOwner {
     pub(crate) fn is_current(&self) -> bool {
         self.epoch.current()
+    }
+
+    pub(super) fn stop(&self) -> CancellationToken {
+        self.epoch.stop.clone()
     }
 
     pub(crate) fn names(&self, connection: &ConnectionId, bindings: &[ReadyMediaBinding]) -> bool {
@@ -245,7 +260,7 @@ impl<'a> Requested<'a> {
         }
     }
 
-    fn compose(
+    pub(super) fn compose(
         &self,
         mut phone: MediaOwner,
         role: &str,
@@ -318,7 +333,7 @@ impl<'a> Requested<'a> {
     }
 }
 
-fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpFormat> {
+pub(super) fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpFormat> {
     let negotiated = &port.binding.negotiated;
     if negotiated.requested.medium != Medium::Audio {
         return Err(connect_protocol::Error::forbidden());
@@ -330,6 +345,14 @@ fn audio(port: &SelectedRtpPort) -> connect_protocol::Result<EstablishedRtpForma
 }
 
 impl PacketRoutes {
+    pub(crate) fn private_audio_is_retired(&self) -> bool {
+        self.private_retired.load(Ordering::Acquire)
+    }
+
+    pub(super) fn private_audio_retirement(&self) -> Arc<AtomicBool> {
+        self.private_retired.clone()
+    }
+
     pub(crate) fn current_cut_owner(&self) -> ControlResult<CutOwner> {
         let paths = self.paths.snapshot().map_err(denied)?;
         let route = paths
@@ -436,36 +459,7 @@ impl PacketRoutes {
         cut: Option<Visibility>,
     ) -> connect_protocol::Result<Arc<Installed>> {
         let key = request.key();
-        let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
-            .ok_or_else(connect_protocol::Error::forbidden)?;
-        let sides = permit.admit()?;
-        let lease = Arc::new(Lease {
-            owner: sides.target.clone(),
-            principal: if request.direction == Direction::OutOfSip {
-                request
-                    .native
-                    .ok_or_else(connect_protocol::Error::forbidden)?
-                    .principal
-                    .clone()
-            } else {
-                sip_principal.clone()
-            },
-            expires,
-            epoch: Arc::new(Epoch {
-                authority: permit.packet_epoch(),
-                target_port: request.target.clone(),
-                source_port: request.source.cloned(),
-                stop,
-                cut,
-            }),
-        });
-        let installed = Arc::new(Installed {
-            source_member: sides.source.as_ref().map(|source| source.member.clone()),
-            permit,
-            target: request.target.clone(),
-            source: request.source.cloned(),
-            lease,
-        });
+        let installed = Installed::from_permit(&request, stop, sip_principal, permit, cut)?;
         let mut paths = self.paths.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => {
                 packet_prepare_error(StreamControlError::NotReady)
@@ -516,29 +510,7 @@ impl PacketRoutes {
         let route = paths
             .routes(direction, key)
             .iter()
-            .find(|route| {
-                let owner = &route.lease.owner;
-                owner.connection.connection() == scope.connection
-                    && owner.member.conversation() == scope.conversation
-                    && owner.presence.session() == scope.session
-                    && rvoip_core::staged_streams::reliable_data::same_credential(
-                        &route.lease.principal,
-                        scope.principal,
-                    )
-                    && route.target.matches(transport, binding)
-                    && match (route.source.as_ref(), route.source_member.as_ref(), source) {
-                        (None, None, None) => true,
-                        (Some(port), Some(member), Some(source)) => {
-                            port.matches_source(source)
-                                && source.conversation == *member.conversation()
-                                && source.session == *route.lease.owner.presence.session()
-                                && source.participant == *member.participant()
-                                && source.membership_epoch == member.epoch()
-                        }
-                        _ => false,
-                    }
-                    && route.lease.epoch.current()
-            })
+            .find(|route| route.accepts(scope, source, transport, binding))
             .ok_or(StreamControlError::Authority)?;
         Ok(route.lease.clone())
     }
@@ -586,6 +558,97 @@ impl PacketRoutes {
 }
 
 impl Installed {
+    pub(super) fn from_permit(
+        request: &Requested<'_>,
+        stop: CancellationToken,
+        sip_principal: &AuthenticatedPrincipal,
+        permit: SipEstablishedMedia<Sides>,
+        cut: Option<Visibility>,
+    ) -> connect_protocol::Result<Arc<Self>> {
+        let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        let sides = permit.admit()?;
+        let lease = Arc::new(Lease {
+            owner: sides.target.clone(),
+            principal: if request.direction == Direction::OutOfSip {
+                request
+                    .native
+                    .ok_or_else(connect_protocol::Error::forbidden)?
+                    .principal
+                    .clone()
+            } else {
+                sip_principal.clone()
+            },
+            expires,
+            epoch: Arc::new(Epoch {
+                authority: permit.packet_epoch(),
+                target_port: request.target.clone(),
+                source_port: request.source.cloned(),
+                stop,
+                cut,
+            }),
+        });
+        Ok(Arc::new(Self {
+            source_member: sides.source.as_ref().map(|source| source.member.clone()),
+            permit,
+            target: request.target.clone(),
+            source: request.source.cloned(),
+            lease,
+        }))
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.lease.epoch.ready()
+    }
+
+    pub(super) fn retire(&self) {
+        self.permit.retire();
+    }
+
+    pub(super) fn admit(
+        &self,
+        scope: &MediaScope<'_>,
+        source: Option<&MediaSource>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Admit {
+        if self.accepts(scope, source, transport, binding) {
+            Ok(self.lease.clone())
+        } else {
+            Err(StreamControlError::Authority)
+        }
+    }
+
+    fn accepts(
+        &self,
+        scope: &MediaScope<'_>,
+        source: Option<&MediaSource>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> bool {
+        let owner = &self.lease.owner;
+        owner.connection.connection() == scope.connection
+            && owner.member.conversation() == scope.conversation
+            && owner.presence.session() == scope.session
+            && rvoip_core::staged_streams::reliable_data::same_credential(
+                &self.lease.principal,
+                scope.principal,
+            )
+            && self.target.matches(transport, binding)
+            && match (self.source.as_ref(), self.source_member.as_ref(), source) {
+                (None, None, None) => true,
+                (Some(port), Some(member), Some(source)) => {
+                    port.matches_source(source)
+                        && source.conversation == *member.conversation()
+                        && source.session == *self.lease.owner.presence.session()
+                        && source.participant == *member.participant()
+                        && source.membership_epoch == member.epoch()
+                }
+                _ => false,
+            }
+            && self.lease.epoch.current()
+    }
+
     fn matches_request(&self, request: &Requested<'_>) -> bool {
         !self.permit.is_terminal()
             && self
@@ -717,6 +780,9 @@ impl Policy {
             _ => return None,
         };
         match self.initial_target(id) {
+            Ok(Some(leg)) if leg.installed_routes().private_audio_is_retired() => {
+                return Some(Err(StreamControlError::Authority));
+            }
             Ok(Some(leg)) if leg.uses_installed_rtp() => {
                 return Some(leg.installed_rtp(direction, scope, transport, binding))
             }
@@ -725,7 +791,12 @@ impl Policy {
         }
         match self.telephone_target(id) {
             Ok(Some(leg)) if leg.uses_installed_rtp() => {
-                Some(leg.installed_rtp(direction, scope, transport, binding))
+                Some(leg.installed_routes().and_then(|routes| {
+                    if routes.private_audio_is_retired() {
+                        return Err(StreamControlError::Authority);
+                    }
+                    leg.installed_rtp(direction, scope, transport, binding)
+                }))
             }
             Ok(_) => None,
             Err(error) => Some(Err(error)),

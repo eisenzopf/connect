@@ -760,6 +760,7 @@ impl Policy {
         if let Ok(mut targets) = self.initial_targets.lock() {
             targets.remove(id);
         }
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn initial_dtmf_targets(
         &self,
@@ -822,6 +823,7 @@ impl Policy {
         if let Ok(mut targets) = self.telephone_targets.lock() {
             targets.remove(id);
         }
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn register_telephone_target(
         &self,
