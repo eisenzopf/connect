@@ -103,6 +103,7 @@ impl NativePrivateConsultationSeal {
                AND n.runtime_epoch=?7 AND a.runtime_epoch=n.runtime_epoch AND n.started=1
                AND n.media_failure IS NULL AND o.cancel_requested=0
                AND o.state IN ('preparing','ready','committing','completed')
+               AND e.provider='native-consultation' AND e.attempt=1 AND e.submission_generation=1
                AND e.state IN ('submitting','confirmed')
                AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r
                    JOIN operation_effects f ON f.id=r.effect_id AND f.state='confirmed'
@@ -164,7 +165,7 @@ impl NativePrivateConsultationSeal {
         if source.is_some() && !may_subscribe {
             return Err(Error::forbidden());
         }
-        let (target_view, source_view, mut scopes, _) =
+        let (target_view, source_view, mut scopes, view_expiry) =
             views_for_with_runtime(store, c, target, source, ReadPurpose::Media, Some(owner))?;
         scopes.extend(private.scopes);
         let mut keys = BTreeSet::from([Key::new("private-consultation", &self.record, None)]);
@@ -181,9 +182,9 @@ impl NativePrivateConsultationSeal {
                     .map(Rights::capture_selected)
                     .transpose()?,
                 may_subscribe,
-                // Actual post-cut physical ownership is independent of the
-                // original execution reader/receipt deadline.
-                expires_at: private.expires_at,
+                // Keep the original per-side delegated, enrollment and
+                // physical expiry. Receipt progress cannot extend this epoch.
+                expires_at: private.expires_at.min(view_expiry),
             },
             target: target_view,
             source: source_view,

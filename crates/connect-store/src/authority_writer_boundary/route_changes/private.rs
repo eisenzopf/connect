@@ -16,7 +16,18 @@ pub(super) fn sql(table: &str, action: &str) -> String {
         ("operation_effects", "update") => format!(
             "SELECT {CHANGE}('private-consultation',n.operation_record_id,NULL)
              FROM native_consultation_attempts n WHERE n.effect_id=OLD.id
-               AND OLD.state IN ('submitting','confirmed') AND NEW.state NOT IN ('submitting','confirmed');"
+               AND (OLD.id IS NOT NEW.id OR OLD.operation_record_id IS NOT NEW.operation_record_id
+                OR OLD.provider IS NOT NEW.provider OR OLD.attempt IS NOT NEW.attempt
+                OR OLD.submission_generation IS NOT NEW.submission_generation
+                OR (OLD.state IN ('submitting','confirmed') AND NEW.state NOT IN ('submitting','confirmed')));"
+        ),
+        ("operations", "delete") => write(
+            "OLD.record_id",
+            "EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=OLD.record_id)",
+        ),
+        ("operation_effects", "delete") => format!(
+            "SELECT {CHANGE}('private-consultation',n.operation_record_id,NULL)
+             FROM native_consultation_attempts n WHERE n.effect_id=OLD.id;"
         ),
         ("native_consultation_attempts", "update") => write(
             "OLD.operation_record_id",
@@ -30,6 +41,7 @@ pub(super) fn sql(table: &str, action: &str) -> String {
             "OLD.operation_record_id",
             "OLD.operation_record_id IS NOT NEW.operation_record_id
              OR OLD.connection_id IS NOT NEW.connection_id
+             OR OLD.candidate_kind IS NOT NEW.candidate_kind
              OR OLD.primary_connection_id IS NOT NEW.primary_connection_id
              OR OLD.runtime_epoch IS NOT NEW.runtime_epoch
              OR OLD.audience_json IS NOT NEW.audience_json
@@ -38,7 +50,11 @@ pub(super) fn sql(table: &str, action: &str) -> String {
         ),
         ("native_private_lifetimes", "update") => write(
             "OLD.operation_record_id",
-            "OLD.restored_at IS NULL AND NEW.restored_at IS NOT NULL",
+            "OLD.operation_record_id IS NOT NEW.operation_record_id
+             OR OLD.runtime_epoch IS NOT NEW.runtime_epoch
+             OR OLD.selection_json IS NOT NEW.selection_json
+             OR OLD.audience_json IS NOT NEW.audience_json
+             OR (OLD.restored_at IS NULL AND NEW.restored_at IS NOT NULL)",
         ),
         ("native_consultation_returns", "update") => write(
             "NEW.consultation_record_id",
