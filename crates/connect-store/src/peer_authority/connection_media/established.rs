@@ -1,7 +1,10 @@
 //! Bind the signed ordinary Native QUIC route to its process-owned epoch.
 use super::*;
+mod replacement_cut;
 use crate::media_authorization::established::{Key, Route};
 use connect_protocol::provisioning::EndpointTransport;
+pub(crate) use replacement_cut::CutRoutes;
+pub use replacement_cut::{NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest};
 use std::{collections::BTreeSet, time::Instant};
 
 /// One installed native route. Retaining packet epochs never pins the SQL,
@@ -159,6 +162,32 @@ fn attach_keys(
     ));
     for id in &origin.binding.credentials {
         keys.insert(Key::new("credential", id, None));
+        let delegation: Option<(String, String)> = c
+            .query_row(
+                "SELECT issuer_credential_id,user_identity_id FROM user_delegations WHERE credential_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        if let Some((issuer, identity)) = delegation {
+            keys.insert(Key::new("credential", &issuer, None));
+            keys.insert(Key::new("identity", &identity, None));
+        }
+        let enrollment: Option<(String, String)> = c
+            .query_row(
+                "SELECT e.id,o.record_id FROM client_enrollments e JOIN operations o
+                 ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id
+                 AND o.operation_id=e.complete_operation_id WHERE e.credential_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        if let Some((enrollment, record)) = enrollment {
+            keys.insert(Key::new("enrollment", &enrollment, None));
+            keys.insert(Key::new("offer", &record, None));
+        }
     }
     if !subscription_actor(c, origin)?.permits_recipient("*") {
         keys.insert(Key::new("session-audience", origin.session_id(), None));
@@ -169,6 +198,7 @@ fn attach_keys(
 struct Capture {
     target: Rights,
     source: Option<Rights>,
+    may_subscribe: bool,
     expires_at: i64,
 }
 struct CheckedFacts {
@@ -207,6 +237,7 @@ impl Capture {
             captured: Self {
                 target: Rights::capture(&target_view)?,
                 source: source_view.as_ref().map(Rights::capture).transpose()?,
+                may_subscribe,
                 expires_at,
             },
             target: target_view,
@@ -223,6 +254,7 @@ pub(super) struct Seal {
     target: NativeMediaOrigin,
     source: Option<NativeMediaOrigin>,
     keys: BTreeSet<Key>,
+    replacement: Option<Arc<NativeReplacementActivation>>,
 }
 impl Seal {
     fn checked(
@@ -250,6 +282,7 @@ impl Seal {
             target: target.clone(),
             source: source.cloned(),
             keys,
+            replacement: None,
         }))
     }
     fn names(&self, target: &NativeMediaOrigin, source: Option<&NativeMediaOrigin>) -> bool {
@@ -270,8 +303,20 @@ impl Seal {
             captured: current,
             keys: current_keys,
             ..
-        } = Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?;
+        } = if let Some(activation) = &self.replacement {
+            replacement_cut::check_route(
+                store,
+                c,
+                activation,
+                &self.target,
+                self.source.as_ref(),
+                owner,
+            )?
+        } else {
+            Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?
+        };
         if current_keys.is_subset(&self.keys)
+            && (!self.captured.may_subscribe || current.may_subscribe)
             && self.captured.target.covered_by(&current.target)
             && match (&self.captured.source, &current.source) {
                 (None, None) => true,
@@ -360,7 +405,7 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let route = self.build_established_route(seal, &read.owner, true)?;
+        let route = self.build_established_route(seal, &read.owner)?;
         Ok(NativeEstablishedMedia {
             route,
             payload,
@@ -371,7 +416,6 @@ impl Store {
         &self,
         seal: Arc<Seal>,
         owner: &Arc<InstallationOwnership>,
-        active: bool,
     ) -> Result<Arc<Route>> {
         let expiry = chrono::DateTime::from_timestamp(seal.captured.expires_at, 0)
             .ok_or_else(Error::forbidden)?;
@@ -385,118 +429,9 @@ impl Store {
         let recheck = seal.clone();
         let route = Route::new(
             registry.established_epoch(until, owner.media_retirement_flag())?,
-            active,
             move |store, c, owner| recheck.recheck(store, c, owner),
         );
         registry.established.insert(seal.keys.clone(), &route)?;
         Ok(route)
-    }
-
-    pub(crate) fn stage_established_replacement_routes(
-        &self,
-        c: &Connection,
-        held: &Arc<AuthorityGuardSet>,
-        owner: &Arc<InstallationOwnership>,
-        activation: &NativeReplacementActivation,
-        committed: &Arc<NativeMediaOrigin>,
-        requests: Vec<NativeEstablishedRouteRequest>,
-    ) -> Result<(Vec<NativeEstablishedReplacementPermit>, Vec<Arc<Route>>)> {
-        if requests.len() > self.limits.connections.saturating_mul(2).saturating_add(1) {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Replacement media route capacity exceeded",
-            ));
-        }
-        let candidate = activation.origin();
-        let mut pairs = BTreeSet::new();
-        let mut permits = Vec::with_capacity(requests.len());
-        let mut routes = Vec::with_capacity(requests.len());
-        for request in requests {
-            let target_is_candidate = Arc::ptr_eq(candidate, &request.target);
-            let source_is_candidate = request
-                .source
-                .as_ref()
-                .is_some_and(|source| Arc::ptr_eq(candidate, source));
-            if !target_is_candidate && !source_is_candidate {
-                return Err(Error::forbidden());
-            }
-            let target = if target_is_candidate {
-                committed.as_ref()
-            } else {
-                request.target.as_ref()
-            };
-            let source = if source_is_candidate {
-                Some(committed.as_ref())
-            } else {
-                request.source.as_deref()
-            };
-            if !pairs.insert((
-                target.runtime_connection_id().to_owned(),
-                source.map(|source| source.runtime_connection_id().to_owned()),
-            )) {
-                return Err(Error::forbidden());
-            }
-            let CheckedFacts {
-                captured,
-                target: target_view,
-                source: source_view,
-                scopes,
-                keys,
-                may_subscribe,
-            } = Capture::checked(self, c, target, source, owner)?;
-            if !self.authority_covers(held, &scopes) {
-                return Err(Error::forbidden());
-            }
-            let expires_at = captured.expires_at;
-            let seal = Arc::new(Seal {
-                captured,
-                target: target.clone(),
-                source: source.cloned(),
-                keys,
-            });
-            let route = self.build_established_route(seal, owner, false)?;
-            routes.push(route.clone());
-            permits.push(NativeEstablishedReplacementPermit {
-                route,
-                target: target_view,
-                source: source_view,
-                expires_at,
-                may_subscribe,
-            });
-        }
-        Ok((permits, routes))
-    }
-}
-
-/// One known physical route involving the exact installed replacement candidate.
-pub struct NativeEstablishedRouteRequest {
-    pub target: Arc<NativeMediaOrigin>,
-    pub source: Option<Arc<NativeMediaOrigin>>,
-}
-
-/// The private Store publication issued for a staged Service route. Its epoch
-/// stays closed through rollback and is enabled only after the owning commit.
-pub struct NativeEstablishedReplacementPermit {
-    route: Arc<Route>,
-    target: PeerConnectionProjection,
-    source: Option<PeerConnectionProjection>,
-    expires_at: i64,
-    may_subscribe: bool,
-}
-impl NativeEstablishedReplacementPermit {
-    pub fn facts(&self) -> NativeEstablishedMediaFacts<'_> {
-        NativeEstablishedMediaFacts {
-            target: &self.target,
-            source: self.source.as_ref(),
-            expires_at: self.expires_at,
-            may_subscribe: self.may_subscribe,
-        }
-    }
-    pub fn into_binding<T: Send + Sync + 'static>(self, payload: T) -> NativeEstablishedMedia<T> {
-        NativeEstablishedMedia {
-            route: self.route,
-            payload,
-            expires_at: self.expires_at,
-        }
     }
 }

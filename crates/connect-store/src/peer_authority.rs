@@ -30,6 +30,7 @@ mod native_endpoint;
 mod native_streams;
 #[cfg(feature = "test-support")]
 pub(crate) mod read_wait;
+pub(crate) use connection_media::CutRoutes;
 pub use connection_media::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,

@@ -21,6 +21,7 @@ redacted!(NativeReplacementCommitPreparation);
 /// This owns no authority and cannot capture an outcome or begin another attempt.
 #[derive(Clone)]
 pub struct NativeReplacementCommitAdmission {
+    activation: Arc<crate::NativeReplacementActivation>,
     origin: Arc<NativeReplacementMediaOrigin>,
     attempt: String,
     effect: String,
@@ -51,6 +52,7 @@ impl NativeReplacementCommitAttempt {
 
     pub fn admission(&self) -> NativeReplacementCommitAdmission {
         NativeReplacementCommitAdmission {
+            activation: self.activation.clone(),
             origin: self.origin.clone(),
             attempt: self.attempt.clone(),
             effect: self.effect.clone(),
@@ -372,6 +374,27 @@ impl Store {
         self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true)
     }
 
+    /// Stage only routes sealed by the same Started physical-cut read. This
+    /// takes no new SQL or authority. Service keeps these bindings private
+    /// until Core's original audience/route publication becomes visible.
+    pub fn stage_native_quic_replacement_cut(
+        &self,
+        attempt: &NativeReplacementCommitAttempt,
+        read: &NativeReplacementSceneRead,
+        requests: Vec<crate::NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<crate::NativeEstablishedReplacementPermit>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !read.current() || !self.authority.owns(read.snapshot_interval()) {
+            return Err(Error::forbidden());
+        }
+        read.cut_routes
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .stage(self, attempt.activation(), requests)
+    }
+
     fn try_native_replacement_commit_attempt_cut_with_scope(
         &self,
         attempt: &NativeReplacementCommitAdmission,
@@ -397,7 +420,7 @@ impl Store {
         wait.check()?;
         self.require_unpublished_native_commit_attempt(&connection, attempt)?;
         let held = self.try_acquire_authority(&scopes)?;
-        let read = self.native_replacement_scene_with_interval(
+        let mut read = self.native_replacement_scene_with_interval(
             &attempt.origin,
             sources,
             None,
@@ -420,13 +443,23 @@ impl Store {
             false,
             Some(attempt),
         )?;
-        drop(connection);
         if facts.expected != attempt.expected
             || facts.resources != attempt.resources
             || facts.source_expires_at != attempt.source_expires_at
         {
             return Err(Error::forbidden());
         }
+        if read_fenced {
+            read.cut_routes = Some(crate::peer_authority::CutRoutes::capture(
+                self,
+                &connection,
+                &held,
+                attempt.activation.clone(),
+                &read,
+                sources,
+            )?);
+        }
+        drop(connection);
         wait.check()?;
         Ok(read)
     }

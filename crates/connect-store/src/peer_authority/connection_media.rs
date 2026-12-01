@@ -5,6 +5,7 @@ use std::sync::Weak;
 mod admission;
 mod credential_refresh;
 mod established;
+pub(crate) use established::CutRoutes;
 mod retired_source;
 pub use established::{
     NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,

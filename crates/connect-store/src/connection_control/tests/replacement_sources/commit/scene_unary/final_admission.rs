@@ -1215,3 +1215,120 @@ fn prepared_commit_keeps_current_media_through_journal_and_fences_at_cut() {
         .record_native_replacement_started_candidate_stopped(&started, &absent)
         .unwrap();
 }
+
+#[test]
+fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commit() {
+    let m = scene();
+    let p = prepare(&m);
+    let attempt = begin(&m, &p);
+    let store = &m.f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
+    let old = store
+        .try_install_native_established_media(&m.sources[0], None, |_| Ok("incumbent"))
+        .unwrap();
+    let cutoff = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let read = loop {
+        match store.try_native_replacement_commit_attempt_physical_cut(
+            &attempt.admission(),
+            &m.sources,
+            &cutoff,
+        ) {
+            Ok(read) => break read,
+            Err(error) if error.code == "authority-busy" && cutoff.check().is_ok() => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("original physical cut authority refused: {error}"),
+        }
+    };
+    assert!(read.supports_native_quic_established_cut());
+    let candidate = attempt.activation().origin().clone();
+    let request = || crate::NativeEstablishedRouteRequest {
+        target: candidate.clone(),
+        source: None,
+    };
+    let expected = attempt.expected().unwrap();
+    let observed = ready(&read, &expected);
+    let mut sql = store.connection().unwrap();
+    let tx = sql
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+        .unwrap();
+    assert!(
+        store
+            .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), request()])
+            .is_err()
+    );
+    let mut staged = store
+        .stage_native_quic_replacement_cut(&attempt, &read, vec![request()])
+        .unwrap();
+    let permit = staged.pop().unwrap();
+    assert_eq!(permit.facts().target().connection.state, "ready");
+    assert!(!permit.facts().target().publication_suspended);
+    assert!(permit.facts().expires_at() > read.expires_at());
+    // This is a Store-only certification, without Core visibility. The old
+    // publisher remains current while Service constructs the private binding.
+    assert_eq!(*old.admit().unwrap(), "incumbent");
+    let successor = permit.into_binding("successor");
+    let probe = successor.packet_epoch();
+    drop(read);
+    assert!(
+        store.try_connection().is_err(),
+        "fixture must still hold SQL"
+    );
+    assert!(probe.current());
+    tx.rollback().unwrap();
+    drop(sql);
+    let captured = attempt.committed(expected, &observed).unwrap();
+    store
+        .record_native_replacement_committed(&captured)
+        .unwrap();
+    assert!(probe.current(), "recording history cannot suspend media");
+
+    // This callback encloses the original final projection commit, including
+    // the interval where its DML is staged and its exclusive SQL Unit remains.
+    struct HeldCommit(crate::NativeMediaSnapshotEpoch);
+    impl crate::NativeReplacementInstallationObservation for HeldCommit {
+        fn hold_installed(
+            &self,
+            _: &crate::NativeReplacementActivation,
+        ) -> crate::Result<Option<Box<dyn crate::NativeReplacementInstallationGuard + '_>>>
+        {
+            Ok(Some(Box::new(Self(self.0.clone()))))
+        }
+    }
+    impl crate::NativeReplacementInstallationGuard for HeldCommit {
+        fn publish(
+            &self,
+            commit: Box<dyn FnOnce() -> crate::Result<()> + '_>,
+        ) -> crate::Result<()> {
+            for _ in 0..128 {
+                assert!(
+                    self.0.current(),
+                    "staged SQL interrupted the Core-selected route"
+                );
+            }
+            commit()?;
+            assert!(
+                self.0.current(),
+                "SQLite commit interrupted the Core-selected route"
+            );
+            Ok(())
+        }
+    }
+    store
+        .project_native_replacement_committed(&captured, &HeldCommit(probe.clone()))
+        .unwrap();
+    assert_eq!(*successor.admit().unwrap(), "successor");
+    assert!(
+        !old.packet_epoch().current(),
+        "old durable retirement must still fence it"
+    );
+
+    let admin = store.revalidate(&m.f.admin).unwrap();
+    store
+        .revoke(&admin, &m.target_request.credentials[0])
+        .unwrap();
+    assert!(
+        !probe.current(),
+        "actual target revoke fences the same installed epoch"
+    );
+}

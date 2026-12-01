@@ -712,12 +712,20 @@ impl Store {
 
 /// Entire current native scene under one merged read, including the new target.
 pub struct NativeReplacementSceneRead {
+    cut_routes: Option<crate::peer_authority::CutRoutes>,
     pub(super) media: Arc<NativeReplacementMediaRead>,
     reads: std::collections::BTreeMap<(String, Option<String>), crate::NativeMediaRead>,
     audience_sources: std::collections::BTreeMap<String, audience::Origin>,
     telephone_pairs: std::collections::BTreeMap<String, (bool, bool)>,
 }
 impl NativeReplacementSceneRead {
+    /// This exact Started physical cut holds public Native QUIC route seals.
+    pub fn supports_native_quic_established_cut(&self) -> bool {
+        self.cut_routes
+            .as_ref()
+            .is_some_and(|routes| !routes.is_empty())
+    }
+
     pub(crate) fn snapshot_interval(&self) -> &Arc<AuthorityGuardSet> {
         &self.media.interval
     }
@@ -986,6 +994,7 @@ impl Store {
             }
             let reads = self.native_scene_reads(facts, held.clone(), expiry)?;
             Ok(NativeReplacementSceneRead {
+                cut_routes: None,
                 media: Arc::new(NativeReplacementMediaRead {
                     source,
                     target,
