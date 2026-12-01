@@ -1032,28 +1032,70 @@ impl NativeQuicBindings {
     }
 }
 
+struct StagedRtpSet(Vec<StagedOrdinaryRtp>);
+
+impl StagedRtpAuthority for StagedRtpSet {
+    fn commit(&mut self) {
+        for registration in &mut self.0 {
+            registration.commit();
+        }
+    }
+}
+
 pub(super) fn stage_command_rtp(
-    store: &Store,
+    policy: &Policy,
     connection: &Arc<Connection>,
     target: &NativeMediaRead,
     sources: &BTreeMap<ConnectionId, super::sources::StreamSource>,
     publishers: &[SelectedRtpPort],
     edges: &[SelectedRtpEdge],
 ) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
-    let mut routes = Vec::new();
+    let original = connection.origin.runtime_connection_id();
+    let mut incoming = Vec::new();
+    let mut outgoing = BTreeMap::<ConnectionId, Vec<SelectedRtpEdge>>::new();
     for edge in edges {
-        match sources.get(&edge.source.connection) {
-            Some(super::sources::StreamSource::Native(source, read)) => {
-                routes.push((source.clone(), Some(read.clone()), edge.clone()));
+        if edge.target.connection.as_str() == original {
+            match sources.get(&edge.source.connection) {
+                Some(super::sources::StreamSource::Native(source, read)) => {
+                    incoming.push((source.clone(), Some(read.clone()), edge.clone()));
+                }
+                Some(_) => {}
+                None => return Err(StreamControlError::Authority),
             }
-            Some(_) => {}
-            None => return Err(StreamControlError::Authority),
+        } else if edge.source.connection.as_str() == original {
+            outgoing
+                .entry(edge.target.connection.clone())
+                .or_default()
+                .push(edge.clone());
+        } else {
+            return Err(StreamControlError::Authority);
         }
     }
-    connection
-        .stage_selected_rtp(store, Some(target), publishers, routes)
-        .map(|stage| stage.map(|stage| Box::new(stage) as Box<dyn StagedRtpAuthority>))
-        .map_err(packet_authority_error)
+    let mut staged = StagedRtpSet(Vec::new());
+    staged.0.extend(
+        connection
+            .stage_selected_rtp(&policy.store, Some(target), publishers, incoming)
+            .map_err(packet_authority_error)?,
+    );
+    for (target, edges) in outgoing {
+        let receiver = match policy.entry(&target) {
+            Ok(entry) => entry,
+            Err(_) if policy.legacy_packet_source(&target)? => continue,
+            Err(error) => return Err(error),
+        };
+        // The initiating connection cannot lend the other endpoint a signed
+        // receive grant. Capture that exact pair independently while Core
+        // still exposes the incumbent Port, before any route quiesces.
+        let routes = edges
+            .into_iter()
+            .map(|edge| (connection.clone(), None, edge));
+        staged.0.extend(
+            receiver
+                .stage_selected_rtp(&policy.store, None, &[], routes)
+                .map_err(packet_authority_error)?,
+        );
+    }
+    Ok((!staged.0.is_empty()).then(|| Box::new(staged) as Box<dyn StagedRtpAuthority>))
 }
 
 impl Connection {

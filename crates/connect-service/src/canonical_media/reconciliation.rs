@@ -565,7 +565,7 @@ impl MediaAuthorityLease for Held {
     ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
         self.current()?;
         let grant = &self.grant;
-        super::established_native::stage_command_rtp(&grant.policy.store, &grant.connection,
+        super::established_native::stage_command_rtp(&grant.policy, &grant.connection,
             grant.source.media(), &grant.sources, publishers, edges)
     }
 

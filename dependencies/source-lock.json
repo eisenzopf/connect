@@ -3641,6 +3641,12 @@
       "path": "patches/rvoip/connect-release-selected-rtp-control-borrow.patch",
       "sha256": "ccddb9ac1cc4be253e9fe43393bb2766e9fcbf7ce68145c3db357b523eed5a1f",
       "source": "G6-058 end the selected RTP command lease borrow before waiting to retry control metadata, retaining only its owned cancellation token."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-stage-retained-rtp-peers-before-port-change.patch",
+      "sha256": "9e37836120c81e1e2bdc486023786abe6af42d467871032d1b1610809d5ea071",
+      "source": "G6-058 stage currently selected publisher and receiver RTP pairs whose confirmed Port changes before Core commits the resource change, preserving the compatible incumbent through refusal."
     }
   ]
 }

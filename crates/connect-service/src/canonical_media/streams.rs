@@ -423,7 +423,7 @@ impl MediaAuthorityLease for StreamHeld {
         let i = &self.invocation;
         i.current()?;
         super::established_native::stage_command_rtp(
-            &i.policy.store, &i.connection, &i.target, &i.sources, publishers, edges,
+            &i.policy, &i.connection, &i.target, &i.sources, publishers, edges,
         )
     }
 
