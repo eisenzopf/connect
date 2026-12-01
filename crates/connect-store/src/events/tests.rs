@@ -475,6 +475,93 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
 }
 
 #[test]
+fn runtime_history_retention_reuses_pages_across_one_hour_boundaries() {
+    use crate::{AuthorityMode, AuthorityScope};
+
+    const ROWS_PER_WAVE: u32 = 256;
+    const PAGE_SIZE: u32 = 128;
+    const WAVES: i64 = 6;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ephemeral-state");
+    let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+    let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    let f = Fixture::from_store(dir, store);
+    let clock_end = crate::now();
+    let oldest = clock_end - (WAVES + 1) * 3600;
+    let payload = serde_json::json!({ "fixture": "payload".repeat(1100) }).to_string();
+    let mut history = crate::RuntimeHistoryCursor::default();
+    let mut peak_pages = Vec::new();
+    for wave in 0..WAVES {
+        let timestamp = oldest + wave * 3600;
+        {
+            let write = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+            let proof = f.store.try_acquire_authority(&[write]).unwrap();
+            let mut c = f.store.connection_with_authority(&proof).unwrap();
+            let tx = c.transaction().unwrap();
+            {
+                let mut append = tx.prepare_cached(
+                    "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at,data_json)
+                     VALUES(?1,?2,?3,'conversation_changed',?4,?5)",
+                ).unwrap();
+                for row in 0..ROWS_PER_WAVE {
+                    let id = format!("wave-{wave}-{row}");
+                    append
+                        .execute(rusqlite::params![id, f.ids[0], f.cid, timestamp, payload])
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        let count = || -> u32 {
+            f.store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM journal WHERE observed_at=?1",
+                    [timestamp],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        f.store
+            .sweep_runtime_history_at(&mut history, timestamp - 1, PAGE_SIZE)
+            .unwrap();
+        assert_eq!(count(), ROWS_PER_WAVE);
+        f.store
+            .sweep_runtime_history_at(&mut history, timestamp, PAGE_SIZE)
+            .unwrap();
+        assert_eq!(count(), ROWS_PER_WAVE - PAGE_SIZE);
+        f.store
+            .sweep_runtime_history_at(&mut history, timestamp, PAGE_SIZE)
+            .unwrap();
+        assert_eq!(count(), 0);
+        // A final empty window wraps the scan without revisiting old payload.
+        f.store
+            .sweep_runtime_history_at(&mut history, timestamp, PAGE_SIZE)
+            .unwrap();
+        let c = f.store.connection().unwrap();
+        let pages: u32 = c
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        let reusable: u32 = c
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            reusable >= ROWS_PER_WAVE,
+            "wave {wave}: {reusable} reusable pages"
+        );
+        peak_pages.push(pages);
+    }
+    let peak = peak_pages[2..].iter().max().unwrap();
+    let warm = peak_pages[2..].iter().min().unwrap();
+    assert!(
+        peak - warm <= 8,
+        "SQLite allocation failed to stabilize: {peak_pages:?}"
+    );
+    f.store.integrity_check().unwrap();
+}
+
+#[test]
 fn eviction_and_restart_invalidate_bounded_snapshots_without_pinning_database_state() {
     let f = Fixture::new();
     let first = f.snapshot(0, 1);
