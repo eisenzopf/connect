@@ -1,6 +1,7 @@
 //! Installed RTP packet authority for signed media endpoints. The control side constructs the
 //! owner and source projection once. Packets only load the published route.
 use super::*;
+pub(super) mod private_rtp;
 use arc_swap::ArcSwapOption;
 use connect_protocol::provisioning::EndpointTransport;
 use connect_store::{
@@ -600,6 +601,7 @@ struct Epoch {
     target: Arc<AtomicBool>,
     source: Option<Arc<AtomicBool>>,
     cut: Option<Arc<CutVisibility>>,
+    restore: Option<Arc<ArcSwapOption<PeerCutPublication>>>,
 }
 
 impl PacketEpoch for Epoch {
@@ -619,6 +621,9 @@ impl Epoch {
                 .cut
                 .as_ref()
                 .is_none_or(|cut| cut.staged.load(Ordering::Acquire))
+            && self.restore.as_ref().is_none_or(|signal| {
+                signal.load().as_ref().is_none_or(|release| !release.is_published())
+            })
     }
 
     fn visible(&self) -> bool {
@@ -684,8 +689,12 @@ fn physical_owner(
     view: &PeerConnectionProjection,
     receive: bool,
     ports: &[&SelectedRtpPort],
+    private: bool,
 ) -> connect_protocol::Result<MediaOwner> {
-    if !established_view(view) {
+    if !established_view(view) && !(private && supports_installed_transport(&view.endpoint_transport)
+        && view.private_consultation.is_some()
+        && !view.handoff_preparation
+        && matches!(view.connection.state.as_str(), "ready" | "active")) {
         return Err(connect_protocol::Error::forbidden());
     }
     let physical = crate::canonical_runtime::core_transport(&view.endpoint_transport)?;
@@ -830,13 +839,14 @@ impl NativeQuicBindings {
             read.target(),
             source.is_some(),
             &selection.ports(false),
+            false,
         )?;
         let source = source
             .map(|(source, state)| -> connect_protocol::Result<_> {
                 let view = read
                     .source()
                     .ok_or_else(connect_protocol::Error::forbidden)?;
-                physical_owner(source, view, false, &selection.ports(true))?;
+                physical_owner(source, view, false, &selection.ports(true), false)?;
                 if !state.alive.load(Ordering::Acquire) {
                     return Err(connect_protocol::Error::forbidden());
                 }
@@ -1003,6 +1013,7 @@ impl NativeQuicBindings {
             target: self.alive.clone(),
             source: source.map(|source| source.alive.clone()),
             cut,
+            restore: None,
         });
         let packet = authority.admit()?;
         let lease = Arc::new(Lease {

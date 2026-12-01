@@ -4,28 +4,28 @@ use connect_store::{NativeConsultationRead, NativeHandoffRead, NativeMediaRead, 
 
 #[derive(Clone)]
 pub(crate) enum AudienceRead {
-    Consult(Arc<NativeConsultationRead>),
+    Consult(Arc<NativeConsultationRead>, Option<Arc<connect_store::NativePrivateConsultationSeal>>),
     Return(Arc<NativeReturnRead>),
     Handoff(Arc<NativeHandoffRead>),
 }
 impl AudienceRead {
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         match self {
-            Self::Consult(r) => r.current(),
+            Self::Consult(r, _) => r.current(),
             Self::Return(r) => r.current(),
             Self::Handoff(r) => r.current(),
         }
     }
     pub fn expires_at(&self) -> i64 {
         match self {
-            Self::Consult(r) => r.expires_at(),
+            Self::Consult(r, _) => r.expires_at(),
             Self::Return(r) => r.expires_at(),
             Self::Handoff(r) => r.expires_at(),
         }
     }
     fn sip(&self, id: &str) -> Option<Arc<connect_store::SipAudienceRead>> {
         match self {
-            Self::Consult(r) => r.sip(id),
+            Self::Consult(r, _) => r.sip(id),
             Self::Return(r) => r.sip(id),
             Self::Handoff(_) => None,
         }
@@ -36,7 +36,7 @@ impl AudienceRead {
         sip: &str,
     ) -> Option<(&connect_store::SipAudienceRead, &NativeMediaRead)> {
         match self {
-            Self::Consult(r) => r.sip_receive(native, sip),
+            Self::Consult(r, _) => r.sip_receive(native, sip),
             Self::Return(r) => r.sip_receive(native, sip),
             _ => None,
         }
@@ -47,14 +47,14 @@ impl AudienceRead {
         native: &str,
     ) -> Option<(&connect_store::SipAudienceRead, &NativeMediaRead)> {
         match self {
-            Self::Consult(r) => r.sip_send(sip, native),
+            Self::Consult(r, _) => r.sip_send(sip, native),
             Self::Return(r) => r.sip_send(sip, native),
             _ => None,
         }
     }
     fn media(&self, target: &str, source: Option<&str>) -> Option<&NativeMediaRead> {
         match self {
-            Self::Consult(r) => r.media(target, source),
+            Self::Consult(r, _) => r.media(target, source),
             Self::Return(r) => r.media(target, source),
             Self::Handoff(r) => r.media(target, source),
         }
@@ -83,7 +83,7 @@ impl AudienceInvocation {
             || !self.plan.same_intent(plan)
             || !matches!(
                 self.read,
-                AudienceRead::Consult(_) | AudienceRead::Return(_)
+                AudienceRead::Consult(..) | AudienceRead::Return(_)
             )
         {
             return Err(StreamControlError::Authority);
@@ -91,14 +91,14 @@ impl AudienceInvocation {
         let private = plan.request().private_connections.contains(connection);
         let changed = plan.request().receivers.get(connection);
         let allowed = match &self.read {
-            AudienceRead::Consult(r) if r.is_private_sip(source) => private && changed.is_some(),
-            AudienceRead::Consult(r) if r.is_retained_sip(source) => {
+            AudienceRead::Consult(r, _) if r.is_private_sip(source) => private && changed.is_some(),
+            AudienceRead::Consult(r, _) if r.is_retained_sip(source) => {
                 !private && changed.is_some_and(|s| s.is_empty())
             }
             AudienceRead::Return(r) if r.is_primary_sip(source) || r.is_candidate_sip(source) => {
                 private && changed.is_none()
             }
-            AudienceRead::Consult(_) | AudienceRead::Return(_) => !private && changed.is_none(),
+            AudienceRead::Consult(..) | AudienceRead::Return(_) => !private && changed.is_none(),
             AudienceRead::Handoff(_) => false,
         };
         if !allowed {
@@ -293,7 +293,7 @@ impl Policy {
             (MediaControlIntent::Handoff { plan }, AudienceRead::Handoff(_)) => *plan,
             (
                 MediaControlIntent::AudioAudience { plan },
-                AudienceRead::Consult(_) | AudienceRead::Return(_),
+                AudienceRead::Consult(..) | AudienceRead::Return(_),
             ) => *plan,
             _ => return Err(StreamControlError::Authority),
         };

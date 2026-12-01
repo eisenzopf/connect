@@ -98,6 +98,7 @@ pub(crate) struct Connection {
 pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
+    private_rtp: Published<BTreeMap<ConnectionId, Arc<established_native::private_rtp::PrivateGroup>>>,
     replacement_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:
@@ -902,6 +903,7 @@ impl Policy {
         Arc::new(Self {
             store,
             entries: Published::new(BTreeMap::new()),
+            private_rtp: Published::new(BTreeMap::new()),
             replacement_targets: Published::new(BTreeMap::new()),
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
@@ -1246,17 +1248,29 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
+    fn stage_private_audio_publication(
+        &self,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.stage_private_rtp(plan, edges, held)
+    }
+
     fn current_established_rtp_packet(
         &self,
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        if transport == Transport::Sip {
-            return self.current_sip_rtp_packet(scope, transport, binding);
-        }
-        self.current_native_quic_packet(scope, transport, binding)
-            .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
+        self.current_private_rtp_packet(scope, transport, binding)
+            .or_else(|| {
+                if transport == Transport::Sip {
+                    return self.current_sip_rtp_packet(scope, transport, binding);
+                }
+                self.current_native_quic_packet(scope, transport, binding)
+                    .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
+            })
     }
     fn current_original_old_video_restore(
         &self,

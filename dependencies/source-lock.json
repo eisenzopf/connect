@@ -3647,6 +3647,12 @@
       "path": "patches/rvoip/connect-stage-retained-rtp-peers-before-port-change.patch",
       "sha256": "9e37836120c81e1e2bdc486023786abe6af42d467871032d1b1610809d5ea071",
       "source": "G6-058 stage currently selected publisher and receiver RTP pairs whose confirmed Port changes before Core commits the resource change, preserving the compatible incumbent through refusal."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-private-installed-audio-cut.patch",
+      "sha256": "4e386fbd7f1f5f096ff0869d5d0bdfb52549ee7ca1cf3f1fb585a80248e15833",
+      "source": "G6-058 stage exactly the two selected private audio Ports before a Native consultation or restoration and publish host authority with the same Core route tickets."
     }
   ]
 }

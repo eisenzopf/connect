@@ -255,8 +255,8 @@ impl Store {
         }
         let held = read
             .media(
-                target.runtime_connection_id(),
-                source.map(NativeMediaOrigin::runtime_connection_id),
+                target.connection_id(),
+                source.map(NativeMediaOrigin::connection_id),
             )
             .ok_or_else(Error::forbidden)?;
         let c = self.try_connection()?;

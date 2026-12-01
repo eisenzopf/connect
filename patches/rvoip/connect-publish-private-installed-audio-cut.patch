@@ -1,0 +1,172 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 9ea161d..c032bd1 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -247,6 +247,13 @@ pub trait StagedRtpAuthority: Send {
+     fn commit(&mut self);
+ }
+ 
++/// Exact host-staged private packet scope. This is a one-shot Core
++/// selector release, not a second control or packet acknowledgment.
++pub trait PrivateAudioPublication: Send {
++    fn publication(&self) -> rvoip_core_traits::peer_switch::PeerCutPublication;
++    fn current(&self) -> bool;
++}
++
+ /// Immutable revocation metadata for one original media admission. Implementations
+ /// must check only atomic state/expiry and retain no authority readers, IO or
+ /// physical resources. Queues may retain this token; a later grant cannot reset it.
+@@ -394,6 +401,17 @@ pub enum MediaControlIntent<'a> {
+     },
+ }
+ pub trait MediaPolicy: Send + Sync {
++    /// Off-media staging for an actual initial private or restore audience
++    /// cut. Hosts with no installed private scope keep their original policy.
++    fn stage_private_audio_publication(
++        &self,
++        _plan: &audience::AudioAudiencePlan,
++        _edges: &[SelectedRtpEdge],
++        _held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<Option<Box<dyn PrivateAudioPublication>>> {
++        Ok(None)
++    }
++
+     /// Historical SAME closed-candidate proof plus fresh OLD/source control.
+     /// Host owns/verifies the actual closed token; Core imports no adapter.
+     /// No cancelled TARGET grant, generic control fallback or renewed ticket.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index 1a0cee1..4bc410a 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -2409,6 +2409,41 @@ impl GuardedMediaScene {
+         }).collect::<ControlResult<Vec<_>>>()?;
+         Ok(AudiencePreparationFacts { plan, members, targets, next_groups, muted_source, original, receiver_origins, roles, freeze, deadline, cancellation: cancel })
+     }
++    fn selected_private_audio(
++        &self,
++        plan: &AudioAudiencePlan,
++        targets: &[AudienceTarget],
++    ) -> ControlResult<Vec<SelectedRtpEdge>> {
++        let members = super::control_metadata::try_lock(&self.members)?;
++        let mut lanes = Vec::with_capacity(2);
++        for target in targets.iter().filter(|entry|
++            plan.request.private_connections.contains(&entry.controller.connection)
++        ) {
++            let output = members.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
++            let source = plan.request.private_connections.iter()
++                .find(|id| **id != target.controller.connection)
++                .and_then(|id| members.get(id)).ok_or(StreamControlError::Authority)?;
++            let (source_logical, input) = {
++                let state = source.controller.try_control_state("private-audio-selected-ingress")?;
++                let descriptor = source.current_descriptor(&state, true)?.ok_or(StreamControlError::NotReady)?;
++                let port = state.active.get(&descriptor.logical_id).ok_or(StreamControlError::NotReady)?;
++                (descriptor.logical_id, SelectedRtpPort::new(&source.controller, port).ok_or(StreamControlError::Authority)?)
++            };
++            if !target.audio.prepared_selects_source(&source.controller, &source_logical) {
++                return Err(StreamControlError::Authority);
++            }
++            let state = target.controller.try_control_state("private-audio-selected-egress")?;
++            let descriptor = output.current_descriptor(&state, false)?.ok_or(StreamControlError::NotReady)?;
++            let port = state.active.get(&descriptor.logical_id).ok_or(StreamControlError::NotReady)?;
++            let target = SelectedRtpPort::new(&target.controller, port).ok_or(StreamControlError::Authority)?;
++            lanes.push(SelectedRtpEdge { target, source: input });
++        }
++        if lanes.len() != 2 {
++            return Err(StreamControlError::Authority);
++        }
++        Ok(lanes)
++    }
++
+     pub(crate) async fn apply_audio_audience(
+         &self,
+         plan: AudioAudiencePlan,
+@@ -2845,6 +2880,20 @@ impl GuardedMediaScene {
+             }
+             (targets, groups, muted_source)
+         };
++        let private_start = !plan.preparation_muted && plan.restore.is_none()
++            && plan.replacement.is_none() && plan.handoff.is_none()
++            && plan.request.activate_muted.is_some()
++            && plan.request.private_connections.len() == 2;
++        let private_publication = if private_start || plan.restore.is_some() {
++            let selected = if private_start {
++                self.selected_private_audio(&plan, &targets)?
++            } else {
++                Vec::new()
++            };
++            self.policy.stage_private_audio_publication(&plan, &selected, held)?
++        } else {
++            None
++        };
+         if equivalent_preparation.is_some() {
+             let candidate = plan
+                 .request
+@@ -3123,6 +3172,31 @@ impl GuardedMediaScene {
+             for (target,guards) in targets.iter().zip(&port_states) {
+                 for (change,guard) in target.ports.iter().zip(guards) {change.validate(guard)?;}
+             }
++            let private_tickets = private_publication.as_ref().map(|_| {
++                targets.iter().flat_map(|target| {
++                    target.audio.cut_tickets().into_iter()
++                        .chain(target.ports.iter().flat_map(PortTicketChange::cut_tickets))
++                }).collect::<Vec<_>>()
++            });
++            let mut private_cut = private_tickets.as_ref().map(|tickets| {
++                rvoip_core_traits::peer_switch::PeerRouteGuardSet::try_acquire(tickets)
++                    .map_err(super::control_metadata::peer_guard_error)
++            }).transpose()?;
++            if let Some(routes) = private_cut.as_ref() {
++                for ((target, commit), guards) in targets.iter().zip(&commits).zip(&port_states) {
++                    commit.validate_cut(&target.audio, routes)?;
++                    for (change, guard) in target.ports.iter().zip(guards) {
++                        change.validate_cut(guard, routes)?;
++                    }
++                }
++            }
++            let private_release = private_publication.as_ref().map(|staged| {
++                let release = staged.publication();
++                if !staged.current() || release.is_published() {
++                    return Err(StreamControlError::Authority);
++                }
++                Ok(release)
++            }).transpose()?;
+             if tokens.iter().any(CancellationToken::is_cancelled) {return Err(StreamControlError::Cancelled);}
+             if tokio::time::Instant::now()>=deadline || targets.iter().any(|target|tokio::time::Instant::now()>=target.control.deadline) {return Err(StreamControlError::Deadline);}
+             // Last fallible metadata transfer precedes every model/programme
+@@ -3131,14 +3205,24 @@ impl GuardedMediaScene {
+             for (controller,adoption) in &mut public_video_adoptions {adoption.publish(controller)?;}
+             for (((target,state),model),guards) in targets.iter().zip(states.iter_mut()).zip(models).zip(port_states.iter_mut()) {
+                 state.model=model;
+-                for (change,guard) in target.ports.iter().zip(guards.iter_mut()) {change.commit(guard);}
++                for (change,guard) in target.ports.iter().zip(guards.iter_mut()) {
++                    if let Some(routes) = private_cut.as_mut() {
++                        change.commit_cut(guard, routes);
++                    } else {
++                        change.commit(guard);
++                    }
++                }
+             }
+             // Subsequent programme commits may inspect ports. Model State and
+             // original quiescence still fence publication, not these mutexes.
+             drop(port_states);
+             // No fallible work after the first model or programme is published.
+             for ((target,commit),direct_commit) in targets.iter().zip(commits.iter_mut()).zip(direct_commits.iter_mut()) {
+-                commit.commit(&target.audio);
++                if let Some(routes) = private_cut.as_mut() {
++                    commit.commit_cut(&target.audio, routes);
++                } else {
++                    commit.commit(&target.audio);
++                }
+                 if let Some(commit) = direct_commit.as_mut() {
+                     commit.commit(target.direct.as_ref().expect("staged direct replacement"));
+                 }
+@@ -3217,6 +3301,9 @@ impl GuardedMediaScene {
+             // Retire only the exact removed/replaced group objects; an equal
+             // operation name or a failed plan never retires another probe.
+             registry.publish_groups(next_groups);
++            if let (Some(routes), Some(release)) = (private_cut.as_mut(), private_release) {
++                routes.publish_on_drop(release);
++            }
+             if let Some(id) = &plan.request.activate_muted {
+                 registry.preparations.remove(id);
+             }
