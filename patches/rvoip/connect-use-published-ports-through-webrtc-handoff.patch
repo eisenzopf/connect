@@ -1,0 +1,232 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index 2a88936..ad73881 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -183,6 +183,10 @@ struct PortRegistry {
+     writer: Mutex<()>,
+ }
+ impl PortRegistry {
++    fn get(&self, id: &StreamId) -> Option<Arc<PortIo>> {
++        self.published.load().get(id).cloned()
++    }
++
+     fn insert(&self, io: Arc<PortIo>, lifetime: &CancellationToken) -> ControlResult<()> {
+         let _write = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+         if lifetime.is_cancelled() || io.health.stop.is_cancelled() {
+@@ -1602,10 +1606,7 @@ async fn picture_feedback(
+                     }
+                     let io = backend
+                         .ports
+-                        .published
+-                        .load()
+                         .get(&origin.transport)
+-                        .cloned()
+                         .ok_or(StreamControlError::NotReady)?;
+                     let current = || {
+                         backend.current()
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/initial_picture.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/initial_picture.rs
+index 1ab6a38..bfb06e4 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/initial_picture.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/initial_picture.rs
+@@ -8,7 +8,7 @@ impl Backend {
+             || port.context_ids()?.2!=self.id || binding.negotiated.requested.medium!=Medium::Video || !binding.source_ready {
+             return Err(StreamControlError::Authority);
+         }
+-        let io=self.ports.get(&binding.transport_id).map(|entry|entry.value().clone()).ok_or(StreamControlError::NotReady)?;
++        let io=self.ports.get(&binding.transport_id).ok_or(StreamControlError::NotReady)?;
+         let job=self.sources[1].get().ok_or(StreamControlError::NotReady)?;
+         let source={job.ready.borrow().as_ref().and_then(|value|value.as_ref().ok()).cloned()}.ok_or(StreamControlError::NotReady)?;
+         if job.stop.is_cancelled() || source.medium!=Medium::Video || source.format!=binding.negotiated.format
+@@ -32,7 +32,7 @@ impl Backend {
+             || binding.generation!=origin.stream_generation || binding.connection_generation!=origin.connection_generation
+             || binding.negotiated.requested.medium!=Medium::Video || !binding.source_ready
+         {return Err(StreamControlError::Authority);}
+-        let io=self.ports.get(&origin.transport_id).map(|v|v.value().clone()).ok_or(StreamControlError::NotReady)?;
++        let io=self.ports.get(&origin.transport_id).ok_or(StreamControlError::NotReady)?;
+         let job=self.sources[1].get().ok_or(StreamControlError::NotReady)?;
+         let source={job.ready.borrow().as_ref().and_then(|v|v.as_ref().ok()).cloned()}.ok_or(StreamControlError::NotReady)?;
+         let track=source.track.as_ref().and_then(Weak::upgrade).ok_or(StreamControlError::NotReady)?;
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/backend_owner.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/backend_owner.rs
+index 3c5f62c..4ca9466 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/backend_owner.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/backend_owner.rs
+@@ -47,13 +47,13 @@ async fn canonical_backend_rejects_second_controller_same_ids_without_lending_na
+         original.change(original.revision(),std::slice::from_ref(&receive),&BTreeSet::new(),deadline(),CancellationToken::new()).await.unwrap();
+         let repeated_activation=RtcMediaActivation::new(&original,&backend);
+         let original_binding=original.active_bindings()[0].clone();
+-        assert_eq!(backend.ports.len(),1);
++        assert_eq!(backend.ports.published.load().len(),1);
+         original.change(original.revision(),std::slice::from_ref(&receive),&BTreeSet::from([receive.logical_id.clone()]),deadline(),CancellationToken::new()).await.unwrap();
+         assert_eq!(original.reconcile_cleanup(deadline()).await,0);
+         let rebound=original.active_bindings()[0].clone();
+         assert_eq!(rebound.generation,original_binding.generation+1);
+         assert_ne!(rebound.transport_id,original_binding.transport_id);
+-        assert_eq!(backend.ports.len(),1,"same original controller reconfiguration remains supported");
++        assert_eq!(backend.ports.published.load().len(),1,"same original controller reconfiguration remains supported");
+         let foreign=StreamController::new(ConversationId::from_string("conversation"),SessionId::from_string("session"),id,
+             principal("alice"),policy.clone(),backend.clone(),handles.clone(),8).unwrap();
+         controllers.push(foreign.clone());
+@@ -72,7 +72,7 @@ async fn canonical_backend_rejects_second_controller_same_ids_without_lending_na
+     let physical_join=physical.shutdown().await;
+     let client_join=client.close().await;
+     life.cancel();
+-    let closed=physical.actual_close_confirmed();let ports_remaining=backend.ports.len();
++    let closed=physical.actual_close_confirmed();let ports_remaining=backend.ports.published.load().len();
+     assert!(remaining.iter().all(|count|*count==0),"original Core cleanup: {remaining:?}");
+     assert!(backend_join.is_ok() && physical_join.is_ok() && client_join.is_ok(),"every original native/backend owner joined");
+     assert!(closed && ports_remaining==0 && accepted_peer.is_closed(),"no original driver/port/admission remains");
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+index 34ca2d9..be36a48 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/picture_feedback_causal_tests.rs
+@@ -1317,13 +1317,17 @@ async fn canonical_initial_picture_preflight_observes_exact_original_sourcejob_u
+         let backend = h.backends[0].clone();
+         let source = backend
+             .ports
+-            .iter()
+-            .find_map(|entry| entry.value().port.upgrade())
++            .published
++            .load()
++            .values()
++            .find_map(|io| io.port.upgrade())
+             .expect("actual original video Port");
+         let foreign = h.backends[1]
+             .ports
+-            .iter()
+-            .find_map(|entry| entry.value().port.upgrade())
++            .published
++            .load()
++            .values()
++            .find_map(|io| io.port.upgrade())
+             .expect("actual foreign Port");
+         let peer = h.physical[0].peer_internal(until()).await.unwrap();
+         let seal = OriginalWebRtcIceControl { peer }
+@@ -1627,7 +1631,7 @@ async fn actual_rtc_current_and_final_resource_witness_do_not_wait_for_original_
+         let expected_generation = witness.committed_generation();
+         let backend = h.backends[0].clone();
+         let stream = prepared.bindings()[0].transport_id.clone();
+-        let io = backend.ports.get(&stream).unwrap().clone();
++        let io = backend.ports.get(&stream).unwrap();
+         let original_port = PortPreparation {
+             port: io.port.upgrade().unwrap(),
+             is_new: false,
+@@ -1638,7 +1642,7 @@ async fn actual_rtc_current_and_final_resource_witness_do_not_wait_for_original_
+             .unwrap();
+         let runtime = tokio::runtime::Handle::current();
+         let original_cutoff = until();
+-        let held = backend.ports.get_mut(&stream).unwrap();
++        let held = backend.ports.writer.lock().unwrap();
+         let (sent, returned) = std::sync::mpsc::sync_channel(1);
+         let reader = activation.clone();
+         let current = owner.clone();
+@@ -1655,29 +1659,24 @@ async fn actual_rtc_current_and_final_resource_witness_do_not_wait_for_original_
+         let completed_before_release = returned.recv_timeout(Duration::from_millis(500));
+         let same_witness_current = witness.is_current();
+         let recaptured = activation.try_current_resource_witness().is_ok();
+-        let prepare_busy = matches!(
+-            activation.prepare(&prepared, owner.clone()),
+-            Err(StreamControlError::MetadataBusy)
+-        );
+-        let selected_busy = matches!(
+-            activation.try_current_resource_witness_for(prepared.bindings()),
+-            Err(StreamControlError::MetadataBusy)
+-        );
++        let prepared_current = activation.prepare(&prepared, owner.clone()).is_ok();
++        let selected_current = activation
++            .try_current_resource_witness_for(prepared.bindings())
++            .is_ok();
+         let physical_current = activation.try_physical_current_witness().is_ok();
+-        // Release and join the original reader before asserting, including the
+-        // old blocking map-read counterfactual. No observation timeout restarts.
++        // Release and join the original reader before checking its exact result.
+         drop(held);
+         let joined = worker.join();
+         assert!(
+             joined.is_ok()
+                 && matches!(
+                     completed_before_release,
+-                    Ok((Ok(()), Err(StreamControlError::MetadataBusy)))
++                    Ok((Ok(()), Ok(())))
+                 ),
+             "actual current waited on original port registry"
+         );
+         assert!(
+-            same_witness_current && recaptured && prepare_busy && selected_busy && physical_current
++            same_witness_current && recaptured && prepared_current && selected_current && physical_current
+         );
+         assert!(activation.current(owner).is_ok());
+         assert!(witness.belongs_to(&h.controllers[0]));
+@@ -1720,7 +1719,7 @@ async fn actual_rtc_resource_witness_preserves_worker_source_and_physical_invali
+             assert!(matches!(activation.try_current_resource_witness_for(&[wrong_binding]), Err(StreamControlError::NotReady)));
+             match withdrawal {
+                 "worker" => {
+-                    let io = h.backends[0].ports.get(&prepared.bindings()[0].transport_id).unwrap().clone();
++                    let io = h.backends[0].ports.get(&prepared.bindings()[0].transport_id).unwrap();
+                     io.health.retire();
+                     io.health.ready.store(true, Ordering::Release);
+                 }
+@@ -1904,8 +1903,7 @@ async fn actual_rtc_audio_continues_after_video_end_and_exact_readded_stream_is_
+         let io = h.backends[0]
+             .ports
+             .get(&new_video.transport_id)
+-            .unwrap()
+-            .clone();
++            .unwrap();
+         io.health.retire();
+         assert!(!new_witness.is_current() && audio_only.is_current());
+         assert!(
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
+index 74d7a8e..9c6604d 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/public_warm.rs
+@@ -32,14 +32,14 @@ impl Backend {
+         if binding.negotiated.requested.medium!=Medium::Video {terminal_warm_refusal(request,"adapter-medium","adapter-entered-before-queue",&StreamControlError::Authority);return Err(StreamControlError::Authority);}
+         if !binding.sink_ready {terminal_warm_refusal(request,"adapter-sink-ready","adapter-entered-before-queue",&StreamControlError::Authority);return Err(StreamControlError::Authority);}
+         if self.physical.reserved_video.as_ref().map(|profile|profile.role(&binding.negotiated.requested)).transpose().map_err(|error|{terminal_warm_refusal(request,"adapter-reserved-role-error","adapter-entered-before-queue",&error);error})?.flatten()!=Some(super::super::reserved_video::VideoRole::PublicReserved) {terminal_warm_refusal(request,"adapter-reserved-role","adapter-entered-before-queue",&StreamControlError::Authority);return Err(StreamControlError::Authority);}
+-        let io=self.ports.get(&descriptor.transport_id).map(|entry|entry.value().clone()).ok_or_else(||{terminal_warm_refusal(request,"adapter-port-io-missing","adapter-entered-before-queue",&StreamControlError::NotReady);StreamControlError::NotReady})?;
++        let io=self.ports.get(&descriptor.transport_id).ok_or_else(||{terminal_warm_refusal(request,"adapter-port-io-missing","adapter-entered-before-queue",&StreamControlError::NotReady);StreamControlError::NotReady})?;
+         let current=|stage:&'static str| {
+             if !self.current() {terminal_warm_refusal(request,"current-backend",stage,&StreamControlError::NotReady);return false;}
+             if !request.is_current() {terminal_warm_refusal(request,"current-request",stage,&StreamControlError::NotReady);return false;}
+             if !io.health.confirmed() {terminal_warm_refusal(request,"current-worker-health",stage,&StreamControlError::NotReady);return false;}
+             if !io.port.upgrade().is_some_and(|original|original.same_original(port) && original.status()==PortStatus::Active) {terminal_warm_refusal(request,"current-original-port-active",stage,&StreamControlError::NotReady);return false;}
+             if !same_binding(&io.binding,binding) {terminal_warm_refusal(request,"current-binding",stage,&StreamControlError::NotReady);return false;}
+-            if !self.ports.get(&descriptor.transport_id).is_some_and(|original|Arc::ptr_eq(original.value(),&io)) {terminal_warm_refusal(request,"current-port-io-arc",stage,&StreamControlError::NotReady);return false;}
++            if !self.ports.get(&descriptor.transport_id).is_some_and(|original|Arc::ptr_eq(&original,&io)) {terminal_warm_refusal(request,"current-port-io-arc",stage,&StreamControlError::NotReady);return false;}
+             true
+         };
+         if !current("adapter-before-peer-before-queue") {return Err(StreamControlError::NotReady);}
+@@ -118,13 +118,13 @@ impl Backend {
+         {
+             return Err(StreamControlError::Authority);
+         }
+-        let io = self.ports.get(&descriptor.transport_id).map(|entry| entry.value().clone())
++        let io = self.ports.get(&descriptor.transport_id)
+             .ok_or(StreamControlError::NotReady)?;
+         let require_current = || {
+             if !self.current() || !scope.is_current() || !io.health.confirmed()
+                 || !io.port.upgrade().is_some_and(|original| original.same_original(&port) && original.status() == PortStatus::Active)
+                 || !same_binding(&io.binding, binding)
+-                || !self.ports.get(&descriptor.transport_id).is_some_and(|current| Arc::ptr_eq(current.value(), &io))
++                || !self.ports.get(&descriptor.transport_id).is_some_and(|current| Arc::ptr_eq(&current, &io))
+             {
+                 return Err(StreamControlError::NotReady);
+             }
+@@ -192,7 +192,7 @@ impl Backend {
+         let port = request.target_port();
+         let binding = port.binding();
+         let id = &scope.target().transport_id;
+-        let io = self.ports.get(id).map(|entry| entry.value().clone()).ok_or(StreamControlError::NotReady)?;
++        let io = self.ports.get(id).ok_or(StreamControlError::NotReady)?;
+         let owner = io.reserved_video.as_ref().and_then(Weak::upgrade).ok_or(StreamControlError::NotReady)?;
+         let setup = io.health.setup.try_lock().map_err(|_| StreamControlError::MetadataBusy)?;
+         if setup.closing
+@@ -204,7 +204,7 @@ impl Backend {
+             || !self.original_controller.get().is_some_and(|original| port.matches_adapter_media_owner(original))
+             || !io.port.upgrade().is_some_and(|original| original.same_original(port) && original.status() == PortStatus::Active)
+             || !same_binding(&io.binding, binding)
+-            || !self.ports.get(id).is_some_and(|entry| Arc::ptr_eq(entry.value(), &io))
++            || !self.ports.get(id).is_some_and(|entry| Arc::ptr_eq(&entry, &io))
+         {
+             return Err(StreamControlError::Authority);
+         }

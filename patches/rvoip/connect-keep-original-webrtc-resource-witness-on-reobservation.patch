@@ -1,0 +1,40 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index ad73881..3994e68 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1933,22 +1933,27 @@ impl RtcMediaActivation {
+         if !prepared.belongs_to(&controller) {
+             return Err(StreamControlError::NotReady);
+         }
+-        // Snapshot exact workers only during preparation. A contended map is
+-        // explicit pre-effect Busy; current media never visits this map.
++        // Capture only the exact published workers for this preparation.
+         let resources = backend.confirm_resources(prepared.bindings())?;
+         let owner = activate()?;
+-        let observation = Arc::new(ActivatedMediaObservation {
+-            prepared: prepared.clone(),
+-            resources,
+-        });
+         let _publication = self.publication.try_lock().map_err(|error| match error {
+             std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,
+             std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+         })?;
+-        if !observation.resources.current() {
++        if !resources.current() {
+             return Err(StreamControlError::NotReady);
+         }
+-        self.prepared.store(Some(observation));
++        // Re-observing the same original active preparation must preserve
++        // its already-issued resource witnesses. Only a different owner or
++        // retired resources can replace the publication.
++        if !self.prepared.load().as_ref().is_some_and(|current| {
++            Arc::ptr_eq(&current.prepared, prepared) && current.resources.current()
++        }) {
++            self.prepared.store(Some(Arc::new(ActivatedMediaObservation {
++                prepared: prepared.clone(),
++                resources,
++            })));
++        }
+         Ok(owner)
+     }
+ }

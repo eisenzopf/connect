@@ -3591,8 +3591,29 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-native-ingress-route-index.patch",
+      "sha256": "5cfdc536118f5a0e46f03dea9c2127887ef7a26553aa878629072103afb39409",
+      "source": "G6-058 QUIC and WebTransport ingress reads an immutable peer-local route index while signaling owns the shared mutation indexes. Exact binding retirement still fails closed."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-webrtc-port-registry.patch",
+      "sha256": "5bfb06c9385186deec33229a78c232adcb032c32ccb2f0b70f385fa898d174e8"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-use-published-ports-through-webrtc-handoff.patch",
+      "sha256": "a23c7d4a40c6e0e34b3524580c8b4e8dc5beb5043451b4129737a2482741b022"
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-publish-webrtc-audio-sender-metadata.patch",
       "sha256": "971606b3db29ffc92ccf2cde1d48693e727b91dfe2fafe311014c0fbc25ba65d"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-original-webrtc-resource-witness-on-reobservation.patch",
+      "sha256": "ebf4e92c92f571876814d4cff032d8049d1f98285ec8b7fd93075c9d14e7783a"
     }
   ]
 }

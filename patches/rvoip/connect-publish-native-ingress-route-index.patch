@@ -1,0 +1,259 @@
+diff --git a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+--- a/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/src/substrate/peer_media_router.rs
+@@ -9,8 +9,10 @@
+ use std::collections::{HashMap, HashSet};
+ use std::fmt;
+ use std::num::NonZeroU16;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Weak};
+ 
++use arc_swap::ArcSwap;
+ use parking_lot::Mutex;
+ use rvoip_core::capability::CodecInfo;
+ use rvoip_core::connection::Direction;
+@@ -274,6 +276,7 @@
+     stream: Arc<dyn MediaStream>,
+     ingress: PeerMediaIngress,
+     cancel: CancellationToken,
++    retired: AtomicBool,
+ }
+ 
+ impl PeerMediaBinding {
+@@ -307,7 +310,7 @@
+     }
+ 
+     pub fn is_cancelled(&self) -> bool {
+-        self.cancel.is_cancelled()
++        self.retired.load(Ordering::Acquire) || self.cancel.is_cancelled()
+     }
+ 
+     fn cancel(&self) {
+@@ -476,10 +479,12 @@
+ 
+ /// One media namespace for one authenticated QUIC/WebTransport peer.
+ ///
+-/// The router is synchronous because registration and datagram lookup touch
+-/// only in-memory indexes. No lock is held across channel sends or async work.
++/// Control mutations serialize all indexes and publish the local-ID index
++/// once per state change. RTP, RTCP and feedback read the published bindings
++/// without entering that mutation lock.
+ pub struct PeerMediaRouter {
+     state: Mutex<RouterState>,
++    published: ArcSwap<HashMap<NonZeroU16, Arc<PeerMediaBinding>>>,
+     cancel: CancellationToken,
+ }
+ 
+@@ -494,10 +499,20 @@
+         }
+     }
+     pub fn new() -> Arc<Self> {
+-        Arc::new(Self {
+-            state: Mutex::new(RouterState::active()),
+-            cancel: CancellationToken::new(),
+-        })
++        Arc::new(Self::default())
++    }
++
++    /// Called within the original mutation interval so older writers cannot
++    /// replace a newer table. Publishing immutable rows grants no delivery.
++    fn publish(&self, state: &RouterState) {
++        self.published.store(Arc::new(state.by_local_id.clone()));
++    }
++
++    #[cfg(feature = "test-support")]
++    #[doc(hidden)]
++    pub fn with_held_mutation_for_test<T>(&self, action: impl FnOnce() -> T) -> T {
++        let _state = self.state.lock();
++        action()
+     }
+ 
+     /// Reserve the next peer-local identifier.
+@@ -529,7 +544,7 @@
+     }
+ 
+     pub fn lookup(&self, local_id: NonZeroU16) -> Option<Arc<PeerMediaBinding>> {
+-        self.state.lock().by_local_id.get(&local_id).cloned()
++        self.published.load().get(&local_id).cloned()
+     }
+ 
+     pub fn lookup_owned(
+@@ -576,11 +591,12 @@
+     }
+ 
+     pub fn remove_local_id(&self, local_id: NonZeroU16) -> Option<Arc<PeerMediaBinding>> {
+-        let binding = remove_one(&mut self.state.lock(), local_id);
+-        if let Some(binding) = binding.as_ref() {
+-            binding.cancel();
+-        }
+-        binding
++        let mut state = self.state.lock();
++        let binding = remove_one(&mut state, local_id)?;
++        self.publish(&state);
++        drop(state);
++        binding.cancel();
++        Some(binding)
+     }
+ 
+     pub fn remove_local_id_owned(
+@@ -597,6 +613,9 @@
+             return Err(PeerMediaRouterError::OwnerMismatch);
+         }
+         let binding = remove_one(&mut state, local_id);
++        if binding.is_some() {
++            self.publish(&state);
++        }
+         drop(state);
+         if let Some(binding) = binding.as_ref() {
+             binding.cancel();
+@@ -623,6 +642,9 @@
+             .copied()
+             .collect();
+         let removed = remove_many(&mut state, local_ids);
++        if !removed.is_empty() {
++            self.publish(&state);
++        }
+         drop(state);
+         cancel_all(&removed);
+         removed
+@@ -639,6 +661,9 @@
+             .copied()
+             .collect();
+         let removed = remove_many(&mut state, local_ids);
++        if !removed.is_empty() {
++            self.publish(&state);
++        }
+         drop(state);
+         cancel_all(&removed);
+         removed
+@@ -682,10 +707,14 @@
+             reservation.cancel();
+         }
+         let removed: Vec<_> = state.by_local_id.drain().map(|(_, value)| value).collect();
++        for binding in &removed {
++            binding.retired.store(true, Ordering::Release);
++        }
+         state.by_route.clear();
+         state.by_session.clear();
+         state.by_connection.clear();
+         state.frame_realms.clear();
++        self.publish(&state);
+         drop(state);
+         cancel_all(&removed);
+         removed
+@@ -730,6 +759,7 @@
+             stream: registration.stream,
+             ingress: registration.ingress,
+             cancel,
++            retired: AtomicBool::new(false),
+         });
+ 
+         state.reservations.remove(&local_id);
+@@ -745,6 +775,7 @@
+             .or_default()
+             .insert(local_id);
+         state.by_local_id.insert(local_id, binding.clone());
++        self.publish(&state);
+         Ok(binding)
+     }
+ 
+@@ -759,6 +790,7 @@
+     fn default() -> Self {
+         Self {
+             state: Mutex::new(RouterState::active()),
++            published: ArcSwap::from_pointee(HashMap::new()),
+             cancel: CancellationToken::new(),
+         }
+     }
+@@ -850,6 +882,9 @@
+ 
+ fn remove_one(state: &mut RouterState, local_id: NonZeroU16) -> Option<Arc<PeerMediaBinding>> {
+     let binding = state.by_local_id.remove(&local_id)?;
++    // Older loaded tables may still retain the exact binding through this
++    // cut. Refuse it before publication, then wake tasks outside the writer.
++    binding.retired.store(true, Ordering::Release);
+     state.by_route.remove(binding.route());
+ 
+     let session_id = &binding.route().session_id;
+diff --git a/crates/uctp/rvoip-uctp/tests/peer_media_router.rs b/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
+--- a/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
++++ b/crates/uctp/rvoip-uctp/tests/peer_media_router.rs
+@@ -91,6 +91,78 @@
+         .unwrap()
+         .commit(registration(owner, route))
+         .unwrap()
++}
++
++#[cfg(feature = "test-support")]
++#[test]
++fn packet_lookup_survives_held_router_mutation_and_exact_retirement() {
++    use std::time::Duration;
++
++    let router = PeerMediaRouter::new();
++    let session = SessionId::new();
++    let register = || {
++        let id = StreamId::new();
++        let stream = TestMediaStream::new(id.clone());
++        let route = PeerMediaRouteKey::new(session.clone(), ConnectionId::new(), id);
++        let (sender, receiver) = mpsc::channel(2);
++        let binding = router
++            .reserve()
++            .unwrap()
++            .commit(PeerMediaRegistration::new(
++                owner("alice"),
++                route,
++                stream,
++                sender,
++            ))
++            .unwrap();
++        (binding, receiver)
++    };
++    let (first, mut first_rx) = register();
++    let (sibling, mut sibling_rx) = register();
++    let publish = |binding: &rvoip_uctp::substrate::PeerMediaBinding, timestamp| {
++        assert!(!binding.is_cancelled());
++        binding
++            .ingress()
++            .try_send(MediaFrame {
++                source_clock: None,
++                stream_id: binding.route().stream_id.clone(),
++                kind: StreamKind::Audio,
++                payload: bytes::Bytes::from_static(b"marked RTP"),
++                timestamp_rtp: timestamp,
++                captured_at: chrono::Utc::now(),
++                payload_type: None,
++            })
++            .unwrap();
++    };
++    let ids = [first.local_id(), sibling.local_id()];
++    let (worker, receipt) = router.with_held_mutation_for_test(|| {
++        let reader = router.clone();
++        let (complete, receipt) = std::sync::mpsc::sync_channel(1);
++        let worker = std::thread::spawn(move || {
++            for (index, id) in ids.into_iter().enumerate() {
++                publish(&reader.lookup(id).unwrap(), index as u32);
++            }
++            let _ = complete.send(());
++        });
++        let result = receipt.recv_timeout(Duration::from_secs(2));
++        (worker, result)
++    });
++    worker.join().unwrap();
++    receipt.expect("both packets must reach ingress before signaling releases the mutation lock");
++    assert_eq!(first_rx.try_recv().unwrap().timestamp_rtp, 0);
++    assert_eq!(sibling_rx.try_recv().unwrap().timestamp_rtp, 1);
++
++    let original = router.lookup(first.local_id()).unwrap();
++    let removed = router.remove_local_id(first.local_id()).unwrap();
++    assert!(Arc::ptr_eq(&original, &removed));
++    assert!(router.lookup(first.local_id()).is_none());
++    assert!(original.is_cancelled());
++    assert!(original.cancellation_token().is_cancelled());
++    assert!(first_rx.try_recv().is_err());
++    let current = router.lookup(sibling.local_id()).unwrap();
++    assert!(Arc::ptr_eq(&sibling, &current));
++    publish(&current, 2);
++    assert_eq!(sibling_rx.try_recv().unwrap().timestamp_rtp, 2);
+ }
+ 
+ #[test]

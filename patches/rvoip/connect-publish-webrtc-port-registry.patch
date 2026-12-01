@@ -1,0 +1,491 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+index e5e33d5..2a88936 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -17,6 +17,7 @@ use rvoip_core::{
+     stream_lifecycle::*,
+ };
+ use std::{
++    collections::HashMap,
+     sync::atomic::{AtomicBool, AtomicU32, AtomicU64},
+     time::{Duration, Instant},
+ };
+@@ -174,6 +175,48 @@ impl ReservedVideoOutput {
+         }
+     }
+ }
++// Signaling publishes registration changes. The media source keeps an immutable
++// view while inspecting each port's own readiness and cancellation.
++#[derive(Default)]
++struct PortRegistry {
++    published: arc_swap::ArcSwap<HashMap<StreamId, Arc<PortIo>>>,
++    writer: Mutex<()>,
++}
++impl PortRegistry {
++    fn insert(&self, io: Arc<PortIo>, lifetime: &CancellationToken) -> ControlResult<()> {
++        let _write = self.writer.lock().unwrap_or_else(|p| p.into_inner());
++        if lifetime.is_cancelled() || io.health.stop.is_cancelled() {
++            return Err(StreamControlError::Cancelled);
++        }
++        let current = self.published.load();
++        let id = &io.binding.transport_id;
++        if current.contains_key(id) {
++            return Err(StreamControlError::Authority);
++        }
++        let mut next = (**current).clone();
++        next.insert(id.clone(), io);
++        self.published.store(Arc::new(next));
++        Ok(())
++    }
++
++    fn remove(&self, io: &PortIo) {
++        let _write = self.writer.lock().unwrap_or_else(|p| p.into_inner());
++        let current = self.published.load();
++        let id = &io.binding.transport_id;
++        if current.get(id).is_some_and(|owner| std::ptr::eq(io, Arc::as_ptr(owner))) {
++            let mut next = (**current).clone();
++            next.remove(id);
++            self.published.store(Arc::new(next));
++        }
++    }
++
++    fn cancel_and_snapshot(&self, lifetime: &CancellationToken) -> Vec<Arc<PortIo>> {
++        let _write = self.writer.lock().unwrap_or_else(|p| p.into_inner());
++        lifetime.cancel();
++        self.published.load().values().cloned().collect()
++    }
++}
++
+ struct PortIo {
+     port: WeakAdapterMediaPort,
+     binding: ReadyMediaBinding,
+@@ -185,7 +228,7 @@ struct PortIo {
+     // Weak cleanup access to Backend's original B queue. Future arming must
+     // fence/discard every pre-cut queued original; this slice has no arm API.
+     reserved_video: Option<Weak<ReservedVideoOutput>>,
+-    map: Weak<DashMap<StreamId, Arc<PortIo>>>,
++    map: Weak<PortRegistry>,
+ }
+ impl PortIo {
+     fn reserve_video(&self, video:CoreVideoEgress) -> ControlResult<()> {
+@@ -307,9 +350,7 @@ impl MediaPortCleanup for PortIo {
+             return Err(StreamControlError::CleanupUnconfirmed);
+         }
+         if let Some(map) = self.map.upgrade() {
+-            map.remove_if(&self.binding.transport_id, |_, v| {
+-                std::ptr::eq(self, Arc::as_ptr(v))
+-            });
++            map.remove(self);
+         }
+         Ok(())
+     }
+@@ -320,7 +361,7 @@ pub(super) struct Backend {
+     frame_realm: Option<SourceFrameRealm>,
+     physical: Arc<WebRtcPhysicalBinding>,
+     lifetime: CancellationToken,
+-    ports: Arc<DashMap<StreamId, Arc<PortIo>>>,
++    ports: Arc<PortRegistry>,
+     reserved_video_outputs: Arc<DashMap<StreamId,Arc<ReservedVideoOutput>>>,
+     sources: [OnceLock<SourceJob>; 2],
+     close: OnceLock<Done>,
+@@ -355,8 +396,7 @@ impl Backend {
+         if native.logical_stream_id!=profile.public_stream_id {return Err(StreamControlError::Authority);}
+         let expected=self.frame_realm.as_ref().and_then(|realm|realm.incarnation()).ok_or(StreamControlError::Unsupported)?;
+         let mut found=None;
+-        for entry in self.ports.iter() {
+-            let io=entry.value();
++        for io in self.ports.published.load().values() {
+             if io.binding.negotiated.requested.logical_id!=profile.public_stream_id {continue;}
+             let Some(port)=io.port.upgrade() else {continue;};
+             if !matches!(port.status(),PortStatus::Active|PortStatus::Paused) {continue;}
+@@ -387,7 +427,7 @@ impl Backend {
+             frame_realm,
+             physical,
+             lifetime,
+-            ports: Arc::new(DashMap::new()),
++            ports: Arc::new(PortRegistry::default()),
+             reserved_video_outputs: Arc::new(DashMap::new()),
+             sources: Default::default(),
+             close: OnceLock::new(),
+@@ -404,14 +444,9 @@ impl Backend {
+     pub(super) async fn close(&self) -> ControlResult<()> {
+         let original = {
+             let _source_guard = self.source_lock.lock().unwrap_or_else(|p| p.into_inner());
+-            self.lifetime.cancel();
+             self.close
+                 .get_or_init(|| {
+-                    let ports = self
+-                        .ports
+-                        .iter()
+-                        .map(|p| p.value().clone())
+-                        .collect::<Vec<_>>();
++                    let ports = self.ports.cancel_and_snapshot(&self.lifetime);
+                     let sources = self
+                         .sources
+                         .iter()
+@@ -489,7 +524,9 @@ impl Backend {
+                     control
+                         .spawn_blocking(move || {
+                             let terminals = ports
+-                                .iter()
++                                .published
++                                .load()
++                                .values()
+                                 .filter(|port| {
+                                     rtp_medium(port.binding.negotiated.requested.medium).ok()
+                                         == Some(medium)
+@@ -553,12 +590,9 @@ impl Backend {
+     fn confirm_resources(&self, bindings: &[ReadyMediaBinding]) -> ControlResult<CurrentResources> {
+         if !self.current() || bindings.is_empty() { return Err(StreamControlError::NotReady); }
+         let mut workers = Vec::with_capacity(bindings.len());
++        let ports = self.ports.published.load();
+         for binding in bindings {
+-            let io = match self.ports.try_get(&binding.transport_id) {
+-                dashmap::try_result::TryResult::Present(io) => io,
+-                dashmap::try_result::TryResult::Locked => return Err(StreamControlError::MetadataBusy),
+-                dashmap::try_result::TryResult::Absent => return Err(StreamControlError::NotReady),
+-            };
++            let io = ports.get(&binding.transport_id).ok_or(StreamControlError::NotReady)?;
+             if !io.health.confirmed() || !same_binding(&io.binding, binding)
+                 || !Arc::ptr_eq(&io.physical, &self.physical)
+             { return Err(StreamControlError::NotReady); }
+@@ -864,12 +898,7 @@ impl Backend {
+         if allocation.claimed.swap(true, Ordering::AcqRel) {
+             return Err(StreamControlError::Authority);
+         }
+-        match self.ports.entry(b.transport_id.clone()) {
+-            dashmap::mapref::entry::Entry::Vacant(e) => {
+-                e.insert(io.clone());
+-            }
+-            _ => return Err(StreamControlError::Authority),
+-        }
++        self.ports.insert(io.clone(), &self.lifetime)?;
+         if io.health.stop.is_cancelled() || cancel.is_cancelled() {
+             return Err(StreamControlError::Cancelled);
+         }
+@@ -963,14 +992,13 @@ impl Backend {
+     }
+ }
+ // Fanout owns bounded RAW originals, not Core admission or a readiness grant.
+-// Never take mutable PortState while retaining a ports-map shard on this shared
+-// producer. The per-port worker captures/publishes through the real current
+-// gates, preserving each original's source clock and 200ms receipt cutoff.
++// The per-port worker captures/publishes through the real current gates,
++// preserving each original's source clock and 200ms receipt cutoff.
+ fn publish_source(
+     packet: rtc::rtp::Packet,
+     at: Instant,
+     source: &Arc<Source>,
+-    ports: &DashMap<StreamId, Arc<PortIo>>,
++    ports: &PortRegistry,
+     ready: &watch::Sender<Option<std::result::Result<Arc<Source>, ()>>>,
+ ) {
+     if at.elapsed() >= Duration::from_millis(200) {
+@@ -985,8 +1013,7 @@ fn publish_source(
+     if ready.borrow().is_none() {
+         ready.send_replace(Some(Ok(source.clone())));
+     }
+-    for entry in ports.iter() {
+-        let io = entry.value();
++    for io in ports.published.load().values() {
+         if !receives_rtp(&io.binding, source.medium)
+             || !io.health.ready.load(Ordering::Acquire)
+             || io.health.stop.is_cancelled()
+@@ -1033,7 +1060,7 @@ fn publish_video(
+     output: crate::media::video_reorder::ReorderOutput,
+     mapping: &mut crate::media::video_normalize::SequenceMapper,
+     source: &Arc<Source>,
+-    ports: &DashMap<StreamId, Arc<PortIo>>,
++    ports: &PortRegistry,
+     ready: &watch::Sender<Option<std::result::Result<Arc<Source>, ()>>>,
+     stop: &CancellationToken,
+ ) {
+@@ -1096,8 +1123,7 @@ fn publish_video(
+             if ready.borrow().is_none() {
+                 ready.send_replace(Some(Ok(source.clone())));
+             }
+-            for entry in ports.iter() {
+-                let io = entry.value();
++            for io in ports.published.load().values() {
+                 if !receives_rtp(&io.binding, source.medium)
+                     || !io.health.ready.load(Ordering::Acquire)
+                     || io.health.stop.is_cancelled()
+@@ -1141,7 +1167,7 @@ fn publish_video(
+ fn publish_audio(
+     output: crate::media::audio_reorder::AudioRelease,
+     source: &Arc<Source>,
+-    ports: &DashMap<StreamId, Arc<PortIo>>,
++    ports: &PortRegistry,
+     ready: &watch::Sender<Option<std::result::Result<Arc<Source>, ()>>>,
+ ) {
+     if output.discarded != 0 {
+@@ -1164,7 +1190,7 @@ async fn source_loop(
+     format: MediaFormat,
+     medium: Medium,
+     stop: CancellationToken,
+-    ports: Arc<DashMap<StreamId, Arc<PortIo>>>,
++    ports: Arc<PortRegistry>,
+     ready: &watch::Sender<Option<std::result::Result<Arc<Source>, ()>>>,
+     frame_realm: Option<SourceFrameRealm>,
+ ) -> ControlResult<()> {
+@@ -1560,7 +1586,8 @@ async fn picture_feedback(
+                 move |origin, ssrc| async move {
+                     let routes = routes.upgrade().ok_or(StreamControlError::Cancelled)?;
+                     let route = routes
+-                        .get(&origin.connection)
++                        .try_get(&origin.connection)
++                        .try_unwrap()
+                         .map(|entry| entry.value().clone())
+                         .ok_or(StreamControlError::NotReady)?;
+                     let backend = route
+@@ -1575,14 +1602,17 @@ async fn picture_feedback(
+                     }
+                     let io = backend
+                         .ports
++                        .published
++                        .load()
+                         .get(&origin.transport)
+-                        .map(|entry| entry.value().clone())
++                        .cloned()
+                         .ok_or(StreamControlError::NotReady)?;
+                     let current = || {
+                         backend.current()
+                             && !route.cancel.is_cancelled()
+                             && routes
+-                                .get(&origin.connection)
++                                .try_get(&origin.connection)
++                                .try_unwrap()
+                                 .is_some_and(|entry| Arc::ptr_eq(entry.value(), &route))
+                             && io.binding.transport_id == origin.transport
+                             && io.binding.negotiated.requested.logical_id == origin.logical
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+index c20ae44..9d0470d 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+@@ -801,7 +801,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+     .unwrap();
+     let peer = peer_owner.peer();
+     let physical = WebRtcPhysicalBinding::new(&peer, physical_lifetime.child_token());
+-    let ports = Arc::new(DashMap::<StreamId, Arc<PortIo>>::new());
++    let ports = Arc::new(PortRegistry::default());
+     let (input, receive) = input_channel(Medium::Video);
+     let io = Arc::new(PortIo {
+         port: f.port.downgrade(),
+@@ -825,7 +825,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+         let setup = io.health.setup.lock().unwrap();
+         io.health.activate(&setup).unwrap();
+     }
+-    ports.insert(io.binding.transport_id.clone(), io.clone());
++    ports.insert(io.clone(), &CancellationToken::new()).unwrap();
+     let (ready, _ready_observation) = watch::channel(None);
+     let work = std::panic::AssertUnwindSafe(async {
+         let original = Instant::now();
+@@ -913,7 +913,7 @@ async fn rtc_reordered_burst_does_not_self_drop_before_original_age() {
+     // Every original worker/controller settles BEFORE the intended OLD oracle.
+     let io_closed = io.close().await.is_ok();
+     let workers_joined = io.health.setup.lock().unwrap().tasks.is_empty();
+-    let map_empty = ports.is_empty();
++    let map_empty = ports.published.load().is_empty();
+     let input_closed = io.input.is_closed();
+     let a_outstanding = f.a.shutdown(deadline()).await;
+     let b_outstanding = f.b.shutdown(deadline()).await;
+@@ -957,7 +957,7 @@ struct BurstPortOwner {
+     peer_owner: Option<rvoip_core::peer_admission::PeerAdmissionOwner>,
+ }
+ impl BurstPortOwner {
+-    fn new(f: &Fixture, ports: &Arc<DashMap<StreamId, Arc<PortIo>>>) -> Self {
++    fn new(f: &Fixture, ports: &Arc<PortRegistry>) -> Self {
+         use rvoip_core::peer_admission::PeerAdmissionOwner;
+         let lifetime = CancellationToken::new();
+         let mut accepted = principal("burst-resource");
+@@ -997,7 +997,7 @@ impl BurstPortOwner {
+             let setup = io.health.setup.lock().unwrap();
+             io.health.activate(&setup).unwrap();
+         }
+-        ports.insert(io.binding.transport_id.clone(), io.clone());
++        ports.insert(io.clone(), &CancellationToken::new()).unwrap();
+         Self {
+             io,
+             lifetime,
+@@ -1088,7 +1088,7 @@ async fn rtc_video_input_budget_covers_normalized_and_in_order_source_turns() {
+     use futures::FutureExt as _;
+     for large in [false, true] {
+         let mut f = Fixture::new(Medium::Video).await;
+-        let ports = Arc::new(DashMap::new());
++        let ports = Arc::new(PortRegistry::default());
+         let mut owner = BurstPortOwner::new(&f, &ports);
+         let work = std::panic::AssertUnwindSafe(async {
+             assert_eq!(input_capacity(Medium::Audio), 10);
+@@ -1141,7 +1141,7 @@ async fn rtc_video_input_budget_covers_normalized_and_in_order_source_turns() {
+         .catch_unwind()
+         .await;
+         let clean = owner.close(&f).await;
+-        let empty = ports.is_empty();
++        let empty = ports.published.load().is_empty();
+         assert!(clean && empty, "original positive owners did not join");
+         let facts = match work {
+             Ok(value) => value,
+@@ -1161,7 +1161,7 @@ async fn rtc_publisher_primitive_isolates_full_target_and_later_source_turn() {
+     // NOT a claim canonical whole-ticket validation permits steady twoRx.
+     let mut blocked = Fixture::new(Medium::Video).await;
+     let mut healthy = Fixture::new(Medium::Video).await;
+-    let ports = Arc::new(DashMap::new());
++    let ports = Arc::new(PortRegistry::default());
+     let mut blocked_owner = BurstPortOwner::new(&blocked, &ports);
+     let mut healthy_owner = BurstPortOwner::new(&healthy, &ports);
+     let work = std::panic::AssertUnwindSafe(async {
+@@ -1218,7 +1218,7 @@ async fn rtc_publisher_primitive_isolates_full_target_and_later_source_turn() {
+     .await;
+     let blocked_clean = blocked_owner.close(&blocked).await;
+     let healthy_clean = healthy_owner.close(&healthy).await;
+-    let empty = ports.is_empty();
++    let empty = ports.published.load().is_empty();
+     assert!(
+         blocked_clean && healthy_clean && empty,
+         "original fanout owners did not join"
+@@ -1238,7 +1238,7 @@ async fn rtc_video_budget_preserves_age_stop_clock_and_current_gate() {
+     use futures::FutureExt as _;
+     for action in ["age", "stop", "withdrawal", "clock", "gate", "mixed-expiry"] {
+         let mut f = Fixture::new(Medium::Video).await;
+-        let ports = Arc::new(DashMap::new());
++        let ports = Arc::new(PortRegistry::default());
+         let mut owner = BurstPortOwner::new(&f, &ports);
+         let work = std::panic::AssertUnwindSafe(async {
+             fill_original_video_input(&f, &owner.io, 0).await;
+@@ -1281,7 +1281,7 @@ async fn rtc_video_budget_preserves_age_stop_clock_and_current_gate() {
+             };
+             let mut mapper = crate::media::video_normalize::SequenceMapper::default();
+             if action == "withdrawal" {
+-                ports.remove(&owner.io.binding.transport_id);
++                ports.remove(&owner.io);
+             }
+             let source_refused_before = f.source.refused.load(Ordering::Acquire);
+             publish_video(burst, &mut mapper, &f.source, &ports, &ready, &stop);
+@@ -1341,7 +1341,7 @@ async fn rtc_video_budget_preserves_age_stop_clock_and_current_gate() {
+         .catch_unwind()
+         .await;
+         let clean = owner.close(&f).await;
+-        let empty = ports.is_empty();
++        let empty = ports.published.load().is_empty();
+         assert!(clean && empty, "original negative owners failed: {action}");
+         let facts = match work {
+             Ok(value) => value,
+@@ -1367,7 +1367,7 @@ async fn rtc_original_frame_capsule_survives_fanout_metadata_retry_and_real_repa
+     // Publisher primitive with two independently guarded Core ports, not a
+     // declaration that canonical whole-ticket policy permits steady twoRx.
+     second.source = first.source.clone();
+-    let ports = Arc::new(DashMap::new());
++    let ports = Arc::new(PortRegistry::default());
+     let mut first_owner = BurstPortOwner::new(&first, &ports);
+     let mut second_owner = BurstPortOwner::new(&second, &ports);
+     let work = std::panic::AssertUnwindSafe(async {
+@@ -1455,7 +1455,7 @@ async fn rtc_original_frame_capsule_survives_fanout_metadata_retry_and_real_repa
+     let clean_first = first_owner.close(&first).await;
+     let clean_second = second_owner.close(&second).await;
+     assert!(
+-        clean_first && clean_second && ports.is_empty(),
++        clean_first && clean_second && ports.published.load().is_empty(),
+         "original frame capsule owners did not settle"
+     );
+     match work {
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs
+index aaeecde..18f6575 100644
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests/fanout_port_metadata.rs
+@@ -56,7 +56,7 @@ async fn deliver_exact(f: &mut Fixture) -> (MediaFrame, Option<Arc<OriginalVideo
+ 
+ fn publish_exact(
+     f: &Fixture,
+-    ports: &Arc<DashMap<StreamId, Arc<PortIo>>>,
++    ports: &Arc<PortRegistry>,
+     sequence: u16,
+     timestamp: u32,
+     received_at: Instant,
+@@ -87,7 +87,7 @@ async fn rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once
+         let mut held = Fixture::new(medium).await;
+         let mut other = Fixture::new(medium).await;
+         other.source = held.source.clone();
+-        let ports = Arc::new(DashMap::new());
++        let ports = Arc::new(PortRegistry::default());
+         let mut held_owner = BurstPortOwner::new(&held, &ports);
+         let mut other_owner = BurstPortOwner::new(&other, &ports);
+         let mut exclusion = HeldPort::start(held.port.clone());
+@@ -125,7 +125,7 @@ async fn rtc_held_port_state_keeps_shared_original_fanout_live_and_releases_once
+         drop(exclusion); // join actual holder BEFORE cleanup, even on unwind
+         let held_clean = held_owner.close(&held).await;
+         let other_clean = other_owner.close(&other).await;
+-        assert!(held_clean && other_clean && ports.is_empty());
++        assert!(held_clean && other_clean && ports.published.load().is_empty());
+         if let Err(error) = work { std::panic::resume_unwind(error); }
+     }
+ }
+@@ -135,7 +135,7 @@ async fn rtc_port_observation_preserves_original_age_and_terminal_refusal() {
+     for medium in [Medium::Audio, Medium::Video] {
+         for terminal in [false, true] {
+             let mut f = Fixture::new(medium).await;
+-            let ports = Arc::new(DashMap::new());
++            let ports = Arc::new(PortRegistry::default());
+             let mut owner = BurstPortOwner::new(&f, &ports);
+             let mut exclusion = HeldPort::start(f.port.clone());
+             let work = std::panic::AssertUnwindSafe(async {
+@@ -168,8 +168,59 @@ async fn rtc_port_observation_preserves_original_age_and_terminal_refusal() {
+             }).catch_unwind().await;
+             drop(exclusion);
+             let clean = owner.close(&f).await;
+-            assert!(clean && ports.is_empty());
++            assert!(clean && ports.published.load().is_empty());
+             if let Err(error) = work { std::panic::resume_unwind(error); }
+         }
+     }
+ }
++
++#[tokio::test(flavor = "current_thread")]
++async fn rtc_registration_writer_cannot_pause_admitted_audio_or_video() {
++    for medium in [Medium::Audio, Medium::Video] {
++        let mut retiring = Fixture::new(medium).await;
++        let mut retained = Fixture::new(medium).await;
++        retained.source = retiring.source.clone();
++        let ports = Arc::new(PortRegistry::default());
++        let mut retiring_owner = BurstPortOwner::new(&retiring, &ports);
++        let mut retained_owner = BurstPortOwner::new(&retained, &ports);
++        let (entered, ready) = std::sync::mpsc::sync_channel(1);
++        let (release, released) = std::sync::mpsc::sync_channel(1);
++        let registry = ports.clone();
++        let writer = std::thread::spawn(move || {
++            let _write = registry.writer.lock().unwrap();
++            entered.send(()).unwrap();
++            released.recv_timeout(Duration::from_secs(2)).is_ok()
++        });
++        ready.recv_timeout(Duration::from_secs(1)).unwrap();
++        let work = std::panic::AssertUnwindSafe(async {
++            let (bytes, _) = publish_exact(&retiring, &ports, 10, 90000, Instant::now());
++            let (first, _) = deliver_exact(&mut retained).await;
++            let (second, _) = deliver_exact(&mut retiring).await;
++            assert_eq!(first.payload, bytes);
++            assert_eq!(second.payload, bytes);
++
++            // The registry still lists the stopped port while its control
++            // writer is held. The route's own stop must take effect now.
++            retiring_owner.io.health.retire();
++            let (next, _) = publish_exact(&retiring, &ports, 20, 180000, Instant::now());
++            let (third, _) = deliver_exact(&mut retained).await;
++            assert_eq!(third.timestamp_rtp, 180000);
++            assert_eq!(third.payload, next);
++            assert!(!matches!(
++                tokio::time::timeout(Duration::from_millis(30), retiring.input.recv()).await,
++                Ok(Some(_))
++            ));
++        })
++        .catch_unwind()
++        .await;
++        let _ = release.send(());
++        assert!(writer.join().unwrap(), "media waited on the registration writer");
++
++        let old_clean = retiring_owner.close(&retiring).await;
++        let sibling_clean = retained_owner.close(&retained).await;
++        assert!(old_clean && sibling_clean && ports.published.load().is_empty());
++        if let Err(error) = work {
++            std::panic::resume_unwind(error);
++        }
++    }
++}
