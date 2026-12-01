@@ -586,6 +586,41 @@ fn preflight_refusal_plan_keeps_its_original_runtime_and_cutoff() {
 }
 
 #[test]
+fn preflight_refusal_plan_rechecks_cancellation_and_credential_after_read_release() {
+    for change in ["cancel", "revoke"] {
+        let f = Fixture::new();
+        let proof = f.admit(&f.native_request(600));
+        f.store.prepare_native_offer_with_peer(
+            &f.keys[0], &proof,
+            Some(connect_protocol::provisioning::EndpointTransport::Quic),
+        ).unwrap();
+        let plan = f.store.plan_native_offer_preflight_refusal(
+            &f.keys[0], &proof, crate::NativeOfferPreflightRefusal::InvalidParameters,
+        ).unwrap();
+        drop(proof);
+        if change == "cancel" {
+            f.store.execute_operation_action(
+                &f.admin,
+                OperationAction::Cancel {
+                    operation_id: "cancel-planned-native-refusal".into(),
+                    target_operation_id: "prepare-native".into(),
+                    reason: None,
+                },
+            ).unwrap();
+        } else {
+            let admin = f.store.revalidate(&f.admin).unwrap();
+            f.store.revoke(&admin, &f.keys[0]).unwrap();
+        }
+        let original = Store::inspect_snapshot(f.store.path()).unwrap();
+        let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+        let error = f.store.record_native_offer_preflight_refusal(&plan, &wait).unwrap_err();
+        assert!(matches!(error.code.as_str(), "forbidden" | "unauthorized"), "{change}: {error}");
+        assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), original);
+        assert_eq!(f.count("operation_effects"), 0);
+    }
+}
+
+#[test]
 fn failed_native_rejection_member_is_original_history_under_read_never_an_existing_victim_or_io_grant(
 ) {
     let f = Fixture::new();

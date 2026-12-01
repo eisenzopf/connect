@@ -319,9 +319,9 @@ impl Store {
             rows::change(&tx, &row, OperationState::Failed, None, self)?;
             retire_dormant(&tx, &row, self)?;
         }
+        let result = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
         self.require_peer_source(&tx, &proof, credential)?;
         wait.check()?;
-        let result = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(result)
     }
