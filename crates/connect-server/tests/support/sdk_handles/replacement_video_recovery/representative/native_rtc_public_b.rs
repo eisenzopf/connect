@@ -511,24 +511,65 @@ async fn await_pooled_advancement(progress: &[SharedProgress], until: Instant) {
 #[ignore = "explicit installed Chromium/Node/live codecs; pooled two-Session Native QUIC OLD and announced publisher to signed public WebRTC B"]
 async fn actual_native_old_and_announced_publisher_to_webrtc_b_use_original_sdk_root_and_same_warmed_decoder(
 ) {
-    mixed_public_target("chrome", false, false).await;
+    mixed_public_target("chrome", false, Boundary::Ordinary).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "installed Firefox with normal trust, Native QUIC publisher and OLD, signed WebRTC handoff and real warmed decoder"]
 async fn actual_native_old_to_firefox_webrtc_uses_original_signed_root_and_warmed_decoder() {
-    mixed_public_target("firefox", false, false).await;
+    mixed_public_target("firefox", false, Boundary::Ordinary).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "installed Firefox, original Rust device and live VP8/Opus, verifies a signed reverse mixed handoff"]
 async fn actual_firefox_webrtc_returns_to_original_native_device_with_overlapping_decoders() {
-    mixed_public_target("firefox", true, false).await;
+    mixed_public_target("firefox", true, Boundary::Ordinary).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "live signed Firefox handoff while the original post-Ready controller writer is held"]
 async fn actual_native_old_to_firefox_defers_unpublished_seal_until_original_writer_releases() {
-    mixed_public_target("firefox", false, true).await;
+    mixed_public_target("firefox", false, Boundary::UnpublishedSeal).await;
 }
-async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writer: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "actual Firefox public A/V during the original first Completed/Activated Store exclusion"]
+async fn actual_firefox_public_av_advances_before_first_original_completed_and_activated() {
+    mixed_public_target("firefox", false, Boundary::FirstCompletion).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    Ordinary,
+    UnpublishedSeal,
+    FirstCompletion,
+}
+
+fn wall_millis() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        * 1000.0
+}
+
+fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, candidate: &str) {
+    let (operation, state, actual_target, confirmed, activated): (String, String, String, bool, bool) = db.query_row(
+        "SELECT o.operation_id,o.state,n.candidate_connection_id,
+         EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id
+                WHERE s.operation_record_id=o.record_id AND s.phase='commit' AND e.state='confirmed'),
+         EXISTS(SELECT 1 FROM native_replacement_public_video_phases v
+                WHERE v.operation_record_id=o.record_id AND v.phase='activated')
+         FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1",
+        [record], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+    ).unwrap();
+    assert_eq!(operation, MIXED);
+    assert_eq!(actual_target, candidate);
+    assert_eq!(state, "preparing");
+    assert!(
+        !confirmed && !activated,
+        "first original confirmation and Activated must still be unwritten"
+    );
+}
+
+async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) {
+    let hold_first_completion = boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -683,8 +724,8 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writ
             rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap().query_row(
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
-        let held_boundaries = engine == "firefox" && !roundtrip;
-        let spec=json!({"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion;
+        let spec=json!({"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -773,10 +814,18 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writ
             await_pooled_advancement(&progress[2..],cutoff).await;
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
         }
-        let seal_probe = hold_final_seal_writer.then(|| {
+        let seal_probe = (boundary == Boundary::UnpublishedSeal).then(|| {
             f.server.service.arm_original_video_seal_writer_for_test(MIXED).unwrap()
         });
-        if held_boundaries {
+        let paused_projection = hold_first_completion.then(|| {
+            assert_eq!(before_ready["private_preview"]["public_draws"], 0);
+            assert_eq!(before_ready["private_preview"]["public_audio_samples"], 0);
+            assert!(before_ready["native"]["callbacks"].as_u64().unwrap() > 0);
+            let before_release = f.server.service.pause_canonical_receiver_video_release_for_test(record.as_str()).unwrap();
+            let before_projection = f.server.service.pause_canonical_replacement_projection_for_test(record.as_str()).unwrap();
+            (before_release, before_projection)
+        });
+        if held_boundaries || hold_first_completion {
             // This is the final pre-commit boundary. The original signed Ready
             // has not left the browser, although the private B already decoded.
             let advanced=await_incumbent_playout(&progress[..2],cutoff,&directory,"before-public-ready").await;
@@ -816,6 +865,63 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writ
                 "current_state":status.state.as_str(),"old_advanced_before_commit":old_advanced,"commit_observed":retirements[0].committed(),
                 "decoded_incumbent_frames":after.0-frames,"decoded_incumbent_audio_samples":after.1-samples}));
         }
+        let held_release = if let Some((release, projection)) = &paused_projection {
+            timeout_at(cutoff, release.entered()).await.expect("actual original physical Core cut reached the signed receiver release boundary");
+            let writer = f.server.store.try_acquire_authority(&[connect_store::AuthorityScope::conversation(
+                conversation.id().as_str(), connect_store::AuthorityMode::Write,
+            ).unwrap()]).expect("own the matching real Conversation Writer after physical cut");
+            let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+            sql.execute_batch("BEGIN IMMEDIATE").expect("actual SQLite write exclusion after physical cut");
+            let witness = AssertUnwindSafe(async {
+                require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                publish_file(&directory,"first-completion-held",&json!({"operation_id":MIXED,"record_id":record.as_str(),"target":candidate}));
+                let released_at_ms = wall_millis();
+                release.release();
+                timeout_at(cutoff, release.left()).await.expect("same signed target release left its pre-enqueue observation boundary");
+                timeout_at(cutoff, projection.entered()).await.expect("first terminal Store projection remains withheld after signed receiver release");
+                let rendered = read_browser_file(&directory,"public-rendered-before-terminal",runner.as_mut().unwrap(),cutoff).await;
+                assert_eq!(rendered["target"],candidate);
+                assert_eq!(rendered["record_id"],record.as_str());
+                assert_eq!(rendered["source"],connections[0].id().as_str());
+                assert_eq!(rendered["operation_wait_pending"],true);
+                assert_eq!(rendered["preparation_completion_pending"],true);
+                assert_eq!(rendered["private_preview_was_public"],false);
+                assert!(rendered["video_frames"].as_u64().unwrap()>=5);
+                assert!(rendered["audio_samples"].as_u64().unwrap()>=4800);
+                assert_eq!(rendered["public_destination"]["source_hz"], 660);
+                let (old_video, old_audio) = {
+                    let old = progress[0].lock().unwrap();
+                    (old.last_video.unwrap(), old.last_audio.unwrap())
+                };
+                let observed_at = Instant::now();
+                let observed_wall = wall_millis();
+                let mut gaps = Vec::new();
+                for (medium, old, field) in [("video",old_video,"first_video_ms"),("audio",old_audio,"first_audio_ms")] {
+                    let first = rendered[field].as_f64().unwrap();
+                    assert!(first >= released_at_ms && first <= observed_wall, "{medium} became public only after the held signed release: {first} not in {released_at_ms}..={observed_wall}");
+                    let old_wall = observed_wall - observed_at.saturating_duration_since(old).as_secs_f64() * 1000.0;
+                    let gap = first - old_wall;
+                    assert!(gap <= 1000.0,"actual OLD to Firefox {medium} playout gap {gap:.3}ms exceeds the existing 1s live fixture limit");
+                    gaps.push(json!({"medium":medium,"last_old_ms":old_wall,"first_public_ms":first,"gap_ms":gap}));
+                }
+                publish_file(&directory,"first-public-continuity",&json!({"operation_id":MIXED,"record_id":record.as_str(),"released_under_sql_ms":released_at_ms,"gaps":gaps}));
+                await_pooled_advancement(&progress[2..],cutoff).await;
+                require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                assert!(!retirements[0].committed(),"original durable retirement still unwritten during visible successor A/V");
+                rendered["signed_receiver_video_release"].clone()
+            }).catch_unwind().await;
+            let rollback = sql.execute_batch("ROLLBACK");
+            drop(sql);
+            drop(writer);
+            // Release both observation points before propagating any fixture failure.
+            release.release();
+            projection.release();
+            rollback.unwrap();
+            let witnessed_release = witness.unwrap_or_else(|error| std::panic::resume_unwind(error));
+            timeout_at(cutoff, projection.left()).await.expect("same original first Store projection was released");
+            publish_file(&directory,"public-rendered-before-terminal.ack",&json!({"operation_id":MIXED}));
+            Some(witnessed_release)
+        } else { None };
         let completed=operation.wait(fresh_until(cutoff)).await.unwrap();assert_eq!(completed.value.connection.id().as_str(),candidate);assert!(retirements[0].committed());
         if engine == "firefox" {
             assert_eq!(connections[0].refresh(fresh_until(cutoff)).await.unwrap().state,"retired");
@@ -854,12 +960,44 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, hold_final_seal_writ
             .expect("Activated durable phase contains the exact public receiver release");
         assert_eq!(rendered["activated"],stored_phase,"every signed Activated field matches its persisted original");
         assert_eq!(rendered["signed_receiver_video_release"],stored_release,"every signed receiver release field matches its persisted original");
+        if let Some(release) = held_release {
+            assert_eq!(release, stored_release, "the signed release used under the actual Writer is the first durable release");
+        }
         {
             await_pooled_advancement(&progress[2..],cutoff).await;
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
             assert_eq!(clients[0].conversation_by_id(conversation.id().clone()).session_by_id(sessions[1].id().clone()).refresh(fresh_until(cutoff)).await.unwrap().id,sessions[1].id().clone());
         }
+        if hold_first_completion {
+            let store = f.server.store.clone();
+            let admin = f.admin.clone();
+            let key = target.credential.clone();
+            let mut revoke = tokio::task::spawn_blocking(move || {
+                let administrator = store.authenticate(&admin).unwrap();
+                let actor = store.authenticate(&key).unwrap();
+                store.revoke(&administrator, &actor.credential_id).unwrap();
+                assert_eq!(store.authenticate(&key).unwrap_err().code, "unauthorized");
+            });
+            match timeout_at(cutoff, &mut revoke).await {
+                Ok(joined) => joined.unwrap(),
+                Err(error) => {
+                    revoke.await.unwrap();
+                    panic!("actual successor credential revocation exceeded the original cutoff: {error}");
+                }
+            }
+        }
         publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED}));
+        if hold_first_completion {
+            let revoked = read_browser_file(&directory,"exact-revocation",runner.as_mut().unwrap(),cutoff).await;
+            assert_eq!(revoked["target"],candidate);
+            assert_eq!(revoked["record_id"],record.as_str());
+            assert_eq!(revoked["rtc_state"],"closed");
+            assert_eq!(revoked["capture_closed"],true);
+            assert_eq!(revoked["renderer_closed"],true);
+            await_pooled_advancement(&progress[2..],cutoff).await;
+            assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
+            publish_file(&directory,"exact-revocation.ack",&json!({"operation_id":MIXED}));
+        }
         if let Some(endpoint) = return_endpoint {
             return_to_native::run(
                 &f, &directory, runner.as_mut().unwrap(), &configs[0], &endpoint,

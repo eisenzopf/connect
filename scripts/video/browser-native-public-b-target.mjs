@@ -45,7 +45,16 @@ try{
  context=await browser.newContext();const page=await context.newPage();
  await page.exposeFunction('mixedReady',()=>emit('browser-ready',{operation_id:spec.operationId}));
  await page.exposeFunction('mixedRoot',async()=>{const value=await read('original-root',performance.now()+30000);assert.equal(value.operation_id,spec.operationId);const remainingMs=Math.floor(value.expires_at_ms-Date.now());assert.ok(remainingMs>0&&remainingMs<=8000);return {...value,remainingMs};});
- await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name));assert.equal(value.operation_id,spec.operationId);assert.ok(remainingMs>0&&remainingMs<=8000);await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);});
+ await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{
+  const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
+  assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name)));
+  assert.equal(value.operation_id,spec.operationId);assert.ok(remainingMs>0&&remainingMs<=8000);
+  await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);
+ });
+ await page.exposeFunction('mixedFirstCompletionHeld',async remainingMs=>{
+  assert.equal(engine,'firefox');assert.equal(spec.holdFirstCompletion,true);assert.ok(remainingMs>0&&remainingMs<=8000);
+  const status=await read('first-completion-held',performance.now()+remainingMs);assert.equal(status.operation_id,spec.operationId);return status;
+ });
  await page.exposeFunction('mixedReturnCheckpoint',async(name,value,remainingMs)=>{
   assert.equal(engine,'firefox');assert.ok(spec.returnEndpoint);
   assert.ok(['return-started','return-overlap','return-finished'].includes(name));
@@ -72,7 +81,16 @@ try{
   const decoded=new Map(),failures=[];let active=false,audioSamples=0,videoFrames=0,lastVideo=0,lastAudio=0,changingVideo=0,previousTexture,minAudioExplainedEnergy=Infinity;
   let moveUntil=0,delayedReady=null;
   const isolation={}, negotiations=[];
-  let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement;
+  let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
+  let markEarlyRender,assertPrivatePreview;
+  const earlyRenderArmed=spec.holdFirstCompletion?new Promise(resolve=>{markEarlyRender=resolve;}):null;
+  function selectPublicRelease(release,phase,source,target){
+   check(release?.operation_id===spec.operationId&&release.operation_record_id===phase.operation_record_id&&release.target_connection_id===target&&release.source_cut_id===phase.source_cut_id,'signed final release belongs to current move');
+   check(release.source_connection_id===source&&release.target_generation===2,'signed exact source and target generation');
+   check(release.floor.carrier==='webrtc-rtp'&&release.floor.primary_ssrc===phase.binding.primary_ssrc&&release.floor.physical_writer_incarnation===phase.binding.physical_writer_incarnation,'signed final original writer identity');
+   check(BigInt(release.original_frame.ordinal)>BigInt(release.original_frame.last_old_ordinal),'final whole-frame ordinal exceeds OLD physical exposure');
+   publicRelease=release;
+  }
   function rtcEvidence(stage){
    if(negotiations.length>=48||!peer)return;
    negotiations.push({stage,at:Math.round(performance.now()),signaling:peer.signalingState,
@@ -117,7 +135,7 @@ try{
        check(Number.isInteger(timestamp)&&timestamp>=0&&timestamp<=0xffffffff,'actual public renderer presented RTP coordinate');
        check(((timestamp-publicRelease.floor.first_public_rtp_timestamp)>>>0)<0x80000000,'public decoder output obeys signed final RTP floor');
        if(lastDisplayedRtp!==undefined)check(((timestamp-lastDisplayedRtp)>>>0)>0&&((timestamp-lastDisplayedRtp)>>>0)<0x80000000,'actual public RTP coordinates advance');
-       firstDisplayedRtp??=timestamp;lastDisplayedRtp=timestamp;
+       firstDisplayedRtp??=timestamp;lastDisplayedRtp=timestamp;firstPublicVideoAt??=performance.now();
      }
      publicDraws++;}catch(e){failures.push(String(e.message));}}return nativeDraw.call(this,source,...args);};
   const observe=frames=>{for(const frame of frames)if(frame.type==='operation.updated'&&frame.payload?.webrtc_public_video_phase)latest=structuredClone(frame.payload);};
@@ -151,7 +169,12 @@ try{
    check(t.direction==='recvonly'&&t.currentDirection==='recvonly'&&t.sender.track===null&&value?.count>0,'actual B decoded before Ready');
    check(peer.getTransceivers().filter(other=>other!==t).every(other=>other.direction==='sendrecv'&&other.currentDirection==='sendrecv'&&other.sender.track?.readyState==='live'),'original camera/A and audio duplex remain live');
    check(JSON.stringify(marker.public_video_readiness.binding)===JSON.stringify(phase.binding),'exact native B readiness tuple');warmed=value;frozenPublicMarker=bytes;
-   publicMarkerGate=globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count}},options.timeoutMs);
+   const beforePublicReady=async()=>{
+    const privatePreview=spec.holdFirstCompletion?assertPrivatePreview():undefined;
+    await globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count},private_preview:privatePreview},remaining());
+    if(spec.holdFirstCompletion)assertPrivatePreview();
+   };
+   publicMarkerGate=earlyRenderArmed?earlyRenderArmed.then(beforePublicReady):beforePublicReady();
    return holdReadyReply(publicMarkerGate.then(forward),marker,scope);
   };
   // Whitelisted public values only; this observes the existing failure and
@@ -201,16 +224,22 @@ try{
    audio=new AudioContext({sampleRate:48000});await audio.resume();oscillator=audio.createOscillator();const gain=audio.createGain();oscillator.frequency.value=330;gain.gain.value=.15;oscillator.connect(gain);oscillator.start();
    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;let ordinal=0;const draw=()=>{const c=canvas.getContext('2d');c.fillStyle='rgb(28,28,28)';c.fillRect(0,0,640,360);c.fillStyle='white';c.fillRect(40+(ordinal++*13)%540,100,20,100);};draw();timer=setInterval(draw,1000/30);
    capture=await prepared.connection.capture({audio:true,audioNode:gain,video:'camera',videoCanvas:canvas},opts());
-   const receipts=await Promise.allSettled([operation.wait(opts()),prepared.completion]);for(const r of receipts)if(r.status==='rejected')throw r.reason;
-   const value=receipts[1].value.value;check(value.connection.id===prepared.connection.id&&value.binding.generation===2&&value.retired[0]===input.source,'same original native→RTC replacement completes');
-   check(latest?.state==='completed'&&latest.webrtc_public_video_phase?.phase==='activated'&&warmed,'actual Completed+Activated');
-   if(spec.holdHandoffBoundaries||spec.returnEndpoint){
-    publicRelease=latest.receiver_video_release;
-    const phase=latest.webrtc_public_video_phase;
-    check(publicRelease?.operation_id===spec.operationId&&publicRelease.operation_record_id===phase.operation_record_id&&publicRelease.target_connection_id===prepared.connection.id&&publicRelease.source_cut_id===phase.source_cut_id,'signed final release belongs to current move');
-    check(publicRelease.floor.carrier==='webrtc-rtp'&&publicRelease.floor.primary_ssrc===phase.binding.primary_ssrc&&publicRelease.floor.physical_writer_incarnation===phase.binding.physical_writer_incarnation,'signed final original writer identity');
-    check(BigInt(publicRelease.original_frame.ordinal)>BigInt(publicRelease.original_frame.last_old_ordinal),'final whole-frame ordinal exceeds OLD physical exposure');
-   }
+   let operationSettled=false,preparationSettled=false;
+   const originalReceipts=Promise.allSettled([
+    operation.wait(opts()).finally(()=>{operationSettled=true;}),
+    prepared.completion.finally(()=>{preparationSettled=true;}),
+   ]);
+   const checkTerminal=async()=>{
+    const receipts=await originalReceipts;for(const receipt of receipts)if(receipt.status==='rejected')throw receipt.reason;
+    const value=receipts[1].value.value;check(value.connection.id===prepared.connection.id&&value.binding.generation===2&&value.retired[0]===input.source,'same original native→RTC replacement completes');
+    check(latest?.state==='completed'&&latest.webrtc_public_video_phase?.phase==='activated'&&warmed,'actual Completed+Activated');
+    if(spec.holdFirstCompletion){
+     check(JSON.stringify(latest.receiver_video_release)===JSON.stringify(publicRelease),'same early signed receiver release in first durable result');
+    }else if(spec.holdHandoffBoundaries||spec.returnEndpoint){
+     selectPublicRelease(latest.receiver_video_release,latest.webrtc_public_video_phase,input.source,prepared.connection.id);
+    }
+   };
+   if(!spec.holdFirstCompletion)await checkTerminal();
    publicCanvas=document.createElement('canvas');publicCanvas.width=640;publicCanvas.height=360;
    observer=browserMatrixRtcObservation(BrowserRtcConnection,{invalid(...args){if(failures.length<16)failures.push(String(args.at(-1)).slice(0,160));},measurementOrigin(id){return active&&id===peerId?pcmOrigins.get(id)?.started:null;},audio(id,ts,at,samples,clock){if(active&&id===prepared.connection.id){
     check(samples.length===960,'actual20ms PCM');const identity=pcmIdentity(samples,toneIndex,{competitors:[330]});
@@ -244,7 +273,30 @@ try{
    const originalPlay=HTMLMediaElement.prototype.play;
    const connectAudio=BrowserRtcConnection.prototype.connectRenderAudio;
    let outputTap,holdingRender=false;
-   if(spec.holdHandoffBoundaries)BrowserRtcConnection.prototype.connectRenderAudio=function(source,gain,destination){
+   const proveAudibleDestination=spec.holdHandoffBoundaries||spec.holdFirstCompletion;
+   function destinationAudio(){
+    if(!outputTap)return;
+    const {gain,analyser,samples}=outputTap;
+    analyser.getFloatTimeDomainData(samples);
+    const identity=pcmIdentity(samples.subarray(samples.length-960),toneIndex,{competitors:[330]});
+    lastDestinationMeasurement={gain:gain.gain.value,rms:identity.rms,identified:identity.identified,explained_energy:identity.expected_explained_energy_fraction};
+    if(gain.gain.value>0&&identity.identified&&identity.rms>.03&&identity.expected_explained_energy_fraction>=.5&&
+       identity.powers[toneIndex]>8*Math.max(identity.powers[0],identity.extra_powers[0].power,1e-12)){
+     firstAudibleAt??=performance.now();
+     return {samples:960,source_hz:spec.expectedAudioHz,gain:gain.gain.value,rms:identity.rms,explained_energy:identity.expected_explained_energy_fraction};
+    }
+   }
+   assertPrivatePreview=()=>{
+    check(warmed?.count>0&&warmed.track.readyState==='live','actual original private B decoder before public Ready');
+    check(!publicRelease&&publicDraws===0&&audioSamples===0&&!destinationAudio(),'warmed private preview must never reach public video or the audible destination');
+    return {public_draws:publicDraws,public_audio_samples:audioSamples};
+   };
+   function disposeOutputTap(){
+    if(!outputTap)return;
+    try{outputTap.gain.disconnect(outputTap.analyser);}catch(error){if(error.name!=='InvalidAccessError')throw error;}
+    outputTap.analyser.disconnect();outputTap=undefined;
+   }
+   if(proveAudibleDestination)BrowserRtcConnection.prototype.connectRenderAudio=function(source,gain,destination){
     const connected=connectAudio.call(this,source,gain,destination);
     if(this.input.connectionId===prepared.connection.id){
      check(!outputTap&&destination===gain.context.destination&&source.context===gain.context,'same public audio destination');
@@ -253,7 +305,7 @@ try{
     }
     return connected;
    };
-   if(spec.holdHandoffBoundaries)HTMLMediaElement.prototype.play=function(...args){
+   if(proveAudibleDestination)HTMLMediaElement.prototype.play=function(...args){
     const playing=originalPlay.apply(this,args);
     if(this.tagName!=='AUDIO'||holdingRender)return playing;
     holdingRender=true;
@@ -264,28 +316,43 @@ try{
      let audible;
      do{
       remaining();await pause();
-      if(!outputTap)continue;
-      const {gain,analyser,samples}=outputTap;
-      analyser.getFloatTimeDomainData(samples);
-      const identity=pcmIdentity(samples.subarray(samples.length-960),toneIndex,{competitors:[330]});
-      lastDestinationMeasurement={gain:gain.gain.value,rms:identity.rms,identified:identity.identified,explained_energy:identity.expected_explained_energy_fraction};
-      if(gain.gain.value>0&&identity.identified&&identity.rms>.03&&identity.expected_explained_energy_fraction>=.5&&
-          identity.powers[toneIndex]>8*Math.max(identity.powers[0],identity.extra_powers[0].power,1e-12)){
-       audible={samples:960,source_hz:spec.expectedAudioHz,gain:gain.gain.value,rms:identity.rms,explained_energy:identity.expected_explained_energy_fraction};
-      }
+      audible=destinationAudio();
      }while(!audible||videoFrames<start.frames+2||pcmLedger.availableSamples(prepared.connection.id)<start.audio+960);
      isolation.renderer={decoded_frames:videoFrames-start.frames,audio_samples:pcmLedger.availableSamples(prepared.connection.id)-start.audio,public_destination:audible};
     });
    };
+   const output={audio:true,video:[{stream:prepared.connection.streams.byId('mixed-target-incoming'),canvas:publicCanvas}]};
+   if(spec.holdFirstCompletion)output.onReplacementVideo=selection=>{
+    check(!publicRelease&&publicDraws===0&&warmed,'one exact publication before first public draw');
+    check(selection.operationId===spec.operationId&&selection.sourceConnectionId===input.source&&selection.targetConnectionId===prepared.connection.id&&selection.targetGeneration===2,'signed early renderer identity');
+    selectPublicRelease(selection.receiverVideoRelease,latest?.webrtc_public_video_phase,input.source,prepared.connection.id);
+   };
    try{
-    renderer=await prepared.connection.render({audio:true,video:[{stream:prepared.connection.streams.byId('mixed-target-incoming'),canvas:publicCanvas}]},opts());
-   }finally{if(spec.holdHandoffBoundaries){
+    const rendering=prepared.connection.render(output,opts());
+    markEarlyRender?.();
+    renderer=await rendering;
+    if(spec.holdFirstCompletion){
+     const held=await globalThis.mixedFirstCompletionHeld(opts().timeoutMs);
+     check(held.target===prepared.connection.id&&held.record_id===publicRelease?.operation_record_id,'same real Store exclusion receipt');
+     const before={frames:videoFrames,samples:audioSamples};
+     let audible;
+     do{remaining();await pause();audible=destinationAudio();}
+     while(!audible||videoFrames<before.frames+5||audioSamples<before.samples+4800);
+     check(!operationSettled&&!preparationSettled,'neither first original signed completion settled while Store projection was withheld');
+     check(failures.length===0,'no private/foreign media reached the actual public renderer: '+failures.join(';'));
+     await globalThis.mixedCheckpoint('public-rendered-before-terminal',{
+      operation_id:spec.operationId,record_id:held.record_id,target:prepared.connection.id,source:input.source,
+      operation_wait_pending:!operationSettled,preparation_completion_pending:!preparationSettled,private_preview_was_public:false,
+      video_frames:videoFrames-before.frames,audio_samples:audioSamples-before.samples,public_destination:audible,
+      first_video_ms:performance.timeOrigin+firstPublicVideoAt,first_audio_ms:performance.timeOrigin+firstAudibleAt,
+      signed_receiver_video_release:publicRelease,
+     },opts().timeoutMs);
+     await checkTerminal();
+    }
+   }finally{if(proveAudibleDestination){
     HTMLMediaElement.prototype.play=originalPlay;
     BrowserRtcConnection.prototype.connectRenderAudio=connectAudio;
-    if(outputTap){
-     try{outputTap.gain.disconnect(outputTap.analyser);}catch(error){if(error.name!=='InvalidAccessError')throw error;}
-     outputTap.analyser.disconnect();
-    }
+    disposeOutputTap();
    }}
    if(spec.holdHandoffBoundaries)check(isolation.sdp&&isolation.ready&&isolation.renderer,'all three independent original handoff holds executed');
    timeline.returned=performance.now();
@@ -295,6 +362,15 @@ try{
    await client.conversations.byId(input.conversation_id).refresh(opts());
    const report={signed_receiver_video_release:latest.receiver_video_release,...(publicRelease?{receiver_release:{source_cut_id:publicRelease.source_cut_id,original_frame:publicRelease.original_frame,floor:publicRelease.floor,first_displayed_rtp:firstDisplayedRtp,last_displayed_rtp:lastDisplayedRtp}}:{}),...(spec.holdHandoffBoundaries?{isolation}:{}),operation_id:spec.operationId,target:prepared.connection.id,source:input.source,activated:latest.webrtc_public_video_phase,same_warmed_element:true,native_mid:warmed.transceiver.mid,decoded_callbacks:callbacks,public_draws:publicDraws,video_frames:videoFrames,changing_video_frames:changingVideo,audio_samples:audioSamples,audio_identity_hz:spec.expectedAudioHz,audio_source_identity_profile:'connect/decoded-tone-recognition/2',audio_sample_measurement:pcmLedger.report(),audio_min_explained_energy_fraction:minAudioExplainedEnergy,video_identity_luma:spec.expectedVideoLuma};
    await globalThis.mixedCheckpoint('public-rendered',report,opts().timeoutMs);
+   if(spec.holdFirstCompletion){
+    while(!(capture.closed&&renderer.diagnostics.closed&&peer.connectionState==='closed')){remaining();await pause();}
+    const before={draws:publicDraws,frames:videoFrames,samples:audioSamples};
+    await globalThis.mixedCheckpoint('exact-revocation',{
+     operation_id:spec.operationId,record_id:publicRelease.operation_record_id,target:prepared.connection.id,
+     rtc_state:peer.connectionState,capture_closed:capture.closed,renderer_closed:renderer.diagnostics.closed,
+    },opts().timeoutMs);
+    check(publicDraws===before.draws&&videoFrames===before.frames&&audioSamples===before.samples,'revoked physical owner emits no public output while disjoint Session advances');
+   }
    if(spec.returnEndpoint) {
     // The current Firefox connection signs its own return command. The Rust
     // target learns only the original operation reference and verifies it.
