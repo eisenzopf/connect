@@ -49,7 +49,13 @@ struct CutVisibility {
 /// publication transfers visibility to the installed packet routes.
 pub(crate) struct NativeQuicCut {
     visibility: Arc<CutVisibility>,
-    routes: Vec<Route>,
+    routes: Vec<StagedRoute>,
+}
+
+struct StagedRoute {
+    target: Weak<Connection>,
+    source: Option<ConnectionId>,
+    route: Route,
 }
 
 impl NativeQuicCut {
@@ -60,7 +66,7 @@ impl NativeQuicCut {
     pub(crate) fn is_current(&self) -> bool {
         self.routes
             .iter()
-            .all(|route| route.epoch.live() && route.epoch.store.current())
+            .all(|entry| entry.route.epoch.live() && entry.route.epoch.store.current())
     }
 }
 
@@ -68,8 +74,13 @@ impl Drop for NativeQuicCut {
     fn drop(&mut self) {
         if !self.visibility.publication.is_published() {
             self.visibility.staged.store(false, Ordering::Release);
-            for route in &self.routes {
-                route.authority.retire();
+            for staged in &self.routes {
+                staged.route.authority.retire();
+                if let Some(entry) = staged.target.upgrade() {
+                    if let Some(binding) = &entry.established_quic {
+                        binding.discard_staged(staged.source.as_ref(), &staged.route);
+                    }
+                }
             }
         }
     }
@@ -207,14 +218,14 @@ impl NativeQuicCutPlan {
                 source.map(|(_, state)| state),
                 Some(cut.visibility.clone()),
             )?;
-            cut.routes.push(route.clone());
-            target.publish_route(
-                source.map(|(entry, _)| {
-                    ConnectionId::from_string(entry.origin.runtime_connection_id())
-                }),
-                route,
-                true,
-            )?;
+            let source = source
+                .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
+            cut.routes.push(StagedRoute {
+                target: Arc::downgrade(&pair.target),
+                source: source.clone(),
+                route: route.clone(),
+            });
+            target.publish_route(source, route, true)?;
         }
         let candidate = plan
             .candidate
@@ -582,6 +593,26 @@ impl NativeQuicBindings {
             replaced.authority.retire();
         }
         Ok(())
+    }
+
+    fn discard_staged(&self, source: Option<&ConnectionId>, route: &Route) {
+        // Best effort off-media cleanup after the epoch was already fenced.
+        // A concurrent control owner may have replaced this exact pointer.
+        if let Ok(mut routes) = self.routes.try_lock() {
+            if routes
+                .get(source)
+                .is_some_and(|current| Arc::ptr_eq(current, route))
+            {
+                match source {
+                    Some(source) => {
+                        routes.receive.remove(source);
+                    }
+                    None => {
+                        routes.publish.take();
+                    }
+                }
+            }
+        }
     }
 
     fn bind(
