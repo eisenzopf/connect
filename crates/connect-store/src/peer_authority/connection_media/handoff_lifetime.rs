@@ -161,7 +161,7 @@ pub(super) fn validate_physical(
         .payload_extensions
         .get("consultation_record_id")
         .and_then(|v| v.as_str());
-    for (original, slot) in slots {
+    for (original, mut slot) in slots {
         if slot["connection_id"] != origin.connection_id()
             || slot["runtime_connection_id"] != origin.runtime_connection_id()
         {
@@ -171,23 +171,33 @@ pub(super) fn validate_physical(
             .as_str()
             .ok_or_else(Error::storage)?;
         found = true;
-        let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?;
-        let pid = slot["participant_id"].as_str().ok_or_else(Error::storage)?;
+        let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?.to_owned();
+        let pid = slot["participant_id"].as_str().ok_or_else(Error::storage)?.to_owned();
         let key = slot["credential_id"].as_str().ok_or_else(Error::storage)?;
-        let physical:Option<(String,String,i64,Vec<u8>,String)>=c.query_row(
-            "SELECT v.identity_id,sp.role,k.expires_at,k.public_key,n.operation_record_id FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present' JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN credential_signing_keys b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN sessions sess ON sess.id=v.session_id AND sess.state IN ('accepted','ready','active') JOIN conversations room ON room.id=sess.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND n.credential_id=?8 AND v.state IN ('ready','active') AND ep.id=?10 AND d.id=?11 AND d.kind=?12 AND d.platform=?13 AND k.key_id=?14 AND k.algorithm=?15",
-            params![id,request.session_id,pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,crate::now(),slot["endpoint_id"].as_str().ok_or_else(Error::storage)?,slot["device_id"].as_str().ok_or_else(Error::storage)?,slot["device_kind"].as_str().ok_or_else(Error::storage)?,slot["device_platform"].as_str().ok_or_else(Error::storage)?,slot["key_id"].as_str().ok_or_else(Error::storage)?,slot["key_algorithm"].as_str().ok_or_else(Error::storage)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+        let physical:Option<(String,String,i64,Vec<u8>,String,String,i64)>=c.query_row(
+            "SELECT v.identity_id,sp.role,k.expires_at,k.public_key,n.operation_record_id,n.credential_id,n.source_expires_at FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN session_participants sp ON sp.session_id=v.session_id AND sp.participant_id=v.participant_id AND sp.membership_epoch=v.membership_epoch AND sp.state='present' JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN credential_signing_keys b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN sessions sess ON sess.id=v.session_id AND sess.state IN ('accepted','ready','active') JOIN conversations room ON room.id=sess.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
+                SELECT 1 FROM native_media_credential_bindings applied
+                WHERE applied.parent_record_id=l.operation_record_id AND applied.runtime_epoch=l.runtime_epoch
+                 AND applied.state='applied' AND applied.started=1 AND applied.core_credential_revision=applied.epoch+1
+                 AND applied.credential_id=n.credential_id AND applied.key_id=n.key_id
+                 AND applied.source_expires_at=n.source_expires_at
+            )) AND v.state IN ('ready','active') AND ep.id=?10 AND d.id=?11 AND d.kind=?12 AND d.platform=?13 AND k.key_id=?14 AND k.algorithm=?15",
+            params![&id,request.session_id,&pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,crate::now(),slot["endpoint_id"].as_str().ok_or_else(Error::storage)?,slot["device_id"].as_str().ok_or_else(Error::storage)?,slot["device_kind"].as_str().ok_or_else(Error::storage)?,slot["device_platform"].as_str().ok_or_else(Error::storage)?,slot["key_id"].as_str().ok_or_else(Error::storage)?,slot["key_algorithm"].as_str().ok_or_else(Error::storage)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
         ).optional().map_err(|_|Error::storage())?;
-        let (identity, presence, key_expiry, public_key, offer) =
+        let (identity, presence, key_expiry, public_key, offer, credential, physical_expires_at) =
             physical.ok_or_else(Error::forbidden)?;
+        // Read the exact applied rotation from this physical lifetime. The
+        // original selected role and device/key identity remain unchanged.
+        slot["credential_id"] = serde_json::json!(credential);
+        slot["physical_expires_at"] = serde_json::json!(physical_expires_at);
         if slot["public_key_sha256"] != hex::encode(Sha256::digest(&public_key)) {
             return Err(Error::forbidden());
         }
-        let other_floor:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1 AND operation_record_id IS NOT ?2)",params![id,parent],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let other_floor:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1 AND operation_record_id IS NOT ?2)",params![&id,parent],|r|r.get(0)).map_err(|_|Error::storage())?;
         if other_floor {
             return Err(Error::forbidden());
         }
-        let actor = crate::identity::actor_from_connection(c, key)?;
+        let actor = crate::identity::actor_from_connection(c, &credential)?;
         actor.require("connection.offer")?;
         if pid == *target_participant {
             actor.require("session.handoff")?;
@@ -223,7 +233,7 @@ pub(super) fn validate_physical(
                 .ok_or_else(Error::storage)?,
         );
         scopes.push(AuthorityScope::identity(&identity, AuthorityMode::Read)?);
-        if id == origin.connection_id() && returns::describe(origin) != slot {
+        if returns::describe(origin) != slot {
             return Err(Error::forbidden());
         }
         let _ = presence;

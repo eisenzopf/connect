@@ -212,3 +212,103 @@ fn settled_handoff_installs_new_selected_rtp_for_exact_current_directions() {
         "revoking an endpoint must preserve a separately selected directed pair"
     );
 }
+
+#[test]
+fn settled_handoff_adopts_only_its_applied_same_device_credential() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let store = &f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
+    let receipt = handoff_roles::capture(&f, &sources, &origin, OutgoingDisposition::Observe);
+    store.complete_native_handoff(&receipt).unwrap().unwrap();
+    let original = &sources[2];
+    let recipient = &sources[1];
+    let old = store
+        .try_install_native_established_media(recipient, Some(original), |_| Ok(()))
+        .unwrap();
+    let unaffected = store
+        .try_install_native_established_media(&sources[0], Some(recipient), |_| Ok(()))
+        .unwrap();
+
+    let actor = store.revalidate(&f.keys[2]).unwrap();
+    let next = store
+        .issue(&actor.identity_id, actor.scope, crate::now() + 900)
+        .unwrap();
+    let key_id = "native-key-2";
+    let key = store
+        .resolve_peer_signing_key(&f.keys[2], "tnt_default", key_id, "EdDSA")
+        .unwrap();
+    store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "bind-rotated-handoff-credential".into(),
+                identity_id: actor.identity_id,
+                credential_id: next.id.clone(),
+                device_id: "device-2".into(),
+                key_id: key_id.into(),
+                algorithm: SigningAlgorithm::EdDSA,
+                public_key: URL_SAFE_NO_PAD.encode(key.public_key),
+                not_before: key.not_before,
+                expires_at: key.expires_at,
+                expected_revision: Some(0),
+            },
+        )
+        .unwrap();
+    let binding_request = crate::PeerAuthorityRequest {
+        credentials: vec![f.keys[2].clone(), next.id.clone()],
+        device: crate::PeerDeviceClaim {
+            id: "device-2".into(),
+            kind: "desktop".into(),
+            platform: "isolated-store-fixture".into(),
+        },
+        key_id: key_id.into(),
+        algorithm: "EdDSA".into(),
+        command: crate::PeerCommand::Binding,
+    };
+    let (proof, plan) = store
+        .admit_native_credential_refresh(
+            &binding_request,
+            std::slice::from_ref(original),
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(2)),
+        )
+        .unwrap();
+    let target = &plan.targets()[0];
+    let refreshed = target.next();
+    let attempt = store
+        .prepare_native_credential_refresh(&plan, &proof, "settled-handoff-rekey")
+        .unwrap();
+    store
+        .begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    assert!(store.try_native_media_read(recipient, Some(refreshed)).is_err());
+    let applied = attempt
+        .applied(BTreeMap::from([(
+            original.offer_record_id().to_owned(),
+            target.expected_credential_revision() + 1,
+        )]))
+        .unwrap();
+    store.record_native_credential_refresh_applied(&applied).unwrap();
+    drop(proof);
+
+    assert!(!old.packet_epoch().current());
+    assert_eq!(refreshed.runtime_connection_id(), original.runtime_connection_id());
+    assert_eq!(refreshed.generation(), original.generation());
+    let installed = store
+        .try_install_native_selected_rtp(
+            recipient,
+            Some(refreshed),
+            &request(&sources, 1, Some(2)).footprint,
+            |_| Ok(()),
+        )
+        .unwrap();
+    let admin = store.revalidate(&f.admin).unwrap();
+    store.revoke(&admin, &f.keys[2]).unwrap();
+    assert!(installed.packet_epoch().current());
+    assert!(unaffected.packet_epoch().current());
+    store.revoke(&admin, &next.id).unwrap();
+    assert!(!installed.packet_epoch().current());
+    assert!(unaffected.packet_epoch().current());
+}
+
