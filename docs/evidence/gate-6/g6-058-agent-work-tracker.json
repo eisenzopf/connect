@@ -14275,12 +14275,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T21:17:35.344909+00:00",
+    "updated_at": "2026-12-01T21:31:50.083214+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "27155ab6 (production 5c2ef43a; Native/browser selected-port, SIP transport and SIP Store integration branches pending final qualification)",
+    "current_source": "870e039a; live binary production5c2ef43a; selected/private/SIP source pending integration",
     "tasks": [
       {
         "id": "RA-01",
@@ -14375,6 +14375,11 @@
       "format": "local-html",
       "path": "/Volumes/LaCie/Connect-G6-058/route-architecture/docs/developer/g6-058-architecture-assessment.html",
       "reason": "Owner requested local HTML instead of Google Doc"
+    },
+    "targeted_live": {
+      "passed": 4,
+      "evidence": "docs/evidence/gate-6/installed-route-live-proof.json",
+      "scope": "Actual signed Mac Native QUIC SDK/server regressions; not original cell or matrix qualification"
     }
   }
 }

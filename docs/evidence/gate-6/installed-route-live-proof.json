@@ -1,0 +1,111 @@
+{
+  "updated_at": "2026-12-01T21:31:50.083214+00:00",
+  "scope": "Actual signed Mac Native QUIC SDK/server regressions; not original cell or matrix qualification",
+  "passed": 4,
+  "checks": [
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-act0fm4v/gate6_replacement_video-b2dcf85e05c0cf3b",
+        "--exact",
+        "sdk_handles::replacement_video_recovery::readiness::representative::initial_av::durable_established_av_keeps_decoding_while_matching_writer_and_sql_are_held",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "601b941609d74bd86010491ee2e21c5f2dca1561c5f95207280319870d7f1b10",
+      "pid": 55741,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 12.998,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-live/durable_established_av_keeps_decoding_while_matching_writer_and_sql_are_held.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "log_sha256": "d443c951ce15575887937ec1ee9f6a223f6dcab8f481579fc59f5410b391ca07",
+      "source": "2212df00 (production5c2ef43a)"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-act0fm4v/gate6_replacement_video-b2dcf85e05c0cf3b",
+        "--exact",
+        "sdk_handles::replacement_video_recovery::readiness::representative::initial_av::ephemeral_established_av_keeps_decoding_while_matching_writer_and_sql_are_held",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "601b941609d74bd86010491ee2e21c5f2dca1561c5f95207280319870d7f1b10",
+      "pid": 55794,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 12.749,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-live/ephemeral_established_av_keeps_decoding_while_matching_writer_and_sql_are_held.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "log_sha256": "057ceec09c5250543c87e9af9c2b5b6b8dca9509d658241ab3c12853e6714d70",
+      "source": "2212df00 (production5c2ef43a)"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-act0fm4v/gate6_replacement_video-b2dcf85e05c0cf3b",
+        "--exact",
+        "sdk_handles::replacement_video_recovery::readiness::representative::initial_av::ephemeral_signed_initial_six_source_av_revokes_only_the_affected_route",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "601b941609d74bd86010491ee2e21c5f2dca1561c5f95207280319870d7f1b10",
+      "pid": 55893,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 12.73,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-live/ephemeral_signed_initial_six_source_av_revokes_only_the_affected_route.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "log_sha256": "83d9d16ddd0ec277a0873323b8132843d26f32d1657949baae07568a9a1f1eb0",
+      "source": "2212df00 (production5c2ef43a)"
+    },
+    {
+      "command": [
+        "/private/tmp/g6058-installed-signed-act0fm4v/gate6_canonical_runtime-65e81cb48913a683",
+        "--exact",
+        "canonical_native_connections::consultation::groups::replacement::activation::continuation::production_paused_replacement_projection_target_revocation_refuses_without_old_revival",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "sha256": "c378882d80439fcbb7f2a7f855095a2eb27af9a1ffc53cf9d867a52e062fe2b9",
+      "pid": 56400,
+      "joined": true,
+      "exit_code": 0,
+      "outer_timeout": false,
+      "seconds": 25.54,
+      "log": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/installed-signed-debug-stack/production_paused_replacement_projection_target_revocation_refuses_without_old_revival.log",
+      "exact_test_result_observed": true,
+      "scope": "one targeted signed Mac SDK/server proof; not matrix",
+      "environment": {
+        "RUST_MIN_STACK": "8388608"
+      },
+      "fixture_note": "Debug libtest thread stack: finite signed HTTP setup overflowed the default stack; original application/cut deadlines unchanged. Original failed run retained separately.",
+      "log_sha256": "24a39baa88c2bd4862cd715dbf4abb21165862758c1e57b276f8ca870958e379",
+      "source": "2212df00 (production5c2ef43a)"
+    }
+  ],
+  "counterfactual": {
+    "receipt": "/Volumes/LaCie/Connect-G6-058/route-architecture/.local/baseline-held-writer/receipt.json",
+    "source": "ac30dbb7",
+    "failure": "Established route0 stopped decoding under unchanged matching writer",
+    "cleanup": "Baseline server/process joined; observer mutex poisoning caused secondary cleanup errors, corrected before positive tests"
+  },
+  "pending": [
+    "Post-cut held Writer/SQL after genuine VP8 fixture tail correction",
+    "Managed final-metadata retry cases",
+    "Selected-format and private/retained-SIP source integration",
+    "Actual Chrome, Firefox, WebTransport and SIP normal entry points",
+    "Eight original Mac-local cells on final combined candidate"
+  ],
+  "matrix_qualification": false,
+  "historical_matrix_result": {
+    "run": "98753311",
+    "passed": 6,
+    "failed": 5,
+    "blocked": 21
+  }
+}
