@@ -14,12 +14,17 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def seal_executable(source, destination, expected_sha256, *, pool=None):
+def seal_executable(source, destination, expected_sha256, *, pool=None, private_root=None):
     source, destination = Path(source), Path(destination)
     pool = Path(pool) if pool is not None else ROOT / '.local/gate-6/sealed-executables'
-    private = (ROOT / '.local').resolve()
+    private = (ROOT / '.local').resolve() if private_root is None else Path(private_root).resolve(strict=True)
+    if private_root is not None:
+        observed = Path(private_root).lstat()
+        if (not stat.S_ISDIR(observed.st_mode) or observed.st_uid != os.getuid()
+                or stat.S_IMODE(observed.st_mode) != 0o700):
+            raise ValueError('A fresh owner-private executable workspace is required')
     if not destination.resolve().is_relative_to(private) or not pool.resolve().is_relative_to(private):
-        raise ValueError('Keep sealed executables under ignored .local/')
+        raise ValueError('Keep sealed executables inside their private runtime workspace')
     if source.is_symlink() or not source.is_file() or digest(source) != expected_sha256:
         raise ValueError('Source executable changed before sealing')
     mode = stat.S_IMODE(source.stat().st_mode)

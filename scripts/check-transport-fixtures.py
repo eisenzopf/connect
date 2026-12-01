@@ -9,13 +9,16 @@ import re
 import runpy
 import signal
 import socket
+import stat
 import subprocess
+import tempfile
 import time
 import tomllib
 import traceback
 
 from lib.package_environment import fixture_environment
-from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, write_component
+from lib.matrix_storage import (MetadataReserve, GUARD_RESERVE_BYTES, HOST_RESERVE_BYTES,
+                                cell_budget, volume, write_component)
 from lib.sealed_executable import seal_executable
 from lib.transport_actors import CONTROLLERS, DEVICES, enroll_actors, exact
 from lib.transport_capture import NativeCapture
@@ -66,7 +69,25 @@ def record_server_exit(row, process, code, *, forced):
     return retired
 
 
-def main(actors=False, conversation=False, data_workload=False, signing_algorithm="EdDSA", network_profile="local", media_workload=False, host_capture=True, native_port=None, arm64_component=False, native_replacement_metadata_trace=False, native_replacement_commit_trace=False, native_packet_policy_trace=False, native_authority_summary=False, resource_cycles=1):
+def mac_local_scratch(parent):
+    parent = Path(parent)
+    info = parent.lstat()
+    if (not parent.is_absolute() or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("An existing user-owned private Mac scratch directory is required")
+    parent = parent.resolve(strict=True)
+    observed = volume(parent)
+    # Cargo remains in its existing target directory and the original retains
+    # its full evidence here. Neither allocation overlaps a local archive.
+    required = HOST_RESERVE_BYTES + sum(value for role, value in cell_budget().items()
+                                       if role not in {"build_growth", "archive_overlap"})
+    if observed["free_bytes"] < required or observed["available_inodes"] < 4096:
+        raise ValueError("Insufficient writable space for the original Mac runtime and evidence")
+    root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=parent))
+    return root, dict(directory=str(root), required_bytes=required, observation=observed)
+
+
+def main(actors=False, conversation=False, data_workload=False, signing_algorithm="EdDSA", network_profile="local", media_workload=False, host_capture=True, native_port=None, arm64_component=False, native_replacement_metadata_trace=False, native_replacement_commit_trace=False, native_packet_policy_trace=False, native_authority_summary=False, resource_cycles=1, mac_local_scratch_parent=None):
     assert type(resource_cycles) is int and resource_cycles in (1, 3)
     assert resource_cycles == 1 or media_workload
     global PRIVATE, OUTPUT
@@ -80,9 +101,15 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
     assert not native_authority_summary or media_workload
     assert type(native_packet_policy_trace) is bool
     assert not native_packet_policy_trace or media_workload
+    base, scratch = BASE, None
+    if mac_local_scratch_parent is not None:
+        if platform.system() != "Darwin" or network_profile != "local" or not media_workload:
+            raise ValueError("Alternate scratch is limited to the Mac-local native media component")
+        base, scratch = mac_local_scratch(mac_local_scratch_parent)
+        print(json.dumps(dict(mac_local_native_scratch=str(base))), flush=True)
     if media_workload:
         data_workload = actors = conversation = True
-        PRIVATE, OUTPUT = BASE / "private/media", BASE / "evidence/media"
+        PRIVATE, OUTPUT = base / "private/media", base / "evidence/media"
     elif data_workload:
         actors = conversation = True
         PRIVATE, OUTPUT = BASE / "private/data", BASE / "evidence/data"
@@ -139,6 +166,8 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(), passed=False, checks=[], commands=[],
         servers=[], native_programme_started=False, signing_algorithm=signing_algorithm, network_profile=network_profile, host=host, task_complete=False, matrix_qualified=False, cell_qualified=False, whole_gate_qualified=False,
         scope="Native macOS-arm64 or Ubuntu24.04 ARM64 production CLI configuration and public Node SDK native stages. Optional data workload holds six actual data Connections across four participants/two Sessions, transfers six64KiB payloads, observes the owned UDP listener and actual client/server topology and requires private packet capture. Optional media workload adds six Opus/VP8 sources with an independently decoded 60-second native component. Paired AV-sync, live upgrade/replacement media ownership, browser, complete remote transport cells, SIP, TURN and model/provider execution remain unqualified. All complete matrix cells remain unqualified.")
+    if scratch is not None:
+        report["mac_local_scratch"] = scratch
     report["arm64_component_only"] = arm64_component
     report["native_replacement_metadata_trace_requested"] = native_replacement_metadata_trace
     report["native_replacement_commit_trace_requested"] = native_replacement_commit_trace or native_replacement_metadata_trace
@@ -206,7 +235,8 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             server_platform=server_platform, client_platform=server_platform,
             server_binary_sha256=report["binary_sha256"])
         binary = PRIVATE / "connect"
-        seal_executable(targets[0], binary, report["binary_sha256"], pool=PRIVATE / "sealed")
+        seal_executable(targets[0], binary, report["binary_sha256"], pool=PRIVATE / "sealed",
+                        private_root=base if scratch is not None else None)
         if media_workload and not mac_remote:
             phase = "compile-independent-physical-media-peer"
             peer_log = PRIVATE / "peer-compile.log"
@@ -228,7 +258,8 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             assert len(peers) == 1
             report["peer_binary_sha256"] = digest(peers[0])
             peer = PRIVATE / "physical-media-peer"
-            seal_executable(peers[0], peer, report["peer_binary_sha256"], pool=PRIVATE / "sealed")
+            seal_executable(peers[0], peer, report["peer_binary_sha256"], pool=PRIVATE / "sealed",
+                            private_root=base if scratch is not None else None)
 
         if mac_remote:
             phase = "owned-mac-linux-client-setup"
@@ -1029,6 +1060,8 @@ if __name__ == "__main__":
     parser.add_argument("--native-port", type=int, help="Explicit local media fixture UDP port for separately owned packet capture")
     parser.add_argument("--signing-algorithm", choices=("EdDSA", "ES256"), default="EdDSA", help="Generate and exercise the exact server/operator/actor signing cohort")
     parser.add_argument("--network-profile", choices=("local", "remote"), default="local", help="Owned native loopback or isolated Ubuntu systemd/network-namespace fixture")
+    parser.add_argument("--mac-local-scratch-parent", type=Path,
+                        help="Run one Mac-local native media component in a fresh directory on an admitted private volume")
     args = parser.parse_args()
     if args.resource_cycles == 3 and not args.media_workload:
         parser.error("--resource-cycles=3 requires the full media workload")
@@ -1044,4 +1077,6 @@ if __name__ == "__main__":
         parser.error("--without-host-capture requires the explicit local --media-workload component")
     if args.native_port is not None and (not args.media_workload or args.network_profile != "local" or not 1024 <= args.native_port <= 65535):
         parser.error("--native-port requires an explicit local media fixture port in1024..65535")
-    raise SystemExit(main(args.actors, args.conversation, args.data_workload, args.signing_algorithm, args.network_profile, args.media_workload, not args.without_host_capture, args.native_port, args.arm64_component, args.trace_replacement_metadata, args.trace_replacement_commit, args.trace_packet_policy, resource_cycles=args.resource_cycles))
+    if args.mac_local_scratch_parent and (platform.system() != "Darwin" or not args.media_workload or args.network_profile != "local"):
+        parser.error("--mac-local-scratch-parent requires a Mac-local media workload")
+    raise SystemExit(main(args.actors, args.conversation, args.data_workload, args.signing_algorithm, args.network_profile, args.media_workload, not args.without_host_capture, args.native_port, args.arm64_component, args.trace_replacement_metadata, args.trace_replacement_commit, args.trace_packet_policy, resource_cycles=args.resource_cycles, mac_local_scratch_parent=args.mac_local_scratch_parent))

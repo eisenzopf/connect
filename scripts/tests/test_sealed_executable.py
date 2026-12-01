@@ -59,6 +59,23 @@ class SealedExecutableTests(unittest.TestCase):
             self.make('first')
         self.assertEqual(seal.digest(first), self.sha)
 
+    def test_explicit_runtime_root_is_private_and_contains_the_pool_and_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / 'server'
+            pool = root / 'pool'
+            with self.assertRaisesRegex(ValueError, 'private runtime workspace'):
+                seal.seal_executable(self.source, destination, self.sha, pool=pool)
+            with self.assertRaisesRegex(ValueError, 'private runtime workspace'):
+                seal.seal_executable(self.source, destination, self.sha,
+                                     pool=self.pool, private_root=root)
+            root.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'owner-private'):
+                seal.seal_executable(self.source, destination, self.sha, pool=pool, private_root=root)
+            root.chmod(0o700)
+            seal.seal_executable(self.source, destination, self.sha, pool=pool, private_root=root)
+            self.assertEqual(seal.digest(destination), self.sha)
+
 
 if __name__ == '__main__':
     unittest.main()
