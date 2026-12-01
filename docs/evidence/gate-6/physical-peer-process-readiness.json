@@ -1,0 +1,134 @@
+{
+  "format": "connect/physical-peer-readiness-verification/1",
+  "scope": "Mac arm64 fixture process readiness and ownership only; no sockets, codecs, transport or media qualification.",
+  "peer_build_source_revision": "5017c79eb696d69e971d644b3196d3eb63abb1c2",
+  "fixture_source_revision": "c2063670f2659a46c97ccd19091865bd75affa5c",
+  "peer_source_tree_unchanged": true,
+  "base_revision": "8fde3ac30636252f84bfb6fa8ba045c0c74f112c",
+  "source_lock_sha256": "aff3de48123978efa7d0478066266c48321c4b5b61d0e84dea1a865d9ca9f7dc",
+  "release_peer_sha256": "6eb21931b68a175d9e8adaeffe2426732091ce1c2f0d807525009243cd7efc4f",
+  "release_peer_bytes": 24481088,
+  "verification": {
+    "node_fixture_tests": 59,
+    "node_passed": 59,
+    "node_failed": 0,
+    "node_skipped": 0,
+    "python_fixture_archive_matrix_tests": 55,
+    "python_passed": 55,
+    "actual_release_processes": 16,
+    "actual_release_processes_joined": 16,
+    "forced_release_processes": 0,
+    "cases": [
+      {
+        "case": "cooperative-cancel",
+        "processes": 4,
+        "application_entry_ms": [
+          361.312,
+          12.673,
+          12.671,
+          12.641
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "readiness_passed": true,
+        "all_processes_joined": true
+      },
+      {
+        "case": "one-shot-activation-normal-replacement-source-refusal",
+        "processes": 4,
+        "application_entry_ms": [
+          12.856,
+          12.625,
+          12.664,
+          12.696
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "readiness_passed": true,
+        "all_processes_joined": true
+      },
+      {
+        "case": "parent-eof",
+        "processes": 4,
+        "application_entry_ms": [
+          11.946,
+          12.63,
+          12.737,
+          12.686
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "readiness_passed": true,
+        "all_processes_joined": true
+      },
+      {
+        "case": "bounded-dormant-expiry",
+        "processes": 4,
+        "application_entry_ms": [
+          12.847,
+          12.636,
+          12.925,
+          12.649
+        ],
+        "exit_codes": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "readiness_passed": false,
+        "all_processes_joined": true
+      }
+    ]
+  },
+  "preserved_deadlines": {
+    "application_entry_ms": 5000,
+    "standby_max_ms": 120000,
+    "original_replace_ms": 8000,
+    "programme_ms": 62000,
+    "retirement_cutoff_ms": 67000
+  },
+  "original_operations_preserved": true,
+  "retained_external_runs": [
+    {
+      "log": ".local/fixture-readiness/sealed-fixture-regressions.log",
+      "passed": 59,
+      "failed": 0
+    },
+    {
+      "log": ".local/fixture-readiness/sealed-fixture-regressions-final.log",
+      "passed": 56,
+      "failed": 3,
+      "failures": [
+        "unchanged synthetic one-second early-exit read deadline",
+        "unchanged original eight-second activation cutoff",
+        "deliberate ten-second standby cohort expired before final process-group inventory"
+      ]
+    }
+  ],
+  "final_internal_scratch_duration_ms": 17823.729791,
+  "private_receipt": ".local/fixture-readiness/receipt-final.json",
+  "verified_archive": ".local/fixture-readiness/internal-proof",
+  "archive_files": 60,
+  "not_run": [
+    "actual QUIC or codec setup",
+    "signed Native programme",
+    "eight Mac-local cells",
+    "Linux/ARM VM",
+    "32-cell matrix"
+  ],
+  "cell_qualified": false,
+  "whole_gate_qualified": false
+}

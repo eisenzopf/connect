@@ -530,3 +530,15 @@ Process-only and controller evidence qualify this startup boundary only. They
 cannot establish QUIC setup, media continuity, independent decoding, original
 handoff quality, a Mac media cell, or the full matrix. Those remain the separately
 scheduled integration checks.
+
+The verified Mac process receipt is
+[`physical-peer-process-readiness.json`](../evidence/gate-6/physical-peer-process-readiness.json).
+All 59 fixture/controller cases and all 55 original fixture/archive/matrix-wiring
+checks pass. Four actual release cohorts cover cancellation, one-shot normal
+replacement-consumer activation, parent EOF and deliberate dormant expiry; all
+16 original processes joined without force. The expiry cohort correctly records
+failed readiness with completed physical joins. Timed internal-scratch markers
+were copied to a verified 60-file external archive before scratch retirement.
+An earlier external-scratch rerun retains its three unchanged-deadline failures;
+its original roots were not replayed and its verdict is not replaced by the
+passing internal-scratch run. Actual signed media integration remains unrun.
