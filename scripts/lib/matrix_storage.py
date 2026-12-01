@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 import uuid
@@ -184,6 +186,30 @@ def volume(path):
                 free_bytes=usage.free, available_inodes=filesystem.f_favail)
 
 
+def owned_vm_backing():
+    """Follow Colima's selected profile, including a relocated Lima directory."""
+    instance = 'colima-connect-gate6'
+    config = subprocess.check_output(
+        ['colima', '--profile', 'connect-gate6', 'ssh-config'], text=True, timeout=10)
+    selected = False
+    sockets = []
+    for line in config.splitlines():
+        directive, *values = shlex.split(line, comments=True) or ['']
+        if directive.lower() == 'host':
+            selected = values == [instance]
+        elif selected and directive.lower() == 'controlpath':
+            sockets.extend(values)
+    if len(sockets) != 1:
+        raise ValueError('Exact owned VM SSH control path unavailable')
+    socket = Path(sockets[0])
+    if not socket.is_absolute() or socket.name != 'ssh.sock' or socket.parent.name != instance:
+        raise ValueError('Exact owned VM SSH control path differs')
+    disk = socket.with_name('disk')
+    if not disk.is_file() or disk.is_symlink():
+        raise ValueError('Exact owned VM backing disk unavailable')
+    return disk.resolve(strict=True)
+
+
 def admit(observed, required_bytes, *, required_by_role=None):
     """All three observations are mandatory; logical guest capacity is no proxy."""
     reasons = []
@@ -194,10 +220,24 @@ def admit(observed, required_bytes, *, required_by_role=None):
             reasons.append(role + '-observation-unavailable')
         elif value['free_bytes'] < (required_by_role or {}).get(role, required_bytes) + reserve or value['available_inodes'] < 4096:
             reasons.append(role + '-storage-headroom-unavailable')
-    return dict(admitted=not reasons, reasons=reasons, required_bytes=required_bytes,
+    backing, spool = observed.get('backing', {}), observed.get('spool', {})
+    shared_required = None
+    if (not reasons and type(backing.get('device')) is int
+            and backing['device'] == spool.get('device')):
+        # Guest writes expand the VM disk while the spool takes retained
+        # evidence. Both allocations consume the same host free space here.
+        shared_required = (sum((required_by_role or {}).get(role, required_bytes)
+                               for role in ('backing', 'spool'))
+                           + max(HOST_RESERVE_BYTES, SPOOL_RESERVE_BYTES))
+        if min(backing['free_bytes'], spool['free_bytes']) < shared_required:
+            reasons.append('shared-backing-spool-storage-headroom-unavailable')
+    result = dict(admitted=not reasons, reasons=reasons, required_bytes=required_bytes,
                 required_by_role=required_by_role or {role:required_bytes for role in ('guest','backing','spool')},
                 operational_reserves=dict(backing=HOST_RESERVE_BYTES, spool=SPOOL_RESERVE_BYTES),
                 observations=observed)
+    if shared_required is not None:
+        result['shared_backing_spool_required_bytes'] = shared_required
+    return result
 
 
 def archive_budget(entries):
@@ -291,18 +331,16 @@ def metadata_failure(value):
 class CoordinatorStorage:
     """One original coordinator services fresh admission and a serial drain."""
     def __init__(self, root, output, run_directory, revision):
-        import subprocess
         self.root, self.output = Path(root), Path(output)
         self.source_revision,self.run_directory=revision,str(run_directory)
+        self.backing = owned_vm_backing()
+        backing_stat = self.backing.lstat()
+        self.backing_identity = (backing_stat.st_dev, backing_stat.st_ino)
         sync_directory(self.output.parent)
         base = Path.home() / '.codex/tmp'
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory = Path(tempfile.mkdtemp(prefix='connect-matrix-storage-', dir=base))
         self.token = uuid.uuid4().hex
-        self.backing = Path.home() / '.colima/_lima/colima-connect-gate6/disk'
-        if not self.backing.is_file() or self.backing.is_symlink():
-            raise ValueError('Exact owned VM backing disk unavailable')
-        self.backing_identity = (self.backing.stat().st_dev, self.backing.stat().st_ino)
         self.reserve = MetadataReserve(self.directory / 'metadata.reserve')
         self.handled, self.failures = [], []
         atomic_json(self.directory / 'config.json', dict(token=self.token, source_revision=revision,
@@ -328,7 +366,6 @@ class CoordinatorStorage:
                     CONNECT_MATRIX_STORAGE_TOKEN=self.token)
 
     def remote_command(self, action, payload):
-        import subprocess
         result = subprocess.run(['colima','--profile','connect-gate6','ssh','--','python3','-B',
             '/workspace/scripts/lib/matrix_storage.py','--control',action],
             input=json.dumps(payload).encode(),capture_output=True,timeout=30,check=True)
@@ -349,7 +386,9 @@ class CoordinatorStorage:
         return value['matrix']
 
     def observe(self):
-        if (self.backing.stat().st_dev, self.backing.stat().st_ino) != self.backing_identity:
+        backing_stat = self.backing.lstat()
+        if (not stat.S_ISREG(backing_stat.st_mode)
+                or (backing_stat.st_dev, backing_stat.st_ino) != self.backing_identity):
             raise ValueError('Actual original VM backing inode changed')
         return dict(backing=volume(self.backing), spool=volume(self.output))
 

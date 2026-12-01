@@ -172,7 +172,8 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                 except Exception as error:
                     if hasattr(lease, "complete_unentered"):
                         lease.complete_unentered()
-                    storage_backpressure = dict(cell_id=cell["id"],reason="permanent-storage-admission-refusal")
+                    # This cell has no closed evidence to drain. The next
+                    # cell must take its own fresh storage observation.
                     cell.update(status="blocked", reason="storage-preflight-before-component-entry")
                     cell["execution"].update(attempted=False, component_owner_started=False,
                                               storage_admission=getattr(error, "observation", dict(
@@ -200,6 +201,7 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                     # The expanded preflight receipt is the evidence. There is
                     # no guest payload or joined media programme to archive.
                     cell.update(status="blocked", reason="storage-preflight-before-guest-entry")
+                    cell["execution"]["guest_preflight_custody"] = guest
                     cell["check_results"] = {
                         name: blocked("storage-preflight", category="environment")
                         for name in cell["required_checks"]

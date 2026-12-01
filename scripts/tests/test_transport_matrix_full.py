@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -296,6 +296,31 @@ class FullMatrix(unittest.TestCase):
                 archive.assert_not_called()
         self.assertEqual(visited, [cell["id"] for cell in selected])
         self.assertTrue(all(cell["reason"] == "storage-preflight-before-guest-entry" for cell in selected))
+        self.assertTrue(all(cell["execution"]["guest_preflight_custody"]["original_vm_lease_joined"]
+                            for cell in selected))
+
+    def test_arm_preflight_refusal_preserves_next_original_storage_observation(self):
+        matrix = self.configured("ubuntu24-arm64")
+        selected = [cell for cell in matrix["cells"] if cell["execution"]["runnable"]][:2]
+        refusal = dict(admitted=False, reasons=["backing-storage-headroom-unavailable"])
+        available = dict(admitted=True, reasons=[])
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(driver.platform, "system", return_value="Linux"), \
+                patch.object(driver, "GuardedVmWorkloadLease") as lease, \
+                patch.object(driver, "evaluate_cell") as evaluate:
+            output = Path(temp)
+            lease.return_value.blocked = False
+            preflight = Mock(side_effect=[driver.StorageAdmissionError(refusal), available])
+            execute = Mock(return_value=({"passed": True}, "b" * 64, 0))
+            driver.execute_selected(matrix, [cell["id"] for cell in selected], output, execute,
+                                    storage_admit=preflight)
+        lease.return_value.complete_unentered.assert_called_once()
+        self.assertEqual(preflight.call_count, 2)
+        execute.assert_called_once_with(selected[1])
+        evaluate.assert_called_once()
+        self.assertEqual(selected[0]["reason"], "storage-preflight-before-component-entry")
+        self.assertEqual(selected[0]["execution"]["storage_admission"], refusal)
+        self.assertEqual(selected[1]["execution"]["storage_admission"], available)
 
     def test_environment_block_is_not_a_failed_or_executed_behavior_check(self):
         matrix = configure_execution(inventory(ROOT, "a" * 40),

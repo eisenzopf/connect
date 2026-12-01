@@ -40,6 +40,36 @@ class StorageAdmission(unittest.TestCase):
             else:observed['spool']['available_inodes'] = 0
             self.assertFalse(storage.admit(observed, 1)['admitted'])
 
+    def test_shared_backing_and_spool_reserve_both_allocations(self):
+        observed = self.observation(11 * storage.GIB)
+        observed['backing']['device'] = observed['spool']['device'] = 7
+        required = 2 * storage.GIB
+        result = storage.admit(observed, required)
+        self.assertEqual(result['reasons'], ['shared-backing-spool-storage-headroom-unavailable'])
+        self.assertEqual(result['shared_backing_spool_required_bytes'], 12 * storage.GIB)
+        observed['backing']['free_bytes'] = observed['spool']['free_bytes'] = 12 * storage.GIB
+        self.assertTrue(storage.admit(observed, required)['admitted'])
+
+    def test_backing_follows_colima_profile_and_refuses_disk_symlink(self):
+        with tempfile.TemporaryDirectory(prefix='external lima ') as temp:
+            profile = Path(temp).resolve() / 'colima-connect-gate6'
+            profile.mkdir()
+            disk = profile / 'disk'
+            disk.write_bytes(b'owned-disk')
+            config = (
+                'Host colima-connect-gate6\n'
+                f'  ControlPath "{profile / "ssh.sock"}"\n'
+                'Host other\n  ControlPath "/unrelated/ssh.sock"\n'
+            )
+            with patch.object(storage.subprocess, 'check_output', return_value=config) as get_config:
+                self.assertEqual(storage.owned_vm_backing(), disk)
+                get_config.assert_called_once_with(
+                    ['colima', '--profile', 'connect-gate6', 'ssh-config'], text=True, timeout=10)
+                disk.rename(profile / 'other-file')
+                disk.symlink_to(profile / 'other-file')
+                with self.assertRaises(ValueError):
+                    storage.owned_vm_backing()
+
     def test_budget_discloses_sources_three_cycles_build_and_archive_overlap(self):
         budget = storage.cell_budget()
         self.assertEqual(budget['raw_programmes'], 3856896000)
@@ -133,8 +163,9 @@ class OriginalLeaseOrdering(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(driver.platform,'system',return_value='Linux'), \
                 patch.object(driver,'GuardedVmWorkloadLease',return_value=Lease()),patch.object(driver,'summarize'):
             driver.execute_selected(matrix,['original','later'],Path(temp),lambda _:self.fail('component started'),storage_admit=reject)
-        self.assertEqual(events,['lease','admission','unentered','release'])
+        self.assertEqual(events,['lease','admission','unentered','release'] * 2)
         self.assertEqual(later['status'],'blocked');self.assertFalse(later['execution']['attempted'])
+        self.assertEqual(later['reason'],'storage-preflight-before-component-entry')
         self.assertEqual(cell['status'],'blocked');self.assertFalse(cell['execution']['attempted'])
         self.assertEqual(cell['check_results']['media']['status'],'blocked')
 
