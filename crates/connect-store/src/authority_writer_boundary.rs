@@ -91,6 +91,9 @@ impl State {
             .create_scalar_function(FUNCTION, 2, FunctionFlags::SQLITE_UTF8, move |context| {
                 let kind = context.get::<String>(0)?;
                 let id = context.get::<Option<String>>(1)?;
+                if kind == "owned-record-reservation" {
+                    return Ok(i64::from(state.permits("record", id.as_deref())));
+                }
                 if !state.permits(&kind, id.as_deref()) {
                     return Err(rusqlite::Error::UserFunctionError(Box::new(
                         std::io::Error::new(
