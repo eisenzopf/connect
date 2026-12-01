@@ -89,6 +89,30 @@ fn voice_context_uses_invocation_ceiling_and_persists_exact_source_selection() {
 }
 
 #[test]
+fn ordinary_voice_context_is_bound_to_the_current_session_after_persistence() {
+    let m = setup();
+    let session = m.accepted_outbound("ordinary-voice", false);
+    let context =
+        m.f.store
+            .prepare_vapi_session_context(&m.f.key.id, &session.id)
+            .unwrap();
+    assert!(context.json.contains("HISTORY-CANARY"));
+    assert_eq!(count(&m), 1);
+    m.f.store
+        .revalidate_vapi_session_context(&m.f.key.id, &session.id, &context.delivery_id)
+        .unwrap();
+
+    let actor = m.f.store.authenticate(&m.f.key.token).unwrap();
+    m.f.store.revoke(&actor, &m.f.key.id).unwrap();
+    assert!(m
+        .f
+        .store
+        .revalidate_vapi_session_context(&m.f.key.id, &session.id, &context.delivery_id)
+        .is_err());
+    assert_eq!(count(&m), 1);
+}
+
+#[test]
 fn current_revocation_and_terminal_task_prevent_new_voice_context_intents() {
     for cancel in [false, true] {
         let m = setup();
