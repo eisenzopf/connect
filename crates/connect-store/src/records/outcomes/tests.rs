@@ -11,7 +11,7 @@ impl Fixture {
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         {
-            let c = store.connection().unwrap();
+            let c = crate::records::record_fixture_writer(&store, "conv_one", &["id_a", "id_b"]);
             c.execute_batch("INSERT INTO identities(id,alias,capabilities) VALUES('id_a','a','[]'),('id_b','b','[]');
     INSERT INTO conversations(id) VALUES('conv_one');
     INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES('conv_one','id_a','part_a','participant'),('conv_one','id_b','part_b','participant');
@@ -20,8 +20,11 @@ impl Fixture {
         }
         Self { _dir: dir, store }
     }
+    fn writer(&self) -> crate::installation_ownership::ConnectionGuard<'_> {
+        crate::records::record_fixture_writer(&self.store, "conv_one", &[])
+    }
     fn end(&self, state: &str) {
-        self.store.connection().unwrap().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).unwrap();
+        self.writer().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).unwrap();
     }
     fn pending(&self) -> RecordIntent {
         let id = self.store.pending_record_intents(1).unwrap().pop().unwrap();
@@ -38,7 +41,7 @@ fn terminal_intent_is_atomic_stable_and_frozen_for_every_terminal_state() {
     for state in ["ended", "rejected", "cancelled", "failed"] {
         let f = Fixture::new();
         {
-            let mut c = f.store.connection().unwrap();
+            let mut c = f.writer();
             let tx = c.transaction().unwrap();
             tx.execute("UPDATE sessions SET state=?1 WHERE id='sess_one'", [state])
                 .unwrap();
@@ -66,7 +69,7 @@ fn terminal_intent_is_atomic_stable_and_frozen_for_every_terminal_state() {
             2
         );
         assert_eq!(original.snapshot["audience"].as_array().unwrap().len(), 2);
-        let c = f.store.connection().unwrap();
+        let c = f.writer();
         c.execute_batch(
             "UPDATE sessions SET ended_reason='later-reason',updated_at=300 WHERE id='sess_one';
    UPDATE session_participants SET state='left' WHERE session_id='sess_one';
@@ -153,7 +156,7 @@ fn finalization_commits_record_epochs_and_snapshot_release_or_rolls_back_all_of_
 #[test]
 fn initial_terminal_insert_freezes_only_original_prescribed_session_audience() {
     let f = Fixture::new();
-    let c = f.store.connection().unwrap();
+    let c = f.writer();
     for (id, mode) in [
         ("sess_default", "participants"),
         ("sess_explicit", "explicit"),
@@ -178,7 +181,7 @@ fn initial_terminal_insert_freezes_only_original_prescribed_session_audience() {
 fn outcome_slot_remains_available_at_the_ordinary_record_capacity() {
     let f = Fixture::new();
     {
-        let mut c = f.store.connection().unwrap();
+        let mut c = f.writer();
         let tx = c.transaction().unwrap();
         for index in 0..MAX_RECORDS - 1 {
             tx.execute("INSERT INTO session_records(uuid,tenant_id,conversation_id,session_id,location,revision,body,manifest,body_hash,manifest_hash) VALUES(?1,'tnt_default','conv_one','sess_one',?2,1,X'7B7D',X'7B7D','fixture','fixture')",params![format!("fixture_{index}"),format!("fixture:{index}")]).unwrap();

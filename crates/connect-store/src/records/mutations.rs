@@ -438,7 +438,7 @@ mod tests {
                 .issue(&owner, crate::Scope::operator(), crate::now() + 3600)
                 .unwrap()
                 .id;
-            let c = store.connection().unwrap();
+            let c = crate::records::record_fixture_writer(&store, "conv_record", &[&owner, &peer]);
             c.execute("INSERT INTO conversations(id) VALUES('conv_record')", [])
                 .unwrap();
             c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES('conv_record',?1,'part_a','participant'),('conv_record',?2,'part_b','participant')",params![owner,peer]).unwrap();
