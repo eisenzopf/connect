@@ -513,6 +513,7 @@ impl Runtime {
                 // Drops ALL returned callback leases through sync Core return,
                 // then actual Invocation/authority/role before bank/controller Arcs.
                 drop(installed);
+                drop(private);
                 drop(i);
                 drop(roles);
                 result
