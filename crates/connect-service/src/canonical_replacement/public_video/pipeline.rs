@@ -475,6 +475,7 @@ impl Runtime {
                     terminal(root, "initial-picture", stream_kind(&error));
                     stream_error(error)
                 })?;
+            let mut previous_picture_at = tokio::time::Instant::now();
             self.record_public_video_phase(root, started, Stage::CutBoundPostF)
                 .await
                 .map_err(|error| {
@@ -491,6 +492,7 @@ impl Runtime {
                 // be lost. Waiting owns no Store Reader, role mutex or packet grant.
                 let notified = p.ready_signal.notified();
                 tokio::pin!(notified);
+                notified.as_mut().enable();
                 // Seeing the marker alone does not prove its capturing handler
                 // released signed Reader aliases. Pair Acquire with that winner's
                 // post-drop Release before any standalone metadata admission.
@@ -508,7 +510,9 @@ impl Runtime {
                         // A genuine signed Ready already proves complete native
                         // submission; wait only for its actual reader release.
                         if p.ready.get().is_none() {
-                            if let Err(error) = finish_warm_invocation(self, root, until, warm.request_recovery_picture().await).await {
+                            let result = finish_warm_invocation(self, root, until, warm.request_recovery_picture().await).await;
+                            previous_picture_at = tokio::time::Instant::now();
+                            if let Err(error) = result {
                                 // This optional hint is terminal and never retried.
                                 // It cannot reject an earned Ready or replace the
                                 // original readiness/cancellation/deadline checks.
@@ -528,6 +532,16 @@ impl Runtime {
                     error
                 })?;
             if frontier.requires_final_seal() {
+                if withdrawal.is_some() {
+                    // Let the encoder’s previous request window elapse while OLD still flows.
+                    super::bridge_activation::wait_for_post_cut_picture_turn(
+                        previous_picture_at,
+                        root.deadline,
+                        &self.stop,
+                        &cancel,
+                    )
+                    .await?;
+                }
                 // Readiness is durable and the original handler has released its
                 // readers. Take fresh drain-compatible authority for the exact
                 // old egress, then release it before waiting for the new picture.
