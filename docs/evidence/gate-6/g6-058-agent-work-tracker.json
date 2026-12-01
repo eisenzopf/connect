@@ -14275,7 +14275,7 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T20:57:59.559869+00:00",
+    "updated_at": "2026-12-01T21:08:30.562694+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
@@ -14295,7 +14295,22 @@
         "state": "component-verified-followup-in-progress",
         "verified": "125 Store checks plus39 exact RTP/Data scope checks",
         "remaining": "Selected physical Core/Service and browser widening staged through db17b097; combined compile and live proof pending",
-        "recent_verified": "Selected-codec regression, 27 authority-writer checks, two retention checks and both corrected reconnect fixture cases passed"
+        "recent_verified": "Selected-codec regression, 27 authority-writer checks, two retention checks and both corrected reconnect fixture cases passed",
+        "subtasks": [
+          {
+            "id": "PRIVATE-ESTABLISHED",
+            "owner": "/root/ephemeral_store",
+            "state": "cause-confirmed-implementing",
+            "cause": "Applied private consultation remains excluded from installed RTP and uses native snapshot writer-intent lifetime",
+            "source_evidence": [
+              "crates/connect-store/src/connection_control/private_consultation/active.rs",
+              "crates/connect-service/src/canonical_media/established_native.rs",
+              "crates/connect-service/src/canonical_media/native_snapshots.rs",
+              "crates/connect-store/src/media_authorization.rs"
+            ],
+            "required_verification": "Exact private audience and expiry; actual A/V during benign matching Writer/SQL holds; affected-only revoke and private return/cutoff; no widening to public routes"
+          }
+        ]
       },
       {
         "id": "RA-03",
