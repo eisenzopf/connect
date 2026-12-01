@@ -567,7 +567,7 @@ impl Drop for Process {
 }
 
 #[test]
-fn actual_child_process_revocation_waits_for_parent_delivery_guard_and_admin_open_preserves_runtime(
+fn external_administration_refuses_live_write_and_local_revoke_waits_for_delivery(
 ) {
     let f = Fixture::new();
     let Outcome::Conversation(conversation) = f
@@ -648,8 +648,11 @@ fn actual_child_process_revocation_waits_for_parent_delivery_guard_and_admin_ope
             &AuthorityWait::new(Duration::from_secs(1)),
         )
         .unwrap();
-    let mut child = Process::start(&f, "revoke");
+    let mut child = Process::start(&f, "admin-revoke");
     child.line("FENCE READY");
+    child.go();
+    child.line("FENCE REFUSED");
+    child.finish();
     let current: (String, u64, String) = c
         .query_row(
             "SELECT state,generation,observed_runtime_id FROM connections WHERE id='connection'",
@@ -661,13 +664,15 @@ fn actual_child_process_revocation_waits_for_parent_delivery_guard_and_admin_ope
         current,
         ("active".into(), 3, f.store.runtime_epoch().into())
     );
-    child.go();
+    let peer = f.peer();
+    let admin = peer.revalidate(&f.admin).unwrap();
+    let user = f.user.clone();
+    let owner = std::thread::spawn(move || peer.revoke(&admin, &user));
     waiting(&f.store, &f.scope(AuthorityMode::Write));
     assert!(f.store.revalidate(&f.user).is_ok());
-    assert!(child.child.try_wait().unwrap().is_none());
+    assert!(!owner.is_finished());
     drop(read);
-    child.line("FENCE COMMITTED");
-    child.finish();
+    owner.join().unwrap().unwrap();
     assert!(f.store.revalidate(&f.user).is_err());
 }
 
@@ -712,11 +717,27 @@ fn process_worker() {
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
-        store
-            .revoke(&store.revalidate(&admin).unwrap(), &user)
-            .unwrap();
-        println!("FENCE COMMITTED");
-        std::io::stdout().flush().unwrap();
+        if role == "writer-fence" {
+            // Use the real cross-process file writer without attempting a
+            // mutation from an administration process which owns no runtime.
+            let identity = store.revalidate(&user).unwrap().identity_id;
+            let _writer = store
+                .acquire_authority(
+                    &[AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap()],
+                    &AuthorityWait::new(Duration::from_secs(2)),
+                )
+                .unwrap();
+            println!("FENCE WRITER HELD");
+            std::io::stdout().flush().unwrap();
+        } else {
+            assert_eq!(role, "admin-revoke");
+            let failure = store
+                .revoke(&store.revalidate(&admin).unwrap(), &user)
+                .unwrap_err();
+            assert_eq!(failure.code, "installation-busy");
+            println!("FENCE REFUSED");
+            std::io::stdout().flush().unwrap();
+        }
     }
 }
 
@@ -976,7 +997,7 @@ fn cross_process_scope_invalidation(check_disjoint: bool) {
     let other_queued = other_lease.as_ref().map(|lease| lease.stamp());
     let other_before = other_refreshes.load(Ordering::Relaxed);
     let queued = lease.stamp();
-    let mut child = Process::start(&f, "revoke");
+    let mut child = Process::start(&f, "writer-fence");
     child.line("FENCE READY");
     child.go();
     waiting(&f.store, &f.scope(AuthorityMode::Write));
@@ -997,8 +1018,9 @@ fn cross_process_scope_invalidation(check_disjoint: bool) {
         _ => !check_disjoint,
     };
     drop(lease);
-    child.line("FENCE COMMITTED");
+    child.line("FENCE WRITER HELD");
     child.finish();
+    f.store.revoke(&f.store.revalidate(&f.admin).unwrap(), &f.user).unwrap();
     let rejected_revoked_credential = f.store.revalidate(&f.user).is_err();
     let rejected_old_work = handle.admit_original(queued).is_err();
     let disjoint_never_rederived = other_refreshes.load(Ordering::Relaxed) == other_before;
