@@ -340,7 +340,9 @@ impl Store {
         let needed = {
             let c = self.try_connection()?;
             bound(self, &c, context)?;
-            scopes(self, &c, context, false)?
+            let mut scopes = scopes(self, &c, context, false)?;
+            scopes.extend(captured_record_scopes(&c, context)?);
+            AuthorityScope::merged(&scopes)?
         };
         let held = self.try_acquire_authority(&needed)?;
         let c = self.try_connection()?;
@@ -429,6 +431,10 @@ impl Store {
             }
             .map_err(|_| Error::forbidden())?;
         let view: ContextView = serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
+        let records = crate::records::context::view_record_scopes(&view)?;
+        if !self.authority_covers(&held, &records) {
+            return Err(Error::forbidden());
+        }
         let current = crate::context::view_for_private_scope_at(
             self,
             c,
@@ -464,7 +470,9 @@ impl Store {
         if crate::now() >= expires_at {
             return Err(Error::forbidden());
         }
-        let mutation_hint = scopes_for_facts(self, c, context, &facts, true)?;
+        let mut mutation_hint = scopes_for_facts(self, c, context, &facts, true)?;
+        mutation_hint.extend(records);
+        let mutation_hint = AuthorityScope::merged(&mutation_hint)?;
         Ok(PrivateProviderRead {
             context: context.clone(),
             mutation_hint,

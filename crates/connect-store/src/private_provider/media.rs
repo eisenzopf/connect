@@ -83,8 +83,8 @@ impl Store {
             params![receipt.delivery,receipt.attempt,receipt.provider_ref], |r|r.get(0),
         ).map_err(|_|Error::forbidden())?;
         let facts = resolve(self, c, context)?;
-        authorize_memory(self, c, &facts, context, &encoded)?;
-        let expires = crate::records::context::encoded_deadline(&encoded)?
+        let view = authorize_memory(self, c, &facts, context, &encoded)?;
+        let expires = crate::records::context::deadline(&view)
             .map_or(facts.expires_at, |until| facts.expires_at.min(until));
         if crate::now() >= expires {
             return Err(Error::forbidden());
@@ -111,7 +111,8 @@ impl Store {
         // current Conversation membership. Freeze those identities in the same
         // interval so a retained private reader never has to enter behind a
         // writer for an additional observation reader.
-        let mut scopes = scopes(self, c, context, false)?;
+        let mut scopes = scopes_for_facts(self, c, context, &facts, false)?;
+        scopes.extend(crate::records::context::view_record_scopes(&view)?);
         scopes.extend(crate::authority_admission::conversation_scopes(
             c,
             &facts.conversation,
@@ -147,8 +148,7 @@ impl Store {
     ) -> Result<PrivateProviderMediaRead> {
         let needed = {
             let c = self.try_connection()?;
-            bound(self, &c, context)?;
-            let mut needed = scopes(self, &c, context, false)?;
+            let mut needed = bound_scopes(self, &c, context, false)?;
             needed.extend(crate::authority_admission::conversation_scopes(
                 &c,
                 &context.selection.origin.request.conversation_id,
@@ -182,7 +182,7 @@ pub(super) fn authorize_memory(
     facts: &Facts,
     context: &PrivateProviderContext,
     encoded: &str,
-) -> Result<()> {
+) -> Result<ContextView> {
     let view: ContextView = serde_json::from_str(encoded).map_err(|_| Error::storage())?;
     let current = crate::context::view_for_private_scope_at(
         store,
@@ -209,5 +209,5 @@ pub(super) fn authorize_memory(
         &view.items.iter().map(|i| i.sequence).collect::<Vec<_>>(),
         Some(context.consultation_record_id()),
     )?;
-    Ok(())
+    Ok(view)
 }

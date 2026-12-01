@@ -206,19 +206,37 @@ pub(crate) fn host_record_scopes(
     selected: &connect_connector_api::host_context::HostContext,
 ) -> connect_protocol::Result<Vec<crate::AuthorityScope>> {
     use connect_connector_api::host_context::{HostContext, TaskProjection};
-    let records: std::collections::BTreeSet<_> = match selected {
-        HostContext::Conversation(view) => view
-            .items
+    match selected {
+        HostContext::Conversation(view) => record_scopes(
+            view.items
+                .iter()
+                .filter_map(|item| item.record.as_ref())
+                .map(|record| record.uuid.as_str()),
+        ),
+        HostContext::Task(TaskProjection::Recall { sources, .. }) => record_scopes(
+            sources
+                .iter()
+                .filter_map(|source| source.record.as_ref())
+                .map(|record| record.uuid.as_str()),
+        ),
+    }
+}
+
+pub(crate) fn view_record_scopes(
+    view: &connect_protocol::ContextView,
+) -> connect_protocol::Result<Vec<crate::AuthorityScope>> {
+    record_scopes(
+        view.items
             .iter()
             .filter_map(|item| item.record.as_ref())
-            .map(|record| record.uuid.as_str())
-            .collect(),
-        HostContext::Task(TaskProjection::Recall { sources, .. }) => sources
-            .iter()
-            .filter_map(|source| source.record.as_ref())
-            .map(|record| record.uuid.as_str())
-            .collect(),
-    };
+            .map(|record| record.uuid.as_str()),
+    )
+}
+
+fn record_scopes<'a>(
+    uuids: impl Iterator<Item = &'a str>,
+) -> connect_protocol::Result<Vec<crate::AuthorityScope>> {
+    let records: BTreeSet<_> = uuids.collect();
     records
         .into_iter()
         .map(|uuid| crate::AuthorityScope::record(uuid, crate::AuthorityMode::Read))

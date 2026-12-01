@@ -218,7 +218,29 @@ pub(super) fn bound_scopes(
 ) -> Result<Vec<AuthorityScope>> {
     let facts = resolve(store, c, context)?;
     bound_facts(store, c, context, &facts)?;
-    scopes_for_facts(store, c, context, &facts, write)
+    let mut scopes = scopes_for_facts(store, c, context, &facts, write)?;
+    scopes.extend(captured_record_scopes(c, context)?);
+    AuthorityScope::merged(&scopes)
+}
+
+/// The persisted host selection is the only source of Record names for file
+/// admission. The same internal selection is compared against current SQL
+/// under the complete guard before its bytes can be used for provider I/O.
+pub(super) fn captured_record_scopes(
+    c: &Connection,
+    context: &PrivateProviderContext,
+) -> Result<Vec<AuthorityScope>> {
+    let encoded: String = c
+        .query_row(
+            "SELECT d.selection_json FROM private_provider_contexts p
+             JOIN context_deliveries d ON d.id=p.delivery_id
+             WHERE p.delivery_id=?1 AND p.attempt_id=?2",
+            params![context.delivery, context.attempt],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::forbidden())?;
+    let view = serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
+    crate::records::context::view_record_scopes(&view)
 }
 pub(super) fn progress(c: &Connection, root: &str, store: &Store) -> Result<()> {
     if !crate::conversations::capacity(c, 1, 0, store)? {
