@@ -222,6 +222,7 @@ pub(crate) fn prepare_ephemeral_operator(
     store: &Store,
     server: &CanonicalServerConfig,
     signing_secret: &[u8],
+    certificate: &[u8],
 ) -> Result<tempfile::TempDir> {
     let parent = server
         .ephemeral_bootstrap_directory
@@ -241,15 +242,11 @@ pub(crate) fn prepare_ephemeral_operator(
             "Ephemeral bootstrap directory must be private to the current user"
         );
     }
-    crate::tls::validate_name(&server.certificate, "localhost")?;
     let root = tempfile::Builder::new()
         .prefix("connect-ephemeral-")
         .tempdir_in(parent)?;
     let directory = root.path();
-    private_write(
-        &directory.join("certificate.der"),
-        &std::fs::read(&server.certificate)?,
-    )?;
+    private_write(&directory.join("certificate.der"), certificate)?;
     let signing = rcgen::KeyPair::try_from(signing_secret)?;
     private_write(
         &directory.join("server-signing.pub"),

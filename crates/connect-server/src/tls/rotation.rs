@@ -44,16 +44,20 @@ pub struct ReloadableServerTls {
     resolver: Arc<Resolver>,
     reload: Mutex<()>,
 }
+fn certificate_digest(chain: &[rustls::pki_types::CertificateDer<'_>]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    for certificate in chain {
+        digest.update((certificate.len() as u64).to_be_bytes());
+        digest.update(certificate.as_ref());
+    }
+    digest.finalize().into()
+}
 fn identity(
     certificate: &Path,
     private_key: &Path,
 ) -> Result<(rustls::ServerConfig, [u8; 32], BTreeSet<String>)> {
     let (config, chain) = super::load_config(certificate, private_key)?;
-    let mut digest = Sha256::new();
-    for certificate in &chain {
-        digest.update((certificate.len() as u64).to_be_bytes());
-        digest.update(certificate.as_ref());
-    }
+    let digest = certificate_digest(&chain);
     let (_, leaf) = x509_parser::parse_x509_certificate(chain[0].as_ref())
         .map_err(|_| anyhow::anyhow!("Invalid TLS identity"))?;
     let san = leaf
@@ -74,7 +78,7 @@ fn identity(
         }
     }
     anyhow::ensure!(!names.is_empty(), "TLS identity requires DNS or IP names");
-    Ok((config, digest.finalize().into(), names))
+    Ok((config, digest, names))
 }
 impl ReloadableServerTls {
     pub fn load(certificate: &Path, private_key: &Path) -> Result<Self> {
@@ -97,6 +101,28 @@ impl ReloadableServerTls {
     pub fn config(&self) -> Arc<rustls::ServerConfig> {
         self.config.clone()
     }
+    /// Bootstrap only the same certificate that this listener loaded.
+    pub(crate) fn loopback_bootstrap_trust(&self) -> Result<Vec<u8>> {
+        let bytes = super::bounded(&self.certificate, 256 * 1024)?;
+        let chain = super::certificates(bytes.clone())?;
+        let current = self
+            .resolver
+            .0
+            .read()
+            .map_err(|_| anyhow::anyhow!("TLS identity custody unavailable"))?;
+        anyhow::ensure!(
+            current.digest == certificate_digest(&chain),
+            "TLS identity changed during ephemeral startup"
+        );
+        let leaf = rustls::server::ParsedCertificate::try_from(&chain[0])?;
+        rustls::client::verify_server_name(
+            &leaf,
+            &rustls::pki_types::ServerName::try_from("localhost")?,
+        )
+        .context("Ephemeral bootstrap certificate must cover localhost")?;
+        Ok(bytes)
+    }
+
     /// Synchronous bounded file IO. Async owners must call this off executor.
     /// Serialize before loading so concurrent callers cannot install an older
     /// captured pair after a newer successful reload. Publish under a short lock.

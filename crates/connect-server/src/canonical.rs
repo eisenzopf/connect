@@ -362,16 +362,20 @@ impl RunningCanonicalServer {
         let ephemeral_config = config
             .ephemeral_bootstrap_directory
             .is_some()
-            .then(|| config.clone());
+            .then(|| (config.clone(), tls_identity.clone()));
         let (installation, store, ephemeral_bootstrap) =
             tokio::task::spawn_blocking(move || -> Result<_> {
-                let (installation, store, bootstrap) = if let Some(config) = ephemeral_config {
+                let (installation, store, bootstrap) = if let Some((config, tls)) = ephemeral_config
+                {
                     let installation =
                         crate::installation::InstallationLock::acquire_ephemeral(&database)?;
                     let store =
                         Store::initialize_ephemeral(&database, limits, installation.proof())?;
                     let bootstrap = crate::cli::canonical_init::prepare_ephemeral_operator(
-                        &store, &config, &secret,
+                        &store,
+                        &config,
+                        &secret,
+                        &tls.loopback_bootstrap_trust()?,
                     )?;
                     (installation, store, Some(bootstrap))
                 } else {

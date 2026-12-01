@@ -130,11 +130,10 @@ async fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit() {
     .unwrap();
     let first = CanonicalClientConfig::load(&first_path).unwrap();
     let mut operator = CanonicalClient::open(first.clone()).await.unwrap();
+    let mut request = connect_protocol::conversations::CreateRequest::persistent(vec![]);
+    request.tenant_id = Some("tnt_default".into());
     let room = operator
-        .create_conversation(
-            "before-process-death",
-            connect_protocol::conversations::CreateRequest::persistent(vec![]),
-        )
+        .create_conversation("before-process-death", request)
         .await
         .unwrap();
     operator.close();
