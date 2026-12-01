@@ -326,15 +326,15 @@ enum ProviderCommand {
 }
 #[tokio::main]
 async fn main() -> Result<()> {
-    use connect_server::cli::quinn_queue_diagnostics;
+    use connect_server::cli::media_diagnostics;
     use tracing_subscriber::fmt::writer::MakeWriterExt;
 
     // Default logs retain no tokens, private key material or application bodies.
-    let (queue_logs, _queue_reporter) = quinn_queue_diagnostics::stderr();
+    let (media_logs, _media_reporter) = media_diagnostics::stderr();
     tracing_subscriber::fmt()
         .with_writer(
-            queue_logs
-                .with_filter(quinn_queue_diagnostics::is_queue_event)
+            media_logs
+                .with_filter(media_diagnostics::is_media_event)
                 .or_else(std::io::stderr),
         )
         .with_env_filter(

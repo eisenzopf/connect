@@ -95,7 +95,7 @@ impl quinn::Runtime for BoundQuinnRuntime {
 #[cfg(test)]
 mod regression {
     use super::DatagramIo;
-    use crate::cli::quinn_queue_diagnostics;
+    use crate::cli::media_diagnostics;
     use quinn::{Endpoint, ServerConfig, TransportConfig};
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     use std::{
@@ -292,13 +292,13 @@ mod regression {
         };
         let filter = || tracing_subscriber::EnvFilter::new("off,quinn_proto::datagram_queue=debug");
         let (dispatch, _reporter) = if buffered {
-            let (output, reporter) = quinn_queue_diagnostics::buffered(sink, 8).unwrap();
+            let (output, reporter) = media_diagnostics::buffered(sink, 8).unwrap();
             let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_env_filter(filter())
                 .with_writer(
                     output
-                        .with_filter(quinn_queue_diagnostics::is_queue_event)
+                        .with_filter(media_diagnostics::is_media_event)
                         .or_else(io::sink),
                 )
                 .finish();
@@ -405,7 +405,7 @@ mod regression {
     fn buffered_quinn_retirement_diagnostics_cannot_suspend_a_sibling_wire() {
         assert_eq!(
             sibling_wire_during_retirement_report(true),
-            ("connect-quinn-diagnostics".into(), true)
+            ("connect-media-diagnostics".into(), true)
         );
     }
 }

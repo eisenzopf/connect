@@ -14,10 +14,10 @@ pub mod sdk_stdio;
 pub mod stdio;
 
 pub mod agent_access;
+#[doc(hidden)]
+pub mod media_diagnostics;
 pub mod presence;
 pub mod provisioning;
-#[doc(hidden)]
-pub mod quinn_queue_diagnostics;
 pub mod request;
 pub mod task_access;
 pub mod task_diagnostics;
