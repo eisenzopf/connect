@@ -1,0 +1,193 @@
+diff --git a/crates/media/media-core/src/relay/controller/mod.rs b/crates/media/media-core/src/relay/controller/mod.rs
+--- a/crates/media/media-core/src/relay/controller/mod.rs
++++ b/crates/media/media-core/src/relay/controller/mod.rs
+@@ -785,9 +785,9 @@
+     collect_audio_quality: bool,
+     skip_audio_frame_delivery: bool,
+     state: &mut RtpDeliveryState,
+-) -> bool {
++) {
+     let Some(audio_frame) = decoded_playout.pop_due(now) else {
+-        return false;
++        return;
+     };
+     let decoded_len = audio_frame.samples.len();
+ 
+@@ -796,7 +796,7 @@
+             "Dropping received RTP audio for dialog {} due to media direction",
+             dialog_id
+         );
+-        return false;
++        return;
+     }
+     if collect_audio_quality {
+         diagnostics::record_audio_rx_decoded_frame();
+@@ -808,11 +808,11 @@
+             "media_core.audio.rx.decoded_without_frame_delivery",
+             decoded_len * std::mem::size_of::<i16>(),
+         );
+-        return false;
+-    }
+-
+-    let sender = callback.sender.load();
+-    if let Some(sender) = sender.as_ref() {
++        return;
++    }
++
++    let observed_sender = callback.sender.load();
++    if let Some(sender) = observed_sender.as_ref() {
+         state.decoded_audio_frame_count += 1;
+         record_transient_allocation(
+             "media_core.audio.rx.audio_frame.samples_vec",
+@@ -826,7 +826,7 @@
+                 .as_ref()
+                 .is_some_and(|current| Arc::ptr_eq(sender, current))
+         {
+-            return false;
++            return;
+         }
+         match sender.try_send(audio_frame) {
+             Ok(()) => {
+@@ -855,11 +855,11 @@
+                 );
+             }
+             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+-                error!(
+-                        "❌ Audio frame channel closed for dialog {} at frame #{} - THIS IS THE 100-FRAME BUG!",
+-                        dialog_id, state.decoded_audio_frame_count
+-                    );
+-                return true;
++                // Consumer teardown is independent of the live RTP route. A
++                // replacement may already be installed, so clear only the
++                // exact closed callback and leave the packet worker running.
++                callback.sender.compare_and_swap(&observed_sender, None);
++                debug!(%dialog_id, "Detached closed SIP audio callback");
+             }
+         }
+     } else if !state.logged_missing_audio_callback {
+@@ -869,7 +869,6 @@
+         );
+         state.logged_missing_audio_callback = true;
+     }
+-    false
+ }
+ 
+ /// Negotiated physical telephone-event observation; no effect authorization.
+@@ -2471,7 +2470,7 @@
+                     {
+                         break 'events;
+                     }
+-                    if deliver_due_audio_frame(
++                    deliver_due_audio_frame(
+                         now,
+                         &mut decoded_playout,
+                         &dialog_id,
+@@ -2481,9 +2480,7 @@
+                         collect_audio_quality,
+                         skip_audio_frame_delivery,
+                         &mut delivery_state,
+-                    ) {
+-                        break 'events;
+-                    }
++                    );
+                     continue;
+                 }
+                 match received.expect("received event checked above") {
+@@ -2594,7 +2591,7 @@
+                                 // it is queued, so this keeps first-frame
+                                 // latency at the pre-pacing sub-millisecond
+                                 // level; later frames still pace on the tick.
+-                                if deliver_due_audio_frame(
++                                deliver_due_audio_frame(
+                                     arrived_at,
+                                     &mut decoded_playout,
+                                     &dialog_id,
+@@ -2604,9 +2601,7 @@
+                                     collect_audio_quality,
+                                     skip_audio_frame_delivery,
+                                     &mut delivery_state,
+-                                ) {
+-                                    break 'events;
+-                                }
++                                );
+                             }
+                             rtp_core::session::RtpSessionEvent::NewStreamDetected {
+                                 ssrc, ..
+diff --git a/crates/media/media-core/src/relay/controller/tests.rs b/crates/media/media-core/src/relay/controller/tests.rs
+--- a/crates/media/media-core/src/relay/controller/tests.rs
++++ b/crates/media/media-core/src/relay/controller/tests.rs
+@@ -397,6 +397,74 @@
+     }
+ 
+     #[tokio::test]
++    async fn closed_audio_consumer_does_not_terminate_an_admitted_rtp_receiver() {
++        let controller = MediaSessionController::new();
++        let dialog = DialogId::new("closed-audio-consumer-loopback");
++        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
++        let (original, mut frames) = mpsc::channel(1);
++        controller
++            .set_audio_frame_callback(dialog.clone(), original)
++            .await
++            .unwrap();
++        controller
++            .start_media(
++                dialog.clone(),
++                MediaConfig {
++                    local_addr: "127.0.0.1:0".parse().unwrap(),
++                    remote_addr: Some(peer.local_addr().unwrap()),
++                    preferred_codec: Some("PCMU".into()),
++                    parameters: HashMap::new(),
++                },
++            )
++            .await
++            .unwrap();
++        let port = controller
++            .get_session_info(&dialog)
++            .await
++            .unwrap()
++            .rtp_port
++            .unwrap();
++        let destination = SocketAddr::from(([127, 0, 0, 1], port));
++        let callback = controller
++            .audio_frame_callbacks
++            .get(&dialog)
++            .unwrap()
++            .value()
++            .clone();
++        let packet = |sequence, timestamp| {
++            let payload = (0..160)
++                .map(|index| if index % 2 == 0 { 0x99 } else { 0x19 })
++                .collect::<Vec<_>>();
++            RtpPacket::new_with_payload(0, sequence, timestamp, 0x44455443, Bytes::from(payload))
++                .serialize()
++                .unwrap()
++        };
++
++        tokio::time::timeout(Duration::from_secs(2), async {
++            peer.send_to(&packet(1, 160), destination).await.unwrap();
++            assert_eq!(frames.recv().await.unwrap().timestamp, 160);
++            drop(frames);
++            peer.send_to(&packet(2, 320), destination).await.unwrap();
++            while callback.sender.load().is_some() {
++                tokio::time::sleep(Duration::from_millis(1)).await;
++            }
++
++            let (replacement, mut frames) = mpsc::channel(1);
++            controller
++                .set_audio_frame_callback(dialog.clone(), replacement)
++                .await
++                .unwrap();
++            peer.send_to(&packet(3, 480), destination).await.unwrap();
++            let next = frames.recv().await.unwrap();
++            assert_eq!(next.timestamp, 480);
++            assert_ne!(next.samples[0], next.samples[1]);
++        })
++        .await
++        .expect("an admitted RTP receiver must outlive a closed audio consumer");
++        controller.stop_media(&dialog).await.unwrap();
++    }
++
++    #[tokio::test]
+     async fn test_dynamic_port_allocation() {
+         println!("🧪 Testing dynamic port allocation integration");
+ 

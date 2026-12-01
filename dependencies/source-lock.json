@@ -3636,6 +3636,12 @@
       "path": "patches/rvoip/connect-own-dtmf-ingress-decoder.patch",
       "sha256": "675165cd0b7e9cbaf02b97acb2b3dd03326bb7d589193f04284d5c5d337d644c",
       "source": "G6-058 ordinary RTP classification uses the installed telephone-event table while the receive worker owns replay state and exact callbacks; control custody cannot stall following admitted audio."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-keep-admitted-sip-receiver-on-consumer-close.patch",
+      "sha256": "e6902da0bc73745166d6a0591b7d044fe0f83813fb1e2dd5e7711cab8404d634",
+      "source": "G6-058 SIP callback closure clears only the exact retired consumer without terminating its independently admitted receive worker."
     }
   ]
 }
