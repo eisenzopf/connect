@@ -3588,6 +3588,11 @@
       "target": "rvoip",
       "path": "patches/rvoip/connect-recognize-missing-video-at-source-switch.patch",
       "sha256": "161596ad76e0ffaafe367080648250f66200b31c133c59904d8aa9566890b290"
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-webrtc-audio-sender-metadata.patch",
+      "sha256": "971606b3db29ffc92ccf2cde1d48693e727b91dfe2fafe311014c0fbc25ba65d"
     }
   ]
 }

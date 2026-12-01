@@ -1,0 +1,147 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/media/outbound.rs b/crates/webrtc/rvoip-webrtc/src/media/outbound.rs
+index 4f0c079..1e530c6 100644
+--- a/crates/webrtc/rvoip-webrtc/src/media/outbound.rs
++++ b/crates/webrtc/rvoip-webrtc/src/media/outbound.rs
+@@ -3,6 +3,7 @@
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex as SyncMutex, OnceLock, Weak};
+ 
++use arc_swap::ArcSwapOption;
+ use bytes::Bytes;
+ use rtc::rtp;
+ use rtc::rtp::extension::HeaderExtension;
+@@ -170,11 +171,11 @@ impl Drop for OwnedPacketState<'_> {
+ 
+ /// The single enqueue boundary for primary audio RTP.
+ pub(crate) struct OutboundAudioRtpWriter {
+-    sender_clock: SyncMutex<Option<rtc::interceptor::SenderClockHandle>>,
++    sender_clock: ArcSwapOption<rtc::interceptor::SenderClockHandle>,
+     track: Arc<TrackLocalStaticRTP>,
+     ssrc: u32,
+     clock_rate_hz: u32,
+-    mid: SyncMutex<Option<String>>,
++    mid: ArcSwapOption<String>,
+     state: Arc<Mutex<OutboundAudioRtpState>>,
+     pub(super) audio_bindings: rvoip_core::staged_streams::audio_egress_clock::AudioEgressBindings,
+ }
+@@ -230,8 +231,8 @@ impl OutboundAudioRtpWriter {
+             track,
+             ssrc,
+             clock_rate_hz,
+-            sender_clock: SyncMutex::new(None),
+-            mid: SyncMutex::new(None),
++            sender_clock: ArcSwapOption::empty(),
++            mid: ArcSwapOption::empty(),
+             state: Arc::new(Mutex::new(OutboundAudioRtpState::default())),
+             audio_bindings: Default::default(),
+         });
+@@ -240,19 +241,20 @@ impl OutboundAudioRtpWriter {
+     }
+ 
+     pub(crate) fn sender_clock(&self) -> Option<rtc::interceptor::SenderClockHandle> {
+-        self.sender_clock
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .clone()
++        self.sender_clock.load().as_deref().cloned()
+     }
+     pub(crate) fn set_sender_clock(&self, clock: Option<rtc::interceptor::SenderClockHandle>) {
+-        *self.sender_clock.lock().unwrap_or_else(|p| p.into_inner()) = clock;
++        self.sender_clock.store(clock.map(Arc::new));
+     }
+     pub(crate) fn set_mid(&self, mid: Option<String>) {
+-        *self
+-            .mid
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mid;
++        self.mid.store(mid.map(Arc::new));
++    }
++
++    fn mid_header_extension(&self) -> Option<HeaderExtension> {
++        self.mid
++            .load()
++            .as_deref()
++            .map(|mid| sdes_mid_header_extension(mid))
+     }
+ 
+     pub(crate) fn clock_rate_hz(&self) -> u32 {
+@@ -396,8 +398,7 @@ impl OutboundAudioRtpWriter {
+         control: webrtc::media_stream::track_local::owned_dtmf::OwnedDtmfControl,
+     ) -> std::result::Result<(), webrtc::media_stream::track_local::owned_dtmf::OwnedDtmfError>
+     {
+-        let mid = self.mid.lock().unwrap_or_else(|p| p.into_inner()).clone();
+-        let extension = mid.as_deref().map(sdes_mid_header_extension);
++        let extension = self.mid_header_extension();
+         self.track
+             .write_owned_dtmf(
+                 packet,
+@@ -433,15 +434,10 @@ impl OutboundAudioRtpWriter {
+             },
+             payload,
+         };
+-        let mid = self
+-            .mid
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+-            .clone();
+         // Telephone events share the primary negotiated audio SSRC, so they
+         // are exactly as demuxable as primary audio and must degrade the same
+         // way when the peer does not negotiate SDES MID.
+-        let extension = mid.as_deref().map(sdes_mid_header_extension);
++        let extension = self.mid_header_extension();
+         let result = if let Some(extension) = extension.as_ref() {
+             self.track
+                 .write_rtp_with_extensions(packet, std::slice::from_ref(extension))
+@@ -492,17 +488,8 @@ impl OutboundAudioRtpWriter {
+             payload,
+         };
+ 
+-        let mid = self
+-            .mid
+-            .lock()
+-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+-            .clone();
+-        let extension = mid.as_deref().map(sdes_mid_header_extension);
+-        let report_clock = self
+-            .sender_clock
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .clone();
++        let extension = self.mid_header_extension();
++        let report_clock = self.sender_clock();
+         let update = super::clock::update(
+             source_clock.map(|c| c.translated_rtp(source_timestamp, timestamp)),
+             self.clock_rate_hz,
+@@ -578,6 +565,32 @@ mod tests {
+         )))
+     }
+ 
++    #[test]
++    fn outbound_audio_metadata_publishes_without_the_packet_order_guard() {
++        let writer = OutboundAudioRtpWriter::new(audio_track(23), 23, 48_000);
++        let first = rtc::interceptor::SenderClockHandle::default();
++        writer.set_sender_clock(Some(first.clone()));
++        writer.set_mid(Some("original".into()));
++        let packet_order = writer.state.try_lock().unwrap();
++        let old_mid = writer.mid_header_extension().unwrap();
++        let old_clock = writer.sender_clock().unwrap();
++        let second = rtc::interceptor::SenderClockHandle::default();
++        writer.set_sender_clock(Some(second.clone()));
++        writer.set_mid(Some("successor".into()));
++        assert_eq!(old_mid.marshal().unwrap().as_ref(), b"original");
++        assert!(old_clock.same_instance(&first));
++        assert_eq!(
++            writer.mid_header_extension().unwrap().marshal().unwrap().as_ref(),
++            b"successor",
++        );
++        assert!(writer.sender_clock().unwrap().same_instance(&second));
++        writer.set_sender_clock(None);
++        writer.set_mid(None);
++        assert!(writer.sender_clock().is_none());
++        assert!(writer.mid_header_extension().is_none());
++        drop(packet_order);
++    }
++
+     #[tokio::test]
+     async fn actual_driver_denial_does_not_reserve_primary_audio_sequence_or_time() {
+         let _ = rustls::crypto::ring::default_provider().install_default();
