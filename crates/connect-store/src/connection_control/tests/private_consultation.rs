@@ -120,9 +120,7 @@ fn private_native_leg_refuses_changed_parent_authority_and_cannot_convert_an_exi
     f.store
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .unwrap();
     assert!(f.apply(2, request.clone()).is_err());
@@ -207,9 +205,7 @@ fn private_native_leg_has_one_reserved_candidate_and_fences_changed_endpoint_rev
         .store
         .register_native_consultation_leg(&origin, second.intent, &request.endpoint_id)
         .is_err());
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
             [&request.endpoint_id],
@@ -263,9 +259,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
     let expiry = crate::now() + 40;
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.keys[0], expiry],
@@ -304,9 +298,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
     // Credential expiry can narrow independently of the already issued native
     // origin; fresh reads must clip again rather than rely on its old deadline.
     let narrowed = crate::now() + 5;
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.keys[0], narrowed],
@@ -326,7 +318,7 @@ fn registered_native_presence_preserves_original_endpoint_device_before_allocati
         f.store
             .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
             .unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         assert!(for_connection(
             &f.store,
             &c,
