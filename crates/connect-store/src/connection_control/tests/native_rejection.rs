@@ -422,18 +422,24 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                 Some(connect_protocol::provisioning::EndpointTransport::Quic),
             )
             .unwrap();
+        let plan = f
+            .store
+            .plan_native_offer_preflight_refusal(&f.keys[0], &proof, Refusal::InvalidParameters)
+            .unwrap();
+        let different = f
+            .store
+            .plan_native_offer_preflight_refusal(&f.keys[0], &proof, Refusal::Capacity)
+            .unwrap();
+        let wait = || crate::AuthorityWait::new(std::time::Duration::from_secs(2));
         if attempted {
             f.store
                 .begin_native_offer_with_peer(&f.keys[0], &proof)
                 .unwrap()
                 .unwrap();
+            drop(proof);
             assert_eq!(
                 f.store
-                    .refuse_native_offer_before_effect_with_peer(
-                        &f.keys[0],
-                        &proof,
-                        Refusal::InvalidParameters
-                    )
+                    .record_native_offer_preflight_refusal(&plan, &wait())
                     .unwrap_err()
                     .code,
                 "forbidden"
@@ -451,14 +457,21 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
             assert_eq!(state, OperationState::Preparing);
             assert_eq!(f.count("operation_effects"), 1);
         } else {
+            let before = Store::inspect_snapshot(f.store.path()).unwrap();
+            let short = crate::AuthorityWait::new(std::time::Duration::from_millis(30));
+            assert_eq!(
+                f.store
+                    .record_native_offer_preflight_refusal(&plan, &short)
+                    .unwrap_err()
+                    .code,
+                "authority-busy"
+            );
+            assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+            drop(proof);
             f.store.connection().unwrap().execute_batch("CREATE TRIGGER fixture_planner_outage BEFORE INSERT ON journal WHEN NEW.kind='connection_retired' BEGIN SELECT RAISE(ABORT,'controlled planner outage'); END;").unwrap();
             assert_eq!(
                 f.store
-                    .refuse_native_offer_before_effect_with_peer(
-                        &f.keys[0],
-                        &proof,
-                        Refusal::InvalidParameters
-                    )
+                    .record_native_offer_preflight_refusal(&plan, &wait())
                     .unwrap_err()
                     .code,
                 "storage-unavailable"
@@ -492,30 +505,18 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
                 .unwrap();
             let failed = f
                 .store
-                .refuse_native_offer_before_effect_with_peer(
-                    &f.keys[0],
-                    &proof,
-                    Refusal::InvalidParameters,
-                )
+                .record_native_offer_preflight_refusal(&plan, &wait())
                 .unwrap();
             assert_eq!(failed.state, OperationState::Failed);
             assert_eq!(
                 f.store
-                    .refuse_native_offer_before_effect_with_peer(
-                        &f.keys[0],
-                        &proof,
-                        Refusal::InvalidParameters
-                    )
+                    .record_native_offer_preflight_refusal(&plan, &wait())
                     .unwrap(),
                 failed
             );
             assert_eq!(
                 f.store
-                    .refuse_native_offer_before_effect_with_peer(
-                        &f.keys[0],
-                        &proof,
-                        Refusal::Capacity
-                    )
+                    .record_native_offer_preflight_refusal(&different, &wait())
                     .unwrap_err()
                     .code,
                 "conflict"
@@ -534,6 +535,54 @@ fn trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_fa
             assert_eq!(state, "retired");
         }
     }
+}
+
+#[test]
+fn preflight_refusal_plan_keeps_its_original_runtime_and_cutoff() {
+    let f = Fixture::new();
+    let request = f.native_request(600);
+    let mut proof = f.admit(&request);
+    f.store
+        .prepare_native_offer_with_peer(
+            &f.keys[0],
+            &proof,
+            Some(connect_protocol::provisioning::EndpointTransport::Quic),
+        )
+        .unwrap();
+    let cutoff = crate::now() + 2;
+    proof.limit_expiry(cutoff).unwrap();
+    let plan = f
+        .store
+        .plan_native_offer_preflight_refusal(
+            &f.keys[0],
+            &proof,
+            crate::NativeOfferPreflightRefusal::InvalidParameters,
+        )
+        .unwrap();
+    drop(proof);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(4));
+    let foreign = Fixture::new();
+    assert_eq!(
+        foreign
+            .store
+            .record_native_offer_preflight_refusal(&plan, &wait)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    while crate::now() < cutoff {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        f.store
+            .record_native_offer_preflight_refusal(&plan, &wait)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(f.count("operation_effects"), 0);
 }
 
 #[test]

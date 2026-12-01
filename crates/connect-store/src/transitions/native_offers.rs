@@ -10,7 +10,7 @@ pub use observations::{
     NativeOfferObservation, NativeOfferRuntimeObservation, NativeReadyObservation,
 };
 pub use recovery::NativeOfferRecoveryObservation;
-pub use rejection::NativeOfferPreflightRefusal;
+pub use rejection::{NativeOfferPreflightRefusal, NativeOfferPreflightRefusalPlan};
 const OFFER_TTL: i64 = 30;
 
 /// One server-issued attempt. Neither serialized nor constructed from wire data.

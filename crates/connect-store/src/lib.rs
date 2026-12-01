@@ -67,7 +67,7 @@ pub use transitions::{
     NativeDtmfGatewayRead, NativeDtmfGatewayRecipient, NativeDtmfGatewayTarget, NativeDtmfRead,
     NativeDtmfRecipient, NativeDtmfTarget, NativeHandoffAdmission, NativeHandoffApplied,
     NativeHandoffAttempt, NativeHandoffContext, NativeHandoffLease, NativeHandoffOrigin,
-    NativeIceRestart, NativeOfferLease, NativeOfferObservation, NativeOfferPreflightRefusal,
+    NativeIceRestart, NativeOfferLease, NativeOfferObservation, NativeOfferPreflightRefusal, NativeOfferPreflightRefusalPlan,
     NativeOfferRecoveryObservation, NativeOfferRuntimeObservation, NativeReadyObservation,
     NativeReplacementAllocated, NativeReplacementAllocationAttempt,
     NativeReplacementAllocationRead, NativeReplacementAllocationUncertain,

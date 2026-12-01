@@ -17,6 +17,7 @@ enum PeerAdmissionMode {
     Read,
     Write,
     NativeOfferActivation,
+    NativeOfferPreflightRefusal,
 }
 
 pub(crate) fn native_offer_activation_scopes(
@@ -857,6 +858,17 @@ impl Store {
         };
         self.admit_peer_authority_scoped(request, wait, mode)
     }
+    pub(crate) fn admit_native_offer_preflight_refusal_authority(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        self.admit_peer_authority_scoped(
+            request,
+            wait,
+            PeerAdmissionMode::NativeOfferPreflightRefusal,
+        )
+    }
     // These exact original replacement resource/readiness profiles reuse
     // current source/retained Reads. Ready does not acquire a resource-Begin
     // SQL permit; that separate constructor still accepts Allocate/Start only.
@@ -922,11 +934,26 @@ impl Store {
                     // and the other checked dependencies remain read-fenced.
                     scopes.extend(native_offer_activation_scopes(intent)?);
                 }
+                PeerAdmissionMode::NativeOfferPreflightRefusal => {
+                    let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
+                        return Err(Error::forbidden());
+                    };
+                    scopes.extend([
+                        AuthorityScope::conversation(
+                            &intent.conversation_id,
+                            AuthorityMode::Write,
+                        )?,
+                        AuthorityScope::connection(&intent.connection_id, AuthorityMode::Write)?,
+                    ]);
+                }
             }
             Ok((metadata, key, scopes, expires_at))
         };
         let owner = self.require_runtime_owner()?;
         let bounded_read = match (&mode, &request.command) {
+            (PeerAdmissionMode::NativeOfferPreflightRefusal, PeerCommand::NativeConnectionOffer(_)) => {
+                Some("native-offer-preflight-refusal")
+            }
             (PeerAdmissionMode::Read, PeerCommand::Binding) => Some("binding"),
             (
                 PeerAdmissionMode::Read,

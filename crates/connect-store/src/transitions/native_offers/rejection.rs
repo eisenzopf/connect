@@ -176,37 +176,42 @@ impl NativeOfferPreflightRefusal {
         }
     }
 }
+/// Exact current control attribution prepared under the authenticated original
+/// request. It retains no authority reader or runtime effect.
+pub struct NativeOfferPreflightRefusalPlan {
+    owner: std::sync::Weak<crate::InstallationOwnership>,
+    request: crate::PeerAuthorityRequest,
+    record: String,
+    credential: String,
+    expires_at: i64,
+    reason: NativeOfferPreflightRefusal,
+}
+
 impl Store {
-    /// The checked native planner can refuse a dormant accepted offer. A durable
-    /// attempt marker forbids this path even if no physical result was observed.
-    pub fn refuse_native_offer_before_effect_with_peer(
+    fn preflight_refusal_row(
         &self,
+        c: &Connection,
         credential: &str,
         proof: &PeerAuthorityGuard,
-        reason: NativeOfferPreflightRefusal,
-    ) -> Result<OperationRecord> {
+    ) -> Result<(Actor, rows::Saved)> {
         let wire = intent(proof)?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        self.require_peer_source(&tx, proof, credential)?;
-        let actor = actor_from_connection(&tx, credential)?;
+        self.require_peer_source(c, proof, credential)?;
+        let actor = actor_from_connection(c, credential)?;
         let row = rows::find(
-            &tx,
-            &authority::tenant(&tx, &actor)?,
+            c,
+            &authority::tenant(c, &actor)?,
             &actor.identity_id,
             &wire.operation_id,
         )?
         .ok_or_else(Error::forbidden)?;
-        authority::read(&tx, &actor, &row)?;
+        authority::read(c, &actor, &row)?;
         covered(self, proof, &row)?;
         if !row.native
             || digest(&serde_json::to_value(wire).map_err(|_| Error::storage())?)?.0 != row.digest
         {
             return Err(conflict());
         }
-        let source:Option<(bool,String,String,String)>=tx.query_row("SELECT effect_started,credential_id,key_id,device_id FROM native_offer_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let source:Option<(bool,String,String,String)>=c.query_row("SELECT effect_started,credential_id,key_id,device_id FROM native_offer_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let (started, original, key, device) = source.ok_or_else(Error::forbidden)?;
         if started
             || original != credential
@@ -215,7 +220,79 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let problem = serde_json::to_string(&reason.problem()).map_err(|_| Error::storage())?;
+        Ok((actor, row))
+    }
+
+    /// A trusted planner refused the actual negotiated profile before any
+    /// native effect started. Capture its identity under the original Read.
+    /// The caller releases that Read before trying the later recording step.
+    pub fn plan_native_offer_preflight_refusal(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        reason: NativeOfferPreflightRefusal,
+    ) -> Result<NativeOfferPreflightRefusalPlan> {
+        let c = self.try_connection()?;
+        let (_, row) = self.preflight_refusal_row(&c, credential, proof)?;
+        if !matches!(
+            row.record.state,
+            OperationState::Accepted | OperationState::Failed
+        ) || row.record.cancel_requested
+        {
+            return Err(Error::forbidden());
+        }
+        let expires_at = proof
+            .expires_at()
+            .min(row.record.expires_at.ok_or_else(Error::forbidden)?);
+        if crate::now() >= expires_at {
+            return Err(Error::forbidden());
+        }
+        Ok(NativeOfferPreflightRefusalPlan {
+            owner: std::sync::Arc::downgrade(&self.require_runtime_owner()?),
+            request: proof.request.clone(),
+            record: row.record.record_id,
+            credential: credential.to_owned(),
+            expires_at,
+            reason,
+        })
+    }
+
+    /// Record only the original refusal using fresh scoped write custody.
+    /// No attempt is created, no physical state is consulted, and the caller's
+    /// original monotonic wait and signed expiry cannot be renewed.
+    pub fn record_native_offer_preflight_refusal(
+        &self,
+        plan: &NativeOfferPreflightRefusalPlan,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        let owner = self.require_runtime_owner()?;
+        if !plan
+            .owner
+            .upgrade()
+            .is_some_and(|expected| std::sync::Arc::ptr_eq(&expected, &owner))
+        {
+            return Err(Error::forbidden());
+        }
+        let remaining = chrono::DateTime::from_timestamp(plan.expires_at, 0)
+            .and_then(|expiry| (expiry - chrono::Utc::now()).to_std().ok())
+            .ok_or_else(Error::forbidden)?;
+        let wait = wait.bounded(remaining);
+        let mut proof =
+            self.admit_native_offer_preflight_refusal_authority(&plan.request, &wait)?;
+        proof.limit_expiry(plan.expires_at)?;
+        let credential = &plan.credential;
+        let mut c = self.try_connection_with_wait(&wait)?;
+        c.bind_available_mutation_authority(self, Self::peer_scopes(&proof))?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        wait.check()?;
+        let (actor, row) = self.preflight_refusal_row(&tx, credential, &proof)?;
+        if row.record.record_id != plan.record || row.record.cancel_requested {
+            return Err(Error::forbidden());
+        }
+        let problem =
+            serde_json::to_string(&plan.reason.problem()).map_err(|_| Error::storage())?;
         if row.record.state == OperationState::Failed {
             let saved: Option<String> = tx
                 .query_row(
@@ -229,12 +306,11 @@ impl Store {
             }
         } else {
             if row.record.state != OperationState::Accepted
-                || row.record.cancel_requested
                 || row.record.expires_at.is_none_or(|v| v <= crate::now())
             {
                 return Err(Error::forbidden());
             }
-            self.prepared_connection_at(&tx, credential, proof)?;
+            self.prepared_connection_at(&tx, credential, &proof)?;
             tx.execute(
                 "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
                 params![row.record.record_id, problem],
@@ -243,7 +319,8 @@ impl Store {
             rows::change(&tx, &row, OperationState::Failed, None, self)?;
             retire_dormant(&tx, &row, self)?;
         }
-        self.require_peer_source(&tx, proof, credential)?;
+        self.require_peer_source(&tx, &proof, credential)?;
+        wait.check()?;
         let result = rows::view(&tx, &actor, rows::by_record(&tx, &row.record.record_id)?)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(result)

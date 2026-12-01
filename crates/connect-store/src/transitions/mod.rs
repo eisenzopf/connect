@@ -81,7 +81,7 @@ pub(crate) mod native_streams;
 pub(crate) mod received_dtmf;
 pub(crate) use native_offers::NativeOfferMediaBinding;
 pub use native_offers::{
-    NativeOfferLease, NativeOfferObservation, NativeOfferPreflightRefusal,
+    NativeOfferLease, NativeOfferObservation, NativeOfferPreflightRefusal, NativeOfferPreflightRefusalPlan,
     NativeOfferRecoveryObservation, NativeOfferRuntimeObservation, NativeReadyObservation,
 };
 pub(crate) use native_streams::retained_scopes as retained_native_stream_scopes;
