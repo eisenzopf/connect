@@ -589,7 +589,7 @@
       "status": "combined-workload-verified",
       "implementation_state": "Both current full62 signing profiles pass quality/handoffs/Data/Session ends/67scleanup/10sidle. Ownerjoins65.918857/64.914006s. Complete361 remains360/361 because new snapshot concurrency test fails3vs4.",
       "proposed_fix": "Batch both current Session refreshes, then both original End submissions, then both waits. Preserve the same Client, logical IDs, topology CAS, first failure and original 67-second cutoff.",
-      "required_evidence": "Same-helper regression and actual concurrent workload meet original62–67s boundary; current snapshot/receipt, sibling joins and scope checks preserved; old/new authority behavior equivalent.",
+      "required_evidence": "Same-helper regression and actual concurrent workload meet original62\u201367s boundary; current snapshot/receipt, sibling joins and scope checks preserved; old/new authority behavior equivalent.",
       "coordinator_review": {
         "status": "Scoped combined-workload assertions accepted; matrix verification pending",
         "root_cause_confirmed": false,
@@ -2356,7 +2356,7 @@
         "V219-RTC-FENCE"
       ],
       "status": "component-verified",
-      "implementation_state": "ActualOLD65→10/55; fixed65/65 includes4new+61retained; sync pertarget140queue+1current; exact original age/clock/gates/cleanup.",
+      "implementation_state": "ActualOLD65\u219210/55; fixed65/65 includes4new+61retained; sync pertarget140queue+1current; exact original age/clock/gates/cleanup.",
       "required_evidence": "Fresh combined615/currentARM+normalrelease and full32; no summing overlapping50+65 or treating source counter as actual39-bin cause.",
       "verification_runs": [
         {
@@ -3700,7 +3700,7 @@
       ],
       "coordinator_review": {
         "evidence": "docs/evidence/gate-6/g6-058-v219-g817-warm-recovery-implementation.json",
-        "scope": "Reviewed implementation561 plus actual RED→GREEN and assigned focused units; G811 historical producer remains unproven; no matrix credit"
+        "scope": "Reviewed implementation561 plus actual RED\u2192GREEN and assigned focused units; G811 historical producer remains unproven; no matrix credit"
       },
       "verification_runs": [
         {
@@ -3751,7 +3751,7 @@
       ],
       "coordinator_review": {
         "evidence": "docs/evidence/gate-6/g6-058-v219-g817-warm-recovery-implementation.json",
-        "scope": "Reviewed implementation561 plus actual RED→GREEN and assigned focused units; G811 historical producer remains unproven; no matrix credit"
+        "scope": "Reviewed implementation561 plus actual RED\u2192GREEN and assigned focused units; G811 historical producer remains unproven; no matrix credit"
       },
       "verification_runs": [
         {
@@ -3942,9 +3942,9 @@
       "depends_on": [],
       "status": "component-verified",
       "implementation_state": "One existing StoreTESTbody changed/source+format reviewed. Actualassignedselector PASS within15Core/4Store/3Service22/0/0; independent actualaudit accepted with26children+Rootnaturalclosed. No production/dependency/criteria change; finalfull/media/readiness pending.",
-      "proposed_fix": "Clock pinned before genuine fixtures; fresh A→B between calls allowed; existing scene-derived hook advances B→C only after SAME internal B captured/dropped; returned cutoff EXACT B. Original foreign-scene Forbidden retained. At exact copied internal B expiry, actual writer refuses Forbidden; same reservation/attempt/effect IDs and complete durable snapshots unchanged, interval released and original source still current.",
+      "proposed_fix": "Clock pinned before genuine fixtures; fresh A\u2192B between calls allowed; existing scene-derived hook advances B\u2192C only after SAME internal B captured/dropped; returned cutoff EXACT B. Original foreign-scene Forbidden retained. At exact copied internal B expiry, actual writer refuses Forbidden; same reservation/attempt/effect IDs and complete durable snapshots unchanged, interval released and original source still current.",
       "required_evidence": [
-        "Exact actual same-internalB cutoff across controlled B→C policyedge, no immutable cap/ID renewal",
+        "Exact actual same-internalB cutoff across controlled B\u2192C policyedge, no immutable cap/ID renewal",
         "Exact copied B expiry Forbidden/no durable changes, interval release and original source current",
         "Original foreign-scene Forbidden unchanged",
         "Actual22 natural owner closure and independent audit, finalsourcefull and allseven originalreadiness scopes"
@@ -6525,7 +6525,7 @@
     },
     {
       "at": "2026-11-12T18:37:09.203299+00:00",
-      "action": "Recorded complete26 actual295/296, exact authority/frame-loss RCA, old DataGate counter, Store66 actual211/213 including all10 new controls and Core65 zero-test compile failure. Added assigned DC1–DC7 correction plan; all145 mappings preserved. No matrix promotion."
+      "action": "Recorded complete26 actual295/296, exact authority/frame-loss RCA, old DataGate counter, Store66 actual211/213 including all10 new controls and Core65 zero-test compile failure. Added assigned DC1\u2013DC7 correction plan; all145 mappings preserved. No matrix promotion."
     },
     {
       "at": "2026-11-12T19:02:22.996051+00:00",
@@ -7027,7 +7027,7 @@
     {
       "at": "2026-11-20T11:23:14.363092+00:00",
       "revision": 149,
-      "event": "G691 all3 compiler metadata checksPASS/zeroerrors/source6550 unchanged/originalowners naturally closed; no runtime credit. Reviewed G69458194 old orphan objects cleaned with actual free17.187→62.293GiB. Same9build45 remains UNRUN and all7 readiness scopes open.",
+      "event": "G691 all3 compiler metadata checksPASS/zeroerrors/source6550 unchanged/originalowners naturally closed; no runtime credit. Reviewed G69458194 old orphan objects cleaned with actual free17.187\u219262.293GiB. Same9build45 remains UNRUN and all7 readiness scopes open.",
       "evidence": "docs/evidence/gate-6/g6-058-v219-g691-source532-metadata-pass.json",
       "by": "/root"
     },
@@ -9465,7 +9465,7 @@
     "status": "PROPOSAL_ONLY_NOT_PUBLISHED",
     "paragraphs": [
       "Checkpoint156: G724 completed all45 component tests after nine builds and nine inventories passed:42PASS/3FAIL, with no ignored, incomplete or unrun cases. All previous39 passes remain. The full Core external-source control and Server Expire/real post-BEGIN fault controls now pass. Source538, binaries and original owners stayed fixed and closed naturally. The overall run remains failed.",
-      "Resume, Revoke and Unwind fail the unchanged measured-quiet cutoff in their first live-duplex window; later tails are unverified. Passing cases show real public/private frames and muted-zero phases in about0.7s; failing cases record4.4–4.7s wake gaps without failed-phase counters. A blocking custodian-to-Core role-lookup path is confirmed in source, but sole causal attribution is unproven. A production correction and reviewed diagnostic logging remain unapplied; no oracle or5s bound is relaxed.",
+      "Resume, Revoke and Unwind fail the unchanged measured-quiet cutoff in their first live-duplex window; later tails are unverified. Passing cases show real public/private frames and muted-zero phases in about0.7s; failing cases record4.4\u20134.7s wake gaps without failed-phase counters. A blocking custodian-to-Core role-lookup path is confirmed in source, but sole causal attribution is unproven. A production correction and reviewed diagnostic logging remain unapplied; no oracle or5s bound is relaxed.",
       "Matrix remains1/32 cells and399/432 checks, with no new credit and not ready for32. Current shared379, complete affected regressions, OriginalV8 and all seven readiness scopes remain open; G6-054 stays parked. Mobile234 remains the last verified readback. This mobile235 text is a proposal only; publication and scoped readback are not claimed."
     ],
     "actual_last_readback_revision": 234,
@@ -11465,7 +11465,7 @@
           "completed_handoffs": 12,
           "video_frontiers": [
             "Cycle two repeated decoded footer 229. Isolated replay of the original closed capture and server mapping proves two distinct original publisher frames and eight matched RTP packets in the proof window.",
-            "Cycle three missed one changing frame on each route in the same one-second window. The outgoing publisher RTP streams already contained synchronized 141–144 ms frame intervals."
+            "Cycle three missed one changing frame on each route in the same one-second window. The outgoing publisher RTP streams already contained synchronized 141\u2013144 ms frame intervals."
           ],
           "verdict_receipt": {
             "path": ".local/gate-6/v223-rca/arm-firefox-successor-fifo-live-verdict.json",
@@ -13697,7 +13697,10 @@
     "native_handoffs_completed": 12,
     "native_kernel_capture_drops": 0,
     "native_data_reader_isolation_verification": "37_native_data_controls_passed_live_replay_pending",
-    "native_data_reader_isolation_verified": {"path": ".local/gate-6/v223-rca/v223-native-data-reader-isolation-receipt.json", "sha256": "5436286d2b0304937edf63a4247944edd42544e21fcd7399c979dd43ce9f3462"},
+    "native_data_reader_isolation_verified": {
+      "path": ".local/gate-6/v223-rca/v223-native-data-reader-isolation-receipt.json",
+      "sha256": "5436286d2b0304937edf63a4247944edd42544e21fcd7399c979dd43ce9f3462"
+    },
     "native_run": {
       "path": ".local/gate-6/v223-rca/v223-native-scoped-retirement-live-result.json",
       "sha256": "3eadf1c02df7622542fb68079d96f3a3cdb5f1cfc74d42ef9c7a2808581a97f6"
@@ -13890,9 +13893,19 @@
     "candidate_maximum_video_gap_ms": 102.75381600856781,
     "candidate_kernel_capture_drops": 0,
     "diagnostic_revision": "3daf9c1",
-    "diagnostic_server_send_gap_ms": [220.789, 220.756],
-    "diagnostic_receiver_gap_ms": [220.85262596607208, 221.25233399868011],
-    "diagnostic_audio_egress": {"sampled_high_water_packets": 10, "max_forwarded_frame_age_ms": 189, "stale_forwarding_discards": 4},
+    "diagnostic_server_send_gap_ms": [
+      220.789,
+      220.756
+    ],
+    "diagnostic_receiver_gap_ms": [
+      220.85262596607208,
+      221.25233399868011
+    ],
+    "diagnostic_audio_egress": {
+      "sampled_high_water_packets": 10,
+      "max_forwarded_frame_age_ms": 189,
+      "stale_forwarding_discards": 4
+    },
     "candidate_matrix_requirements_passed": 12,
     "v224_failed_checks_now_passing_in_focused_profile": {
       "device-replacement-and-old-owner-retirement": "passed",
@@ -13902,19 +13915,36 @@
     "candidate_report_sha256": "3e4ddf74b2956950efbf8d4e4f1d6abb0c543e0577ad4d87ad1a475474f3b3d5",
     "candidate_matrix_worker_receipt": false,
     "diagnostic_state": "closed with two passed cycles and one decoded-audio failure; 12 handoffs joined; zero kernel capture drops",
-      "diagnostic_head_of_line_reproduction": {
-        "revision": "88e17bb8",
-        "target": "macos-arm64",
-        "focused_reproducer_passes": 26,
-        "adjacent_controls_passed": 2,
+    "diagnostic_head_of_line_reproduction": {
+      "revision": "88e17bb8",
+      "target": "macos-arm64",
+      "focused_reproducer_passes": 26,
+      "adjacent_controls_passed": 2,
       "broader_ready_audio_suite": {
         "passed": 18,
         "failed": 1,
         "failure": "The old raw-ingress test expects pending under the port state lock; ordinary ingress publishes through the immutable readiness snapshot. The same assertion also failed in isolation."
       },
-        "observation": "Injected before submission, the retryable refusal retained the route packetizer until expiry. An independently authorized frame queued and submitted once after the packetizer returned.",
-        "baseline_uctp_suite": {"passed": 230, "failed": 1, "same_held_port_fixture_failure": true},
-      "revised_ingress_fixture": {"ready_audio_tests_passed": 19, "uctp_unit_tests_passed": 231, "isolated_fixture_repeats_passed": 20, "implementation_source_lock_prepared_cleanly": true, "prepared_fixture_matches_tested_fixture": true, "exact_implementation_uctp_unit_suite": {"passed": 230, "failed": 0, "diagnostic_patches": false}, "prepared_fixture_sha256": "11a09220d5b48d9ccd212276e8f7ffe4f5a7fcd7a770ecaf4afa6b8d4a6e989b", "failed": 0},
+      "observation": "Injected before submission, the retryable refusal retained the route packetizer until expiry. An independently authorized frame queued and submitted once after the packetizer returned.",
+      "baseline_uctp_suite": {
+        "passed": 230,
+        "failed": 1,
+        "same_held_port_fixture_failure": true
+      },
+      "revised_ingress_fixture": {
+        "ready_audio_tests_passed": 19,
+        "uctp_unit_tests_passed": 231,
+        "isolated_fixture_repeats_passed": 20,
+        "implementation_source_lock_prepared_cleanly": true,
+        "prepared_fixture_matches_tested_fixture": true,
+        "exact_implementation_uctp_unit_suite": {
+          "passed": 230,
+          "failed": 0,
+          "diagnostic_patches": false
+        },
+        "prepared_fixture_sha256": "11a09220d5b48d9ccd212276e8f7ffe4f5a7fcd7a770ecaf4afa6b8d4a6e989b",
+        "failed": 0
+      },
       "native_timing_capture": {
         "state": "three diagnostic cycles passed and worker joined",
         "handoffs": 12,
@@ -14057,7 +14087,12 @@
           "original_first_target_cutoff_programme_ms": 55458,
           "receipt_record_authority_busy_observed_runwide": 32,
           "exact_receipt_refusal_causation_verified": false,
-          "final_cycle_three_data_operations_committed_after_seconds": [8, 8, 7, 7],
+          "final_cycle_three_data_operations_committed_after_seconds": [
+            8,
+            8,
+            7,
+            7
+          ],
           "original_data_receipt_wait_candidate": "9dd8332",
           "original_data_receipt_store_checks_passed": 11,
           "original_data_receipt_service_checks_passed": 11,
@@ -14087,7 +14122,14 @@
             "node_helper_candidate": "278505e",
             "node_helper_and_sdk_admission_checks_passed": 18,
             "node_helper_live_rehearsal_started": true,
-            "integrated_server_and_rust_tests_compile": {"revision": "48ad287be2532a5c7bd9572e8c834b3d372fa8af", "exit_code": 0, "javascript_fixture_checks": 18, "python_runner_checks": 60, "same_snapshot_staged_on_local_arm_vm": true, "webrtc_lifecycle_tests_passed": 9},
+            "integrated_server_and_rust_tests_compile": {
+              "revision": "48ad287be2532a5c7bd9572e8c834b3d372fa8af",
+              "exit_code": 0,
+              "javascript_fixture_checks": 18,
+              "python_runner_checks": 60,
+              "same_snapshot_staged_on_local_arm_vm": true,
+              "webrtc_lifecycle_tests_passed": 9
+            },
             "node_helper_live_rehearsal": {
               "revision": "278505ec7753a3e247e548d273eab1128cb5afa4",
               "report_sha256": "22e1a3822380b062a1d4863a31fb36b1fb918cb9ff4011f1dfcc544be2752e40",
@@ -14113,7 +14155,12 @@
             }
           },
           "largest_retained_sdk_local_submit_gap_ms_around_clusters": 30.48,
-          "conference_worker_terminal_timing": {"guarded_workers": 6, "max_wake_lateness_ms": 10.849, "max_work_ms": 2.651, "missed_completion_deadlines": 0},
+          "conference_worker_terminal_timing": {
+            "guarded_workers": 6,
+            "max_wake_lateness_ms": 10.849,
+            "max_work_ms": 2.651,
+            "missed_completion_deadlines": 0
+          },
           "native_audio_shared_dispatch_silences": [
             {
               "exact_receiver_matches": 4,
@@ -14133,7 +14180,7 @@
           ]
         }
       }
-      },
+    },
     "full_matrix_authorized": false
   },
   "failure_recovery_98753311_checkpoint": {
@@ -14226,5 +14273,65 @@
       "normal server startup and Live SDK plus A/V proof"
     ],
     "full_matrix_authorized": false
+  },
+  "architecture_implementation_checkpoint": {
+    "updated_at": "2026-12-01T20:18:04.868341+00:00",
+    "plan": "docs/developer/g6-058-architecture-assessment.html",
+    "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
+    "coordinator": "/root",
+    "preserve_historical_tasks": true,
+    "current_source": "5c2ef43a",
+    "tasks": [
+      {
+        "id": "RA-01",
+        "owner": "/root/mac_fixture_readiness",
+        "state": "component-verified",
+        "evidence": "docs/evidence/gate-6/physical-peer-process-readiness.json",
+        "remaining": "Integrated programme timing"
+      },
+      {
+        "id": "RA-02",
+        "owner": "/root/ephemeral_store",
+        "state": "component-verified-followup-in-progress",
+        "verified": "125 Store checks plus39 exact RTP/Data scope checks",
+        "remaining": "Exact selected-codec footprint through Core/Service and signed live qualification"
+      },
+      {
+        "id": "RA-03",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root",
+        "state": "implemented-verifying",
+        "verified": "25 Core publication primitive checks;4 packet checks;4 control cases",
+        "remaining": "Signed held-writer and actual shared-cut integration; browser/WT widening"
+      },
+      {
+        "id": "RA-04",
+        "owners": [
+          "/root",
+          "/root/mac_fixture_readiness",
+          "/root/integration_audit"
+        ],
+        "state": "component-verified-followup-in-progress",
+        "verified": "8 SIP ingress wire checks with2 exact negative counterexamples;13 WebRTC DTMF wire checks;6 earlier named SIP loopbacks",
+        "remaining": "Atomic SIP peer/key cut, pre-crypto route ownership,queuedRTCP; independentreview andcombined candidate"
+      },
+      {
+        "id": "RA-05",
+        "owner": "/root",
+        "state": "pending-dependencies",
+        "remaining": "Signed integrated proofs then8Mac-local cells; full32 requires separate permission"
+      }
+    ],
+    "matrix_result_unchanged": {
+      "run": "98753311",
+      "passed": 6,
+      "failed": 5,
+      "blocked": 21
+    },
+    "mobile_document": {
+      "format": "local-html",
+      "path": "/Volumes/LaCie/Connect-G6-058/route-architecture/docs/developer/g6-058-architecture-assessment.html",
+      "reason": "Owner requested local HTML instead of Google Doc"
+    }
   }
 }
