@@ -523,6 +523,7 @@ impl NativeSignalRead {
 #[derive(Clone, Copy)]
 enum ReadPurpose {
     Media,
+    InstalledPrivateMedia,
     Signal,
     Presence,
 }
@@ -642,7 +643,9 @@ fn facts_for_without_connection_dependency_in(
     if let Some(life) = handoff_lifetime::current_except(store, c, origin, own_unpublished_handoff)?
     {
         let (mut view, mut scopes, expiry) = match purpose {
-            ReadPurpose::Media => returns::handoff_facts(store, c, origin)?,
+            ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => {
+                returns::handoff_facts(store, c, origin)?
+            }
             ReadPurpose::Signal | ReadPurpose::Presence => returns::signal_facts(store, c, origin)?,
         };
         if let Some(role) = life.role {
@@ -655,7 +658,7 @@ fn facts_for_without_connection_dependency_in(
             expiry.min(life.expires_at),
         ));
     }
-    if matches!(purpose, ReadPurpose::Media)
+    if matches!(purpose, ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia)
         && replacement_activation::pending_current(store, c, origin)?
     {
         return Err(Error::new(
@@ -671,6 +674,9 @@ fn facts_for_without_connection_dependency_in(
         checked(store, c, &origin.binding).map_err(|e| native_view_error("peer binding", e))?;
     let private_purpose = match purpose {
         ReadPurpose::Media => crate::connection_control::private_consultation::Purpose::Media,
+        ReadPurpose::InstalledPrivateMedia => {
+            crate::connection_control::private_consultation::Purpose::InstalledMedia
+        }
         ReadPurpose::Signal => crate::connection_control::private_consultation::Purpose::Signal,
         ReadPurpose::Presence => crate::connection_control::private_consultation::Purpose::Presence,
     };
@@ -708,7 +714,7 @@ fn facts_for_without_connection_dependency_in(
             &origin.intent.session_id,
         )?;
     }
-    if matches!(purpose, ReadPurpose::Media) {
+    if matches!(purpose, ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia) {
         meta.actor.require("connection.offer")?;
         let recipients =
             crate::connection_control::intent_resources(c, &meta.actor, &origin.intent)

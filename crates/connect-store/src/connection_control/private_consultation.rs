@@ -9,12 +9,13 @@ pub(crate) mod replacement_lineage;
 pub(crate) enum Purpose {
     Media,
     CurrentMedia,
+    InstalledMedia,
     Signal,
     Presence,
 }
 impl Purpose {
     pub(crate) fn media(self) -> bool {
-        matches!(self, Self::Media | Self::CurrentMedia)
+        matches!(self, Self::Media | Self::CurrentMedia | Self::InstalledMedia)
     }
 }
 
@@ -338,10 +339,10 @@ pub(crate) fn registered_current(
             return Err(Error::forbidden());
         }
     }
-    let established = if purpose.media() {
-        active::current(store, c, record)?
-    } else {
-        active::current_for(store, c, record, purpose)?
+    let established = match purpose {
+        Purpose::InstalledMedia => active::current_installed(store, c, record)?,
+        Purpose::Media | Purpose::CurrentMedia => active::current(store, c, record)?,
+        Purpose::Signal | Purpose::Presence => active::current_for(store, c, record, purpose)?,
     };
     if let Some(active) = established {
         return Ok(Context {
@@ -373,23 +374,14 @@ pub(crate) fn registered_current(
     if let Some(selected) =
         selected.filter(|_| kind == "sip" || !purpose.media() || purpose == Purpose::CurrentMedia)
     {
-        let mut physical = active::validate_for(
-            store,
-            c,
-            record,
-            &selected,
-            &serde_json::to_string(&audience).map_err(|_| Error::storage())?,
-            purpose,
-        )?;
-        if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia) {
-            active::require_provider(
-                store,
-                c,
-                record,
-                &selected,
-                &serde_json::to_string(&audience).map_err(|_| Error::storage())?,
-                &mut physical,
-            )?;
+        let audience_json = serde_json::to_string(&audience).map_err(|_| Error::storage())?;
+        let mut physical = if purpose == Purpose::InstalledMedia {
+            active::validate_installed(store, c, record, &selected, &audience_json)?
+        } else {
+            active::validate_for(store, c, record, &selected, &audience_json, purpose)?
+        };
+        if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia | Purpose::InstalledMedia) {
+            active::require_provider(store, c, record, &selected, &audience_json, &mut physical)?;
         }
         scopes.extend(physical.scopes);
         expires_at = expires_at.min(physical.expires_at);
@@ -404,8 +396,13 @@ pub(crate) fn registered_current(
         if original.source().parent.record_id() != record {
             return Err(Error::forbidden());
         }
-        let (physical, _, expiry) =
+        let (physical, binding, expiry) =
             store.initial_telephone_audience_facts_for(c, &original, purpose)?;
+        let expiry = if purpose == Purpose::InstalledMedia {
+            binding["physical_expires_at"].as_i64().ok_or_else(Error::forbidden)?
+        } else {
+            expiry
+        };
         scopes.extend(physical);
         expires_at = expires_at.min(expiry);
     }

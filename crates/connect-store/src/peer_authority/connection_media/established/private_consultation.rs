@@ -178,8 +178,14 @@ impl NativePrivateConsultationSeal {
         if source.is_some() && !may_subscribe {
             return Err(Error::forbidden());
         }
-        let (target_view, source_view, mut scopes, view_expiry) =
-            views_for_with_runtime(store, c, target, source, ReadPurpose::Media, Some(owner))?;
+        let (target_view, source_view, mut scopes, view_expiry) = views_for_with_runtime(
+            store,
+            c,
+            target,
+            source,
+            ReadPurpose::InstalledPrivateMedia,
+            Some(owner),
+        )?;
         scopes.extend(private.scopes);
         let mut keys = BTreeSet::from([Key::new("private-consultation", &self.record, None)]);
         attach_keys(c, target, &target_view, &mut keys)?;
