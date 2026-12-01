@@ -29,9 +29,7 @@ fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_reti
         assert_eq!(counts(&f), before);
         match fault {
             "runtime" => {
-                f.store
-                    .connection()
-                    .unwrap()
+                f.change_fixture()
                     .execute(
                         "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
                         [initial.connection_id()],
@@ -39,9 +37,7 @@ fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_reti
                     .unwrap();
             }
             "generation" => {
-                f.store
-                    .connection()
-                    .unwrap()
+                f.change_fixture()
                     .execute(
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [initial.connection_id()],
@@ -84,9 +80,7 @@ fn sip_ready_hint_needs_current_named_consult_authority_and_owns_no_idle_reader(
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
         .unwrap());
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .unwrap();
     assert!(f

@@ -85,7 +85,7 @@ fn private_sip_physical_metadata_is_independent_of_ended_controller_execution_bu
         f.store
             .record_private_initial_telephone_connected(media.clone(), &observed)
             .unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         let (_, before, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
@@ -179,7 +179,7 @@ fn private_sip_metadata_rechecks_own_keys_endpoint_device_presence_and_original_
         f.store
             .record_private_initial_telephone_connected(media.clone(), &observed)
             .unwrap();
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         let (_, binding, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)
@@ -270,7 +270,7 @@ fn private_sip_captured_revision_and_cleanup_keep_original_kind_without_reauthor
         .record_private_initial_telephone_connected(media.clone(), &observed)
         .unwrap();
     let binding = {
-        let c = f.store.connection().unwrap();
+        let c = f.change_fixture();
         let (_, binding, _) = f
             .store
             .initial_telephone_audience_facts(&c, &media)

@@ -280,7 +280,7 @@ fn private_call_current_authority_is_rechecked_before_every_allocation_and_signa
                 parent.record_id(),
             ),
         };
-        f.store.connection().unwrap().execute(sql, [id]).unwrap();
+        f.change_fixture().execute(sql, [id]).unwrap();
         assert!(
             f.store.initial_telephone_signaling_read(&signal).is_err(),
             "fault {fault}"
@@ -303,9 +303,7 @@ fn private_call_intent_cannot_retire_through_unused_metadata_cleanup_or_redial_a
         .store
         .retire_unused_sip_consultation_reservation(&reservation)
         .is_err());
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .unwrap();
     for _ in 0..2 {
@@ -385,9 +383,7 @@ fn private_call_prepare_refuses_claimed_root_and_receipt_capacity_without_partia
         if capacity {
             f.store.limits.operation_receipts = f.count("operations");
         } else {
-            f.store
-                .connection()
-                .unwrap()
+            f.change_fixture()
                 .execute(
                     "UPDATE operations SET lease_owner='another-worker' WHERE record_id=?1",
                     [parent.record_id()],
@@ -432,9 +428,7 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
         .store
         .fail_native_consultation_initialization(&parent, "private-call-refused")
         .unwrap());
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
         .unwrap();
     for _ in 0..2 {
@@ -504,7 +498,7 @@ fn private_call_parent_recovery_preserves_pending_custody_without_synthetic_comp
     let signal = signaling(&f, &initial);
     // Controlled stale worker metadata triggers the normal recovery scanner;
     // it is not an assertion about an actual process or wire call.
-    f.store.connection().unwrap().execute("UPDATE operations SET lease_owner='controlled-stale-root',worker_runtime='fenced',lease_expires_at=0 WHERE record_id=?1",[parent.record_id()]).unwrap();
+    f.change_fixture().execute("UPDATE operations SET lease_owner='controlled-stale-root',worker_runtime='fenced',lease_expires_at=0 WHERE record_id=?1",[parent.record_id()]).unwrap();
     assert!(f.store.recover_transition_work(100).unwrap() > 0);
     let state: String = f
         .store
@@ -538,7 +532,7 @@ fn private_call_sql_parent_binding_refuses_forged_audience_epoch_and_endpoint() 
             5 => wrong["session_id"] = json!("other-session"),
             _ => wrong["device_id"] = json!("foreign-device"),
         }
-        let mut c = f.store.connection().unwrap();
+        let mut c = f.change_fixture();
         let tx = c.transaction().unwrap();
         tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,intent_json,state,created_at,updated_at,expires_at,ledger_version) SELECT 'forged-private-child',tenant_id,owner_id,'forged-private-operation',digest,command_type,conversation_id,session_id,connection_id,intent_json,'accepted',created_at,updated_at,expires_at,ledger_version FROM operations WHERE record_id=?1",[initial.record_id()]).unwrap();
         let error=tx.execute("INSERT INTO initial_telephone_operations(operation_record_id,parent_record_id,parent_kind,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json) SELECT 'forged-private-child',parent_record_id,parent_kind,caller_credential_id,target_participant_id,endpoint_id,?2,policy_json FROM initial_telephone_operations WHERE operation_record_id=?1",params![initial.record_id(),wrong.to_string()]).unwrap_err();
@@ -557,7 +551,7 @@ fn private_call_pending_child_is_excluded_from_terminal_parent_purge_selection()
     let (f, parent, _, _, initial) = prepared();
     let signal = signaling(&f, &initial);
     let old = crate::now() - 31 * 86400;
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     // Controlled inconsistent historical parent: the current initialization
     // API refuses to create this terminal state while its call is pending.
     c.execute(

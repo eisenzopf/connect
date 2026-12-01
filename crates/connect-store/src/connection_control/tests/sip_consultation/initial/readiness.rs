@@ -202,16 +202,14 @@ fn private_admission_rechecks_original_authority_and_cannot_outlive_root_claim()
             _=>("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",f.pids[2].as_str()),
         };
         if fault == 8 {
-            f.store
-                .connection()
-                .unwrap()
+            f.change_fixture()
                 .execute(
                     "UPDATE participants SET active=0 WHERE participant_id=?1",
                     [key],
                 )
                 .unwrap();
         }
-        f.store.connection().unwrap().execute(sql, [key]).unwrap();
+        f.change_fixture().execute(sql, [key]).unwrap();
         assert!(
             f.store
                 .try_private_initial_telephone_admission_read(media.clone())
@@ -305,9 +303,7 @@ fn private_ready_cleanup_records_original_absence_after_revocation_and_cannot_re
     f.store
         .record_private_initial_telephone_connected(media.clone(), &observed)
         .unwrap();
-    f.store
-        .connection()
-        .unwrap()
+    f.change_fixture()
         .execute(
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [policy.endpoint_credential_id],
@@ -369,7 +365,7 @@ fn private_ready_is_not_public_reconnect_coverage_when_public_connections_are_lo
     f.store
         .record_private_initial_telephone_connected(media, &observed)
         .unwrap();
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     c.execute(
         "UPDATE connections SET state='interrupted' WHERE id!=?1",
         [initial.connection_id()],

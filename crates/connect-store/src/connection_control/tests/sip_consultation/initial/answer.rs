@@ -125,7 +125,7 @@ fn private_answer_withdrawal_preserves_actual_fact_without_acceptance_or_ready_p
                 f.pids[1].as_str(),
             ),
         };
-        f.store.connection().unwrap().execute(sql, [key]).unwrap();
+        f.change_fixture().execute(sql, [key]).unwrap();
         let result = f
             .store
             .record_private_initial_telephone_answer(&capture)
@@ -181,7 +181,7 @@ fn private_answer_accepted_replay_rechecks_current_authority_without_erasing_con
                 parent.record_id(),
             ),
         };
-        f.store.connection().unwrap().execute(sql, [key]).unwrap();
+        f.change_fixture().execute(sql, [key]).unwrap();
         assert!(
             f.store
                 .record_private_initial_telephone_answer(&capture)
@@ -244,7 +244,7 @@ fn private_answer_sql_requires_exact_original_consent_and_keeps_it_immutable() {
     let signal = signaling(&f, &initial);
     let capture = signal.capture_answer(signal.sip_call_id(), "PCMU").unwrap();
     // Inspect the raw captured-but-unaccepted boundary before any consent.
-    let c = f.store.connection().unwrap();
+    let c = f.change_fixture();
     let observation = json!({"kind":"answered","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"codec":"g.711-mu"}).to_string();
     c.execute("INSERT INTO initial_telephone_answers(operation_record_id,observation_json,codec,observed_at) VALUES(?1,?2,'g.711-mu',?3)",params![initial.record_id(),observation,crate::now()]).unwrap();
     for kind in ["public-session", "private-connection"] {
@@ -323,9 +323,18 @@ fn private_answer_backup_preserves_consent_detects_its_tampering_and_fences_old_
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), expected);
     let tampered = f._dir.path().join("private-consent-tampered.sqlite3");
     std::fs::copy(&backup, &tampered).unwrap();
-    let c = rusqlite::Connection::open(&tampered).unwrap();
+    // Simulate a different value in the offline fixture while exercising the
+    // same installation owner and exact Conversation Writer as normal SQL.
+    let copy = Store::open_administration(&tampered, Limits::default()).unwrap();
+    let writer = copy.try_acquire_authority(&[
+        AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap(),
+    ]).unwrap();
+    let c = copy.connection_for_local_mutation().unwrap();
+    c.bind_available_mutation_authority(&copy, &writer).unwrap();
     c.execute_batch("DROP TRIGGER private_telephone_acceptance_immutable; UPDATE initial_telephone_private_acceptances SET accepted_at=accepted_at+1;").unwrap();
     drop(c);
+    drop(writer);
+    drop(copy);
     assert_ne!(
         Store::inspect_snapshot(&tampered).unwrap().digest,
         expected.digest,
