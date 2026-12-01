@@ -22,6 +22,29 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     let original_disk = config.database.clone();
     config.database = config_directory.join("memory.sqlite3");
     config.ephemeral_bootstrap_directory = Some(root.path().into());
+    let mut mistaken = config.clone();
+    mistaken.database = original_disk.clone();
+    let mistaken_path = config_directory.join("mistaken-memory.toml");
+    std::fs::write(&mistaken_path, toml::to_string(&mistaken).unwrap()).unwrap();
+    let operator_path = config_directory.join("operator.toml");
+    let backup = root.path().join("forbidden-backup");
+    for error in [
+        connect_server::cli::canonical_recovery::backup(&mistaken_path, &operator_path, &backup)
+            .unwrap_err(),
+        connect_server::cli::agent_access::create(
+            &operator_path,
+            &mistaken_path,
+            "forbidden",
+            None,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(error
+            .to_string()
+            .contains("Offline administration requires a durable server configuration"));
+    }
+    assert!(!backup.exists());
+    assert!(RunningCanonicalServer::start(mistaken).await.is_err());
     let first = RunningCanonicalServer::start(config.clone()).await.unwrap();
     let first_path = first.ephemeral_operator_config().unwrap();
     let first_config = CanonicalClientConfig::load(&first_path).unwrap();
@@ -48,6 +71,7 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     admin.close();
     next.shutdown().await.unwrap();
     assert!(!next_path.exists());
-    assert!(!config.database.exists());
+    assert!(Store::open_administration(&config.database, Default::default()).is_err());
+    assert!(!config.database.with_extension("sqlite3-wal").exists());
     assert!(original_disk.exists());
 }

@@ -73,6 +73,70 @@ impl Database {
     }
 }
 
+const EPHEMERAL_MARKER: &[u8] = b"CONNECT EPHEMERAL OWNER\n";
+
+#[cfg(unix)]
+pub(crate) fn publish_ephemeral_marker(path: &Path) -> Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    let temporary = path.with_file_name(format!(
+        ".connect-ephemeral-{}.owner",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|_| Error::storage())?;
+    let result = (|| -> Result<()> {
+        file.write_all(EPHEMERAL_MARKER)
+            .map_err(|_| Error::storage())?;
+        file.sync_all().map_err(|_| Error::storage())?;
+        match renameat_with(CWD, &temporary, CWD, path, RenameFlags::NOREPLACE) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+            Err(_) => Err(Error::storage()),
+        }
+    })();
+    let _ = std::fs::remove_file(&temporary);
+    result
+}
+
+#[cfg(not(unix))]
+pub(crate) fn publish_ephemeral_marker(_: &Path) -> Result<()> {
+    Err(Error::new(
+        "unsupported-platform",
+        "Ephemeral ownership requires the qualified Unix profile",
+    ))
+}
+
+pub(crate) fn validate_ephemeral_marker(path: &Path) -> Result<()> {
+    let conflict = || {
+        Error::new(
+            "conflict",
+            "Ephemeral startup requires an unused state pathname or its own marker",
+        )
+    };
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| Error::storage())?;
+    if !metadata.file_type().is_file() || metadata.len() != EPHEMERAL_MARKER.len() as u64 {
+        return Err(conflict());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.permissions().mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Err(conflict());
+        }
+    }
+    if std::fs::read(path).map_err(|_| Error::storage())? != EPHEMERAL_MARKER {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -102,10 +166,10 @@ mod tests {
         assert!(Store::initialize_ephemeral(&database, Default::default(), &owner).is_err());
         assert!(Store::open_administration(&database, Default::default()).is_err());
         assert!(store.backup(&dir.path().join("forbidden.sqlite3")).is_err());
-        assert!(!database.exists());
+        assert_eq!(std::fs::read(&database).unwrap(), EPHEMERAL_MARKER);
+        assert!(Store::initialize(&database, Default::default()).is_err());
         assert!(!database.with_extension("sqlite3-wal").exists());
         assert!(!store.blob_directory().exists());
-        assert_eq!(store.path().metadata().unwrap().len(), 0);
         for reader in [
             store.session_readers.lifecycle().unwrap(),
             store.snapshot_reader.take(None).unwrap(),
@@ -137,6 +201,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn ephemeral_and_durable_installation_cannot_both_reserve_one_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shared.sqlite3");
+        let barrier = std::sync::Barrier::new(2);
+        let (memory, durable) = std::thread::scope(|scope| {
+            let memory = scope.spawn(|| {
+                barrier.wait();
+                Store::acquire_ephemeral_ownership(&path)
+            });
+            let durable = scope.spawn(|| {
+                barrier.wait();
+                Store::initialize(&path, Default::default())
+            });
+            (memory.join().unwrap(), durable.join().unwrap())
+        });
+        assert_ne!(
+            memory.is_ok(),
+            durable.is_ok(),
+            "only one destination claimant may succeed"
+        );
+        if let Ok(owner) = memory {
+            let store = Store::initialize_ephemeral(&path, Default::default(), &owner).unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), EPHEMERAL_MARKER);
+            assert!(store.is_ephemeral());
+        } else {
+            assert!(!durable
+                .unwrap_or_else(|error| panic!("{error:?}"))
+                .is_ephemeral());
+        }
     }
 
     #[test]

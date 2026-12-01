@@ -104,6 +104,14 @@ impl CanonicalServerConfig {
         value.validate()?;
         Ok(value)
     }
+    pub(crate) fn require_durable_database(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.ephemeral_bootstrap_directory.is_none(),
+            "Offline administration requires a durable server configuration"
+        );
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(self.https.len() <= 4, "HTTPS surface capacity exceeded");
         let mut surfaces = std::collections::HashSet::new();
@@ -133,8 +141,9 @@ impl CanonicalServerConfig {
             anyhow::ensure!(
                 self.provider_messages.is_none()
                     && self.provider_voice.is_none()
-                    && self.public_vapi.is_none(),
-                "External providers require durable runtime state"
+                    && self.public_vapi.is_none()
+                    && self.telephone.is_none(),
+                "External providers and SIP require durable runtime state"
             );
         }
         if let Some(webtransport) = &self.webtransport {

@@ -59,6 +59,7 @@ pub fn export(
     validate_address(address)?;
     let source = load_source(config_path)?;
     let server = CanonicalServerConfig::load(server_path)?;
+    server.require_durable_database()?;
     let mcp = server
         .mcp
         .as_ref()

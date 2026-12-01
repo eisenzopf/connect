@@ -189,6 +189,7 @@ pub fn verified_manifest(directory: &Path) -> Result<Manifest> {
     let server: CanonicalServerConfig =
         toml::from_str(std::str::from_utf8(&read(&directory.join("server.toml"))?)?)
             .map_err(|_| anyhow::anyhow!("Invalid canonical recovery server"))?;
+    server.require_durable_database()?;
     ensure!(
         server.database == Path::new("state.sqlite3"),
         "Invalid recovery database path"
@@ -283,6 +284,7 @@ impl Assets<'_> {
 /// database/blob/configuration set. No process environment or secret value export.
 pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result<()> {
     let mut server = CanonicalServerConfig::load(server_path)?;
+    server.require_durable_database()?;
     regular(operator_path)?;
     let operator = CanonicalClientConfig::load(operator_path)?;
     let _lock =

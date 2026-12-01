@@ -13,6 +13,7 @@ pub fn create(
 ) -> Result<()> {
     let owner = super::codex::load_source(config_path)?;
     let server = CanonicalServerConfig::load(server_path)?;
+    server.require_durable_database()?;
     let actor = connect_store::Store::authenticate_file(&server.database, &owner.credential)?;
     anyhow::ensure!(
         actor.identity_id == owner.identity_id,

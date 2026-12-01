@@ -315,57 +315,19 @@ impl Store {
         Self::initialize_database(path, limits, runtime_ownership, Database::file(path))
     }
 
-    /// Acquire a process-owned runtime identity for a fresh ephemeral installation.
-    /// The private anchor contains no database pages and is never opened by SQLite.
+    /// Reserve the configured pathname for an ephemeral owner. SQLite uses a
+    /// separate private in-memory URI. Durable initialization cannot race a
+    /// runtime for the same pathname, because neither can replace it.
     pub fn acquire_ephemeral_ownership(
         database: &Path,
     ) -> Result<std::sync::Arc<InstallationOwnership>> {
-        let anchor = Self::ephemeral_anchor(database)?;
-        match std::fs::symlink_metadata(&anchor) {
-            Ok(_) => (),
-
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Exclusive creation can race another runtime's startup. The
-                // ownership acquisition below still permits only one root.
-                if recovery::create_private_file(&anchor).is_err()
-                    && std::fs::symlink_metadata(&anchor).is_err()
-                {
-                    return Err(Error::storage());
-                }
-            }
-            Err(_) => return Err(Error::storage()),
-        }
-        let metadata = std::fs::symlink_metadata(&anchor).map_err(|_| Error::storage())?;
-        if !metadata.file_type().is_file() || metadata.len() != 0 {
-            return Err(Error::storage());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.permissions().mode() & 0o077 != 0
-            {
-                return Err(Error::storage());
-            }
-        }
-        InstallationOwnership::acquire(&anchor)
-    }
-
-    fn ephemeral_anchor(database: &Path) -> Result<PathBuf> {
-        if !std::fs::symlink_metadata(database)
+        if std::fs::symlink_metadata(database)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
-            return Err(Error::new(
-                "conflict",
-                "Ephemeral startup requires an unused database path",
-            ));
+            database::publish_ephemeral_marker(database)?;
         }
-        let mut name = database
-            .file_name()
-            .ok_or_else(Error::storage)?
-            .to_os_string();
-        name.push(".ephemeral-owner");
-        Ok(database.with_file_name(name))
+        database::validate_ephemeral_marker(database)?;
+        InstallationOwnership::acquire(database)
     }
 
     /// Initialize all current schema and authority state inside this server
@@ -376,7 +338,8 @@ impl Store {
         owner: &std::sync::Arc<InstallationOwnership>,
     ) -> Result<Self> {
         limits.validate()?;
-        let path = authority_fences::validate_path(&Self::ephemeral_anchor(database)?)?;
+        database::validate_ephemeral_marker(database)?;
+        let path = authority_fences::validate_path(database)?;
         owner.check(&path)?;
         owner.claim_ephemeral_database()?;
         let binding = installation_ownership::Binding::Runtime(std::sync::Arc::downgrade(owner));
