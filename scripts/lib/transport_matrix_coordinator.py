@@ -25,11 +25,19 @@ VM_ENV = dict(PATH="/opt/cargo/bin:/opt/node/bin:/usr/local/sbin:/usr/local/bin:
 _METADATA_RESERVE = None
 IMAGE = "sha256:2856c7b7ae4eea13ba0fb4a5605b4f182557f0b1842f45efebd2c03ea66e9e6c"
 
+FOCUSED_BROWSER_DIAGNOSTICS = {
+    "G6-058/macos-arm64/local/chrome-wss-webrtc/ES256": ("--trace-peer-read-admission",),
+    "G6-058/macos-arm64/local/firefox-wss-webrtc/ES256": (
+        "--trace-peer-read-admission", "--trace-snapshot-lifecycle", "--trace-replacement-terminal",
+    ),
+}
+
 FOCUSED_RECOVERY_CELLS = {
     "G6-058/macos-arm64/remote-profile-fixture/chrome-webtransport/EdDSA": "macos-arm64",
     "G6-058/ubuntu24-arm64/local/native-quic/EdDSA": "ubuntu24-arm64",
     "G6-058/macos-arm64/local/native-quic/EdDSA": "macos-arm64",
     "G6-058/macos-arm64/local/native-quic/ES256": "macos-arm64",
+    **dict.fromkeys(FOCUSED_BROWSER_DIAGNOSTICS, "macos-arm64"),
 }
 
 

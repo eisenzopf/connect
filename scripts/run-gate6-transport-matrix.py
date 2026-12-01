@@ -61,6 +61,27 @@ def browser_runtime_arguments(cell, args):
             for value in ("--" + name, str(getattr(args, name)))]
 
 
+def browser_fixture_arguments(cell, args, directory, focused_cell):
+    stage = cell["execution"]["stage"]
+    transport = cell["transport"]
+    arguments = ["--stage", stage, "--transport", transport, "--signing", cell["signing"],
+                 "--network", cell["network"], "--output", str(directory)]
+    # Both host workers use the original source frames and independent RTP
+    # witness for every Firefox quality cell.
+    if transport == "firefox-wss-webrtc" and stage == "quality":
+        arguments += ["--rtc-source-frame-witness", "--firefox-native-source"]
+    if args.rtc_audio_facts and transport.endswith("wss-webrtc"):
+        arguments += ["--rtc-audio-facts"]
+    if args.stage == "full":
+        arguments += ["--resource-cycles", "3"]
+    if focused_cell == cell["id"]:
+        from lib.transport_matrix_coordinator import FOCUSED_BROWSER_DIAGNOSTICS
+        arguments.extend(FOCUSED_BROWSER_DIAGNOSTICS.get(focused_cell, ()))
+    if args.browser_image:
+        arguments += ["--image", args.browser_image]
+    return arguments + browser_runtime_arguments(cell, args)
+
+
 def probe(chrome=None, firefox=None, browser_image=None):
     system, machine = platform.system(), platform.machine()
     if (system, machine) == ("Darwin", "arm64"):
@@ -386,19 +407,7 @@ def main():
                 module = importlib.util.module_from_spec(loader)
                 loader.loader.exec_module(module)
                 original_argv = sys.argv
-                sys.argv = [str(module.__file__), "--stage", cell["execution"]["stage"], "--transport", cell["transport"],
-                            "--signing", cell["signing"], "--network", cell["network"], "--output", str(directory)]
-                # Both host workers use the same real back-to-back source
-                # frames and independent RTP witness for Firefox quality.
-                if cell["transport"] == "firefox-wss-webrtc" and cell["execution"]["stage"] == "quality":
-                    sys.argv += ["--rtc-source-frame-witness", "--firefox-native-source"]
-                if args.rtc_audio_facts and cell["transport"].endswith("wss-webrtc"):
-                    sys.argv += ["--rtc-audio-facts"]
-                if args.stage == "full":
-                    sys.argv += ["--resource-cycles", "3"]
-                if args.browser_image:
-                    sys.argv += ["--image", args.browser_image]
-                sys.argv += browser_runtime_arguments(cell, args)
+                sys.argv = [str(module.__file__), *browser_fixture_arguments(cell, args, directory, focused_cell)]
                 try:
                     code = module.main()
                 finally:

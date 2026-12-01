@@ -26,6 +26,8 @@ def script(name):
 MAC_REMOTE = "G6-058/macos-arm64/remote-profile-fixture/chrome-webtransport/EdDSA"
 ARM_NATIVE = "G6-058/ubuntu24-arm64/local/native-quic/EdDSA"
 MAC_NATIVE = "G6-058/macos-arm64/local/native-quic/EdDSA"
+MAC_CHROME_WSS = "G6-058/macos-arm64/local/chrome-wss-webrtc/ES256"
+MAC_FIREFOX_WSS = "G6-058/macos-arm64/local/firefox-wss-webrtc/ES256"
 
 
 class FocusedRunner(unittest.TestCase):
@@ -33,7 +35,11 @@ class FocusedRunner(unittest.TestCase):
         launch = script("run-g6-058-focused")
         for selection in [[], ["--cell", MAC_REMOTE, "--cell", ARM_NATIVE],
                           ["--cell", MAC_REMOTE, "--cell", MAC_REMOTE],
-                          ["--cell", "all"], ["--cell", "G6-058/ubuntu24-arm64/local/native-quic/ES256"]]:
+                          ["--cell", MAC_CHROME_WSS, "--cell", MAC_FIREFOX_WSS],
+                          ["--cell", "all"], ["--cell", "G6-058/ubuntu24-arm64/local/native-quic/ES256"],
+                          ["--cell", MAC_CHROME_WSS.replace("ES256", "EdDSA")],
+                          ["--cell", MAC_FIREFOX_WSS.replace("/local/", "/remote-profile-fixture/")],
+                          ["--cell", MAC_FIREFOX_WSS.replace("macos-arm64", "ubuntu24-arm64")]]:
             with self.subTest(selection=selection), patch.object(launch, "run") as run, \
                     patch.object(sys, "argv", ["focus", "--output", ".local/focused", *selection]), \
                     contextlib.redirect_stderr(io.StringIO()):
@@ -41,6 +47,16 @@ class FocusedRunner(unittest.TestCase):
                     launch.main()
                 self.assertEqual(refused.exception.code, 2)
                 run.assert_not_called()
+
+    def test_focused_browser_cli_accepts_only_one_exact_local_cell(self):
+        launch = script("run-g6-058-focused")
+        for focus in (MAC_CHROME_WSS, MAC_FIREFOX_WSS):
+            with self.subTest(focus=focus), patch.object(launch, "run", return_value=0) as run, \
+                    patch.dict(os.environ, {}, clear=True), \
+                    patch.object(sys, "argv", ["focus", "--output", ".local/focused", "--cell", focus]):
+                self.assertEqual(launch.main(), 0)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs, dict(focused_cell=focus))
 
     def test_unowned_or_wrong_host_worker_refuses_before_touching_output(self):
         driver = script("run-gate6-transport-matrix")
@@ -61,7 +77,8 @@ class FocusedRunner(unittest.TestCase):
 
     def test_coordinator_launches_only_original_host_and_never_qualifies_matrix(self):
         for focus, command_prefix in [(MAC_REMOTE, sys.executable), (ARM_NATIVE, "colima"),
-                                      (MAC_NATIVE, sys.executable)]:
+                                      (MAC_NATIVE, sys.executable), (MAC_CHROME_WSS, sys.executable),
+                                      (MAC_FIREFOX_WSS, sys.executable)]:
             with self.subTest(focus=focus), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 output = root / ".local" / "focus"
@@ -72,7 +89,7 @@ class FocusedRunner(unittest.TestCase):
                 selected = dict(id=focus, status="passed")
                 finalized = dict(cells=[selected], summary={}, matrix_qualified=True,
                                  task_complete=True, whole_gate_qualified=True)
-                git_checks = ["", "a"*40] + ([] if focus == MAC_NATIVE else ["a"*40, ""])
+                git_checks = ["", "a"*40] + (["a"*40, ""] if focus in (MAC_REMOTE, ARM_NATIVE) else [])
                 with patch.object(coordinator.platform, "system", return_value="Darwin"), \
                         patch.object(coordinator.platform, "machine", return_value="arm64"), \
                         patch.object(coordinator.subprocess, "check_output", side_effect=git_checks), \
@@ -91,6 +108,35 @@ class FocusedRunner(unittest.TestCase):
                 self.assertFalse(finalized["matrix_qualified"])
                 self.assertFalse(finalized["task_complete"])
                 self.assertFalse(finalized["whole_gate_qualified"])
+
+    def test_focused_browser_arguments_keep_full_quality_and_isolate_diagnostics(self):
+        driver = script("run-gate6-transport-matrix")
+        matrix = driver.configure_execution(driver.inventory(ROOT, "a"*40),
+            dict(server="macos-arm64", execution_blockers=[]), "full")
+        args = SimpleNamespace(stage="full", chrome=None, firefox=None, browser_image=None, rtc_audio_facts=False)
+        directory = Path(".local/quality")
+        diagnostics = {
+            MAC_CHROME_WSS: ["--trace-peer-read-admission"],
+            MAC_FIREFOX_WSS: ["--trace-peer-read-admission", "--trace-snapshot-lifecycle",
+                              "--trace-replacement-terminal"],
+        }
+        requested = {flag for flags in diagnostics.values() for flag in flags}
+        browser_cells = [cell for cell in matrix["cells"] if cell["execution"]["producer"] == "browser-quality"]
+        self.assertEqual(len(browser_cells), 24)
+        for cell in browser_cells:
+            original = driver.browser_fixture_arguments(cell, args, directory, None)
+            self.assertNotIn("--trace-peer-read-admission", original)
+            self.assertEqual(original[original.index("--stage") + 1], "quality")
+            self.assertEqual(original[original.index("--resource-cycles") + 1], "3")
+            firefox = cell["transport"] == "firefox-wss-webrtc"
+            self.assertEqual("--rtc-source-frame-witness" in original, firefox)
+            self.assertEqual("--firefox-native-source" in original, firefox)
+            for focus in (MAC_REMOTE, *diagnostics):
+                with self.subTest(cell=cell["id"], focus=focus):
+                    focused = driver.browser_fixture_arguments(cell, args, directory, focus)
+                    self.assertEqual([arg for arg in focused if arg not in requested], original)
+                    self.assertEqual([arg for arg in focused if arg in requested],
+                                     diagnostics.get(focus, []) if focus == cell["id"] else [])
 
     def test_exited_focused_snapshot_leaves_other_cells_untouched(self):
         report = dict(cells=[
