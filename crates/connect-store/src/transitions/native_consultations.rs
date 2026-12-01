@@ -566,8 +566,15 @@ impl Store {
         }
         let owner = self.require_runtime_owner()?;
         let seal = crate::NativePrivateConsultationSeal::capture(
-            self, &c, &owner, lease.record_id(), &lease.attempt, &lease.effect,
-            &lease.hash, &lease.selection_json,
+            self,
+            &c,
+            &owner,
+            lease.record_id(),
+            &lease.attempt,
+            &lease.effect,
+            &lease.hash,
+            &lease.selection_json,
+            lease.expires_at,
         )?;
         if !read.current() {
             return Err(Error::forbidden());

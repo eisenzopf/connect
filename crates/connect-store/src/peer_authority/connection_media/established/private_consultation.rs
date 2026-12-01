@@ -12,6 +12,7 @@ pub struct NativePrivateConsultationSeal {
     attempt: String,
     effect: String,
     digest: String,
+    execution_expires_at: i64,
     selection: String,
     audience: String,
     members: BTreeSet<String>,
@@ -27,6 +28,7 @@ impl NativePrivateConsultationSeal {
         effect: &str,
         digest: &str,
         selection: &str,
+        execution_expires_at: i64,
     ) -> Result<Self> {
         let audience = c
             .query_row(
@@ -59,6 +61,7 @@ impl NativePrivateConsultationSeal {
             attempt: attempt.into(),
             effect: effect.into(),
             digest: digest.into(),
+            execution_expires_at,
             selection: selection.into(),
             audience,
             members,
@@ -119,11 +122,16 @@ impl NativePrivateConsultationSeal {
         if !live {
             return Err(Error::forbidden());
         }
-        let current = match active::current(store, c, &self.record)? {
+        let current = match active::current_installed(store, c, &self.record)? {
             Some(current) => current,
             None => {
-                let mut current =
-                    active::validate(store, c, &self.record, &self.selection, &self.audience)?;
+                let mut current = active::validate_installed(
+                    store,
+                    c,
+                    &self.record,
+                    &self.selection,
+                    &self.audience,
+                )?;
                 active::require_provider(
                     store,
                     c,
@@ -132,6 +140,7 @@ impl NativePrivateConsultationSeal {
                     &self.audience,
                     &mut current,
                 )?;
+                current.expires_at = current.expires_at.min(self.execution_expires_at);
                 current
             }
         };
@@ -246,7 +255,7 @@ impl Store {
         let owner = current_owner(self, target)?;
         let scopes = {
             let c = self.try_connection()?;
-            if active::current(self, &c, private.record_id())?.is_none() {
+            if active::current_installed(self, &c, private.record_id())?.is_none() {
                 return Err(Error::forbidden());
             }
             private
@@ -256,7 +265,7 @@ impl Store {
         let interval = self.try_acquire_authority(&scopes)?;
         let held = self.native_media_read_at(target, source, Some(&interval))?;
         let c = self.try_connection()?;
-        if active::current(self, &c, private.record_id())?.is_none() {
+        if active::current_installed(self, &c, private.record_id())?.is_none() {
             return Err(Error::forbidden());
         }
         let seal = self.private_audio_route_seal(&c, target, source, &held, private, footprint)?;
