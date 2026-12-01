@@ -3,6 +3,7 @@ use super::custody::*;
 use super::*;
 use crate::{NativeReplacementPrepared, PeerAuthorityRequest};
 mod resource_begin;
+mod stopped;
 use connect_protocol::transitions::{EffectState, OperationState};
 
 pub(super) fn prepared_target() -> (

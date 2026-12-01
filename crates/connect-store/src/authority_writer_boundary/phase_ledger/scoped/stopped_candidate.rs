@@ -12,19 +12,29 @@ pub(crate) struct StoppedCandidate<'a> {
     pub(crate) key: Key,
     pub(crate) effects: &'a [Compensation],
     pub(crate) recorded_at: i64,
+    pub(crate) phase: Phase,
 }
 
-pub(crate) fn outcome(cancelled: bool) -> (&'static str, Option<String>) {
-    if cancelled {
-        ("cancelled", None)
-    } else {
-        (
-            "failed",
-            Some(
-                serde_json::json!({"code":"native-target-stopped","source":"native-replacement"})
-                    .to_string(),
-            ),
-        )
+#[derive(Clone, Copy)]
+pub(crate) enum Phase {
+    Allocation,
+    Start,
+}
+
+impl Phase {
+    pub(crate) fn outcome(self, cancelled: bool) -> (&'static str, Option<String>) {
+        let code = match self {
+            Self::Allocation => "allocation-stopped",
+            Self::Start => "native-target-stopped",
+        };
+        if cancelled {
+            ("cancelled", None)
+        } else {
+            (
+                "failed",
+                Some(serde_json::json!({"code":code,"source":"native-replacement"}).to_string()),
+            )
+        }
     }
 }
 
@@ -38,6 +48,7 @@ pub(in super::super) fn capture(
         key,
         effects,
         recorded_at,
+        phase,
     } = change;
     let operation = row_snapshot(c, Table::Operations, &[Value::Text(key.record.clone())])?
         .ok_or_else(Error::forbidden)?;
@@ -88,7 +99,7 @@ pub(in super::super) fn capture(
         rows.push(Transition::new(c, None, Some(&compensation))?);
     }
     let mut stopped = operation.clone();
-    let (state, problem) = outcome(integer(&operation, "cancel_requested")? != 0);
+    let (state, problem) = phase.outcome(integer(&operation, "cancel_requested")? != 0);
     stopped.set("state", Value::Text(state.into()))?;
     stopped.set("problem_json", problem.map_or(Value::Null, Value::Text))?;
     let mut invalidated = stopped.clone();
