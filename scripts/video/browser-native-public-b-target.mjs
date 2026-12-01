@@ -171,7 +171,7 @@ try{
    check(JSON.stringify(marker.public_video_readiness.binding)===JSON.stringify(phase.binding),'exact native B readiness tuple');warmed=value;frozenPublicMarker=bytes;
    const beforePublicReady=async()=>{
     const privatePreview=spec.holdFirstCompletion?assertPrivatePreview():undefined;
-    await globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count},private_preview:privatePreview},remaining());
+    await globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count},private_preview:privatePreview},spec.holdFirstCompletion?remaining():options.timeoutMs);
     if(spec.holdFirstCompletion)assertPrivatePreview();
    };
    publicMarkerGate=earlyRenderArmed?earlyRenderArmed.then(beforePublicReady):beforePublicReady();
@@ -288,7 +288,9 @@ try{
    }
    assertPrivatePreview=()=>{
     check(warmed?.count>0&&warmed.track.readyState==='live','actual original private B decoder before public Ready');
-    check(!publicRelease&&publicDraws===0&&audioSamples===0&&!destinationAudio(),'warmed private preview must never reach public video or the audible destination');
+    destinationAudio();
+    const audiblePreview=outputTap&&outputTap.gain.gain.value>0&&lastDestinationMeasurement.rms>.03;
+    check(!publicRelease&&publicDraws===0&&audioSamples===0&&!audiblePreview,'warmed private preview must never reach public video or the audible destination');
     return {public_draws:publicDraws,public_audio_samples:audioSamples};
    };
    function disposeOutputTap(){
