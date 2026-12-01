@@ -1332,3 +1332,67 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
         "actual target revoke fences the same installed epoch"
     );
 }
+
+#[test]
+fn exact_published_native_replacement_settles_after_original_reservation_expiry() {
+    let setup = super::super::super::allocation::prepared_target_for_scene_named_with_timeout(
+        &[],
+        super::super::super::custody::setup(),
+        "replacement",
+        Some(4),
+    );
+    let m = fixture_prepared(true, setup);
+    let p = prepare(&m);
+    let attempt = begin(&m, &p);
+    let store = &m.f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
+    let cutoff = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let read = store
+        .try_native_replacement_commit_attempt_physical_cut(
+            &attempt.admission(),
+            &m.sources,
+            &cutoff,
+        )
+        .unwrap();
+    let candidate = attempt.activation().origin().clone();
+    let route = store
+        .stage_native_quic_replacement_cut(
+            &attempt,
+            &read,
+            vec![crate::NativeEstablishedRouteRequest {
+                target: candidate.clone(),
+                source: None,
+            }],
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_binding(());
+    let expected = attempt.expected().unwrap();
+    let observed = ready(&read, &expected);
+    let captured = attempt.committed(expected, &observed).unwrap();
+    drop(read);
+    let expires: i64 = store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM native_replacements WHERE operation_record_id=?1",
+            [candidate.offer_record_id()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    while crate::now() < expires {
+        assert!(route.admit().is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(route.expires_at() > expires);
+    assert!(route.admit().is_ok());
+    store.record_native_replacement_committed(&captured).unwrap();
+    // Exact installed counterpart fixture. This owns no Core effect and only
+    // verifies that the broad post-cut Store projection accepts a current
+    // candidate after the original preparation lease has naturally expired.
+    store
+        .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
+        .unwrap();
+    assert!(route.admit().is_ok());
+}
