@@ -397,7 +397,7 @@ def main():
     def command(label, arguments, data=None, timeout=30):
         nonlocal sequence
         sequence += 1
-        prefix = private / (f"{sequence:03d}-" + label)
+        prefix = runtime / (f"{sequence:03d}-" + label)
         incoming = prefix.with_suffix(".input")
         incoming.write_bytes(b"" if data is None else json.dumps(data).encode())
         with incoming.open("rb") as source, prefix.with_suffix(".stdout").open("xb") as stdout, prefix.with_suffix(".stderr").open("xb") as stderr:
@@ -496,6 +496,7 @@ def main():
             scratch_workspace = create_mac_browser_scratch(args.mac_local_scratch_parent)
             report["mac_local_scratch"] = dict(directory=str(scratch_workspace), admission=scratch_admission)
             runtime = scratch_workspace / ".local"
+            env["CONNECT_GATE6_MAC_BROWSER_SCRATCH"] = str(runtime)
         executable = runtime / "connect"
         seal_executable(artifacts[0], executable, report["binary_sha256"], pool=runtime / "sealed",
                         private_root=runtime if scratch_admission else None)
@@ -584,8 +585,11 @@ def main():
             config["endpointId"] = result["endpoint_id"]
         report["actor_bindings"] = bindings
         phase = "actual-browser-" + args.stage
-        browser_output = private / "browser"
+        browser_output = runtime / "browser"
         browser_output.mkdir()
+        if scratch_workspace is not None:
+            report["mac_local_scratch"]["browser_evidence_member"] = browser_output.relative_to(
+                scratch_workspace).as_posix()
         video_sources = browser_output / "source-video"
         if args.firefox_native_source:
             command("firefox-native-source-assets",
@@ -614,7 +618,6 @@ def main():
             firefoxNativeSource=args.firefox_native_source, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},
             actors=exported, output=str(browser_output),
-            **({"macLocalProfileParent": str(runtime)} if scratch_admission else {}),
             **client_runtime,
             tls=dict(certificatePem=str(tls / "leaf.pem"), privateKeyPem=str(tls / "leaf-key.pem"), rootDer=str(initial / "browser-root.der"),
                      leafSha256=digest(initial / "certificate.der"), webtransportTrust="certificate-sha256"))) + "\n").encode())

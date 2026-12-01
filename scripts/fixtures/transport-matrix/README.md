@@ -28,10 +28,12 @@ run on the Mac Studio without starting the ARM guest. Full matrix qualification
 requires its separately authorized two-host run.
 
 The alternate scratch must be on a separate fast volume and owned by the
-current user with mode 0700. The Mac loopback server executable, configuration,
-SQLite state and disposable browser profiles use it. Packet capture, logs
-and durable evidence stay in the selected output. The browser runtime is
-archived and verified there after all original owners join.
+current user with mode 0700. The Mac loopback server executable, SQLite state,
+browser profiles and timed browser, authority and resource markers use it.
+Packet capture, top-level logs and durable evidence stay in the selected output.
+After all original owners join, the verified `runtime-scratch.tar.gz` inside
+the cell's private archive retains the original browser evidence at
+`.local/browser`, including per-cycle authority and resource markers.
 
 ## Non-A/V execution
 

@@ -244,8 +244,13 @@ class OriginalArchiveCreation(unittest.TestCase):
             scratch.mkdir(mode=0o700)
             spool = root / 'durable' / '.local' / 'private'
             spool.mkdir(parents=True)
-            (scratch / 'connect').write_bytes(b'release executable')
-            (scratch / 'sqlite3').write_bytes(b'closed fixture state')
+            runtime = scratch / '.local'
+            cycle = runtime / 'browser' / 'cycles' / 'cycle-1'
+            cycle.mkdir(mode=0o700, parents=True)
+            (runtime / 'connect').write_bytes(b'release executable')
+            (runtime / 'sqlite3').write_bytes(b'closed fixture state')
+            (cycle / 'authority-1-request.json').write_bytes(b'original authority marker')
+            (cycle / 'resources-baseline.json').write_bytes(b'original resource marker')
             report = dict(format='connect/browser-matrix-component/1', server_platform='macos-arm64',
                           network_profile='local', mac_local_scratch={'directory': str(scratch)},
                           browser_owner_started=True, browser_owner_joined=False,
@@ -265,8 +270,14 @@ class OriginalArchiveCreation(unittest.TestCase):
             self.assertTrue(saved['verified_before_removal'])
             self.assertFalse(scratch.exists())
             with tarfile.open(saved['path'], 'r:gz') as packed:
-                self.assertEqual(packed.extractfile('connect').read(), b'release executable')
-                self.assertEqual(packed.extractfile('sqlite3').read(), b'closed fixture state')
+                self.assertEqual(packed.extractfile('.local/connect').read(), b'release executable')
+                self.assertEqual(packed.extractfile('.local/sqlite3').read(), b'closed fixture state')
+                for name, expected in [
+                    ('authority-1-request.json', b'original authority marker'),
+                    ('resources-baseline.json', b'original resource marker'),
+                ]:
+                    member = '.local/browser/cycles/cycle-1/' + name
+                    self.assertEqual(packed.extractfile(member).read(), expected)
             receipt = json.loads((spool / 'runtime-scratch.archive.json').read_text())
             self.assertEqual(receipt['archive_sha256'], saved['sha256'])
 

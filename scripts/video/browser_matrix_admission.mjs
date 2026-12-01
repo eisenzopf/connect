@@ -19,7 +19,20 @@ import {matrixSdkAssetName} from '../lib/browser_matrix_sdk_asset.mjs';
 const [inputPath]=process.argv.slice(2);
 assert.equal(process.argv.length,3);
 const root=await fs.realpath(process.cwd()),privateRoot=await fs.realpath(path.join(root,'.local'));
-assert.ok((await fs.realpath(inputPath)).startsWith(privateRoot+path.sep));
+const scratch=process.env.CONNECT_GATE6_MAC_BROWSER_SCRATCH;
+if(scratch!==undefined){
+    assert.equal(process.platform,'darwin');
+    assert.equal(process.arch,'arm64');
+    assert.equal(await fs.realpath(scratch),scratch);
+    assert.equal(path.basename(scratch),'.local');
+    assert.ok(path.basename(path.dirname(scratch)).startsWith('g6058-browser-'));
+    const owned=await fs.lstat(scratch);
+    assert.ok(owned.isDirectory()&&owned.uid===process.getuid()&&(owned.mode&0o777)===0o700);
+    assert.notEqual(owned.dev,(await fs.stat(privateRoot)).dev);
+    assert.equal(await fs.realpath(inputPath),path.join(scratch,'browser','input.json'));
+}else{
+    assert.ok((await fs.realpath(inputPath)).startsWith(privateRoot+path.sep));
+}
 assert.equal((await fs.stat(inputPath)).mode&0o077,0);
 const spec=JSON.parse(await fs.readFile(inputPath,'utf8'));
 assert.equal(spec.format,'connect/browser-matrix-admission-input/1');
@@ -51,7 +64,8 @@ assert.equal(new Set(spec.cycleWorkloads.map(cycle=>cycle.workload_id)).size,cyc
 assert.ok(['linux','darwin'].includes(process.platform)&&process.arch==='arm64');
 if(process.platform==='linux')assert.equal(process.env.CONNECT_GATE6_OWNED_BROWSER_CONTAINER,'1');
 const output=await fs.realpath(spec.output);
-assert.ok(output.startsWith(privateRoot+path.sep));
+if(scratch===undefined)assert.ok(output.startsWith(privateRoot+path.sep));
+else assert.equal(output,path.join(scratch,'browser'));
 const leaf=new X509Certificate(await fs.readFile(spec.tls.certificatePem));
 const leafSha256=createHash('sha256').update(leaf.raw).digest('hex');
 assert.equal(leafSha256,spec.tls.leafSha256);
@@ -74,18 +88,8 @@ for(const address of fixtureAddresses){
     assert.ok(address==='127.0.0.1'||parts[0]===10||parts[0]===192&&parts[1]===168||parts[0]===172&&parts[1]>=16&&parts[1]<=31);
     assert.ok(leaf.checkIP(address),'Fixture TLS SAN must authenticate each actual host');
 }
-let profileParent=output;
-if(spec.macLocalProfileParent!==undefined){
-    assert.equal(process.platform,'darwin');
-    assert.deepEqual(fixtureAddresses,['127.0.0.1']);
-    const candidate=spec.macLocalProfileParent;
-    assert.equal(await fs.realpath(candidate),candidate);
-    assert.equal(path.basename(candidate),'.local');
-    assert.ok(path.basename(path.dirname(candidate)).startsWith('g6058-browser-'));
-    const owned=await fs.lstat(candidate);
-    assert.ok(owned.isDirectory()&&owned.uid===process.getuid()&&(owned.mode&0o777)===0o700);
-    profileParent=candidate;
-}
+if(scratch!==undefined)assert.deepEqual(fixtureAddresses,['127.0.0.1']);
+const profileParent=scratch??output;
 for(const value of [spec.origin,spec.endpoints.webtransport,spec.endpoints['wss-webrtc']]){
     const url=new URL(value);
     assert.ok(['https:','wss:'].includes(url.protocol)&&fixtureAddresses.includes(url.hostname)&&url.port&&!url.username&&!url.password&&!url.search&&!url.hash);
