@@ -89,6 +89,8 @@ fn fact(table: &str) -> Option<Fact> {
                 "operations",
                 "recipients",
                 "expires_at",
+                "issued_at",
+                "verifier",
                 "revoked",
             ],
         ),
@@ -103,6 +105,22 @@ fn fact(table: &str) -> Option<Fact> {
             "credential_id",
             None,
             &["credential_id", "issuer_credential_id", "user_identity_id"],
+        ),
+        "client_enrollments" => (
+            "enrollment",
+            "id",
+            None,
+            &[
+                "id",
+                "credential_id",
+                "key_id",
+                "device_id",
+                "endpoint_id",
+                "request_json",
+                "intent_digest",
+                "state",
+                "issued_at",
+            ],
         ),
         "peer_signing_keys" => (
             "signing-key",
@@ -291,6 +309,7 @@ fn fact(table: &str) -> Option<Fact> {
                 "connection_id",
                 "state",
                 "cancel_requested",
+                "tombstoned",
                 "expires_at",
             ],
         ),
@@ -306,11 +325,23 @@ fn fact(table: &str) -> Option<Fact> {
 
 fn row_relevant(table: &str, row: &str) -> String {
     match table {
-        "operations" => format!("{row}.command_type='connection.offer'"),
+        "operations" => format!("{row}.command_type IN ('connection.offer','enrollment.complete')"),
         "operation_effects" => format!("{row}.provider='native-media'"),
         "resource_audiences" => format!("{row}.kind='session'"),
         "native_media_credential_bindings" => format!("{row}.state IN ('applied','uncertain')"),
         _ => "1".into(),
+    }
+}
+
+// A new absent canonical row cannot change established authority. These are
+// the three fresh physical-cut projection births. A colliding INSERT still
+// reaches the existing-row notification below, and a stopped publication
+// still announces its retired lifetime/update before committing.
+fn ordinary_insert_is_relevant(table: &str) -> &'static str {
+    match table {
+        "connections" | "connection_offers" => "0",
+        "native_connection_lifetimes" => "NEW.retired!=0",
+        _ => "1",
     }
 }
 
@@ -320,7 +351,9 @@ fn loses_values(field: &str, wildcard: bool) -> String {
     } else {
         ""
     };
-    format!("EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))")
+    format!(
+        "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))"
+    )
 }
 fn update_changes(table: &str, fields: &[&str]) -> String {
     fields.iter().map(|field| match (table, *field) {
@@ -346,11 +379,15 @@ pub(super) fn sql(table: &str, action: &str, collision_rows: Option<&str>) -> St
     };
     let changes = update_changes(table, fields);
     let mut result = match action {
-        "insert" => format!(
-            "SELECT {} WHERE {};",
-            record("NEW"),
-            row_relevant(table, "NEW")
-        ),
+        "insert" => {
+            let extra = ordinary_insert_is_relevant(table);
+            let relevant = row_relevant(table, "NEW");
+            if extra == "1" {
+                format!("SELECT {} WHERE {relevant};", record("NEW"))
+            } else {
+                format!("SELECT {} WHERE ({relevant}) AND ({extra});", record("NEW"))
+            }
+        }
         "delete" => format!(
             "SELECT {} WHERE {};",
             record("OLD"),

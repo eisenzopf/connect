@@ -1,6 +1,6 @@
 //! Store-only authorization controls using the actual signed origin ledger.
 use super::*;
-use crate::{AuthorityMode, AuthorityScope, NativeEstablishedMedia};
+use crate::NativeEstablishedMedia;
 use rusqlite::TransactionBehavior;
 
 fn installed(
@@ -105,23 +105,28 @@ fn established_route_rollback_preserves_current_rights_and_committed_revoke_fenc
 
 #[test]
 fn established_route_authority_changes_retire_exact_installed_facts() {
-    for field in [
-        "key",
-        "participant",
-        "connection",
-        "runtime",
-        "presence-direction",
-    ] {
+    for field in ["key", "participant", "connection", "runtime"] {
         let (f, request, _, origin) = parent_permissions_origin(true, true, false, false, true);
         let _watcher = f.store.start_media_authorization_watcher().unwrap();
         let route = installed(&f.store, &origin, None);
         let packet = route.packet_epoch();
         let (sql, key) = match field {
-            "key" => ("UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1", request.key_id.as_str()),
-            "participant" => ("UPDATE participants SET active=0 WHERE participant_id=?1", f.pids[0].as_str()),
-            "connection" => ("UPDATE connections SET state='retired' WHERE id=?1", origin.connection_id()),
-            "runtime" => ("UPDATE connections SET observed_runtime_id='superseded' WHERE id=?1", origin.connection_id()),
-            "presence-direction" => ("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1", origin.participant_id()),
+            "key" => (
+                "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
+                request.key_id.as_str(),
+            ),
+            "participant" => (
+                "UPDATE participants SET active=0 WHERE participant_id=?1",
+                f.pids[0].as_str(),
+            ),
+            "connection" => (
+                "UPDATE connections SET state='retired' WHERE id=?1",
+                origin.connection_id(),
+            ),
+            "runtime" => (
+                "UPDATE connections SET observed_runtime_id='superseded' WHERE id=?1",
+                origin.connection_id(),
+            ),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -132,6 +137,39 @@ fn established_route_authority_changes_retire_exact_installed_facts() {
         assert!(!packet.current(), "{field} left queued media current");
         assert!(route.admit().is_err(), "{field} left installed media open");
     }
+}
+
+#[test]
+fn established_route_retires_on_public_session_role_change() {
+    use connect_protocol::session_control::{Action, Request};
+    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let route = installed(&f.store, &origin, None);
+    let packet = route.packet_epoch();
+    let session = f
+        .store
+        .session_view(&f.keys[0], &f.cid, origin.session_id())
+        .unwrap();
+    f.store
+        .execute(
+            &f.keys[0],
+            &connect_protocol::Operation::SessionControl {
+                request: Request {
+                    operation_id: "established-media-role-change".into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: origin.session_id().into(),
+                    by_participant: None,
+                    expected_revision: Some(session.topology_revision),
+                    action: Action::Role {
+                        participant_id: origin.participant_id().into(),
+                        role: "observer".into(),
+                    },
+                },
+            },
+        )
+        .unwrap();
+    assert!(!packet.current());
+    assert!(route.admit().is_err());
 }
 
 #[test]

@@ -5,10 +5,7 @@ use crate::{InstallationOwnership, Store};
 use connect_protocol::{Error, Result};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, Weak,
-};
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
@@ -30,33 +27,20 @@ type Recheck = dyn Fn(&Store, &Connection, &Arc<InstallationOwnership>) -> Resul
 
 pub(crate) struct Route {
     pub(crate) epoch: Epoch,
-    active: AtomicBool,
     recheck: Box<Recheck>,
 }
 impl Route {
     pub(crate) fn new(
         epoch: Epoch,
-        active: bool,
         recheck: impl Fn(&Store, &Connection, &Arc<InstallationOwnership>) -> Result<()>
             + Send
             + Sync
             + 'static,
     ) -> Arc<Self> {
-        if !active {
-            epoch.suspend();
-        }
         Arc::new(Self {
             epoch,
-            active: AtomicBool::new(active),
             recheck: Box::new(recheck),
         })
-    }
-    pub(crate) fn can_activate(&self) -> bool {
-        self.epoch.lifetime_current() && !self.epoch.is_revoked()
-    }
-    pub(crate) fn activate_committed(&self) {
-        self.active.store(true, Ordering::Release);
-        self.epoch.resume();
     }
     pub(crate) fn reconcile(
         &self,
@@ -123,10 +107,7 @@ impl Index {
                 .flatten()
                 .filter_map(Weak::upgrade)
             {
-                if route.active.load(Ordering::Acquire)
-                    && seen.insert(Arc::as_ptr(&route) as usize)
-                    && route.epoch.suspend()
-                {
+                if seen.insert(Arc::as_ptr(&route) as usize) && route.epoch.suspend() {
                     suspended.push(route);
                 }
             }

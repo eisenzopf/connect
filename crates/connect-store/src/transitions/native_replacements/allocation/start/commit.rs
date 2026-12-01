@@ -1697,33 +1697,12 @@ impl Store {
                 captured.attempt.private_successor.is_some(),
             )?;
         }
-        let mut staged_routes = Vec::new();
-        if !stopped {
-            let installed = installation.as_ref().ok_or_else(Error::forbidden)?;
-            let requests = installed.native_quic_route_requests()?;
-            if !requests.is_empty() {
-                let exact = activation.as_ref().ok_or_else(Error::forbidden)?;
-                let prospective = origin.as_ref().ok_or_else(Error::forbidden)?;
-                let (permits, routes) = self.stage_established_replacement_routes(
-                    &tx,
-                    &held,
-                    &owner,
-                    exact,
-                    prospective,
-                    requests,
-                )?;
-                installed.stage_native_quic_routes(permits)?;
-                staged_routes = routes;
-            }
-        }
         let successful_commit = std::cell::Cell::new(false);
         let commit: Box<dyn FnOnce() -> Result<()> + '_> = Box::new(|| {
             if !owner.current() {
                 return Err(Error::forbidden());
             }
-            if scoped_until.is_some_and(|until| crate::now() >= until)
-                || staged_routes.iter().any(|route| !route.can_activate())
-            {
+            if scoped_until.is_some_and(|until| crate::now() >= until) {
                 return Err(Error::forbidden());
             }
             #[cfg(test)]
@@ -1731,15 +1710,6 @@ impl Store {
             timing.committing();
             tx.commit().map_err(|_| Error::storage())?;
             successful_commit.set(true);
-            for route in &staged_routes {
-                route.activate_committed();
-            }
-            if staged_routes.iter().any(|route| !route.epoch.current()) {
-                for route in &staged_routes {
-                    route.epoch.revoke();
-                }
-                return Err(Error::forbidden());
-            }
             Ok(())
         });
         if let Some(installation) = installation.as_ref() {
