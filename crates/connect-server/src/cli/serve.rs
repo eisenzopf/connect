@@ -97,6 +97,9 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
         let mut reload=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         println!("ready transport=quic alpn={} profile=connect/2 address={} schema={}",
             std::str::from_utf8(rvoip_uctp::v2::RAW_QUIC_ALPN).unwrap_or("invalid"), server.address, connect_store::SCHEMA_VERSION);
+        if let Some(path) = server.ephemeral_operator_config() {
+            println!("ephemeral_operator_config={}", path.display());
+        }
         if let Some(address)=server.http_address { println!("http_json={address}"); }
         if let Some(address)=server.mcp_address { println!("mcp_streamable_http=http://{address}/mcp"); }
         for endpoint in &server.https_endpoints {

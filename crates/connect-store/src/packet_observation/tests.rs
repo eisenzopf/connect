@@ -17,7 +17,7 @@ impl Fixture {
             )
             .unwrap();
         Self {
-            pool: Observers::new(&path).unwrap(),
+            pool: Observers::new(Database::file(&path)).unwrap(),
             path,
             _writer: writer,
             _dir: dir,
@@ -168,7 +168,7 @@ fn cold_open_has_no_pool_or_slot_guard_and_failure_closes_partial_readers() {
     #[cfg(target_os = "linux")]
     let before = descriptors(&f.path);
     let mut actual_opened = 0;
-    let failed = open_each(&f.path, |index| {
+    let failed = open_each(&Database::file(&f.path), |index| {
         if index == 2 {
             return Err(Error::storage());
         }

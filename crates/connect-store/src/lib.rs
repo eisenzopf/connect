@@ -28,6 +28,7 @@ mod enrollment;
 pub use enrollment::{EnrollmentCredentialBinding, OwnedEnrollment};
 mod identity;
 pub use credential_issuance::IssuedScopedCredential;
+mod database;
 mod installation_ownership;
 mod media_authorization;
 pub use installation_ownership::{
@@ -94,10 +95,9 @@ pub use transitions::{
     ReceivedDtmfTarget, ReplacementConfirmation, ReplacementPreparationRequest, SessionCodecTarget,
     SipNativeSignalRead, SipSignalOrigin, SipSignalRead, TelephoneAudioResources,
     TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot, TelephoneMediaOrigin,
-    TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
-    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
-    TelephoneProgrammePreparation,
-    TelephoneReplacementAllocated, TelephoneReplacementAttempt,
+    TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead, TelephoneProgrammeCut,
+    TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
+    TelephoneProgrammePreparation, TelephoneReplacementAllocated, TelephoneReplacementAttempt,
     TelephoneReplacementAudienceCapture, TelephoneReplacementCommitAttempt,
     TelephoneReplacementCommitPreparation, TelephoneReplacementCommitUncertain,
     TelephoneReplacementCommitted, TelephoneReplacementMediaOrigin, TelephoneReplacementMediaRead,
@@ -200,6 +200,7 @@ pub use voice::{
 };
 
 use connect_protocol::{Error, Limits, Result};
+use database::Database;
 use rand::RngCore;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
@@ -257,7 +258,7 @@ pub struct Store {
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
     connection: Mutex<Connection>,
-    // Bounded read-only WAL observers; never command transactions or grants.
+    // Bounded read-only observers; never command transactions or grants.
     packet_connections: packet_observation::Observers,
     session_readers: session_observation::Readers,
     snapshot_reader: events::SnapshotReader,
@@ -265,6 +266,7 @@ pub struct Store {
     pub(crate) limits: Limits,
     path: PathBuf,
     blob_directory: PathBuf,
+    ephemeral: bool,
 }
 impl Store {
     pub(crate) fn media_authorization_registry(
@@ -310,10 +312,89 @@ impl Store {
         let path = canonical_path.as_path();
         let runtime_ownership =
             installation_ownership::Binding::Owned(InstallationOwnership::for_store(path)?);
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_| Error::storage())?;
-        Self::configure(&connection)?;
-        let mut connection = connection;
+        Self::initialize_database(path, limits, runtime_ownership, Database::file(path))
+    }
+
+    /// Acquire a process-owned runtime identity for a fresh ephemeral installation.
+    /// The private anchor contains no database pages and is never opened by SQLite.
+    pub fn acquire_ephemeral_ownership(
+        database: &Path,
+    ) -> Result<std::sync::Arc<InstallationOwnership>> {
+        let anchor = Self::ephemeral_anchor(database)?;
+        match std::fs::symlink_metadata(&anchor) {
+            Ok(_) => (),
+
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Exclusive creation can race another runtime's startup. The
+                // ownership acquisition below still permits only one root.
+                if recovery::create_private_file(&anchor).is_err()
+                    && std::fs::symlink_metadata(&anchor).is_err()
+                {
+                    return Err(Error::storage());
+                }
+            }
+            Err(_) => return Err(Error::storage()),
+        }
+        let metadata = std::fs::symlink_metadata(&anchor).map_err(|_| Error::storage())?;
+        if !metadata.file_type().is_file() || metadata.len() != 0 {
+            return Err(Error::storage());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if metadata.uid() != rustix::process::geteuid().as_raw()
+                || metadata.permissions().mode() & 0o077 != 0
+            {
+                return Err(Error::storage());
+            }
+        }
+        InstallationOwnership::acquire(&anchor)
+    }
+
+    fn ephemeral_anchor(database: &Path) -> Result<PathBuf> {
+        if !std::fs::symlink_metadata(database)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(Error::new(
+                "conflict",
+                "Ephemeral startup requires an unused database path",
+            ));
+        }
+        let mut name = database
+            .file_name()
+            .ok_or_else(Error::storage)?
+            .to_os_string();
+        name.push(".ephemeral-owner");
+        Ok(database.with_file_name(name))
+    }
+
+    /// Initialize all current schema and authority state inside this server
+    /// process. Another runtime cannot adopt this database on restart.
+    pub fn initialize_ephemeral(
+        database: &Path,
+        limits: Limits,
+        owner: &std::sync::Arc<InstallationOwnership>,
+    ) -> Result<Self> {
+        limits.validate()?;
+        let path = authority_fences::validate_path(&Self::ephemeral_anchor(database)?)?;
+        owner.check(&path)?;
+        owner.claim_ephemeral_database()?;
+        let binding = installation_ownership::Binding::Runtime(std::sync::Arc::downgrade(owner));
+        Self::initialize_database(&path, limits, binding, Database::memory())
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        self.ephemeral
+    }
+
+    fn initialize_database(
+        path: &Path,
+        limits: Limits,
+        runtime_ownership: installation_ownership::Binding,
+        database: Database,
+    ) -> Result<Self> {
+        let mut connection = database.writer()?;
+        Self::configure(&connection, database.is_memory())?;
         let tx = connection.transaction().map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/001_identity.sql"))
             .map_err(|_| Error::storage())?;
@@ -712,43 +793,8 @@ impl Store {
         .map_err(|_| Error::storage())?;
         authority_writer_boundary::schema::install(&tx)?;
         tx.commit().map_err(|_| Error::storage())?;
-        let blob_directory = Self::create_blob_directory(path)?;
-        let authority = Self::authority_manager(path, &connection)?;
-        let media_authorization = authority.media_snapshot_registry()?;
-        let runtime_epoch = runtime_ownership.epoch(path)?;
-        let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
-        authority_writer_boundary.register(&connection)?;
-        authority_writer_boundary::schema::validate(&connection)?;
-        let store = Self {
-            #[cfg(feature = "test-support")]
-            peer_read_waits: Default::default(),
-            #[cfg(feature = "test-support")]
-            packet_probe: Default::default(),
-            authority,
-            media_authorization,
-            runtime_ownership,
-            link_epoch: uuid::Uuid::new_v4().to_string(),
-            events: Default::default(),
-            transition_runtime: transitions::runtime(path, &runtime_epoch)?,
-            runtime_epoch,
-            recover_foreign_runtime: true,
-            connectors: Default::default(),
-            private_provider_cache: Default::default(),
-            record_context_projector: Default::default(),
-            session_codec_coordinator: Default::default(),
-            session_ready_origins: Default::default(),
-            private_initial_telephone_origins: Default::default(),
-            initial_telephone_gateways: Default::default(),
-            authority_writer_boundary,
-            connection: Mutex::new(connection),
-            packet_connections: packet_observation::Observers::new(path)?,
-            session_readers: session_observation::Readers::open(path)?,
-            snapshot_reader: events::SnapshotReader::open(path)?,
-            native_data_reader: events::SnapshotReader::open_native_data(path)?,
-            limits,
-            path: path.into(),
-            blob_directory,
-        };
+        let store =
+            Self::from_database(path, limits, runtime_ownership, database, connection, true)?;
         store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;
         Ok(store)
     }
@@ -804,8 +850,8 @@ impl Store {
                 Binding::Runtime(std::sync::Arc::downgrade(owner))
             }
         };
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_| Error::storage())?;
+        let database = Database::file(path);
+        let connection = database.writer()?;
         let schema: u32 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(|_| Error::storage())?;
@@ -815,15 +861,56 @@ impl Store {
                 "Incompatible state. Preserve a verified backup with its matching binary, then explicitly initialize a new Gate 6 state path; no automatic v0.1 conversion is supported",
             ));
         }
-        Self::configure(&connection)?;
-        let blob_directory = Self::create_blob_directory(path)?;
+        Self::configure(&connection, false)?;
+        let store = Self::from_database(
+            path,
+            limits,
+            runtime_ownership,
+            database,
+            connection,
+            maintenance,
+        )?;
+        // A previous process may have committed deletion or crashed after an
+        // atomic blob rename but before publishing its database reference.
+        // Keep startup work bounded while ensuring those bytes are eventually
+        // erased without ever touching a referenced ready artifact.
+        if maintenance {
+            while store.fence_unobserved_connections(1000)? > 0 {}
+        }
+        if maintenance && recover {
+            while store.recover_transition_work(1000)? > 0 {}
+        } else if maintenance {
+            while store.fence_transition_workers(1000)? > 0 {}
+        }
+        if maintenance && recover {
+            while store.recover_native_assistant_providers(1000)? > 0 {}
+        }
+        if maintenance {
+            store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;
+        }
+        Ok(store)
+    }
+    fn from_database(
+        path: &Path,
+        limits: Limits,
+        runtime_ownership: installation_ownership::Binding,
+        database: Database,
+        connection: Connection,
+        maintenance: bool,
+    ) -> Result<Self> {
+        let ephemeral = database.is_memory();
+        let blob_directory = if ephemeral {
+            Self::blob_directory_for(path)
+        } else {
+            Self::create_blob_directory(path)?
+        };
         let authority = Self::authority_manager(path, &connection)?;
         let media_authorization = authority.media_snapshot_registry()?;
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
         authority_writer_boundary::schema::validate(&connection)?;
-        let store = Self {
+        Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
             #[cfg(feature = "test-support")]
@@ -845,43 +932,31 @@ impl Store {
             initial_telephone_gateways: Default::default(),
             authority_writer_boundary,
             connection: Mutex::new(connection),
-            packet_connections: packet_observation::Observers::new(path)?,
-            session_readers: session_observation::Readers::open(path)?,
-            snapshot_reader: events::SnapshotReader::open(path)?,
-            native_data_reader: events::SnapshotReader::open_native_data(path)?,
+            packet_connections: packet_observation::Observers::new(database.clone())?,
+            session_readers: session_observation::Readers::open(&database)?,
+            snapshot_reader: events::SnapshotReader::open(&database)?,
+            native_data_reader: events::SnapshotReader::open_native_data(&database)?,
             limits,
             path: path.into(),
             blob_directory,
-        };
-        // A previous process may have committed deletion or crashed after an
-        // atomic blob rename but before publishing its database reference.
-        // Keep startup work bounded while ensuring those bytes are eventually
-        // erased without ever touching a referenced ready artifact.
-        if maintenance {
-            while store.fence_unobserved_connections(1000)? > 0 {}
-        }
-        if maintenance && recover {
-            while store.recover_transition_work(1000)? > 0 {}
-        } else if maintenance {
-            while store.fence_transition_workers(1000)? > 0 {}
-        }
-        if maintenance && recover {
-            while store.recover_native_assistant_providers(1000)? > 0 {}
-        }
-        if maintenance {
-            store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;
-        }
-        Ok(store)
+            ephemeral,
+        })
     }
-    fn configure(c: &Connection) -> Result<()> {
+    fn configure(c: &Connection, ephemeral: bool) -> Result<()> {
         // The fixed operation-row query family plus current identity/source
         // statements exceeds rusqlite's default sixteen cached statements. Keep
         // a bounded compiled-SQL cache; results and grants are never cached.
         c.set_prepared_statement_cache_capacity(OPERATION_SQL_CACHE_CAPACITY);
         c.busy_timeout(Duration::from_secs(2))
             .map_err(|_| Error::storage())?;
-        c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
-            .map_err(|_| Error::storage())
+        let pragmas = if ephemeral {
+            // Memory journals preserve rollback with no journal files. The
+            // maximum bounds database pages independently of application quotas.
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=MEMORY; PRAGMA max_page_count=131072;"
+        } else {
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
+        };
+        c.execute_batch(pragmas).map_err(|_| Error::storage())
     }
     pub fn installation_id(&self) -> Result<String> {
         self.connection()?
@@ -946,7 +1021,7 @@ impl Store {
     /// scan mutually exclusive with finalize, so cleanup cannot race the
     /// database transition which publishes a blob.
     pub fn purge_orphan_artifact_blobs(&self, limit: usize) -> Result<usize> {
-        if limit == 0 {
+        if limit == 0 || self.is_ephemeral() {
             return Ok(0);
         }
         let connection = self.connection()?;

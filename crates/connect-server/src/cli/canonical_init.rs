@@ -138,6 +138,7 @@ fn populate(
     let expires = chrono::DateTime::from_timestamp(now.timestamp() + 30 * 86400, 0)
         .context("Canonical bootstrap expiry")?;
     let server = CanonicalServerConfig {
+        ephemeral_bootstrap_directory: None,
         https: Vec::new(),
         webrtc: None,
         network_profile: Default::default(),
@@ -215,6 +216,67 @@ fn populate(
     )?;
     store.integrity_check()?;
     Ok(())
+}
+/// Provision the first operator for a new, already-owned ephemeral database.
+pub(crate) fn prepare_ephemeral_operator(
+    store: &Store,
+    server: &CanonicalServerConfig,
+    signing_secret: &[u8],
+) -> Result<tempfile::TempDir> {
+    let parent = server
+        .ephemeral_bootstrap_directory
+        .as_ref()
+        .context("Missing ephemeral bootstrap directory")?;
+    let metadata = std::fs::symlink_metadata(parent)?;
+    anyhow::ensure!(
+        metadata.is_dir(),
+        "Ephemeral bootstrap requires a real directory"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        anyhow::ensure!(
+            metadata.uid() == rustix::process::geteuid().as_raw()
+                && metadata.permissions().mode() & 0o077 == 0,
+            "Ephemeral bootstrap directory must be private to the current user"
+        );
+    }
+    crate::tls::validate_name(&server.certificate, "localhost")?;
+    let root = tempfile::Builder::new()
+        .prefix("connect-ephemeral-")
+        .tempdir_in(parent)?;
+    let directory = root.path();
+    private_write(
+        &directory.join("certificate.der"),
+        &std::fs::read(&server.certificate)?,
+    )?;
+    let signing = rcgen::KeyPair::try_from(signing_secret)?;
+    private_write(
+        &directory.join("server-signing.pub"),
+        signing.public_key_raw(),
+    )?;
+    let algorithm = if server.signing_algorithm == "ES256" {
+        SigningAlgorithm::ES256
+    } else {
+        SigningAlgorithm::EdDSA
+    };
+    let operator = store.create_identity("operator")?;
+    let admin = store.issue(
+        &operator.id,
+        Scope::operator(),
+        server.signing_key_expires_at.timestamp(),
+    )?;
+    let administrator = admin.id.clone();
+    write_client(
+        store,
+        directory,
+        "operator",
+        admin,
+        &administrator,
+        server,
+        algorithm,
+    )?;
+    Ok(root)
 }
 fn signing_key(algorithm: SigningAlgorithm) -> Result<rcgen::KeyPair> {
     Ok(rcgen::KeyPair::generate_for(match algorithm {

@@ -38,6 +38,23 @@ impl Fixture {
     pub(super) async fn with_native_end_scope(algorithm: &str, connections: usize) -> Self {
         Self::with_scopes(algorithm, connections, true, true, true).await
     }
+    pub(super) async fn with_ephemeral_native_end_scope(
+        algorithm: &str,
+        connections: usize,
+    ) -> Self {
+        Self::with_mcp_config_in(
+            algorithm,
+            connections,
+            true,
+            true,
+            true,
+            &[],
+            None,
+            None,
+            true,
+        )
+        .await
+    }
     pub(super) async fn with_scopes(
         algorithm: &str,
         connections: usize,
@@ -124,6 +141,7 @@ impl Fixture {
                 binding: None,
             }),
             Some(parent),
+            false,
         )
         .await
     }
@@ -145,6 +163,7 @@ impl Fixture {
             extra,
             mcp,
             None,
+            false,
         )
         .await
     }
@@ -157,6 +176,7 @@ impl Fixture {
         extra: &[&str],
         mcp: Option<connect_server::config::McpConfig>,
         parent: Option<&Path>,
+        ephemeral: bool,
     ) -> Self {
         let mut temp = match parent {
             Some(parent) => tempfile::tempdir_in(parent).unwrap(),
@@ -170,20 +190,16 @@ impl Fixture {
             temp.disable_cleanup(true);
         }
         let state = temp.path().join("state");
-        init::initialize(&state, true, "127.0.0.1:0".parse().unwrap()).unwrap();
+        init::initialize(&state, !ephemeral, "127.0.0.1:0".parse().unwrap()).unwrap();
         let old = ServerConfig::load(&state.join("server.toml")).unwrap();
-        let client = ClientConfig::load(&state.join("reviews.toml")).unwrap();
-        let peer = ClientConfig::load(&state.join("agent.toml")).unwrap();
-        let admin = ClientConfig::load(&state.join("operator.toml"))
-            .unwrap()
-            .credential;
         let private = temp.path().join("canonical-server.der");
         let public = signing(&private, algorithm);
         let public_path = temp.path().join("canonical-server.pub");
         std::fs::write(&public_path, public).unwrap();
         let mut limits = old.limits;
         limits.connections = connections;
-        let config = CanonicalServerConfig {
+        let mut config = CanonicalServerConfig {
+            ephemeral_bootstrap_directory: None,
             https: Vec::new(),
             webrtc: None,
             network_profile: Default::default(),
@@ -210,11 +226,51 @@ impl Fixture {
             provider_messages: None,
             limits,
         };
+        if ephemeral {
+            config.database = temp.path().join("memory.sqlite3");
+            config.ephemeral_bootstrap_directory = Some(temp.path().into());
+            config.bind = std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            config.http_bind = None;
+        }
         let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
+        let (client_identity, peer, admin) = if ephemeral {
+            let bootstrap =
+                CanonicalClientConfig::load(&server.ephemeral_operator_config().unwrap()).unwrap();
+            let client = server.store.create_identity("reviews").unwrap();
+            let peer = server.store.create_identity("agent").unwrap();
+            let peer_key = server
+                .store
+                .issue(
+                    &peer.id,
+                    Scope::collaboration(vec![client.id.clone()]),
+                    chrono::Utc::now().timestamp() + 3600,
+                )
+                .unwrap();
+            let peer = ClientConfig {
+                endpoint: server.address,
+                server_name: bootstrap.server_name,
+                trust_certificate: old.certificate.clone(),
+                credential: peer_key.token,
+                identity_id: peer.id,
+                credential_id: peer_key.id,
+                timeout_ms: 5000,
+            };
+            (client.id, peer, bootstrap.credential)
+        } else {
+            let client = ClientConfig::load(&state.join("reviews.toml")).unwrap();
+            let peer = ClientConfig::load(&state.join("agent.toml")).unwrap();
+            let admin = ClientConfig::load(&state.join("operator.toml"))
+                .unwrap()
+                .credential;
+            (client.identity_id, peer, admin)
+        };
         let mut scope = Scope::collaboration(if all {
             vec!["*".into()]
         } else {
-            vec![client.identity_id.clone(), peer.identity_id.clone()]
+            vec![client_identity.clone(), peer.identity_id.clone()]
         });
         if native_streams {
             scope
@@ -230,7 +286,7 @@ impl Fixture {
         let issued = server
             .store
             .issue(
-                &client.identity_id,
+                &client_identity,
                 scope,
                 chrono::Utc::now().timestamp() + 3600,
             )
@@ -244,7 +300,7 @@ impl Fixture {
                 &admin_actor.credential_id,
                 ProvisioningCommand::Endpoint {
                     operation_id: "enroll-device".into(),
-                    identity_id: client.identity_id.clone(),
+                    identity_id: client_identity.clone(),
                     device: DeviceSpec {
                         id: "canonical-device".into(),
                         kind: "desktop".into(),
@@ -266,7 +322,7 @@ impl Fixture {
                 &admin_actor.credential_id,
                 ProvisioningCommand::SigningKey {
                     operation_id: "enroll-key".into(),
-                    identity_id: client.identity_id.clone(),
+                    identity_id: client_identity.clone(),
                     credential_id: issued.id.clone(),
                     device_id: "canonical-device".into(),
                     key_id: "canonical-client".into(),
@@ -295,7 +351,7 @@ impl Fixture {
             server_name: "localhost".into(),
             trust_certificate: old.certificate,
             credential: issued.token,
-            identity_id: client.identity_id,
+            identity_id: client_identity,
             device_id: "canonical-device".into(),
             device_kind: "desktop".into(),
             device_platform: "runtime-test".into(),

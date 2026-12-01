@@ -63,7 +63,7 @@ struct Ownership {
 }
 struct Pool {
     ownership: Arc<Ownership>,
-    path: PathBuf,
+    database: Database,
     slots: [Mutex<Slot>; OBSERVERS],
     failed_connections: Mutex<Vec<Connection>>,
     #[cfg(test)]
@@ -307,26 +307,24 @@ impl DerefMut for Guard<'_> {
 fn busy(message: &'static str) -> Error {
     Error::new("authority-busy", message)
 }
-fn open(path: &Path) -> Result<Vec<Connection>> {
-    open_each(path, |_| Ok(()))
+fn open(database: &Database) -> Result<Vec<Connection>> {
+    open_each(database, |_| Ok(()))
 }
-fn open_each(path: &Path, mut before: impl FnMut(usize) -> Result<()>) -> Result<Vec<Connection>> {
+fn open_each(
+    database: &Database,
+    mut before: impl FnMut(usize) -> Result<()>,
+) -> Result<Vec<Connection>> {
     (0..OBSERVERS)
         .map(|index| {
             before(index)?;
-            let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|_| Error::storage())?;
+            let c = database.reader(Duration::ZERO)?;
             c.set_prepared_statement_cache_capacity(OPERATION_SQL_CACHE_CAPACITY);
-            c.busy_timeout(Duration::ZERO)
-                .map_err(|_| Error::storage())?;
-            c.execute_batch("PRAGMA query_only=ON")
-                .map_err(|_| Error::storage())?;
             Ok(c)
         })
         .collect()
 }
 impl Observers {
-    pub(crate) fn new(path: &Path) -> Result<Self> {
+    pub(crate) fn new(database: Database) -> Result<Self> {
         let id = NEXT_POOL
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| Error::storage())?;
@@ -342,7 +340,7 @@ impl Observers {
                 claim_clock: std::time::Instant::now(),
                 claim_diagnostics: ClaimDiagnostics::default(),
             }),
-            path: path.into(),
+            database,
             slots: std::array::from_fn(|_| Mutex::new(Slot(None))),
             failed_connections: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -390,7 +388,7 @@ impl Observers {
                 callback();
             }
         }
-        let opened = open(&self.0.path);
+        let opened = open(&self.0.database);
         let mut s = self
             .0
             .ownership

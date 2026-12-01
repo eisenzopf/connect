@@ -13,6 +13,11 @@ impl InstallationLock {
             ownership: InstallationOwnership::acquire(database)?,
         })
     }
+    pub(crate) fn acquire_ephemeral(database: &Path) -> Result<Self> {
+        Ok(Self {
+            ownership: connect_store::Store::acquire_ephemeral_ownership(database)?,
+        })
+    }
     pub(crate) fn proof(&self) -> &Arc<InstallationOwnership> {
         &self.ownership
     }

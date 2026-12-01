@@ -410,6 +410,12 @@ impl Store {
     /// Destination creation is exclusive. A failure leaves an incomplete file,
     /// never a verified backup manifest.
     pub fn backup(&self, destination: &Path) -> Result<Snapshot> {
+        if self.is_ephemeral() {
+            return Err(Error::new(
+                "unsupported-operation",
+                "Ephemeral runtime state cannot be backed up",
+            ));
+        }
         let source = self.connection()?;
         backup_connection(&source, destination)
     }

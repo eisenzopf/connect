@@ -75,6 +75,7 @@ pub struct InstallationOwnership {
     lock_identity: Fingerprint,
     _file: File,
     retired: AtomicBool,
+    ephemeral_database_claimed: AtomicBool,
     epoch: String,
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
@@ -162,6 +163,7 @@ impl InstallationOwnership {
             lock_identity,
             _file: file,
             retired: AtomicBool::new(false),
+            ephemeral_database_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
             provider_worker: Mutex::new(None),
             retirement_signals: Mutex::new(vec![]),
@@ -188,6 +190,12 @@ impl InstallationOwnership {
             &fs::symlink_metadata(&self.lock_path).map_err(|_| unavailable())?,
             Some(self.identity.2),
         )
+    }
+    pub(crate) fn claim_ephemeral_database(&self) -> Result<()> {
+        if self.ephemeral_database_claimed.swap(true, Ordering::AcqRel) {
+            return Err(busy());
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn physical_check_count_for_test(&self) -> u64 {
@@ -380,6 +388,29 @@ impl Store {
     pub fn with_primary_sql_held_for_test<T>(&self, held: impl FnOnce() -> T) -> Result<T> {
         let _connection = self.connection()?;
         Ok(held())
+    }
+
+    /// Hold the real SQLite writer transaction in a contention fixture.
+    /// Publication remains separate and no SQL handle leaves the callback.
+    #[cfg(feature = "test-support")]
+    pub fn with_exclusive_sql_held_for_test<T>(&self, held: impl FnOnce() -> T) -> Result<T> {
+        let mut connection = self.connection()?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
+            .map_err(|_| Error::storage())?;
+        let result = held();
+        tx.rollback().map_err(|_| Error::storage())?;
+        Ok(result)
+    }
+
+    /// Test-only committed reader for assertions across both storage modes.
+    #[cfg(feature = "test-support")]
+    pub fn with_committed_sql_reader_for_test<T>(
+        &self,
+        read: impl FnOnce(&rusqlite::Connection) -> T,
+    ) -> Result<T> {
+        let reader = self.snapshot_reader.take(None)?;
+        Ok(read(&reader))
     }
 
     /// Isolated immediate SQL-read fixture paired with the real mutex holder.

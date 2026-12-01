@@ -149,16 +149,19 @@ fn blob_available(
     artifact: &connect_protocol::Artifact,
     store: &Store,
 ) -> Result<bool> {
-    let blob: Option<String> = c
+    let (blob, length): (Option<String>, u64) = c
         .query_row(
-            "SELECT blob_name FROM artifacts WHERE id=?1 AND conversation_id=?2",
+            "SELECT blob_name,length(content) FROM artifacts WHERE id=?1 AND conversation_id=?2",
             params![artifact.id, artifact.conversation_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| Error::storage())?;
     let Some(blob) = blob else { return Ok(false) };
     if !crate::artifacts::valid_blob_name(&blob) {
         return Ok(false);
+    }
+    if store.is_ephemeral() {
+        return Ok(length == artifact.size);
     }
     // Symlinks and missing/wrong-size files are explicit unavailability. Recall
     // never reads the bytes; authorized chunk retrieval owns its own checks.

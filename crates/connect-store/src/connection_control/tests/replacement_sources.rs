@@ -25,7 +25,7 @@ fn uncooperative_file_owner_at(f: &Fixture, database: &std::path::Path) -> rusql
         if message == "Coordinated Store mutation required")
     );
     let external = rusqlite::Connection::open(database).unwrap();
-    Store::configure(&external).unwrap();
+    Store::configure(&external, false).unwrap();
     // A distinct inactive boundary state prevents any external handle from
     // borrowing the primary SQL Unit's proof or same-transaction phase permit.
     let state = crate::authority_writer_boundary::State::new(&f.store.media_authorization);

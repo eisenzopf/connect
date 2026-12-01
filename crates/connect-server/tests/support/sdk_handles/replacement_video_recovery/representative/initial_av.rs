@@ -60,10 +60,7 @@ async fn decoded(
     .expect("same original current Opus PCM and genuine fragmented VP8 decode must advance");
 }
 fn offers(f: &Fixture) -> TestResult<Vec<(String, String, String, u64, u64, String)>> {
-    let sql = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    f.server.store.with_committed_sql_reader_for_test(|sql| {
     let mut q=sql.prepare("SELECT o.operation_id,o.record_id,e.id,e.attempt,e.submission_generation,e.state FROM operations o JOIN operation_effects e ON e.operation_record_id=o.record_id WHERE o.command_type='connection.offer' AND o.operation_id LIKE 'representative-offer-%' ORDER BY o.operation_id")?;
     let rows: Vec<(String, String, String, u64, u64, String)> = q
         .query_map([], |r| {
@@ -81,16 +78,15 @@ fn offers(f: &Fixture) -> TestResult<Vec<(String, String, String, u64, u64, Stri
     for r in &rows {
         assert_eq!((r.3, r.4, r.5.as_str()), (1, 1, "confirmed"));
     }
-    Ok(rows)
+        Ok(rows)
+    })?
 }
 fn original_attempt(f: &Fixture) -> TestResult<(String, String, String, i64, u64, u64)> {
-    let sql = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    f.server.store.with_committed_sql_reader_for_test(|sql| {
     let row:(String,String,String,i64,u64,u64)=sql.query_row("SELECT o.record_id,n.attempt_id,n.effect_id,o.expires_at,e.attempt,e.submission_generation FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.operation_id=?1 AND o.command_type='stream.subscribe' AND n.effect_started=1 AND e.provider='native-stream' AND e.state='submitting' AND e.observation_json IS NULL AND o.state='preparing' AND o.result_json IS NULL",[OPERATION],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
     assert_eq!((row.4, row.5), (1, 1));
-    Ok(row)
+        Ok(row)
+    })?
 }
 
 /// The two real blockers always release and join. The future awaiting the SAME
@@ -148,11 +144,17 @@ async fn faults(
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         release = Some(release_tx);
+        let ephemeral = store.is_ephemeral();
         worker = Some(tokio::task::spawn_blocking(move || {
-            store.with_primary_sql_held_for_test(|| {
+            let hold = || {
                 let _ = entered_tx.send(Instant::now());
                 let _ = release_rx.blocking_recv();
-            })
+            };
+            if ephemeral {
+                store.with_exclusive_sql_held_for_test(hold)
+            } else {
+                store.with_primary_sql_held_for_test(hold)
+            }
         }));
         let sql_entered=timeout_at(until, entered_rx).await??;
         let before_sql = clone_progress(progress);
@@ -188,8 +190,10 @@ async fn faults(
             }
         }).await.expect("original video captured AFTER actual SQL exclusion must decode while that SQL owner remains held");
         eprintln!("initial AV held-SQL decoded video capture watermarks={watermarks:?}; audio proof is PCM advance only, not source-quantum attribution");
-        assert_eq!(original_attempt(f)?, original);
-        assert_eq!(offers(f)?, before_offers);
+        if !ephemeral {
+            assert_eq!(original_attempt(f)?, original);
+            assert_eq!(offers(f)?, before_offers);
+        }
         release
             .take()
             .unwrap()
@@ -236,6 +240,15 @@ async fn faults(
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn signed_initial_six_source_av_subscription_releases_both_busy_boundaries_without_replaying_original(
 ) {
+    initial_six_source_av(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn ephemeral_signed_initial_six_source_av_keeps_decoding_with_exclusive_sql() {
+    initial_six_source_av(true).await;
+}
+
+async fn initial_six_source_av(ephemeral: bool) {
     assert_eq!(std::env::consts::ARCH, "aarch64");
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = tracing_subscriber::fmt()
@@ -244,7 +257,11 @@ async fn signed_initial_six_source_av_subscription_releases_both_busy_boundaries
             .try_init();
     }
     let entered = Instant::now();
-    let f = Fixture::with_native_end_scope("EdDSA", 16).await;
+    let f = if ephemeral {
+        Fixture::with_ephemeral_native_end_scope("EdDSA", 16).await
+    } else {
+        Fixture::with_native_end_scope("EdDSA", 16).await
+    };
     let mut clients: Vec<Client> = Vec::new();
     let mut sessions: Vec<sdk::Session> = Vec::new();
     let mut connections: Vec<sdk::Connection> = Vec::new();

@@ -4,26 +4,22 @@ use crate::*;
 use std::sync::{MutexGuard, TryLockError};
 pub(crate) struct SnapshotReader(Vec<Mutex<Connection>>);
 impl SnapshotReader {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        Self::open_readers(path, 4)
+    pub(crate) fn open(database: &Database) -> Result<Self> {
+        Self::open_readers(database, 4)
     }
 
     /// Short signed native Data preflight and replay reads have separate
     /// capacity from public Conversation snapshots and pagination.
-    pub(crate) fn open_native_data(path: &Path) -> Result<Self> {
-        Self::open_readers(path, 2)
+    pub(crate) fn open_native_data(database: &Database) -> Result<Self> {
+        Self::open_readers(database, 2)
     }
 
-    fn open_readers(path: &Path, count: usize) -> Result<Self> {
+    fn open_readers(database: &Database, count: usize) -> Result<Self> {
         let mut readers = Vec::with_capacity(count);
         for _ in 0..count {
-            let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|_| Error::storage())?;
-            c.busy_timeout(crate::authority_fences::DEFAULT_WAIT)
-                .map_err(|_| Error::storage())?;
-            c.execute_batch("PRAGMA query_only=ON")
-                .map_err(|_| Error::storage())?;
-            readers.push(Mutex::new(c));
+            readers.push(Mutex::new(
+                database.reader(crate::authority_fences::DEFAULT_WAIT)?,
+            ));
         }
         Ok(Self(readers))
     }

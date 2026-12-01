@@ -40,6 +40,9 @@ pub struct CanonicalServerConfig {
     pub webrtc: Option<crate::canonical_webrtc::CanonicalWebRtcConfig>,
     pub bind: SocketAddr,
     pub database: PathBuf,
+    /// A private existing directory for a fresh loopback operator bootstrap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ephemeral_bootstrap_directory: Option<PathBuf>,
     pub certificate: PathBuf,
     pub private_key: PathBuf,
     pub signing_key_id: String,
@@ -90,6 +93,11 @@ impl CanonicalServerConfig {
                 *p = path.parent().unwrap_or(Path::new(".")).join(&*p);
             }
         }
+        if let Some(directory) = &mut value.ephemeral_bootstrap_directory {
+            if directory.is_relative() {
+                *directory = path.parent().unwrap_or(Path::new(".")).join(&*directory);
+            }
+        }
         if let Some(hosting) = &mut value.public_vapi {
             hosting.resolve_paths(path.parent().unwrap_or(Path::new(".")));
         }
@@ -114,6 +122,21 @@ impl CanonicalServerConfig {
             rule.validate()?;
         }
         self.record_retention.validate()?;
+        if self.ephemeral_bootstrap_directory.is_some() {
+            anyhow::ensure!(
+                self.network_profile
+                    == connect_protocol::native_network::NativeNetworkProfile::Local
+                    && self.bind.port() != 0
+                    && self.http_bind.is_none_or(|address| address.port() != 0),
+                "Ephemeral startup requires concrete loopback bootstrap endpoints"
+            );
+            anyhow::ensure!(
+                self.provider_messages.is_none()
+                    && self.provider_voice.is_none()
+                    && self.public_vapi.is_none(),
+                "External providers require durable runtime state"
+            );
+        }
         if let Some(webtransport) = &self.webtransport {
             webtransport.validate(self.network_profile)?;
         }
@@ -184,6 +207,7 @@ pub struct CanonicalConnectors {
 /// optional HTTP facade. Dropping it fences the installation and every peer.
 pub struct RunningCanonicalServer {
     installation: crate::installation::InstallationLock,
+    ephemeral_bootstrap: Option<tempfile::TempDir>,
     endpoint: Arc<quinn::Endpoint>,
     datagram_io: DatagramIo,
     tls_identity: Arc<crate::tls::ReloadableServerTls>,
@@ -326,23 +350,37 @@ impl RunningCanonicalServer {
         let limits = config.limits.clone();
         let record_retention = config.record_retention.clone();
         let reconnect_grace = config.session_reconnect_grace_seconds;
-        let (installation, store) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let installation = crate::installation::InstallationLock::acquire(&database)?;
-            let store = Arc::new(Store::open_with_ownership(
-                &database,
-                limits,
-                installation.proof(),
-            )?);
-            while store.fence_transition_workers(1000)? > 0 {}
-            while store.recover_transition_work(1000)? > 0 {}
-            while store.recover_native_credential_refreshes(1000)? > 0 {}
-            store.integrity_check()?;
-            store.configure_record_retention(&record_retention)?;
-            store.configure_session_reconnect_grace(reconnect_grace)?;
-            store.reconcile_interrupted_video_connections()?;
-            Ok((installation, store))
-        })
-        .await??;
+        let ephemeral_config = config
+            .ephemeral_bootstrap_directory
+            .is_some()
+            .then(|| config.clone());
+        let (installation, store, ephemeral_bootstrap) =
+            tokio::task::spawn_blocking(move || -> Result<_> {
+                let (installation, store, bootstrap) = if let Some(config) = ephemeral_config {
+                    let installation =
+                        crate::installation::InstallationLock::acquire_ephemeral(&database)?;
+                    let store =
+                        Store::initialize_ephemeral(&database, limits, installation.proof())?;
+                    let bootstrap = crate::cli::canonical_init::prepare_ephemeral_operator(
+                        &store, &config, &secret,
+                    )?;
+                    (installation, store, Some(bootstrap))
+                } else {
+                    let installation = crate::installation::InstallationLock::acquire(&database)?;
+                    let store =
+                        Store::open_with_ownership(&database, limits, installation.proof())?;
+                    while store.fence_transition_workers(1000)? > 0 {}
+                    while store.recover_transition_work(1000)? > 0 {}
+                    while store.recover_native_credential_refreshes(1000)? > 0 {}
+                    (installation, store, None)
+                };
+                store.integrity_check()?;
+                store.configure_record_retention(&record_retention)?;
+                store.configure_session_reconnect_grace(reconnect_grace)?;
+                store.reconcile_interrupted_video_connections()?;
+                Ok((installation, Arc::new(store), bootstrap))
+            })
+            .await??;
         // Core owns disposable peer views. Negotiation still requires the
         // current Store capability policy; accepting datagrams grants no route.
         let prepared_assistants = match configured_assistants {
@@ -737,6 +775,7 @@ impl RunningCanonicalServer {
         let records = Some(crate::record_outcomes::Worker::start(service.clone()));
         let server = Self {
             installation,
+            ephemeral_bootstrap,
             endpoint,
             datagram_io,
             tls_identity,
@@ -774,6 +813,13 @@ impl RunningCanonicalServer {
         startup.finish();
         Ok(server)
     }
+    /// Path to this runtime's private, newly provisioned client configuration.
+    pub fn ephemeral_operator_config(&self) -> Option<PathBuf> {
+        self.ephemeral_bootstrap
+            .as_ref()
+            .map(|root| root.path().join("operator.toml"))
+    }
+
     /// Trusted process-owner action only; never an authenticated peer command.
     /// Reload TLS from the original configured paths without changing envelope
     /// signing keys, enrolled trust or any existing peer's application authority.

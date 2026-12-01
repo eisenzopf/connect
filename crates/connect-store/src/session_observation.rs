@@ -9,22 +9,12 @@ pub(crate) struct Readers {
     reconnect: Mutex<Connection>,
     lifecycle: Mutex<Connection>,
 }
-fn open(path: &Path) -> Result<Mutex<Connection>> {
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| Error::storage())?;
-    connection
-        .busy_timeout(Duration::from_millis(50))
-        .map_err(|_| Error::storage())?;
-    connection
-        .execute_batch("PRAGMA query_only=ON")
-        .map_err(|_| Error::storage())?;
-    Ok(Mutex::new(connection))
-}
 impl Readers {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(database: &Database) -> Result<Self> {
+        let timeout = Duration::from_millis(50);
         Ok(Self {
-            reconnect: open(path)?,
-            lifecycle: open(path)?,
+            reconnect: Mutex::new(database.reader(timeout)?),
+            lifecycle: Mutex::new(database.reader(timeout)?),
         })
     }
     pub(crate) fn reconnect(&self) -> Result<MutexGuard<'_, Connection>> {

@@ -192,7 +192,11 @@ pub(crate) fn finish(
             "Artifact SHA-256 does not match",
         ));
     }
-    let blob_name = write_final_blob(store, artifact_id, &content, &digest)?;
+    let blob_name = if store.is_ephemeral() {
+        final_blob_name(artifact_id)?
+    } else {
+        write_final_blob(store, artifact_id, &content, &digest)?
+    };
     if !capacity(c, recipients.len() as u64, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
@@ -200,8 +204,8 @@ pub(crate) fn finish(
         ));
     }
     c.execute(
-        "UPDATE artifacts SET state='ready',blob_name=?1,content=X'',finalized_at=?2 WHERE id=?3",
-        params![blob_name, now(), artifact_id],
+        "UPDATE artifacts SET state='ready',blob_name=?1,content=CASE WHEN ?4 THEN content ELSE X'' END,finalized_at=?2 WHERE id=?3",
+        params![blob_name, now(), artifact_id, store.is_ephemeral()],
     )
     .map_err(|_| Error::storage())?;
     let artifact = metadata(c, conversation_id, artifact_id)?;
@@ -294,16 +298,21 @@ pub(crate) fn valid_temporary_blob_name(name: &str) -> bool {
         && !name.contains(['/', '\\', '\0'])
 }
 
+fn final_blob_name(artifact_id: &str) -> Result<String> {
+    let name = format!("{artifact_id}.blob");
+    if !valid_blob_name(&name) {
+        return Err(Error::storage());
+    }
+    Ok(name)
+}
+
 fn write_final_blob(
     store: &Store,
     artifact_id: &str,
     content: &[u8],
     expected_digest: &str,
 ) -> Result<String> {
-    let name = format!("{artifact_id}.blob");
-    if !valid_blob_name(&name) {
-        return Err(Error::storage());
-    }
+    let name = final_blob_name(artifact_id)?;
     let destination = store.blob_directory.join(&name);
     if destination.exists() {
         let metadata = std::fs::symlink_metadata(&destination).map_err(|_| Error::storage())?;
