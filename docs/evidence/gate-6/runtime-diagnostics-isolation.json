@@ -24,7 +24,6 @@
   ],
   "passed": 2,
   "positive_exit": 0,
-  "positive_seconds": 1.599,
   "negative_compile": [
     "rustc",
     "--edition=2021",
@@ -62,5 +61,6 @@
     "diagnostics-negative.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/diagnostics-negative.log",
     "verified-dependencies.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/verified-dependencies.log"
   },
-  "integration_pending": "Compile and actual server media test on the final integrated candidate; this receipt covers the directly compiled production diagnostics module."
+  "integration_pending": "Compile and actual server media test on the final integrated candidate; this receipt covers the directly compiled production diagnostics module.",
+  "cohort_elapsed_seconds": 1.599
 }
