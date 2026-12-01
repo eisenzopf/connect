@@ -1,0 +1,56 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -1194,39 +1194,8 @@
+         Ok(())
+     }
+ 
+-    /// Send bytes that have already passed the transport's SRTP protection
+-    /// path. This is crate-internal so public raw-byte callers cannot bypass
+-    /// the irreversible secure-media requirement.
+-    pub(crate) async fn send_protected_rtp_bytes(
+-        &self,
+-        bytes: &[u8],
+-        dest: SocketAddr,
+-    ) -> Result<()> {
+-        let original = self.ownership.snapshot();
+-        if !original.crypto.required {
+-            return Err(Error::InvalidState(
+-                "protected RTP wire send requires secure media mode".to_string(),
+-            ));
+-        }
+-        self.send_rtp_wire_bytes(&original, bytes, dest).await
+-    }
+-
+-    /// Send an already protected SRTCP datagram from a crate-owned security
+-    /// wrapper. Public raw-byte callers cannot reach this bypass.
+-    pub(crate) async fn send_protected_rtcp_bytes(
+-        &self,
+-        bytes: &[u8],
+-        dest: SocketAddr,
+-    ) -> Result<()> {
+-        let original = self.ownership.snapshot();
+-        if !original.crypto.required {
+-            return Err(Error::InvalidState(
+-                "protected SRTCP wire send requires secure media mode".to_string(),
+-            ));
+-        }
+-        self.send_rtcp_wire_bytes(&original, bytes, dest).await
+-    }
+-
++    /// Crate-owned wrappers must retain the exact pre-crypto owner through
++    /// authenticated protection and final nonwaiting wire admission.
+     pub(crate) async fn send_protected_rtp_owned(
+         &self,
+         owner: &TransportPacketOwner,
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -130,6 +130,7 @@
+         self.closed.store(true, Ordering::Release);
+     }
+ 
++    #[cfg(test)]
+     pub(super) fn required(&self) -> bool {
+         self.state.load().crypto.required
+     }

@@ -3678,6 +3678,12 @@
       "path": "patches/rvoip/connect-verify-authenticated-rtcp-bye-ownership.patch",
       "sha256": "abddc9c45478809449c7be1bad99d3bff9d8068135fa441458cf47693ae02002",
       "source": "G6-058 preserve exact queued ownership for both authenticated Sender Report and BYE members across real SIP SRTP route cut and rollback."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-require-original-owner-for-protected-wire.patch",
+      "sha256": "c4640c54b1be1b6a532e6d188bc2a8bb1df57303c47d66dee7659b532d658054",
+      "source": "G6-058 secure wrappers retain the exact pre-crypto owner through authenticated wire send; remove unused unowned protected-byte entry points and restrict policy inspection helper to regression tests."
     }
   ]
 }
