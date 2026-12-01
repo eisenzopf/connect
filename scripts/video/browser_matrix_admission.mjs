@@ -74,6 +74,18 @@ for(const address of fixtureAddresses){
     assert.ok(address==='127.0.0.1'||parts[0]===10||parts[0]===192&&parts[1]===168||parts[0]===172&&parts[1]>=16&&parts[1]<=31);
     assert.ok(leaf.checkIP(address),'Fixture TLS SAN must authenticate each actual host');
 }
+let profileParent=output;
+if(spec.macLocalProfileParent!==undefined){
+    assert.equal(process.platform,'darwin');
+    assert.deepEqual(fixtureAddresses,['127.0.0.1']);
+    const candidate=spec.macLocalProfileParent;
+    assert.equal(await fs.realpath(candidate),candidate);
+    assert.equal(path.basename(candidate),'.local');
+    assert.ok(path.basename(path.dirname(candidate)).startsWith('g6058-browser-'));
+    const owned=await fs.lstat(candidate);
+    assert.ok(owned.isDirectory()&&owned.uid===process.getuid()&&(owned.mode&0o777)===0o700);
+    profileParent=candidate;
+}
 for(const value of [spec.origin,spec.endpoints.webtransport,spec.endpoints['wss-webrtc']]){
     const url=new URL(value);
     assert.ok(['https:','wss:'].includes(url.protocol)&&fixtureAddresses.includes(url.hostname)&&url.port&&!url.username&&!url.password&&!url.search&&!url.hash);
@@ -184,7 +196,7 @@ try{
     });
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(Number(new URL(spec.origin).port),new URL(spec.origin).hostname,resolve);});
     stage='untrusted-ca';
-    owner=await launchMatrixBrowser(spec,path.join(output,'untrusted-profile'));
+    owner=await launchMatrixBrowser(spec,path.join(profileParent,'untrusted-profile'));
     let refused=false;
     try{await (await owner.browser.newPage()).goto(spec.origin,{timeout:5000});}
     catch(error){refused=/ERR_CERT_AUTHORITY_INVALID|SEC_ERROR_UNKNOWN_ISSUER|MOZILLA_PKIX_ERROR|insecure certificate/i.test(String(error.message));}
@@ -192,7 +204,7 @@ try{
     assert.ok(refused&&report.untrusted_browser.original_process_joined&&!report.untrusted_browser.forced_kill);
     report.unconfigured_ca_refused=true;
     stage='normal-ca-import';
-    owner=await launchMatrixBrowser(spec,path.join(output,'trusted-profile'),async profile=>{
+    owner=await launchMatrixBrowser(spec,path.join(profileParent,'trusted-profile'),async profile=>{
         const imported=spawnSync('python3',['scripts/video/browser_profile.py',spec.browserName,binary,profile,spec.tls.rootDer],
             {encoding:'utf8',timeout:10000});
         await fs.writeFile(path.join(output,'profile-import.log'),imported.stdout+imported.stderr,{mode:0o600});

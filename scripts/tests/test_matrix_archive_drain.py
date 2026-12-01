@@ -236,6 +236,40 @@ class ActualRemoteReceiptGuards(unittest.TestCase):
 
 
 class OriginalArchiveCreation(unittest.TestCase):
+    def test_mac_browser_scratch_preserves_unjoined_original_then_archives_exact_joined_tree(self):
+        from lib import matrix_archive
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            scratch = root / 'g6058-browser-run'
+            scratch.mkdir(mode=0o700)
+            spool = root / 'durable' / '.local' / 'private'
+            spool.mkdir(parents=True)
+            (scratch / 'connect').write_bytes(b'release executable')
+            (scratch / 'sqlite3').write_bytes(b'closed fixture state')
+            report = dict(format='connect/browser-matrix-component/1', server_platform='macos-arm64',
+                          network_profile='local', mac_local_scratch={'directory': str(scratch)},
+                          browser_owner_started=True, browser_owner_joined=False,
+                          packet_capture={'original_joined': True}, servers=[{'original_joined': True}])
+            with self.assertRaisesRegex(ValueError, 'Separate durable'):
+                matrix_archive.archive_browser_scratch(scratch, spool, report)
+            with patch.object(matrix_archive, 'volume', return_value={'device': scratch.stat().st_dev + 1}), \
+                    patch.object(matrix_archive, 'local_spool_admission') as preflight:
+                self.assertIsNone(matrix_archive.archive_browser_scratch(scratch, spool, report))
+                preflight.assert_not_called()
+                self.assertTrue(scratch.exists())
+                self.assertFalse((spool / 'runtime-scratch.tar.gz').exists())
+                report['browser_owner_joined'] = True
+                saved = matrix_archive.archive_browser_scratch(scratch, spool, report)
+                preflight.assert_called_once()
+                self.assertEqual(preflight.call_args.args[0], spool)
+            self.assertTrue(saved['verified_before_removal'])
+            self.assertFalse(scratch.exists())
+            with tarfile.open(saved['path'], 'r:gz') as packed:
+                self.assertEqual(packed.extractfile('connect').read(), b'release executable')
+                self.assertEqual(packed.extractfile('sqlite3').read(), b'closed fixture state')
+            receipt = json.loads((spool / 'runtime-scratch.archive.json').read_text())
+            self.assertEqual(receipt['archive_sha256'], saved['sha256'])
+
     def test_joined_nonzero_exit_and_hardlink_contents_are_durable_without_changing_failure(self):
         from lib import matrix_archive
         with tempfile.TemporaryDirectory() as temp:

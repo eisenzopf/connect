@@ -18,13 +18,20 @@ requirements, evidence archive and cell verdicts as the complete matrix.
 
 ```sh
 python3 scripts/run-gate6-transport-matrix.py --phase run --mac-local-only \
-  --output .local/g6-058-mac-local
+  --output .local/g6-058-mac-local \
+  --mac-local-scratch-parent /private/tmp/connect-gate6-runtime
 ```
 
 The output contains a live `status.html` and preserves all 32 cell descriptors in
 `matrix.json`. The 24 unselected cells remain pending. The receiver and server
 run on the Mac Studio without starting the ARM guest. Full matrix qualification
 requires its separately authorized two-host run.
+
+The alternate scratch must be on a separate fast volume and owned by the
+current user with mode 0700. The Mac loopback server executable, configuration,
+SQLite state and disposable browser profiles use it. Packet capture, logs
+and durable evidence stay in the selected output. The browser runtime is
+archived and verified there after all original owners join.
 
 ## Non-A/V execution
 

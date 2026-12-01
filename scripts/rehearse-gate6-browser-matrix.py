@@ -17,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import traceback
@@ -32,12 +33,19 @@ from lib.transport_matrix_execution import browser_cycle_session_owners_verified
 from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
 from lib.rtc_source_frame_witness import PROFILE as RTC_SOURCE_FRAME_PROFILE, finalize as finalize_source_frames
 from lib.matrix_idle import MatrixIdle
-from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, write_component, atomic_json
+from lib.matrix_storage import MetadataReserve, GUARD_RESERVE_BYTES, write_component, atomic_json, native_scratch_admission, volume
+from lib.matrix_archive import archive_browser_scratch
 from lib.matrix_plateau import POLICY as PLATEAU_POLICY, evaluate as evaluate_plateau, runtime_capacity_configuration
 from lib.matrix_authority import MatrixAuthority
 from lib.mac_linux_fixture import MacLinuxFixture, MacLinuxIdle, remote_browser_owner_joined
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def create_mac_browser_scratch(parent):
+    workspace = Path(tempfile.mkdtemp(prefix="g6058-browser-", dir=parent)).resolve()
+    (workspace / ".local").mkdir(mode=0o700)
+    return workspace
 
 
 def verify_managed_audio_cut_trace(executable: Path):
@@ -238,6 +246,8 @@ def main():
     parser.add_argument("--network", choices=("local", "remote-profile-fixture"), default="local")
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--firefox", type=Path)
+    parser.add_argument("--mac-local-scratch-parent", type=Path,
+                        help="Private fast Mac loopback browser application and server scratch")
     parser.add_argument("--rtc-source-frame-witness", action="store_true",
                         help="Prospective Firefox original-source-frame witness; all unknowns fail")
     parser.add_argument("--firefox-native-source", action="store_true",
@@ -285,6 +295,8 @@ def main():
         parser.error("Use the owner's local ARM resources")
     linux = platform.system() == "Linux"
     assert (platform.system(), platform.machine()) in {("Linux", "aarch64"), ("Darwin", "arm64")}
+    if args.mac_local_scratch_parent and (linux or args.network != "local" or args.image):
+        parser.error("Alternate browser scratch requires the Mac Studio loopback profile")
     host_source_capture = not linux and args.network == "remote-profile-fixture" and args.rtc_source_frame_witness
     server_platform = "ubuntu24-arm64" if linux else "macos-arm64"
     if linux:
@@ -298,6 +310,11 @@ def main():
     os.umask(0o077)
     output = args.output.resolve()
     assert output.is_relative_to((ROOT / ".local").resolve())
+    scratch_admission = None
+    if args.mac_local_scratch_parent:
+        scratch_admission = native_scratch_admission(args.mac_local_scratch_parent)
+        if scratch_admission["observation"]["device"] == volume(ROOT)["device"]:
+            raise ValueError("Mac browser scratch and its durable spool must use separate volumes")
     output.mkdir(parents=True, exist_ok=False)
     private = output / "private"
     private.mkdir()
@@ -357,6 +374,8 @@ def main():
         atomic_json(output / "state.json", state, reserve=component_reserve)
     save()
     before = sdk_before = executable = server = browser_owner = None
+    runtime = private
+    scratch_workspace = None
     log_handles = []
     capture = None
     capture_key = "host_packet_capture" if host_source_capture else "packet_capture"
@@ -472,20 +491,26 @@ def main():
                 artifacts.append(Path(value["executable"]))
         assert len(artifacts) == 1
         report["binary_sha256"] = digest(artifacts[0])
-        executable = private / "connect"
-        seal_executable(artifacts[0], executable, report["binary_sha256"], pool=private / "sealed")
+        if scratch_admission is not None:
+            phase = "mac-local-browser-scratch"
+            scratch_workspace = create_mac_browser_scratch(args.mac_local_scratch_parent)
+            report["mac_local_scratch"] = dict(directory=str(scratch_workspace), admission=scratch_admission)
+            runtime = scratch_workspace / ".local"
+        executable = runtime / "connect"
+        seal_executable(artifacts[0], executable, report["binary_sha256"], pool=runtime / "sealed",
+                        private_root=runtime if scratch_admission else None)
         if args.trace_managed_audio_cut:
             phase = "managed-audio-cut-diagnostic-binary"
             verify_managed_audio_cut_trace(executable)
         phase = "fresh-configured-fixture"
-        initial, seed, instance = private / "initial", private / "seed", private / "instance"
+        initial, seed, instance = runtime / "initial", runtime / "seed", runtime / "instance"
         native, http, wss, application, asset = (port(kind) for kind in
             (socket.SOCK_DGRAM, socket.SOCK_STREAM, socket.SOCK_STREAM, socket.SOCK_STREAM, socket.SOCK_STREAM))
         assert len({http, wss, application, asset}) == 4
         origin = f"https://{client_ip}:{asset}"
         cli("initialize", ["init", "--directory", initial, "--bind", f"127.0.0.1:{native}",
                            "--http-bind", f"127.0.0.1:{http}", "--signing-algorithm", args.signing])
-        tls = private / "tls"
+        tls = runtime / "tls"
         tls.mkdir()
         command("root-ca", ["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
             "-nodes", "-x509", "-days", "1", "-subj", "/CN=Connect owned matrix root",
@@ -526,12 +551,14 @@ def main():
             seed_manifest_sha256=digest(seed / "manifest.json"), browser_origin=origin,
             topology=dict(kind=report["actual_topology"]["kind"], server_platform=server_platform, client_platform=report["client_platform"],
                           client_emulated=False, native_endpoint=operator["endpoint"], server_name=operator["server_name"]))
-        report["materialization"] = materialize(ROOT, seed, instance, parameters, executable, env)
+        owned_runtime = dict(private_root=runtime) if scratch_admission else {}
+        report["materialization"] = materialize(ROOT, seed, instance, parameters, executable, env,
+                                                **owned_runtime)
         start_server("materialized-server", instance / "server.toml", f"127.0.0.1:{http}")
         phase = "public-actor-enrollment"
         actors_root = instance / "actors"
         report["actor_enrollment"] = enroll_actors(ROOT, instance, initial / "operator.application.toml", executable,
-            actors_root, cli, movement_controllers=True)
+            actors_root, cli, movement_controllers=True, **owned_runtime)
         records = json.loads((actors_root / "actors.json").read_text())
         assert set(records) == set(DEVICES + CONTROLLERS)
         exported, bindings = {}, {}
@@ -587,6 +614,7 @@ def main():
             firefoxNativeSource=args.firefox_native_source, fixtureAddresses=sorted({server_ip, client_ip}),
             endpoints={"webtransport": f"https://{server_ip}:{native}/connect", "wss-webrtc": f"wss://{server_ip}:{wss}/connect"},
             actors=exported, output=str(browser_output),
+            **({"macLocalProfileParent": str(runtime)} if scratch_admission else {}),
             **client_runtime,
             tls=dict(certificatePem=str(tls / "leaf.pem"), privateKeyPem=str(tls / "leaf-key.pem"), rootDer=str(initial / "browser-root.der"),
                      leafSha256=digest(initial / "certificate.der"), webtransportTrust="certificate-sha256"))) + "\n").encode())
@@ -913,6 +941,18 @@ def main():
                 report["passed"] = False
                 report["source_frame_adjudication"] = dict(profile=RTC_SOURCE_FRAME_PROFILE,
                     complete=False, passed=False, failure=type(error).__name__, reason=str(error)[:256])
+        if scratch_workspace is not None:
+            try:
+                archived = archive_browser_scratch(scratch_workspace, private, report)
+                if archived is not None:
+                    report["mac_local_scratch"]["archive"] = archived
+                else:
+                    report["mac_local_scratch"]["retained"] = True
+                    record_cleanup_failure(report, "mac-local-browser-scratch",
+                                           RuntimeError("Original browser owner joins are unconfirmed"))
+            except BaseException as error:
+                record_cleanup_failure(report, "mac-local-browser-scratch", error)
+                report["mac_local_scratch"]["retained"] = scratch_workspace.exists()
         write_component(output / "component.json", report, reserve=component_reserve)
         state.update(stage="complete", source_guard_active=False, component_passed=report["passed"])
         save()

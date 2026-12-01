@@ -333,6 +333,21 @@ def preflight(directory, *, required=None):
     return await_admission(lambda:volume(directory),required)
 
 
+def local_spool_admission(directory, required):
+    """Fresh physical capacity for a run with no VM or remote backing."""
+    observed = volume(directory)
+    admitted = (observed["free_bytes"] >= required + SPOOL_RESERVE_BYTES
+                and observed["available_inodes"] >= 4096)
+    receipt = dict(admitted=admitted,
+                   reasons=[] if admitted else ["spool-storage-headroom-unavailable"],
+                   required_bytes=required, required_by_role={"spool": required},
+                   operational_reserves={"spool": SPOOL_RESERVE_BYTES},
+                   observations={"spool": observed})
+    if not admitted:
+        raise StorageAdmissionError(receipt)
+    return receipt
+
+
 class StorageAdmissionError(RuntimeError):
     def __init__(self, observation):
         super().__init__('Original storage admission unavailable before component entry')

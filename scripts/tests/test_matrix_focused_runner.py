@@ -70,6 +70,12 @@ class MacLocalRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             output = root / ".local" / "mac-local"
+            admission = {"admitted": True}
+
+            def admit_each(matrix, ids, _output, _execute, *, storage_admit, **_cleanup):
+                for cell in driver.select_cells(matrix, ids):
+                    self.assertIs(storage_admit(cell), admission)
+
             with patch.dict(os.environ, {}, clear=True), \
                     patch.object(driver, "ROOT", root), patch.object(driver.os, "chdir"), \
                     patch.object(driver, "inventory", return_value=matrix), \
@@ -78,7 +84,9 @@ class MacLocalRunner(unittest.TestCase):
                     patch.object(driver, "probe", return_value=dict(server="macos-arm64", execution_blockers=[])), \
                     patch.object(driver.subprocess, "check_output", side_effect=[revision, ""]), \
                     patch.object(driver.subprocess, "run") as prepare, \
-                    patch.object(driver, "execute_selected") as execute, \
+                    patch.object(driver, "local_spool_admission", return_value=admission) as local_admission, \
+                    patch("lib.matrix_storage.await_admission", side_effect=AssertionError("VM broker")), \
+                    patch.object(driver, "execute_selected", side_effect=admit_each) as execute, \
                     patch.object(coordinator, "run") as run, \
                     patch.object(sys, "argv", ["matrix", "--phase", "run", "--mac-local-only",
                                                "--output", str(output)]), \
@@ -89,8 +97,10 @@ class MacLocalRunner(unittest.TestCase):
             selected = execute.call_args.args[1]
             self.assertCountEqual(selected, expected)
             self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(local_admission.call_count, 8)
             result = json.loads((output / "matrix.json").read_text())
             self.assertFalse(result["matrix_qualified"])
+            self.assertFalse(result["mac_local_qualified"])
             self.assertEqual(result["selected_cells"], selected)
             self.assertEqual(len(result["cells"]), 32)
             chosen = driver.select_cells(result, selected)
@@ -116,6 +126,23 @@ class MacLocalRunner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Original Mac-local cell inventory"):
             driver.mac_local_cell_ids(matrix)
 
+    def test_alternate_browser_scratch_reaches_only_mac_loopback_producers(self):
+        driver = script("run-gate6-transport-matrix")
+        matrix = driver.configure_execution(driver.inventory(ROOT, "a" * 40),
+            dict(server="macos-arm64", execution_blockers=[]), "full")
+        scratch = Path("/tmp/private-scratch")
+        args = SimpleNamespace(stage="full", chrome=None, firefox=None,
+            browser_image=None, rtc_audio_facts=False, mac_local_scratch_parent=scratch)
+        for cell in matrix["cells"]:
+            if cell["transport"] == "native-quic":
+                continue
+            with self.subTest(cell=cell["id"]):
+                command = driver.browser_fixture_arguments(cell, args, Path(".local/test"), None)
+                flag = "--mac-local-scratch-parent"
+                if (cell["server"], cell["network"]) == ("macos-arm64", "local"):
+                    self.assertEqual(command[command.index(flag) + 1], str(scratch))
+                else:
+                    self.assertNotIn(flag, command)
 
 class FocusedRunner(unittest.TestCase):
     def test_cli_refuses_implicit_multiple_and_unapproved_cases(self):

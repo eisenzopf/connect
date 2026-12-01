@@ -8,7 +8,7 @@ import stat
 import tarfile
 import tempfile
 
-from .matrix_storage import (SPOOL_RESERVE_BYTES, archive_budget, atomic_json, preflight,
+from .matrix_storage import (SPOOL_RESERVE_BYTES, archive_budget, atomic_json, local_spool_admission, preflight,
                              sync_file, sync_directory, sync_ancestors, volume)
 
 
@@ -55,7 +55,7 @@ def verify(archive, expected):
         raise ValueError("Archived cell entries missing")
 
 
-def archive_joined(directory, report):
+def archive_joined(directory, report, *, local_spool_only=False):
     from .matrix_archive_drain import original_owners_joined
     # Successful shutdown and physical custody are separate. Preserve a
     # nonzero original exit in the report while requiring its exact joined
@@ -65,20 +65,53 @@ def archive_joined(directory, report):
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Original cell directory required")
+    cell_roots = [p.parent for p in directory.parents if p.name == "cells"]
+    return archive_closed_tree(directory, directory.with_suffix(".tar.gz"),
+                               directory.with_suffix(".archive.json"),
+                               cell_roots[0].parent if cell_roots else directory.parent,
+                               local_spool_only=local_spool_only)
+
+
+def archive_browser_scratch(directory, destination, report):
+    """Preserve the joined Mac browser runtime on the durable cell volume."""
+    from .matrix_archive_drain import original_owners_joined
+
+    directory, destination = Path(directory), Path(destination)
+    observed = directory.lstat()
+    if (directory.resolve() != directory or not directory.name.startswith("g6058-browser-")
+            or not stat.S_ISDIR(observed.st_mode) or observed.st_uid != os.getuid()
+            or stat.S_IMODE(observed.st_mode) != 0o700):
+        raise ValueError("Original private Mac browser runtime required")
+    if (destination.resolve() != destination or ".local" not in destination.parts
+            or volume(destination)["device"] == observed.st_dev):
+        raise ValueError("Separate durable Mac browser archive volume required")
+    if (report.get("format") != "connect/browser-matrix-component/1"
+            or report.get("server_platform") != "macos-arm64"
+            or report.get("network_profile") != "local"
+            or report.get("mac_local_scratch", {}).get("directory") != str(directory)):
+        raise ValueError("Original Mac browser runtime receipt differs")
+    if not original_owners_joined(report):
+        return None
+    return archive_closed_tree(directory, destination / "runtime-scratch.tar.gz",
+                               destination / "runtime-scratch.archive.json", destination,
+                               local_spool_only=True)
+
+
+def archive_closed_tree(directory, archive, sidecar, sync_root, *, local_spool_only):
     original = inventory(directory)
     # A new archive overlaps the still-preserved expanded original. Charge its
     # actual independent tar members, not a historical compression ratio.
-    preflight(directory, required=archive_budget(original))
-    archive = directory.with_suffix(".tar.gz")
+    if local_spool_only:
+        local_spool_admission(archive.parent, archive_budget(original))
+    else:
+        preflight(directory, required=archive_budget(original))
     if archive.exists():
         raise ValueError("Original cell archive already exists")
     pack(directory, archive, original)
     verify(archive, original)
     if inventory(directory) != original:
         raise ValueError("Original cell changed during archival")
-    cell_roots = [p.parent for p in directory.parents if p.name == "cells"]
-    return publish_archive_receipt(directory, archive, directory.with_suffix(".archive.json"), original,
-                                   cell_roots[0].parent if cell_roots else directory.parent)
+    return publish_archive_receipt(directory, archive, sidecar, original, sync_root)
 
 
 def pack(directory, archive, original):

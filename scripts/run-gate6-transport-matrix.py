@@ -22,7 +22,7 @@ import traceback
 from lib.transport_matrix import digest, inventory, load_contract, retained_mac_firefox
 from lib.vm_workload_lease import GuardedVmWorkloadLease
 from lib.matrix_storage import (MetadataReserve, StorageAdmissionError, atomic_json,
-                                atomic_bytes, metadata_failure, native_scratch_admission,
+                                atomic_bytes, local_spool_admission, metadata_failure, native_scratch_admission,
                                 preflight, request_host, ComponentStorageFailure)
 
 _METADATA_RESERVE = None
@@ -43,6 +43,8 @@ def save(path, value):
             from lib.transport_matrix_coordinator import render
             render(value, path.with_name("status.html"), reserve=_METADATA_RESERVE)
     except OSError:
+        if "CONNECT_MATRIX_STORAGE_CONTROL" not in os.environ:
+            raise
         metadata_failure(dict(path_name=path.name, value=value))
 
 
@@ -82,6 +84,9 @@ def browser_fixture_arguments(cell, args, directory, focused_cell):
         arguments.extend(FOCUSED_BROWSER_DIAGNOSTICS.get(focused_cell, ()))
     if args.browser_image:
         arguments += ["--image", args.browser_image]
+    if (scratch := getattr(args, "mac_local_scratch_parent", None)) and (
+            cell["server"], cell["network"]) == ("macos-arm64", "local"):
+        arguments += ["--mac-local-scratch-parent", str(scratch)]
     return arguments + browser_runtime_arguments(cell, args)
 
 
@@ -246,7 +251,8 @@ def execute_selected(matrix, ids, output, execute, *, storage_admit=None, drain_
                             save(output / "matrix.json",matrix)
                             cell["execution"]["guest_payload_custody"] = drain_guest(cell,directory)
                         if scratch is None:
-                            archive = archive_joined(directory, report)
+                            local_spool = dict(local_spool_only=True) if matrix.get("execution_phase") == "mac-local" else {}
+                            archive = archive_joined(directory, report, **local_spool)
                         else:
                             archive = archive_native_scratch(scratch["directory"], directory,
                                 matrix["source_revision"], report_sha256=report_sha256)
@@ -328,7 +334,7 @@ def main():
     parser.add_argument("--expected-revision", help="Coordinator binding for an internal full-host worker")
     parser.add_argument("--focused-cell", action="append", help="Coordinator-only focused recovery worker selection")
     parser.add_argument("--mac-local-scratch-parent", type=Path,
-                        help="Private fast runtime volume for Mac local native QUIC cells")
+                        help="Private fast runtime volume for Mac local cells")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
         parser.error("This runner is for the owner's local ARM resources")
@@ -374,7 +380,7 @@ def main():
     matrix["execution_phase"] = args.phase
     if args.mac_local_only:
         selected_ids = mac_local_cell_ids(matrix)
-        matrix.update(execution_phase="mac-local", selected_cells=selected_ids)
+        matrix.update(execution_phase="mac-local", selected_cells=selected_ids, mac_local_qualified=False)
     if focused_cell is not None:
         matrix["focused_cell"] = focused_cell
     if args.phase == "merge":
@@ -459,16 +465,21 @@ def main():
             if cell["server"] == "ubuntu24-arm64":
                 return preflight(output)
             from lib.matrix_storage import cell_budget, volume, await_admission
-            if args.mac_local_scratch_parent is not None and is_mac_local_native(cell):
+            budgets = cell_budget()
+            required = sum(budgets.values())
+            scratch = None
+            if args.mac_local_scratch_parent is not None and cell["network"] == "local":
                 scratch = native_scratch_admission(args.mac_local_scratch_parent)
                 if scratch['observation']['device'] == volume(output)['device']:
-                    raise ValueError('Mac native scratch and its durable spool must use separate volumes')
-                archive_budget = cell_budget()['archive_overlap']
-                admission = await_admission(lambda:volume(output), archive_budget,
+                    raise ValueError('Mac runtime scratch and its durable spool must use separate volumes')
+                if is_mac_local_native(cell):
+                    required = budgets['archive_overlap']
+            if args.mac_local_only:
+                admission = local_spool_admission(output, required)
+            else:
+                admission = await_admission(lambda:volume(output), required,
                                             required_by_role={"backing":0})
-                return dict(admission, mac_scratch=scratch)
-            return await_admission(lambda:volume(output),sum(cell_budget().values()),
-                                   required_by_role={"backing":0})
+            return dict(admission, mac_scratch=scratch) if scratch is not None else admission
         def drain_archive(cell, report):
             if cell["server"] != "ubuntu24-arm64":
                 return dict(local_host_archive=True, remote_original_unlink=False)
@@ -480,11 +491,18 @@ def main():
         execute_selected(matrix, selected_ids, output, execute,
                          storage_admit=storage_admit, drain_archive=drain_archive,drain_guest=drain_guest)
     finally:
+        if args.mac_local_only:
+            matrix["mac_local_qualified"] = all(
+                cell["status"] == "passed"
+                and (cell["execution"].get("evidence_archive") or {}).get("verified_before_removal") is True
+                and "archive_failure" not in cell["execution"] for cell in selected)
         state.update(stage="complete", source_guard_active=False)
         save(output / "state.json", state)
         save(output / "matrix.json", matrix)
     print(json.dumps(dict(summary=summarize(matrix), matrix_qualified=matrix["matrix_qualified"])))
     save(output / "matrix.json", matrix)
+    if args.mac_local_only:
+        return 0 if matrix["mac_local_qualified"] else 1
     return 0 if all(c["status"] == "passed" for c in selected if c["server"] == matrix["execution_environment"]["server"]) else 1
 
 

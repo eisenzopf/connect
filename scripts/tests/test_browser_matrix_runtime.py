@@ -1,5 +1,7 @@
 """Browser pins share the approved platform contract; preserve original failures."""
 import copy
+import contextlib
+import io
 import json
 from pathlib import Path
 import runpy
@@ -21,6 +23,34 @@ local_linux_browser_command = RUNNER['local_linux_browser_command']
 
 
 class BrowserMatrixRuntime(unittest.TestCase):
+    def test_created_mac_browser_scratch_matches_normal_fixture_private_root(self):
+        from lib.transport_fixture import owned_path
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = RUNNER['create_mac_browser_scratch'](Path(tmp))
+            runtime = workspace / '.local'
+            self.assertTrue(workspace.name.startswith('g6058-browser-'))
+            self.assertEqual(workspace.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(owned_path(ROOT, runtime / 'seed', private_root=runtime),
+                             runtime / 'seed')
+
+    def test_remote_or_linux_browser_refuses_alternate_mac_scratch_before_output(self):
+        for system, machine, network in (
+            ('Darwin', 'arm64', 'remote-profile-fixture'),
+            ('Linux', 'aarch64', 'local'),
+        ):
+            with self.subTest(system=system, network=network), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'original-output'
+                with patch('platform.system', return_value=system), \
+                        patch('platform.machine', return_value=machine), \
+                        patch.object(sys, 'argv', ['browser', '--stage', 'quality', '--network', network,
+                            '--transport', 'chrome-wss-webrtc', '--signing', 'EdDSA',
+                            '--output', str(output), '--mac-local-scratch-parent', str(Path(tmp))]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as refused:
+                        RUNNER['main']()
+                self.assertEqual(refused.exception.code, 2)
+                self.assertFalse(output.exists())
+
     def test_remote_firefox_witness_uses_the_guest_capture_layout(self):
         with tempfile.TemporaryDirectory() as directory:
             browser_output = Path(directory) / 'private/browser'
