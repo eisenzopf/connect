@@ -26,7 +26,9 @@ impl Worker {
                     let history_valid = if service.store.is_ephemeral() {
                         let store = service.store.clone();
                         let (cursor, result) = tokio::task::spawn_blocking(move || {
-                            let result = store.sweep_runtime_history(&mut history);
+                            let result = store
+                                .sweep_runtime_history(&mut history)
+                                .and_then(|()| store.sweep_expired_artifact_payloads(16).map(|_| ()));
                             (history, result)
                         })
                         .await?;
