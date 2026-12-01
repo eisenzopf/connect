@@ -443,15 +443,11 @@ fn completed_packet_capture_does_not_reuse_operator_endpoint_key_or_cancel_autho
         }
         let before = counts(&m);
         let snapshot = Store::inspect_snapshot(m.f.store.path()).unwrap();
-        assert_eq!(
+        let observed = super::super::public_video_ledger::retry_effect_free_metadata(&m.f, || {
             m.f.store
                 .try_native_replacement_scene_read(&m.origin, &m.sources)
-                .err()
-                .unwrap()
-                .code,
-            expected_code,
-            "{mutation}"
-        );
+        });
+        assert_eq!(observed.err().unwrap().code, expected_code, "{mutation}");
         assert_eq!(counts(&m), before, "{mutation}");
         assert_eq!(
             Store::inspect_snapshot(m.f.store.path()).unwrap(),

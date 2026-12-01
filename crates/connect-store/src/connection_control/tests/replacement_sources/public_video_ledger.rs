@@ -354,7 +354,7 @@ fn claim(c: &TransitionCommand) -> PeerOperationClaim {
 // Only immutable metadata admission is retried. Every busy refusal must leave
 // the SAME snapshot unchanged; no effect, business operation, receipt, nonce,
 // source interval or private classification is recaptured or renewed.
-fn retry_effect_free_metadata<T>(
+pub(super) fn retry_effect_free_metadata<T>(
     f: &Fixture,
     mut action: impl FnMut() -> crate::Result<T>,
 ) -> crate::Result<T> {
