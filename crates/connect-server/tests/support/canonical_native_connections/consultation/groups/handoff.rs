@@ -692,6 +692,84 @@ async fn handoff_case_with_control(
     } else {
         None
     };
+    #[cfg(feature = "test-support")]
+    let held_record = if role_scope == RoleScope::Session
+        && sdk_algorithm.is_none()
+        && !mcp
+        && !initial_activation
+        && !transport_recovery
+    {
+        let pause = f
+            .server
+            .service
+            .pause_canonical_handoff_recording_for_test(&command.operation_id)
+            .unwrap();
+        controller.transition(command.clone()).await.unwrap();
+        let leaving = disposition == OutgoingDisposition::Leave;
+        with_live_media(&mut peers, leaving.then_some(PA), async {
+            tokio::time::timeout(Duration::from_secs(8), pause.entered())
+                .await
+                .unwrap()
+        })
+        .await;
+        let pending = status(&f, &key.id, &command.operation_id).await;
+        assert_eq!(pending.state, OperationState::Preparing);
+        assert_eq!(pending.effects.len(), 1);
+        assert_eq!(pending.effects[0].state, EffectState::Submitting);
+        assert!(pending.result.is_none());
+        assert_eq!(installed_private_endpoints(&f), 0);
+        if leaving {
+            wait_slots(&f, 2).await;
+            peers[PA].live = false;
+        }
+        with_private_writer_and_sql_held(&f, &cid, async {
+            // Force the ordinary physical pair past the old five-second
+            // planning snapshot, with both original control owners held.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let expected = |endpoint| {
+                if leaving {
+                    vec![endpoint]
+                } else {
+                    vec![endpoint, PA]
+                }
+            };
+            for (source, receiver, phase) in [
+                (RA, CA, "held-handoff-retained-to-incoming"),
+                (CA, RA, "held-handoff-incoming-to-retained"),
+            ] {
+                let packets =
+                    probe_sequences(&mut peers, source, &expected(receiver), phase, true).await;
+                assert!(
+                    packets
+                        .iter()
+                        .filter(|packet| {
+                            packet.receiver == receiver
+                                && packet.non_silent
+                                && packet.decoded_samples == 160
+                        })
+                        .count()
+                        > 10
+                );
+            }
+            if !leaving {
+                probe(&mut peers, PA, &[], "held-handoff-observer-cannot-publish").await;
+            }
+        })
+        .await;
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        let completed = wait_state(&f, &key.id, &command.operation_id, true).await;
+        assert_eq!(completed.record_id, pending.record_id);
+        assert_eq!(completed.effects.len(), 1);
+        assert_eq!(completed.effects[0].attempt, 1);
+        Some(completed)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "test-support"))]
+    let held_record: Option<OperationRecord> = None;
     let control = async {
         let mcp_probe = if recovery_probe.is_some() {
             recovery_probe
@@ -713,7 +791,9 @@ async fn handoff_case_with_control(
         let record = wait_state(&f, &key.id, &command.operation_id, true).await;
         (sdk_probe, mcp_probe, record)
     };
-    let (sdk_probe, mcp_probe, record) = if initial_activation {
+    let (sdk_probe, mcp_probe, record) = if let Some(record) = held_record {
+        (None, None, record)
+    } else if initial_activation {
         // This separate contract intentionally proves historical observed flow
         // without sending another packet before public activation.
         control.await
