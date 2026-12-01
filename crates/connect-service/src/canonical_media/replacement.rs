@@ -776,14 +776,18 @@ impl ReplacementAdoption {
         self.entry.established_quic.is_some()
     }
 
-    pub(crate) fn has_published_native_quic_cut(&self) -> bool {
+    pub(crate) fn has_published_media_cut(&self) -> bool {
+        let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
         self.entry.established_quic.as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::has_published_cut)
+            || self.target.base.published_private_replacement(&id).is_some()
     }
 
-    pub(crate) fn retains_published_native_quic_cut(&self) -> bool {
+    pub(crate) fn retains_published_media_cut(&self) -> bool {
+        let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
         self.entry.established_quic.as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::retains_published_cut)
+            || self.target.base.published_private_replacement(&id).unwrap_or(false)
     }
 
     pub(crate) fn stage_private_rtp_cut(

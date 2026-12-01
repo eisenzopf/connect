@@ -153,7 +153,7 @@ impl Runtime {
         reconcile_selected_metadata(
             &self.stop,
             || {
-                adoption.retains_published_native_quic_cut()
+                adoption.retains_published_media_cut()
                     && self.native_connection_live(admitted)
             },
             &mut call,
@@ -452,7 +452,7 @@ impl Runtime {
         let installed = self
             .reconcile_native_cut_metadata(&adoption, &outcome.admitted, || {
                 let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                let until = if adoption.has_published_native_quic_cut() {
+                let until = if adoption.has_published_media_cut() {
                     until
                 } else {
                     root.deadline.min(until)

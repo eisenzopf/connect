@@ -587,6 +587,20 @@ impl Policy {
         Ok(())
     }
 
+    pub(crate) fn published_private_replacement(&self, id: &ConnectionId) -> Option<bool> {
+        let groups = self.private_rtp.snapshot().ok()?;
+        let group = groups
+            .get(id)?
+            .iter()
+            .find(|group| group.successor && group.selected() && &group.primary == id)?;
+        Some(
+            group.alive.load(Ordering::Acquire)
+                && group.routes.snapshot().is_ok_and(|routes| {
+                    routes.values().all(|route| !route.authority.is_terminal())
+                }),
+        )
+    }
+
     fn private_group(&self, record: &str) -> ControlResult<Option<Arc<PrivateGroup>>> {
         Ok(self
             .private_rtp
