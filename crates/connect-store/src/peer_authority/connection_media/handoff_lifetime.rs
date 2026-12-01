@@ -186,10 +186,16 @@ pub(super) fn validate_physical(
         ).optional().map_err(|_|Error::storage())?;
         let (identity, presence, key_expiry, public_key, offer, credential, physical_expires_at) =
             physical.ok_or_else(Error::forbidden)?;
-        // Read the exact applied rotation from this physical lifetime. The
-        // original selected role and device/key identity remain unchanged.
-        slot["credential_id"] = serde_json::json!(credential);
-        slot["physical_expires_at"] = serde_json::json!(physical_expires_at);
+        // Only an observed rotation can replace the original selection's
+        // credential and cutoff. A previously private origin can have a bound
+        // narrower than the underlying unrotated admission row.
+        if origin.credential_epoch > 0 {
+            credential_refresh::require_epoch(store, c, origin)?;
+            slot["credential_id"] = serde_json::json!(credential);
+            slot["physical_expires_at"] = serde_json::json!(physical_expires_at);
+        } else if credential != key {
+            return Err(Error::forbidden());
+        }
         if slot["public_key_sha256"] != hex::encode(Sha256::digest(&public_key)) {
             return Err(Error::forbidden());
         }
