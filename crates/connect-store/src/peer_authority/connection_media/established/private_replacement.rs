@@ -118,9 +118,7 @@ impl PrivateReplacement {
             returns::closure_facts(store, c, origin)
         };
         let (target_view, mut scopes, mut expires_at) = resolve(target)?;
-        expires_at = expires_at
-            .min(scene.expires_at)
-            .min(self.lineage.private_expires_at);
+        expires_at = expires_at.min(scene.expires_at);
         let mut keys = BTreeSet::from([Key::new(
             "private-consultation",
             self.previous.record_id(),
@@ -153,7 +151,7 @@ impl PrivateReplacement {
         self.previous.attach_physical_dependencies(
             c,
             &mut keys,
-            Some(&self.lineage.original_primary_connection_id),
+            Some(self.lineage.original_primary()),
         )?;
         scopes.extend(scene.scopes);
         Ok(CheckedFacts {
@@ -187,8 +185,10 @@ impl Store {
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         let scene = read.media().source().context();
         if lineage.consultation_record_id != prior.record_id()
-            || lineage.predecessor["connection_id"] != scene.source_connection_id
-            || lineage.target["connection_id"] != activation.origin().connection_id()
+            || !lineage.moves(
+                &scene.source_connection_id,
+                activation.origin().connection_id(),
+            )
             || requests.len() != 4
         {
             return Err(Error::forbidden());

@@ -168,37 +168,20 @@ fn validate_with_expiry(
         "SELECT l.connection_id,l.primary_connection_id,v.session_id,s.conversation_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN connections v ON v.id=l.primary_connection_id JOIN sessions s ON s.id=v.session_id WHERE l.operation_record_id=?1",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
     ).map_err(|_|Error::storage())?;
-    let mut resolved =
+    let resolved =
         replacement_lineage::resolve(c, record, selected, &primary, store.runtime_epoch())?;
-    if let Some(pending) = &pending {
-        let lineage = pending.lineage;
-        let slots = resolved.selection["private"]
-            .as_array_mut()
-            .ok_or_else(Error::storage)?;
-        let original = slots
-            .iter_mut()
-            .find(|slot| **slot == lineage.predecessor)
-            .ok_or_else(Error::forbidden)?;
-        if lineage.consultation_record_id != record
-            || lineage.original_primary_connection_id != primary
-            || lineage.original_selection_sha256 != hex::encode(Sha256::digest(selected.as_bytes()))
-            || original["connection_id"] != resolved.primary
-            || lineage.target["connection_id"] != pending.view.connection.connection_id
-            || lineage.target["runtime_connection_id"] != pending.view.runtime_connection_id
-            || lineage.target["participant_id"] != pending.view.connection.participant_id
-            || lineage.target["membership_epoch"] != pending.view.connection.membership_epoch
-            || lineage.target["generation"] != pending.view.connection.generation
-            || lineage.target["endpoint_id"] != pending.view.connection.endpoint_id
-            || lineage.target["device_id"] != pending.view.device_id
-        {
-            return Err(Error::forbidden());
-        }
-        *original = lineage.target.clone();
+    let resolved = if let Some(pending) = &pending {
+        pending.lineage.prospective(
+            resolved,
+            record,
+            selected,
+            &primary,
+            pending.view,
+            pending.expires_at,
+        )?
+    } else {
         resolved
-            .primary
-            .clone_from(&pending.view.connection.connection_id);
-        resolved.private_expires_at = Some(lineage.private_expires_at.min(pending.expires_at));
-    }
+    };
     let primary = resolved.primary;
     let private_expires_at = resolved.private_expires_at;
     if purpose.media() && private_expires_at.is_some_and(|expiry| crate::now() >= expiry) {
