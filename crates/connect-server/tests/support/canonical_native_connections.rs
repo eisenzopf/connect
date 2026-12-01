@@ -2137,7 +2137,7 @@ async fn assert_vp8_routes_from(
     source_handle: u16,
     target_handle: u16,
     first_sequence: u16,
-) {
+) -> connect_client::NativeVideoFrame {
     use rvoip_uctp::substrate::{observe_rtp_datagram, pack, MediaDatagram};
     let frame = include_bytes!("../fixtures/gate6-vp8-black-640x360.vp8");
     let sending = async {
@@ -2179,12 +2179,12 @@ async fn assert_vp8_routes_from(
                     std::fs::create_dir_all(&directory).unwrap();
                     std::fs::write(directory.join("received.vp8"), &received.encoded).unwrap();
                 }
-                break;
+                break received;
             }
         }
     });
     let (_, result) = tokio::join!(sending, receiving);
-    result.expect("VP8 must cross the actual selected native route");
+    result.expect("VP8 must cross the actual selected native route")
 }
 #[tokio::test]
 async fn production_native_video_subscription_negotiates_real_resources_and_routes_vp8() {

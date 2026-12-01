@@ -296,8 +296,10 @@ pub(in super::super) async fn paused(
         probe(peers, 2, &[0], "held-writer-selected-publisher-to-retained").await;
         let (original_publisher, replacement_publisher, retained_receiver, replacement_receiver) =
             video.expect("the focused writer witness requires actual signed video transfer");
+        av::drain_exercised_video(&mut peers[0], retained_receiver).await;
+        av::drain_exercised_video(&mut peers[2], replacement_receiver).await;
         let (retained, rest) = peers.split_at_mut(1);
-        assert_vp8_routes_from(
+        let outbound = assert_vp8_routes_from(
             &rest[1].client,
             &mut retained[0].client,
             replacement_publisher,
@@ -305,7 +307,7 @@ pub(in super::super) async fn paused(
             20,
         )
         .await;
-        assert_vp8_routes_from(
+        let inbound = assert_vp8_routes_from(
             &retained[0].client,
             &mut rest[1].client,
             original_publisher,
@@ -313,12 +315,29 @@ pub(in super::super) async fn paused(
             *original_video_sequence,
         )
         .await;
+        decoded_readiness::verify_received_fixture_pixels(&outbound).await;
+        decoded_readiness::verify_received_fixture_pixels(&inbound).await;
         *original_video_sequence = original_video_sequence.wrapping_add(29);
         unpublished(f, candidate, &current.record_id);
         sql.execute_batch("ROLLBACK").unwrap();
         drop(held);
     }
     if matches!(case, Case::Revoke) {
+        let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+        sql.execute_batch("CREATE TRIGGER fixture_delayed_ready BEFORE INSERT ON native_replacement_lifetimes WHEN NEW.operation_record_id IN (SELECT record_id FROM operations WHERE operation_id='actual-managed-replacement') BEGIN SELECT RAISE(ABORT,'controlled Ready receipt outage'); END;").unwrap();
+        pause.release();
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        unpublished(f, candidate, &current.record_id);
+        probe(
+            peers,
+            0,
+            &[2],
+            "receipt-outage-duplex-before-explicit-revoke",
+        )
+        .await;
         let admin = f.server.store.authenticate(&f.admin).unwrap();
         let key = f
             .server
@@ -330,6 +349,8 @@ pub(in super::super) async fn paused(
         tokio::task::spawn_blocking(move || store.revoke(&admin, &key))
             .await
             .unwrap()
+            .unwrap();
+        sql.execute_batch("DROP TRIGGER fixture_delayed_ready")
             .unwrap();
         // The live sender has no new target authority. Both endpoints may close;
         // original generation retirement is independently verified after resume.
@@ -382,10 +403,10 @@ pub(in super::super) async fn paused(
             "the expiry witness must precede the unchanged projection-pause deadline"
         );
     }
-    if !matches!(case, Case::Writer) {
+    if !matches!(case, Case::Writer | Case::Revoke) {
         unpublished(f, candidate, &current.record_id);
     }
-    if !matches!(case, Case::Expire | Case::Writer) {
+    if !matches!(case, Case::Expire | Case::Writer | Case::Revoke) {
         assert_eq!(
             status(f, credential, &command.operation_id).await.effects,
             effects,
