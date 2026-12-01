@@ -231,6 +231,39 @@ impl NativePrivateConsultationSeal {
 }
 
 impl Store {
+    /// Actual decoded confirmation establishes a physical lifetime. Reissue
+    /// only this original selected route under current signed physical facts,
+    /// so the execution operation's short cutoff does not mute an established
+    /// consultation. Its earlier epoch keeps the original expiry.
+    pub fn install_confirmed_native_private_audio<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        private: &Arc<NativePrivateConsultationSeal>,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let owner = current_owner(self, target)?;
+        let scopes = {
+            let c = self.try_connection()?;
+            if active::current(self, &c, private.record_id())?.is_none() {
+                return Err(Error::forbidden());
+            }
+            private
+                .checked_route(self, &c, target, source, &owner)?
+                .scopes
+        };
+        let interval = self.try_acquire_authority(&scopes)?;
+        let held = self.native_media_read_at(target, source, Some(&interval))?;
+        let c = self.try_connection()?;
+        if active::current(self, &c, private.record_id())?.is_none() {
+            return Err(Error::forbidden());
+        }
+        let seal = self.private_audio_route_seal(&c, target, source, &held, private, footprint)?;
+        drop(c);
+        self.publish_native_established(&held, seal, install)
+    }
+
     /// Stage only a selected duplex-private side or its exact directed pair.
     /// Service must keep the returned epoch hidden behind the actual Core cut.
     pub fn stage_native_private_audio<T: Send + Sync + 'static>(
@@ -242,15 +275,7 @@ impl Store {
         footprint: &EstablishedRtpFootprint,
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<NativeEstablishedMedia<T>> {
-        if read.origin().record_id() != private.record_id()
-            || !read.current()
-            || footprint.target.is_empty()
-            || footprint
-                .target
-                .iter()
-                .chain(footprint.source.iter().flatten())
-                .any(|format| format.medium != "audio")
-        {
+        if read.origin().record_id() != private.record_id() || !read.current() {
             return Err(Error::forbidden());
         }
         let held = read
@@ -260,7 +285,30 @@ impl Store {
             )
             .ok_or_else(Error::forbidden)?;
         let c = self.try_connection()?;
-        let facts = private.checked_route(self, &c, target, source, &held.owner)?;
+        let seal = self.private_audio_route_seal(&c, target, source, held, private, footprint)?;
+        drop(c);
+        self.publish_native_established(held, seal, install)
+    }
+
+    fn private_audio_route_seal(
+        &self,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        held: &NativeMediaRead,
+        private: &Arc<NativePrivateConsultationSeal>,
+        footprint: &EstablishedRtpFootprint,
+    ) -> Result<Arc<Seal>> {
+        if footprint.target.is_empty()
+            || footprint
+                .target
+                .iter()
+                .chain(footprint.source.iter().flatten())
+                .any(|format| format.medium != "audio")
+        {
+            return Err(Error::forbidden());
+        }
+        let facts = private.checked_route(self, c, target, source, &held.owner)?;
         if !self.authority_covers(held.interval(), &facts.scopes)
             || facts.target.runtime_connection_id != held.target().runtime_connection_id
             || facts
@@ -271,7 +319,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let seal = Seal {
+        Seal {
             captured: facts.captured,
             target: target.clone(),
             source: source.cloned(),
@@ -279,8 +327,6 @@ impl Store {
             replacement: None,
             private: Some(private.clone()),
         }
-        .selected(footprint)?;
-        drop(c);
-        self.publish_native_established(held, seal, install)
+        .selected(footprint)
     }
 }

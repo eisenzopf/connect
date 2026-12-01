@@ -13,7 +13,10 @@ pub(in crate::canonical_media) struct PrivateGroup {
     members: BTreeSet<ConnectionId>,
     cut: Arc<CutVisibility>,
     restoration: Restoration,
-    routes: BTreeMap<Pair, Route>,
+    routes: Published<BTreeMap<Pair, Route>>,
+    previous: std::sync::OnceLock<Arc<BTreeMap<Pair, Route>>>,
+    seal: Arc<NativePrivateConsultationSeal>,
+    alive: Arc<AtomicBool>,
 }
 
 impl PrivateGroup {
@@ -35,8 +38,8 @@ impl PrivateGroup {
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
-        let route = self
-            .routes
+        let routes = self.routes.snapshot().map_err(denied)?;
+        let route = routes
             .iter()
             .find_map(|((receiver, publisher), route)| {
                 (receiver == target
@@ -79,11 +82,11 @@ impl PrivateAudioPublication for Staged {
 
     fn current(&self) -> bool {
         match &self.stage {
-            Stage::Start { .. } => self
-                .group
-                .routes
-                .values()
-                .all(|route| route.lease.epoch.store.current()),
+            Stage::Start { .. } => self.group.routes.snapshot().is_ok_and(|routes| {
+                routes
+                    .values()
+                    .all(|route| route.lease.epoch.store.current())
+            }),
             // Returning from a stopped private pair remains safe if the
             // original return owns the actual scene. Its use is rechecked by Core.
             Stage::Restore { .. } => {
@@ -105,8 +108,11 @@ impl Drop for Staged {
                 }
             }
             Stage::Restore { publication } if publication.is_published() => {
-                for route in self.group.routes.values() {
-                    route.authority.retire();
+                self.group.alive.store(false, Ordering::Release);
+                if let Ok(routes) = self.group.routes.snapshot() {
+                    for route in routes.values() {
+                        route.authority.retire();
+                    }
                 }
             }
             Stage::Restore { publication } => {
@@ -196,7 +202,7 @@ impl Policy {
             }
             let route = build_private_route(
                 &self.store,
-                read,
+                Some(read),
                 seal,
                 &target,
                 Some(&source),
@@ -215,7 +221,7 @@ impl Policy {
             );
             let unary = build_private_route(
                 &self.store,
-                read,
+                Some(read),
                 seal,
                 &source,
                 None,
@@ -241,7 +247,10 @@ impl Policy {
             members,
             cut,
             restoration,
-            routes,
+            routes: Published::new(routes),
+            previous: std::sync::OnceLock::new(),
+            seal: seal.clone(),
+            alive,
         });
         let mut registered = self.private_rtp.try_lock().map_err(metadata_contention)?;
         registered.retain(|_, group| group.cut.staged.load(Ordering::Acquire) && !group.restored());
@@ -262,6 +271,72 @@ impl Policy {
                 policy: Arc::downgrade(&invocation.policy),
             },
         })
+    }
+
+    pub(crate) fn promote_active_private_routes(
+        &self,
+        record: &str,
+    ) -> connect_protocol::Result<()> {
+        let groups = self
+            .private_rtp
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let Some(group) = groups
+            .values()
+            .find(|group| group.record == record && group.selected())
+        else {
+            return Ok(());
+        };
+        if group.previous.get().is_some() {
+            return Ok(());
+        }
+        let old = group
+            .routes
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let mut routes = BTreeMap::new();
+        for ((target, source), route) in old.iter() {
+            let target = self.entry(target).map_err(established_preparation_error)?;
+            let source = source
+                .as_ref()
+                .map(|source| self.entry(source))
+                .transpose()
+                .map_err(established_preparation_error)?;
+            let renewed = build_private_route(
+                &self.store,
+                None,
+                &group.seal,
+                &target,
+                source.as_deref(),
+                route.selection.as_ref().clone(),
+                &group.alive,
+                &group.cut,
+                &group.restoration,
+            )?;
+            routes.insert(
+                (
+                    ConnectionId::from_string(target.origin.runtime_connection_id()),
+                    source.map(|source| {
+                        ConnectionId::from_string(source.origin.runtime_connection_id())
+                    }),
+                ),
+                renewed,
+            );
+        }
+        if !group.selected() || !group.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut publication = group
+            .routes
+            .try_lock()
+            .map_err(metadata_contention)
+            .map_err(established_preparation_error)?;
+        // The physical Ports and selected rights are unchanged. Preserve
+        // original queued packet epochs through their existing horizon.
+        if group.previous.set(old).is_ok() {
+            *publication = routes;
+        }
+        Ok(())
     }
 
     fn stage_private_restore(&self, record: &str) -> ControlResult<Option<Staged>> {
@@ -320,7 +395,7 @@ impl Policy {
 
 fn build_private_route(
     store: &Store,
-    read: &NativeConsultationRead,
+    read: Option<&NativeConsultationRead>,
     seal: &Arc<NativePrivateConsultationSeal>,
     target: &Connection,
     source: Option<&Connection>,
@@ -330,39 +405,50 @@ fn build_private_route(
     restoration: &Restoration,
 ) -> connect_protocol::Result<Route> {
     let footprint = selection.footprint()?;
-    let authority = store.stage_native_private_audio(
-        &target.origin,
-        source.map(|source| source.origin.as_ref()),
-        read,
-        seal,
-        &footprint,
-        |facts| {
-            let owner = physical_owner(
-                target,
-                facts.target(),
-                source.is_some(),
-                &selection.ports(false),
+    let install = |facts: &NativeEstablishedMediaFacts<'_>| {
+        let owner = physical_owner(
+            target,
+            facts.target(),
+            source.is_some(),
+            &selection.ports(false),
+            true,
+        )?;
+        if let Some(source) = source {
+            physical_owner(
+                source,
+                facts
+                    .source()
+                    .ok_or_else(connect_protocol::Error::forbidden)?,
+                false,
+                &selection.ports(true),
                 true,
             )?;
-            if let Some(source) = source {
-                physical_owner(
-                    source,
-                    facts
-                        .source()
-                        .ok_or_else(connect_protocol::Error::forbidden)?,
-                    false,
-                    &selection.ports(true),
-                    true,
-                )?;
-            }
-            Ok(PacketBinding {
-                owner: Arc::new(owner),
-                source: source.map(|source| source.origin.clone()),
-                may_publish: !facts.target().publication_suspended,
-                selection: Arc::new(selection),
-            })
-        },
-    )?;
+        }
+        Ok(PacketBinding {
+            owner: Arc::new(owner),
+            source: source.map(|source| source.origin.clone()),
+            may_publish: !facts.target().publication_suspended,
+            selection: Arc::new(selection),
+        })
+    };
+    let source_origin = source.map(|source| source.origin.as_ref());
+    let authority = match read {
+        Some(read) => store.stage_native_private_audio(
+            &target.origin,
+            source_origin,
+            read,
+            seal,
+            &footprint,
+            install,
+        ),
+        None => store.install_confirmed_native_private_audio(
+            &target.origin,
+            source_origin,
+            seal,
+            &footprint,
+            install,
+        ),
+    }?;
     let expires_at = chrono::DateTime::from_timestamp(authority.expires_at(), 0)
         .ok_or_else(connect_protocol::Error::forbidden)?;
     let facts = authority.admit()?;

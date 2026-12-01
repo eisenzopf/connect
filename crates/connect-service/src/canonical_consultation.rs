@@ -553,6 +553,13 @@ impl Runtime {
                 Err(e) => return Err(e),
             }
         }
+        if failure.is_none() {
+            retry_metadata(&self.stop, || {
+                let media = self.media.clone();
+                let record = record.to_owned();
+                store_call(move || media.promote_active_private_routes(&record))
+            }).await?;
+        }
         Ok(())
     }
 }
