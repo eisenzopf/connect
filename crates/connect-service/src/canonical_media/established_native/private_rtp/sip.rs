@@ -7,14 +7,14 @@ use connect_store::{SipAudienceRead, SipCutPeer, SipPrivateRequest};
 use tokio_util::sync::CancellationToken;
 
 type Routes = BTreeMap<Pair, PrivateRoute>;
-type Members = BTreeMap<ConnectionId, Arc<AtomicBool>>;
+type Members = BTreeMap<ConnectionId, Member>;
 
 struct Phone {
     origin: SipCutPeer,
     principal: AuthenticatedPrincipal,
     owner: MediaOwner,
     stop: CancellationToken,
-    retired: Arc<AtomicBool>,
+    member: Member,
 }
 
 impl Phone {
@@ -36,7 +36,10 @@ impl Phone {
                 principal: leg.target.principal.clone(),
                 owner: leg.owner(observed)?,
                 stop: leg.cancel.clone(),
-                retired: leg.installed_routes().private_audio_retirement(),
+                member: Member {
+                    physical: Physical::InitialSip(Arc::downgrade(&leg)),
+                    retired: leg.installed_routes().private_audio_retirement(),
+                },
             });
         }
         let leg = policy
@@ -57,7 +60,10 @@ impl Phone {
             principal: leg.principal()?,
             owner: leg.established_owner(observed)?,
             stop: installed.current_cut_owner()?.stop(),
-            retired: installed.private_audio_retirement(),
+            member: Member {
+                physical: Physical::EstablishedSip(Arc::downgrade(&leg)),
+                retired: installed.private_audio_retirement(),
+            },
         })
     }
 }
@@ -88,7 +94,7 @@ impl Selected {
             || phone.member.participant().as_str() != member.participant_id
             || phone.member.epoch() != member.membership_epoch
             || self.phone.stop.is_cancelled()
-            || self.phone.retired.load(Ordering::Acquire)
+            || self.phone.member.retired.load(Ordering::Acquire)
             || !permit.phone_may_receive()
         {
             return Err(connect_protocol::Error::forbidden());
@@ -197,11 +203,8 @@ pub(super) fn stage_mixed_routes(
         return Err(StreamControlError::Authority);
     }
     let members = BTreeMap::from([
-        (to_phone.target.connection.clone(), phone.retired.clone()),
-        (
-            to_phone.source.connection.clone(),
-            native.private_audio_retired.clone(),
-        ),
+        (to_phone.target.connection.clone(), phone.member.clone()),
+        (to_phone.source.connection.clone(), Member::new(&native)),
     ]);
     let visibility = Visibility::Private {
         start: cut.publication.clone(),

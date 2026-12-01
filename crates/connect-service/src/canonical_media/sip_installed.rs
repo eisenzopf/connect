@@ -605,6 +605,18 @@ impl Installed {
         self.permit.retire();
     }
 
+    pub(super) fn port_retired(&self) -> bool {
+        self.target.is_retired()
+            || self
+                .source
+                .as_ref()
+                .is_some_and(SelectedRtpPort::is_retired)
+    }
+
+    pub(super) fn is_terminal(&self) -> bool {
+        self.permit.is_terminal()
+    }
+
     pub(super) fn admit(
         &self,
         scope: &MediaScope<'_>,
