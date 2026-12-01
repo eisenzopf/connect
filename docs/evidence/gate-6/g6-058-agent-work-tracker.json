@@ -14275,12 +14275,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T20:18:04.868341+00:00",
+    "updated_at": "2026-12-01T20:33:47.587675+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
     "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "5c2ef43a",
+    "current_source": "4e3a6ce6 (production5c2ef43a)",
     "tasks": [
       {
         "id": "RA-01",
@@ -14313,7 +14313,21 @@
         ],
         "state": "component-verified-followup-in-progress",
         "verified": "8 SIP ingress wire checks with2 exact negative counterexamples;13 WebRTC DTMF wire checks;6 earlier named SIP loopbacks",
-        "remaining": "Atomic SIP peer/key cut, pre-crypto route ownership,queuedRTCP; independentreview andcombined candidate"
+        "remaining": "AtomicSIPpeer/key+queuedRTCP exactsource runtime; ordinary andsuccessorSIP Storeinstalledepochs; combinedcandidate",
+        "subtasks": [
+          {
+            "id": "SIP-STORE",
+            "owner": "/root/integration_audit",
+            "state": "cause-confirmed-implementing",
+            "source_evidence": [
+              "crates/connect-store/src/initial_telephone_snapshot.rs",
+              "crates/connect-store/src/telephone_media_snapshot.rs",
+              "crates/connect-store/src/transitions/initial_telephone/tests/signal/snapshots.rs"
+            ],
+            "cause": "Ordinary SIP packet snapshot uses Prepared scoped readers and writer-intent epochs; current test explicitly requires invalidation on an unchanged Writer",
+            "required_verification": "Ordinary+mixed installed media continues during matchingWriter/SQL; actualcredential/selectedcodec/role/lifetime loss fences exactroute"
+          }
+        ]
       },
       {
         "id": "RA-05",
