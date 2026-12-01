@@ -3726,6 +3726,12 @@
       "path": "patches/rvoip/connect-retain-original-bound-rtp-wire-owner.patch",
       "sha256": "5265bbe36fb81b69bfd59cb3dada6165bc443349ebf5a3ab5d83ece63216822a",
       "source": "G6-058 carry the exact pre-authorization RTP owner and destination through protection/wire admission; retire codec-only tuples under the same publication hook without replacing or rewinding directional SRTP state."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-preserve-learned-peer-across-codec-publication.patch",
+      "sha256": "a30e7041bb3b4eaaa286130af814afadcea2319ba9997d519601f9a0e88ceeba",
+      "source": "G6-058 publish codec-only packet ownership while retaining the exact learned RTP/RTCP tuple, bounded symmetric probation/rebinding history and original directional SRTP owners; actual authenticated UDP witnesses cover continuity and consumed indexes."
     }
   ]
 }

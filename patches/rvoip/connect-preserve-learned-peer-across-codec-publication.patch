@@ -1,0 +1,291 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -615,7 +615,7 @@
+                 let mut malformed_rtp_drop_count = 0_u64;
+                 let mut symmetric_rtp = SymmetricRtpLearner::new(symmetric_rtp_policy);
+                 let initial = ownership.snapshot();
+-                let mut observed_symmetric_epoch = initial.route.rtp_epoch.clone();
++                let mut observed_symmetric_epoch = initial.route.learning_epoch.clone();
+                 let mut observed_symmetric_crypto = initial.crypto.pair.clone();
+                 debug!("UDP receive loop started on {:?}", rtp_socket.local_addr());
+ 
+@@ -759,14 +759,14 @@
+                                         }
+                                         if !Arc::ptr_eq(
+                                             &observed_symmetric_epoch,
+-                                            &ingress.route.rtp_epoch,
++                                            &ingress.route.learning_epoch,
+                                         ) || !Arc::ptr_eq(
+                                             &observed_symmetric_crypto,
+                                             &ingress.crypto.pair,
+                                         ) {
+                                             symmetric_rtp.reset();
+                                             observed_symmetric_epoch =
+-                                                ingress.route.rtp_epoch.clone();
++                                                ingress.route.learning_epoch.clone();
+                                             observed_symmetric_crypto = ingress.crypto.pair.clone();
+                                         }
+                                         let before_learning = symmetric_rtp.clone();
+@@ -776,6 +776,13 @@
+                                             packet.header.sequence_number,
+                                             received_at,
+                                         );
++                                        // A codec cut preserves learner history, but work
++                                        // already retired before this local update commits
++                                        // must not alter the successor's probation state.
++                                        if !ownership.current_rtp(&ingress) {
++                                            symmetric_rtp = before_learning;
++                                            continue;
++                                        }
+                                         match decision {
+                                             SymmetricRtpDecision::Accept => {}
+                                             SymmetricRtpDecision::LatchInitial
+@@ -996,7 +1003,7 @@
+         Ok(())
+     }
+ 
+-    /// Codec-only negotiation still retires the exact old packet route, while
++    /// Publish declared peer changes and the bound media withdrawal together,
+     /// preserving both directional cipher owners and their consumed indexes.
+     pub async fn set_remote_media_peers_with_hook(
+         &self,
+@@ -1009,6 +1016,15 @@
+         self.ownership
+             .negotiate_with(rtp, rtcp, mux, before_publish);
+         Ok(())
++    }
++
++    /// Retire packet authority for a codec-only cut without changing the
++    /// actual symmetric RTP/RTCP tuple, its probation history, or cipher state.
++    pub async fn republish_current_media_route_with_hook(
++        &self,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        self.ownership.republish_current_route_with(before_publish)
+     }
+ 
+     fn validate_media_peers(&self, rtp: SocketAddr, rtcp: SocketAddr, mux: bool) -> Result<()> {
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -50,6 +50,7 @@
+ #[derive(Clone)]
+ pub(super) struct RouteSnapshot {
+     pub(super) rtp_epoch: Arc<()>,
++    pub(super) learning_epoch: Arc<()>,
+     rtcp_epoch: Arc<()>,
+     send_epoch: Arc<()>,
+     control_epoch: Arc<()>,
+@@ -96,6 +97,7 @@
+                 }),
+                 route: Arc::new(RouteSnapshot {
+                     rtp_epoch: Arc::new(()),
++                    learning_epoch: Arc::new(()),
+                     rtcp_epoch: Arc::new(()),
+                     send_epoch: Arc::new(()),
+                     control_epoch: Arc::new(()),
+@@ -383,6 +385,7 @@
+                 let rtp_epoch = Arc::new(());
+                 let mut restored = (*route).clone();
+                 restored.rtp_epoch = rtp_epoch.clone();
++                restored.learning_epoch = Arc::new(());
+                 restored.rtcp_epoch = Arc::new(());
+                 restored.send_epoch = Arc::new(());
+                 restored.control_epoch = Arc::new(());
+@@ -415,6 +418,7 @@
+             crypto: current.crypto.clone(),
+             route: Arc::new(RouteSnapshot {
+                 rtp_epoch: Arc::new(()),
++                learning_epoch: Arc::new(()),
+                 rtcp_epoch: Arc::new(()),
+                 send_epoch: Arc::new(()),
+                 control_epoch: Arc::new(()),
+@@ -444,6 +448,7 @@
+         let rtp_epoch = Arc::new(());
+         Arc::new(RouteSnapshot {
+             rtp_epoch: rtp_epoch.clone(),
++            learning_epoch: Arc::new(()),
+             rtcp_epoch: Arc::new(()),
+             send_epoch: Arc::new(()),
+             control_epoch: Arc::new(()),
+@@ -478,6 +483,35 @@
+             crypto: current.crypto.clone(),
+             route,
+         }));
++    }
++
++    /// Codec cuts revoke packet authority while preserving the exact learned
++    /// tuple and bounded NAT probation/rebinding history. Cipher state stays
++    /// on its original directional owners.
++    pub(super) fn republish_current_route_with(
++        &self,
++        before_publish: impl FnOnce() + Send,
++    ) -> Result<()> {
++        let _control = self.crypto_update.lock();
++        let _publish = self.admission.write();
++        if self.closed.load(Ordering::Acquire) {
++            return Err(Error::InvalidState("transport is closed".into()));
++        }
++        let current = self.state.load_full();
++        let mut route = (*current.route).clone();
++        route.rtp_epoch = Arc::new(());
++        route.rtcp_epoch = Arc::new(());
++        route.send_epoch = Arc::new(());
++        route.control_epoch = Arc::new(());
++        if let Some(rtcp) = route.negotiated_rtcp.as_mut() {
++            rtcp.rtp_epoch = route.rtp_epoch.clone();
++        }
++        before_publish();
++        self.state.store(Arc::new(TransportSnapshot {
++            crypto: current.crypto.clone(),
++            route: Arc::new(route),
++        }));
++        Ok(())
+     }
+ 
+     pub(super) fn learn(
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -934,7 +934,7 @@
+         .unwrap();
+     let withdrew = AtomicBool::new(false);
+     transport
+-        .set_remote_media_peers_with_hook(destination, destination, true, || {
++        .republish_current_media_route_with_hook(|| {
+             withdrew.store(true, Ordering::SeqCst);
+         })
+         .await
+@@ -972,3 +972,131 @@
+     assert!(receiver.unprotect(&successor_wire).is_err());
+     transport.close().await.unwrap();
+ }
++
++#[tokio::test]
++async fn codec_only_publication_preserves_learned_nat_tuple_and_bounded_probation() {
++    let config = RtpTransportConfig {
++        local_rtp_addr: "127.0.0.1:0".parse().unwrap(),
++        local_rtcp_addr: None,
++        symmetric_rtp: true,
++        rtcp_mux: true,
++        session_id: Some("codec-cut-learned-peer".into()),
++        use_port_allocator: false,
++        buffer_config: Default::default(),
++    };
++    let policy = SymmetricRtpPolicy {
++        max_rebindings: 1,
++        ..Default::default()
++    };
++    let transport = UdpRtpTransport::new_with_symmetric_rtp_policy(config, policy)
++        .await
++        .unwrap();
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let advertised = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let original = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let candidate = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let advertised_addr = advertised.local_addr().unwrap();
++    let original_addr = original.local_addr().unwrap();
++    let candidate_addr = candidate.local_addr().unwrap();
++    let local = transport.local_rtp_addr().unwrap();
++    transport
++        .set_remote_media_peers(advertised_addr, advertised_addr, true)
++        .await
++        .unwrap();
++    let mut events = transport.subscribe();
++    let (mut sender, _) = make_srtp_ctx_pair();
++    original
++        .send_to(
++            &sender
++                .protect(&ownership_packet(100, 320))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 320).await;
++    for seq in [101, 102] {
++        candidate
++            .send_to(
++                &sender
++                    .protect(&ownership_packet(seq, 480))
++                    .unwrap()
++                    .serialize()
++                    .unwrap(),
++                local,
++            )
++            .await
++            .unwrap();
++    }
++    tokio::time::timeout(Duration::from_secs(1), async {
++        while transport.symmetric_rtp_diagnostics().probation_packets != 2 {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await
++    .expect("two actual authenticated candidate packets entered probation");
++    let old = transport.ownership.snapshot();
++    let old_rtp = transport.packet_owner(false);
++    let old_rtcp = transport.packet_owner(true);
++    transport
++        .republish_current_media_route_with_hook(|| {})
++        .await
++        .unwrap();
++    let current = transport.ownership.snapshot();
++    assert_eq!(
++        (current.route.rtp, current.route.rtcp),
++        (Some(original_addr), Some(original_addr))
++    );
++    assert!(current.route.latched);
++    assert!(Arc::ptr_eq(&old.crypto.pair, &current.crypto.pair));
++    assert!(Arc::ptr_eq(
++        &old.route.learning_epoch,
++        &current.route.learning_epoch
++    ));
++    assert!(!old_rtp.current() && !old_rtcp.current() && !old_rtp.current_for_send());
++    assert!(events.try_recv().is_err());
++    candidate
++        .send_to(
++            &sender
++                .protect(&ownership_packet(103, 640))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 640).await;
++    assert_eq!(transport.remote_rtp_addr().await, Some(candidate_addr));
++    assert_eq!(transport.remote_rtcp_addr().await, Some(candidate_addr));
++    assert_eq!(transport.symmetric_rtp_diagnostics().accepted_rebindings, 1);
++    transport
++        .republish_current_media_route_with_hook(|| {})
++        .await
++        .unwrap();
++    original
++        .send_to(
++            &sender
++                .protect(&ownership_packet(104, 800))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    tokio::time::timeout(Duration::from_secs(1), async {
++        while transport.symmetric_rtp_diagnostics().rejected_packets != 1 {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await
++    .expect("codec cut must retain the exhausted rebind allowance");
++    assert!(events.try_recv().is_err());
++    assert_eq!(transport.remote_rtp_addr().await, Some(candidate_addr));
++    assert_eq!(transport.symmetric_rtp_diagnostics().probation_packets, 2);
++    transport.close().await.unwrap();
++}
