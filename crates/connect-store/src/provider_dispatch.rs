@@ -83,14 +83,14 @@ fn authorization(
     if saved != policy {
         return Err(Error::forbidden());
     }
-    if let Some(raw) = &job.context {
+    let records = if let Some(raw) = &job.context {
         if let Some(until) = crate::records::context::encoded_deadline(raw)? {
             expires_at = expires_at.min(until);
         }
         use connect_connector_api::host_context::HostContext;
         let selected = HostContext::decode(raw, 512 * 1024).map_err(|_| Error::forbidden())?;
-        let current = match selected {
-            HostContext::Conversation(ref view) => {
+        let current = match &selected {
+            HostContext::Conversation(view) => {
                 let view = crate::context::view_for_scope_at(
                     store,
                     c,
@@ -119,12 +119,15 @@ fn authorization(
                 _ => return Err(Error::forbidden()),
             },
         };
-        let selected: serde_json::Value =
+        let original: serde_json::Value =
             serde_json::from_str(raw).map_err(|_| Error::storage())?;
-        if current != selected {
+        if current != original {
             return Err(Error::forbidden());
         }
-    }
+        crate::records::context::host_record_scopes(&selected)?
+    } else {
+        Vec::new()
+    };
     let task_deadline:Option<i64>=c.query_row("SELECT MIN(bound) FROM (SELECT t.expires_at bound FROM task_effect_links l JOIN task_effects e ON e.id=l.effect_id JOIN tasks t ON t.id=e.task_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT g.expires_at FROM task_effect_links l JOIN task_effect_authority a ON a.effect_id=l.effect_id JOIN task_grants g ON g.id=a.grant_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT k.expires_at FROM task_effect_links l JOIN task_effect_authority a ON a.effect_id=l.effect_id JOIN credentials k ON k.id=a.credential_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT k.expires_at FROM task_effect_links l JOIN task_effects e ON e.id=l.effect_id JOIN tasks t ON t.id=e.task_id JOIN credentials k ON k.id=t.credential_id WHERE l.kind='provider_job' AND l.resource_id=?1)",[&job.id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if let Some(deadline) = task_deadline {
         expires_at = expires_at.min(deadline);
@@ -166,6 +169,11 @@ fn authorization(
         expires_at = expires_at.min(expiry);
         scopes.extend(owned);
     }
+    // The second authorization pass compares the same captured record
+    // revisions and hashes while these scopes are held. The dispatch permit
+    // retains that original custody through the actual provider effect.
+    scopes.extend(records);
+    let scopes = AuthorityScope::merged(&scopes)?;
     Ok(Admission { scopes, expires_at })
 }
 impl Store {

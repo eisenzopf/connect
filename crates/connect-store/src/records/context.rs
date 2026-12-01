@@ -199,6 +199,32 @@ pub(crate) fn deadline(view: &connect_protocol::ContextView) -> Option<i64> {
         .filter_map(|i| i.record.as_ref().and_then(|r| r.valid_until))
         .min()
 }
+
+/// Record dependencies of a captured, revalidated host selection. The caller
+/// acquires them with the original audience scopes before its SQL recheck.
+pub(crate) fn host_record_scopes(
+    selected: &connect_connector_api::host_context::HostContext,
+) -> connect_protocol::Result<Vec<crate::AuthorityScope>> {
+    use connect_connector_api::host_context::{HostContext, TaskProjection};
+    let records: std::collections::BTreeSet<_> = match selected {
+        HostContext::Conversation(view) => view
+            .items
+            .iter()
+            .filter_map(|item| item.record.as_ref())
+            .map(|record| record.uuid.as_str())
+            .collect(),
+        HostContext::Task(TaskProjection::Recall { sources, .. }) => sources
+            .iter()
+            .filter_map(|source| source.record.as_ref())
+            .map(|record| record.uuid.as_str())
+            .collect(),
+    };
+    records
+        .into_iter()
+        .map(|uuid| crate::AuthorityScope::record(uuid, crate::AuthorityMode::Read))
+        .collect()
+}
+
 /// Decode only a captured host-context envelope, never a new authority source.
 pub(crate) fn encoded_deadline(raw: &str) -> connect_protocol::Result<Option<i64>> {
     let value: serde_json::Value =

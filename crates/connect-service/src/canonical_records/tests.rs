@@ -1063,6 +1063,9 @@ async fn record_context_shares_ready_and_future_records_with_original_revocation
 async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fresh_memory() {
     let f = Fixture::new();
     let (_service, uuid) = context_record_fixture(&f).await;
+    let unrelated = value("unrelated-record");
+    let unrelated_id = unrelated.uuid().to_string();
+    f.records().put(&f.scope, unrelated).await.unwrap();
     let Outcome::Session(session) = f
         .store
         .execute(
@@ -1125,7 +1128,31 @@ async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fr
         )
         .unwrap();
     permit.admit_effect().unwrap();
+    let transport_permit = permit.clone();
     drop(permit);
+    // Retention preparation only takes a Record writer. This distinguishes
+    // exact record custody from the original broad conversation reader.
+    assert!(f
+        .store
+        .prepare_record_retention(&unrelated_id, 0, |_, _, _, _| unreachable!())
+        .unwrap()
+        .is_none());
+    let store = f.store.clone();
+    let record_id = uuid.clone();
+    let refusal = tokio::task::spawn_blocking(move || {
+        store.prepare_record_retention(&record_id, 0, |_, _, _, _| unreachable!())
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(refusal.code, "authority-busy");
+    assert!(transport_permit.check().is_ok());
+    drop(transport_permit);
+    assert!(f
+        .store
+        .prepare_record_retention(&uuid, 0, |_, _, _, _| unreachable!())
+        .unwrap()
+        .is_none());
     f.store
         .finish_provider_job(&first, "completed", Some("record-memory-one"), None)
         .unwrap();
@@ -1148,7 +1175,8 @@ async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fr
         .list_for_session(&f.scope)
         .await
         .unwrap()
-        .pop()
+        .into_iter()
+        .find(|handle| handle.url == format!("connect:vcon/{uuid}"))
         .unwrap();
     let records = f.records();
     let scope = f.scope.clone();
