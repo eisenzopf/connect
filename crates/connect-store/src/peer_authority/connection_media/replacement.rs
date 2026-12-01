@@ -602,6 +602,7 @@ fn make_read(
     let make = |target, may_subscribe| NativeMediaRead {
         _live: None,
         _source_live: None,
+        established: None,
         target,
         source: None,
         _scopes: held.clone(),
@@ -664,6 +665,7 @@ fn make_native_read_with_owner(
     let make = |target, may_subscribe| NativeMediaRead {
         _live: None,
         _source_live: None,
+        established: None,
         target,
         source: None,
         _scopes: held.clone(),

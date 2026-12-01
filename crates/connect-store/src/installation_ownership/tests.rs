@@ -57,6 +57,34 @@ fn ordinary_handles_share_owner_but_exclusive_runtime_and_foreign_proofs_refuse(
 }
 
 #[test]
+fn established_epoch_stops_before_borrowed_installation_lock_releases_on_drop() {
+    let (_dir, initialized) = initialize();
+    let path = initialized.path().to_owned();
+    drop(initialized);
+    let owner = InstallationOwnership::acquire(&path).unwrap();
+    let store = Store::open_with_ownership(&path, Limits::default(), &owner).unwrap();
+    let watcher = store.start_media_authorization_watcher().unwrap();
+    let old = store
+        .media_authorization_registry()
+        .established_epoch(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+            owner.media_retirement_flag(),
+        )
+        .unwrap();
+    assert!(old.current());
+    drop(owner);
+    assert!(
+        !old.current(),
+        "borrowed Store and watcher must not outlive their owner epoch"
+    );
+    assert_eq!(store.require_runtime_owner().unwrap_err().code, "forbidden");
+    let next = InstallationOwnership::acquire(&path).unwrap();
+    assert!(next.current());
+    assert!(!old.current(), "new kernel owner cannot renew an old epoch");
+    drop(watcher);
+}
+
+#[test]
 fn retired_runtime_store_cannot_revive_and_active_sql_retains_kernel_ownership() {
     let (_dir, store) = initialize();
     let path = store.path().to_owned();
@@ -272,6 +300,13 @@ fn process_worker() {
         );
         let admin = Store::open_administration(&path, Limits::default()).unwrap();
         admin.installation_id().unwrap();
+        assert_eq!(
+            admin
+                .create_identity("foreign-runtime-writer")
+                .unwrap_err()
+                .code,
+            "installation-busy"
+        );
         assert_eq!(
             admin.fence_transition_workers(1000).unwrap_err().code,
             "forbidden"

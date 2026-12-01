@@ -74,7 +74,7 @@ pub struct InstallationOwnership {
     lock_path: PathBuf,
     lock_identity: Fingerprint,
     _file: File,
-    retired: AtomicBool,
+    retired: Arc<AtomicBool>,
     ephemeral_database_claimed: AtomicBool,
     epoch: String,
     provider_worker: Mutex<Option<Weak<ProviderWorkerOwnership>>>,
@@ -162,7 +162,7 @@ impl InstallationOwnership {
             lock_path,
             lock_identity,
             _file: file,
-            retired: AtomicBool::new(false),
+            retired: Arc::new(AtomicBool::new(false)),
             ephemeral_database_claimed: AtomicBool::new(false),
             epoch: format!("runtime_{}", uuid::Uuid::new_v4().simple()),
             provider_worker: Mutex::new(None),
@@ -204,7 +204,9 @@ impl InstallationOwnership {
     /// Stop new admissions. Existing owned SQL permits keep the kernel lock until
     /// their work settles; retaining an old Store Arc does not revive this owner.
     pub fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
+        if self.retired.swap(true, Ordering::AcqRel) {
+            return;
+        }
         if let Ok(signals) = self.retirement_signals.lock() {
             let live: Vec<_> = signals.iter().filter_map(Weak::upgrade).collect();
             drop(signals);
@@ -216,6 +218,17 @@ impl InstallationOwnership {
     /// Nonblocking predicate for already admitted transport custody.
     pub(crate) fn current(&self) -> bool {
         !self.retired.load(Ordering::Acquire)
+    }
+    pub(crate) fn media_retirement_flag(&self) -> Arc<AtomicBool> {
+        self.retired.clone()
+    }
+}
+
+impl Drop for InstallationOwnership {
+    fn drop(&mut self) {
+        // Publish loss before the kernel lock descriptor is dropped. An old
+        // media epoch may outlive both this owner and the borrowed Store.
+        self.retire();
     }
 }
 
@@ -277,6 +290,7 @@ impl Binding {
 /// Retain the actual runtime owner through an already admitted SQL unit, including
 /// uncancellable blocking work. Unlock SQLite before releasing installation proof.
 pub(crate) struct ConnectionGuard<'a> {
+    store: &'a Store,
     connection: MutexGuard<'a, rusqlite::Connection>,
     _owner: Option<Arc<InstallationOwnership>>,
     immediate: bool,
@@ -332,7 +346,7 @@ impl Drop for SqlCustodyTiming {
 }
 impl Drop for ConnectionGuard<'_> {
     fn drop(&mut self) {
-        self.writer.finish(&self.connection);
+        self.writer.finish(self.store, &self.connection);
         if self.immediate {
             // The mutex is still owned. No other Store caller can observe this
             // temporary packet-path setting or restore it during our query.
@@ -672,9 +686,12 @@ impl Store {
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
-        let writer = self.authority_writer_boundary.enter(&connection)?;
+        let writer = self
+            .authority_writer_boundary
+            .enter(&connection, owner.as_ref())?;
         Ok(ConnectionGuard {
             writer,
+            store: self,
             connection,
             _owner: owner,
             immediate: false,
@@ -702,9 +719,12 @@ impl Store {
         connection
             .busy_timeout(std::time::Duration::ZERO)
             .map_err(|_| Error::storage())?;
-        let writer = self.authority_writer_boundary.enter(&connection)?;
+        let writer = self
+            .authority_writer_boundary
+            .enter(&connection, owner.as_ref())?;
         Ok(ConnectionGuard {
             writer,
+            store: self,
             connection,
             _owner: owner,
             immediate: true,

@@ -71,6 +71,7 @@ impl Store {
                 NativeMediaRead {
                     _live: None,
                     _source_live: None,
+                    established: None,
                     target: view,
                     source: None,
                     _scopes: held.clone(),

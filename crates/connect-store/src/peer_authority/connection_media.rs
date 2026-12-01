@@ -4,7 +4,9 @@ use connect_protocol::connection_control::{OfferIntent, PrepareRequest};
 use std::sync::Weak;
 mod admission;
 mod credential_refresh;
+mod established;
 mod retired_source;
+pub use established::{NativeEstablishedMedia, NativeEstablishedMediaFacts};
 mod webrtc;
 pub use credential_refresh::{
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
@@ -164,6 +166,7 @@ pub struct NativeMediaRead {
     may_subscribe: bool,
     _live: Option<crate::media_authorization::CustodyLease>,
     _source_live: Option<crate::media_authorization::CustodyLease>,
+    established: Option<Arc<established::Seal>>,
 }
 impl NativeMediaRead {
     /// Captured at original admission; queued IO must never borrow a newer stamp.
@@ -531,16 +534,23 @@ fn subscription_permission(c: &Connection, target: &NativeMediaOrigin) -> Result
 }
 fn current_owner(store: &Store, origin: &NativeMediaOrigin) -> Result<Arc<InstallationOwnership>> {
     let owner = store.require_runtime_owner()?;
+    check_original_runtime(origin, &owner)?;
+    Ok(owner)
+}
+fn check_original_runtime(
+    origin: &NativeMediaOrigin,
+    owner: &Arc<InstallationOwnership>,
+) -> Result<()> {
     if !origin
         .owner
         .upgrade()
-        .is_some_and(|o| Arc::ptr_eq(&owner, &o))
+        .is_some_and(|o| Arc::ptr_eq(owner, &o))
         || !owner.current()
         || crate::now() >= origin.expires_at
     {
         return Err(Error::forbidden());
     }
-    Ok(owner)
+    Ok(())
 }
 fn facts(
     store: &Store,
@@ -559,8 +569,17 @@ fn facts_for(
     origin: &NativeMediaOrigin,
     purpose: ReadPurpose,
 ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
+    facts_for_with_runtime(store, c, origin, purpose, None)
+}
+fn facts_for_with_runtime(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    purpose: ReadPurpose,
+    writer_owner: Option<&Arc<InstallationOwnership>>,
+) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
     let (projection, mut scopes, expiry) =
-        facts_for_without_connection_dependency(store, c, origin, purpose)?;
+        facts_for_without_connection_dependency_in(store, c, origin, purpose, None, writer_owner)?;
     scopes.push(AuthorityScope::connection(
         origin.connection_id(),
         AuthorityMode::Read,
@@ -573,7 +592,7 @@ fn facts_for_without_connection_dependency(
     origin: &NativeMediaOrigin,
     purpose: ReadPurpose,
 ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
-    facts_for_without_connection_dependency_in(store, c, origin, purpose, None)
+    facts_for_without_connection_dependency_in(store, c, origin, purpose, None, None)
 }
 fn facts_for_handoff_cut(
     store: &Store,
@@ -588,6 +607,7 @@ fn facts_for_handoff_cut(
         origin,
         ReadPurpose::Media,
         Some(attempt.record_id()),
+        None,
     )?;
     scopes.push(AuthorityScope::connection(
         origin.connection_id(),
@@ -605,8 +625,13 @@ fn facts_for_without_connection_dependency_in(
     origin: &NativeMediaOrigin,
     purpose: ReadPurpose,
     own_unpublished_handoff: Option<&str>,
+    writer_owner: Option<&Arc<InstallationOwnership>>,
 ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
-    current_owner(store, origin).map_err(|e| native_view_error("owner", e))?;
+    match writer_owner {
+        Some(owner) => check_original_runtime(origin, owner),
+        None => current_owner(store, origin).map(|_| ()),
+    }
+    .map_err(|e| native_view_error("owner", e))?;
     credential_refresh::require_epoch(store, c, origin)
         .map_err(|e| native_view_error("credential epoch", e))?;
     if let Some(life) = handoff_lifetime::current_except(store, c, origin, own_unpublished_handoff)?
@@ -745,14 +770,31 @@ fn views_for(
     Vec<AuthorityScope>,
     i64,
 )> {
-    let (view, mut scopes, mut expires) = facts_for(store, c, target, purpose)?;
+    views_for_with_runtime(store, c, target, source, purpose, None)
+}
+fn views_for_with_runtime(
+    store: &Store,
+    c: &Connection,
+    target: &NativeMediaOrigin,
+    source: Option<&NativeMediaOrigin>,
+    purpose: ReadPurpose,
+    writer_owner: Option<&Arc<InstallationOwnership>>,
+) -> Result<(
+    PeerConnectionProjection,
+    Option<PeerConnectionProjection>,
+    Vec<AuthorityScope>,
+    i64,
+)> {
+    let (view, mut scopes, mut expires) =
+        facts_for_with_runtime(store, c, target, purpose, writer_owner)?;
     let source = if let Some(source) = source {
         if target.intent.conversation_id != source.intent.conversation_id
             || target.intent.session_id != source.intent.session_id
         {
             return Err(Error::forbidden());
         }
-        let (source_view, source_scopes, source_expiry) = facts_for(store, c, source, purpose)?;
+        let (source_view, source_scopes, source_expiry) =
+            facts_for_with_runtime(store, c, source, purpose, writer_owner)?;
         require_current_pair(store, c, target, source, &view, &source_view)?;
         scopes.extend(source_scopes);
         expires = expires.min(source_expiry);
@@ -868,6 +910,7 @@ impl Store {
         Ok(NativeSignalRead(NativeMediaRead {
             _live: None,
             _source_live: None,
+            established: None,
             target,
             source: None,
             _scopes: interval,
@@ -926,6 +969,7 @@ impl Store {
         Ok(NativeSignalRead(NativeMediaRead {
             _live: None,
             _source_live: None,
+            established: None,
             target: target_view,
             source: source_view,
             _scopes: held,
@@ -1247,6 +1291,7 @@ impl Store {
         Ok(NativeMediaRead {
             _live: None,
             _source_live: None,
+            established: None,
             target: target_view,
             source: source_view,
             _scopes: held,
@@ -1289,6 +1334,7 @@ impl Store {
                 NativeMediaRead {
                     _live: None,
                     _source_live: None,
+                    established: None,
                     target: target_view,
                     source: source_view,
                     _scopes: proof._scopes.clone(),
@@ -1352,6 +1398,7 @@ impl Store {
         Ok(NativeMediaRead {
             _live: None,
             _source_live: None,
+            established: None,
             target: target_view,
             source: source_view,
             _scopes: proof._scopes.clone(),
@@ -1382,8 +1429,9 @@ impl Store {
         let c = self.try_connection()?;
         let (projected, expires) =
             self.validate_native_stream_preflight_at(&c, credential, proof)?;
-        let target_read =
+        let mut target_read =
             self.native_stream_media_read_at(&c, target, None, proof, expires, &projected)?;
+        self.seal_native_establishment(&c, target, None, &mut target_read)?;
         let reads = sources
             .iter()
             .map(|source| {
@@ -1395,7 +1443,10 @@ impl Store {
                     expires,
                     &projected,
                 ) {
-                    Ok(read) => Ok(Some(read)),
+                    Ok(mut read) => {
+                        self.seal_native_establishment(&c, target, Some(source), &mut read)?;
+                        Ok(Some(read))
+                    }
                     Err(error) if error.code == "forbidden" => Ok(None),
                     Err(error) => Err(error),
                 }
@@ -1650,6 +1701,7 @@ fn native_scene_reads_with_owner(
                 NativeMediaRead {
                     _live: None,
                     _source_live: None,
+                    established: None,
                     target,
                     source,
                     _scopes: held.clone(),
