@@ -1,6 +1,6 @@
 //! Credential facts supplied by trusted bearer admission, separate from Identity.
 use connect_protocol::{Error, Result};
-use connect_store::{PeerSigningKey, Store};
+use connect_store::{CredentialMetadata, PeerAuthorityGuard, PeerSigningKey, Store};
 use rvoip_auth_core::bearer::ValidatedBearer;
 use rvoip_core::{AuthenticatedPrincipal, AuthenticationMethod};
 use std::{any::Any, sync::Arc};
@@ -20,12 +20,31 @@ impl StoreCredentialBinding {
             .as_deref()
             .ok_or_else(Error::forbidden)?;
         let meta = store.credential_metadata(id)?;
+        Self::from_metadata(&meta, credential)
+    }
+    pub(crate) fn from_peer_read(
+        proof: &PeerAuthorityGuard,
+        credential: &ValidatedBearer,
+    ) -> Result<Self> {
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        // The exact final SQL check already loaded these facts and the held
+        // identity Read prevents the protected credential from changing.
+        Self::from_metadata(&proof.metadata, credential)
+    }
+    fn from_metadata(meta: &CredentialMetadata, credential: &ValidatedBearer) -> Result<Self> {
+        let id = credential
+            .token_id
+            .as_deref()
+            .filter(|id| *id == meta.actor.credential_id)
+            .ok_or_else(Error::forbidden)?;
         let p = &credential.principal;
         let issued = std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_secs(meta.issued_at as u64))
             .ok_or_else(Error::forbidden)?;
         let expected =
-            crate::authentication::canonical_principal(&meta).map_err(|_| Error::forbidden())?;
+            crate::authentication::canonical_principal(meta).map_err(|_| Error::forbidden())?;
         let maximum = expected.scopes;
         if p.subject != meta.actor.identity_id
             || p.issuer.as_deref() != Some("connect-local")
@@ -43,7 +62,7 @@ impl StoreCredentialBinding {
         Ok(Self {
             credential_id: id.into(),
             issued_at: meta.issued_at,
-            tenant_id: meta.tenant_id,
+            tenant_id: meta.tenant_id.clone(),
             principal: p.clone(),
         })
     }

@@ -435,7 +435,20 @@ impl StorePeerAuthority {
         let lifetime = self.stop.clone();
         let wait = AuthorityWait::new(Duration::from_secs(2));
         let _cancel = wait.cancel_on_drop();
+        let read_trace = lifetime::read_admission_trace(command);
         let lease = tokio::task::spawn_blocking(move || {
+            let read_span = read_trace.map(|(observation, queued)| {
+                let span = tracing::debug_span!(target: "connect_store::peer_admission",
+                    "peer_read", observation, command);
+                {
+                    let _entered = span.enter();
+                    tracing::debug!(target: "connect_store::peer_admission",
+                        queue_wait_us=queued.elapsed().as_micros() as u64,
+                        "Peer read entered the blocking worker");
+                }
+                span
+            });
+            let _read_entered = read_span.as_ref().map(tracing::Span::enter);
             let mut proof = store
                 .admit_peer_authority(&request, &wait)
                 .map_err(|error| {
@@ -445,8 +458,14 @@ impl StorePeerAuthority {
             let mut bindings = credentials
                 .iter()
                 .map(|c| {
-                    StoreCredentialBinding::from_validated(&store, c)
-                        .map_err(|_| DispatchError::Authority)
+                    let binding = if credentials.len() == 1
+                        && matches!(command, "operation.get" | "auth.keepalive")
+                    {
+                        StoreCredentialBinding::from_peer_read(&proof, c)
+                    } else {
+                        StoreCredentialBinding::from_validated(&store, c)
+                    };
+                    binding.map_err(|_| DispatchError::Authority)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let source_expiry = credentials

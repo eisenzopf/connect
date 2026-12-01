@@ -9,6 +9,23 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Process-local join key for opt-in read admission diagnostics. It cannot
+/// identify a request, credential, Device or authority scope outside this log.
+pub(super) fn read_admission_trace(command: &'static str) -> Option<(usize, Instant)> {
+    static OBSERVATIONS: AtomicUsize = AtomicUsize::new(0);
+    if !matches!(command, "operation.get" | "auth.keepalive")
+        || !tracing::enabled!(target: "connect_store::peer_admission", tracing::Level::DEBUG)
+    {
+        return None;
+    }
+    OBSERVATIONS
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < 256).then_some(n + 1)
+        })
+        .ok()
+        .map(|n| (n + 1, Instant::now()))
+}
+
 fn diagnostic(budget: &AtomicUsize) -> bool {
     tracing::enabled!(target: "connect_service::peer_authority_lifetime", tracing::Level::DEBUG)
         && budget

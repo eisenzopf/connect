@@ -919,15 +919,48 @@ impl Store {
             Ok((metadata, key, scopes, expires_at))
         };
         let owner = self.require_runtime_owner()?;
+        let bounded_read = match (&mode, &request.command) {
+            (PeerAdmissionMode::Read, PeerCommand::Binding) => Some("binding"),
+            (
+                PeerAdmissionMode::Read,
+                PeerCommand::Operation(PeerOperationClaim {
+                    action: OperationAction::Get { .. },
+                    ..
+                }),
+            ) => Some("operation.get"),
+            _ => None,
+        };
         loop {
             wait.check()?;
-            let guard = self.stable_authority(wait, || {
-                current(&*self.connection()?).map(|(_, _, scopes, _)| scopes)
-            })?;
-            let mut c = self.connection()?;
+            let guard = if let Some(command) = bounded_read {
+                let scopes = observe_peer_read_admission(command, "initial-primary-sql", || {
+                    let c = self.try_connection_with_wait(wait)?;
+                    current(&c).map(|(_, _, scopes, _)| scopes)
+                })?;
+                observe_peer_read_admission(command, "file-authority", || {
+                    self.acquire_authority(&scopes, wait)
+                })?
+            } else {
+                self.stable_authority(wait, || {
+                    current(&*self.connection()?).map(|(_, _, scopes, _)| scopes)
+                })?
+            };
+            let mut c = match bounded_read {
+                Some(command) => observe_peer_read_admission(command, "final-primary-sql", || {
+                    self.try_connection_with_wait(wait)
+                })?,
+                None => self.connection()?,
+            };
             let tx = c.transaction().map_err(|_| Error::storage())?;
             self.require_runtime_owner()?;
-            let (metadata, key, scopes, expires_at) = current(&tx)?;
+            let (metadata, key, scopes, expires_at) = match bounded_read {
+                Some(command) => observe_peer_read_admission(command, "exact-recheck", || {
+                    let facts = current(&tx)?;
+                    wait.check()?;
+                    Ok(facts)
+                })?,
+                None => current(&tx)?,
+            };
             if !self.authority_covers(&guard, &scopes) {
                 drop(tx);
                 drop(guard);
@@ -981,6 +1014,31 @@ impl Store {
             return Ok(proof);
         }
     }
+}
+
+fn observe_peer_read_admission<T>(
+    command: &'static str,
+    stage: &'static str,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if !tracing::enabled!(target: "connect_store::peer_admission", tracing::Level::DEBUG) {
+        return run();
+    }
+    static SAMPLES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering;
+    let started = std::time::Instant::now();
+    let result = run();
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    if (elapsed_us >= 20_000 || result.is_err())
+        && SAMPLES
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 256).then_some(n + 1))
+            .is_ok()
+    {
+        let code = result.as_ref().err().map_or("ok", |error| error.code.as_str());
+        tracing::debug!(target: "connect_store::peer_admission",
+            command, stage, elapsed_us, code, "Peer read admission stage");
+    }
+    result
 }
 
 #[cfg(test)]

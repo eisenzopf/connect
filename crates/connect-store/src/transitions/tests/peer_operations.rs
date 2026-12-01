@@ -56,6 +56,103 @@ fn get(id: &str) -> OperationAction {
     }
 }
 
+#[test]
+fn bounded_peer_reads_refuse_while_primary_sql_is_held() {
+    let f = Fixture::new();
+    let operation = "bounded-peer-primary";
+    f.store
+        .admit_transition(&f.keys[0], f.request(operation))
+        .unwrap();
+    let status = request(&f, get(operation));
+    let binding = PeerAuthorityRequest {
+        command: PeerCommand::Binding,
+        ..status.clone()
+    };
+
+    for read in [status, binding] {
+        std::thread::scope(|threads| {
+            let primary = f.store.connection().unwrap();
+            let (finished, result) = std::sync::mpsc::sync_channel(1);
+            let store = &f.store;
+            let request = &read;
+            threads.spawn(move || {
+                let error = store
+                    .admit_peer_authority(request, &AuthorityWait::new(Duration::from_millis(100)))
+                    .unwrap_err();
+                finished.send(error.code).unwrap();
+            });
+            let refusal = result.recv_timeout(Duration::from_secs(2));
+            drop(primary);
+            assert_eq!(refusal.unwrap(), "authority-busy");
+        });
+        assert!(admit(&f, &read).current());
+    }
+}
+
+#[test]
+fn bounded_peer_status_releases_its_file_reads_when_final_sql_cannot_admit() {
+    let f = Fixture::new();
+    let operation = "bounded-peer-file";
+    let original = f
+        .store
+        .admit_transition(&f.keys[0], f.request(operation))
+        .unwrap();
+    let read = request(&f, get(operation));
+    let identity = AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap();
+    let writer = f.store.try_acquire_authority(std::slice::from_ref(&identity)).unwrap();
+
+    std::thread::scope(|threads| {
+        let store = &f.store;
+        let request = &read;
+        let baseline_attempts = store.authority.test_admission_attempts();
+        let (finished, result) = std::sync::mpsc::sync_channel(1);
+        threads.spawn(move || {
+            let error = store
+                .admit_peer_authority(request, &AuthorityWait::new(Duration::from_millis(500)))
+                .unwrap_err();
+            finished.send(error.code).unwrap();
+        });
+
+        let cutoff = Instant::now() + Duration::from_secs(2);
+        while store.authority.test_admission_attempts() == baseline_attempts
+            && Instant::now() < cutoff
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let initial_sql_finished = store.authority.test_admission_attempts() > baseline_attempts;
+        let primary = store.connection().unwrap();
+        drop(writer);
+        let mut file_read_in_flight = false;
+        let observe_until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < observe_until {
+            if store
+                .try_acquire_authority(std::slice::from_ref(&identity))
+                .is_err_and(|error| error.code == "authority-busy")
+            {
+                file_read_in_flight = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let refusal = result.recv_timeout(Duration::from_secs(2));
+        let file_released = store.try_acquire_authority(&[identity]).is_ok();
+        drop(primary);
+        assert!(initial_sql_finished);
+        assert!(file_read_in_flight);
+        assert_eq!(refusal.unwrap(), "authority-busy");
+        assert!(file_released);
+    });
+
+    let proof = admit(&f, &read);
+    assert_eq!(
+        f.store
+            .execute_operation_action_with_peer(&f.keys[0], get(operation), &proof)
+            .unwrap()
+            .record_id,
+        original.record_id
+    );
+}
+
 // Historical/expiry fixture changes still use the actual mutation protocol.
 // Acquire file Writers before borrowing SQL and release SQL before the proof.
 fn fixture_operation_writer(f: &Fixture) -> Arc<crate::AuthorityGuardSet> {
