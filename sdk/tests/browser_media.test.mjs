@@ -179,18 +179,34 @@ test('bounded media read bursts yield to codec output tasks before dropping deco
   }finally{clearTimeout(timeout);peer.close();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}
 });
 
-test('media peer sends current capture reports only after RTP writes and receives clocks without media readiness counts',async()=>{
+test('admitted audio RTP and clock reports continue while control status is held',async()=>{
   const {wrapRtcpSenderReport,isRtcpDatagram,decodeRtcpSenderReport}=await import('../typescript/dist/browser_rtcp.js');
   const names=['AudioEncoder','AudioDecoder','AudioData','EncodedAudioChunk'];const old=names.map(n=>[n,Object.getOwnPropertyDescriptor(globalThis,n)]);
   class Encoder {static async isConfigSupported(){return{supported:true};} state='configured';encodeQueueSize=0;constructor(c){this.c=c;}configure(){}close(){this.state='closed';}encode(frame){queueMicrotask(()=>this.c.output({timestamp:frame.timestamp,type:'key',byteLength:1,copyTo:b=>b.set([9])}));}}
   class Decoder extends Encoder {decodeQueueSize=0;decode(chunk){queueMicrotask(()=>this.c.output({timestamp:chunk.timestamp,sampleRate:48000,numberOfChannels:1,numberOfFrames:960,close(){}}));}}
   for(const [i,value] of [Encoder,Decoder,class{constructor(x){Object.assign(this,x);}close(){}},class{constructor(x){Object.assign(this,x);}}].entries())Object.defineProperty(globalThis,names[i],{configurable:true,value});
-  const client=new Control('audio');client.clockProfile=true;let ingress;const writes=[];
+  const client=new TypedControl('audio');client.clockProfile=true;let ingress;const writes=[];
   client.datagrams.readable=new ReadableStream({start:c=>{ingress=c;}});
   client.datagrams.writable=new WritableStream({write:b=>{writes.push(b.slice());}});
   let decoded;const audio=new Promise(r=>{decoded=r;});const peer=new BrowserMediaPeer(client,{audio:frame=>decoded(frame.timestamp)});
+  let finishStatus, statusEntered;
+  const heldStatus=new Promise(resolve=>{finishStatus=resolve;});
+  const waitingForStatus=new Promise(resolve=>{statusEntered=resolve;});
+  const ordinaryStatus=client.operationStatus.bind(client), qualityOperation='held-quality';
+  client.operationStatus=async (connection,operation)=>{
+    if(operation===qualityOperation){statusEntered();await heldStatus;}
+    return ordinaryStatus(connection,operation);
+  };
   try{
     const connection=await peer.offerConnection({...input,data:undefined,audio:'audio'});
+    const quality=peer.beginControl(connection.id,qualityOperation,'connection.update',
+      {action:'quality',quality_interval_ms:250},1,{timeoutMs:1000});
+    let ready=false;
+    void quality.ready.then(()=>{ready=true;},()=>{});
+    await quality.response;
+    await Promise.race([waitingForStatus,quality.ready.then(()=>{
+      throw new Error('control completed before requesting its original status');
+    })]);
     const sender=new RtpSender({handle:1,streamId:'audio',connectionId:'connection',sessionId:'session',generation:1,kind:'audio',codec:'opus',payloadType:111,direction:'sendrecv'});
     const packet=sender.packetize(new Uint8Array([1]),0)[0];const parsed=decodeRtpDatagram(packet);
     const report=wrapRtcpSenderReport(1,7,{ssrc:parsed.ssrc,ntp:100n<<32n,rtpTimestamp:0,packets:1,octets:1,cname:'server-common-clock'});
@@ -201,10 +217,13 @@ test('media peer sends current capture reports only after RTP writes and receive
     for(let n=0;n<100&&writes.length<2;n++)await new Promise(r=>setTimeout(r,1));
     assert.equal(writes.length,2);assert.equal(isRtcpDatagram(writes[0]),false);assert.equal(isRtcpDatagram(writes[1]),true);
     const sr=decodeRtcpSenderReport(writes[1].subarray(8));assert.equal(sr.packets,1);assert.equal(sr.octets,1);assert.equal(sr.ssrc,decodeRtpDatagram(writes[0]).ssrc);assert.match(sr.cname,/^connect-/);
+    assert.equal(ready,false,'the original audio crossed both directions while the control result was held');
+    finishStatus();
+    await quality.ready;
     await connection.end('clock-end');const before=peer.diagnostics.rejected;ingress.enqueue(report);
     await new Promise(r=>setTimeout(r,10));assert.equal(peer.diagnostics.rejected,before+1);assert.equal(writes.length,2,'retired clock timer sent idle metadata');
     const bad=new Control('audio');bad.clockProfile='foreign-clock/2';const badPeer=new BrowserMediaPeer(bad);try{await assert.rejects(()=>badPeer.offerConnection({...input,data:undefined,audio:'audio'}),{code:'protocol'});}finally{badPeer.close();}
-  }finally{peer.close();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}
+  }finally{finishStatus();peer.close();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}
 });
 
 test('begin offer exposes accepted current parameters separately from recorded completion and installed resources',async()=>{
