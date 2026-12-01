@@ -2,6 +2,43 @@
 // Independent harnesses exercise different subsets of this shared setup.
 #![allow(dead_code)]
 use super::*;
+pub(super) async fn with_matching_media_writer<T>(
+    f: &Fixture,
+    conversation: &str,
+    until: tokio::time::Instant,
+    observe: impl std::future::Future<Output = T>,
+) -> std::thread::Result<T> {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    use tokio::sync::oneshot;
+
+    let scope = AuthorityScope::conversation(conversation, AuthorityMode::Write).unwrap();
+    let store = f.server.store.clone();
+    let (entered, waiting) = oneshot::channel();
+    let (release, retained) = oneshot::channel::<()>();
+    let writer = tokio::task::spawn_blocking(move || {
+        let wait = AuthorityWait::new(until.saturating_duration_since(tokio::time::Instant::now()));
+        let held = store.acquire_authority(&[scope], &wait)?;
+        let _ = entered.send(());
+        let _ = retained.blocking_recv();
+        drop(held);
+        connect_protocol::Result::Ok(())
+    });
+    let observation = AssertUnwindSafe(async {
+        tokio::time::timeout_at(until, waiting)
+            .await
+            .expect("matching conversation writer acquisition cutoff")
+            .expect("matching conversation writer entered");
+        observe.await
+    })
+    .catch_unwind()
+    .await;
+    drop(release);
+    writer.await.unwrap().unwrap();
+    observation
+}
+
 pub(super) struct Fixture {
     pub(super) temp: tempfile::TempDir,
     pub(super) config: CanonicalServerConfig,

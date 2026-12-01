@@ -1,6 +1,8 @@
 //! Real signed same-root RTC replacement, decoded private readiness and retirement.
 //! Source media is local synthetic Opus/VP8; decoder observations use actual PCM/pixels.
 use super::*;
+#[path = "replacement_av/established.rs"]
+mod established;
 #[path = "replacement_av/private_marker.rs"]
 mod private_marker;
 #[cfg(feature = "test-support")]
@@ -601,6 +603,8 @@ async fn full_replacement_case(
     let mut peers = vec![];
     let mut senders = vec![];
     let mut retained_marker = None;
+    let mut established_markers = Vec::new();
+    let check_established = contention == Some(established::CASE);
     for (i, ws, credential) in [(0, &mut first, &f.client), (1, &mut second, &other)] {
         let peer = RvoipPeerConnection::new(&config(), PeerRole::Offerer)
             .await
@@ -626,7 +630,16 @@ async fn full_replacement_case(
         .await
         .unwrap();
         peer.wait_connected(Duration::from_secs(5)).await.unwrap();
-        if i == 1 && delay_after_admit {
+        if check_established {
+            let (frequency, frame) = if i == 0 {
+                (440.0, &red)
+            } else {
+                (880.0, &blue)
+            };
+            let (original, marker) = private_marker::producers(&peer, frequency, frame.clone());
+            senders.extend(original);
+            established_markers.push(marker);
+        } else if i == 1 && delay_after_admit {
             let (original, marker) = private_marker::producers(&peer, 880.0, blue.clone());
             senders.extend(original);
             retained_marker = Some(marker);
@@ -650,6 +663,42 @@ async fn full_replacement_case(
     let mut a = receive(&peers[0], 0).await;
     let mut b = receive(&peers[1], 1).await;
     original_av(&mut a, &mut b, &red, &blue, &directory, "before").await;
+    if check_established {
+        let result = established::verify(
+            &f,
+            &cid,
+            &mut a,
+            &mut b,
+            &established_markers,
+            &red,
+            &blue,
+            &directory,
+        )
+        .await;
+        for received in [a, b] {
+            for stream in received.streams {
+                stream.close().await.unwrap();
+            }
+        }
+        for (stop, sender) in senders {
+            stop.cancel();
+            assert!(sender.await.unwrap() > 0);
+        }
+        for peer in peers {
+            peer.close().await.unwrap();
+        }
+        first.socket.close(None).await.unwrap();
+        second.socket.close(None).await.unwrap();
+        drop(first);
+        drop(second);
+        f.server.shutdown().await.unwrap();
+        assert_eq!(host.adapter().route_count(), 0);
+        assert_eq!(host.available_slots(), 3);
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+        return;
+    }
     let old_runtime = runtime_id(&f, "rtc-connection-0");
     let retained_runtime = runtime_id(&f, "rtc-connection-1");
     let (target_config, endpoint) = target_av(&f).await;

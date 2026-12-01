@@ -525,7 +525,7 @@ impl Runtime {
                 }
                 let absent = RtcAbsent {
                     adapter: self.webrtc.get().map(|h| h.adapter()),
-                    id,
+                    id: id.clone(),
                     generation: lease.generation(),
                 };
                 lease.ended(&absent)
@@ -540,9 +540,18 @@ impl Runtime {
             };
             CapturedStreamOutcome::Committed(receipt)
         };
+        // Reconcile the installed media route from actual committed control
+        // work, after releasing the original command's authority readers.
+        let refresh_routes = !ending && matches!(&captured, CapturedStreamOutcome::Committed(_));
         match captured.record(store) {
             Ok(record) => {
                 let _ = tx.send(Ok(reply(record)));
+                drop(a);
+                drop(physical);
+                drop(credential);
+                if refresh_routes {
+                    self.refresh_native_quic_routes(&id);
+                }
                 return;
             }
             Err(_) => {
@@ -554,7 +563,9 @@ impl Runtime {
         drop(a);
         drop(physical);
         drop(credential);
-        captured.settle(store, &self.stop).await;
+        if captured.settle(store, &self.stop).await && refresh_routes {
+            self.refresh_native_quic_routes(&id);
+        }
     }
 }
 

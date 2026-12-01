@@ -391,6 +391,35 @@ impl Runtime {
         }
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
+        if !handoff_preparation {
+            // The original SDP and Core admission already ran. A busy
+            // metadata read may only retry the installed RTP publication.
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = ready.physical.lifetime.cancelled() => return Err(Error::forbidden()),
+                _ = attempt.closed() => return Err(Error::forbidden()),
+                result = async {
+                    loop {
+                        if Instant::now() >= deadline {
+                            return Err(Error::new(
+                                "authority-busy",
+                                "RTC established media publication did not settle",
+                            ));
+                        }
+                        match entry.install_established_unary(&self.media.store) {
+                            Ok(true) => return Ok(()),
+                            Ok(false) => return Err(Error::forbidden()),
+                            Err(error) if error.code == "authority-busy" => {
+                                tokio::time::sleep_until(
+                                    deadline.min(Instant::now() + Duration::from_millis(5)),
+                                ).await;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                } => result?,
+            }
+        }
         self.enroll_selected_media_routes(&sid, id, &entry.enrollment);
         if !handoff_preparation {
             // Original sealed Store completion succeeded; metadata only.

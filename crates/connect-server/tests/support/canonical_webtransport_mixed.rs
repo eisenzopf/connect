@@ -123,11 +123,12 @@ async fn wt_to_native(
     source: u16,
     target: u16,
     start: u32,
+    period: usize,
 ) {
     let send = async {
         for seq in start..start + 80 {
             wt._session
-                .send_datagram(tone_packet(source, seq, 16).into())
+                .send_datagram(tone_packet(source, seq, period).into())
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -135,7 +136,7 @@ async fn wt_to_native(
     let receive = tokio::time::timeout(Duration::from_secs(4), async {
         for _ in 0..256 {
             let packet = native.receive_native_media_datagram().await.unwrap();
-            if tone_decoded(&packet, target, 16) {
+            if tone_decoded(&packet, target, period) {
                 return;
             }
         }
@@ -150,11 +151,12 @@ async fn native_to_wt(
     source: u16,
     target: u16,
     start: u32,
+    period: usize,
 ) {
     let send = async {
         for seq in start..start + 80 {
             native
-                .send_native_media_datagram(&tone_packet(source, seq, 32))
+                .send_native_media_datagram(&tone_packet(source, seq, period))
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -162,7 +164,7 @@ async fn native_to_wt(
     let receive = tokio::time::timeout(Duration::from_secs(4), async {
         for _ in 0..256 {
             let packet = wt._session.read_datagram().await.unwrap();
-            if tone_decoded(&packet, target, 32) {
+            if tone_decoded(&packet, target, period) {
                 return;
             }
         }
@@ -171,7 +173,7 @@ async fn native_to_wt(
     let (_, result) = tokio::join!(send, receive);
     result.unwrap();
 }
-async fn mixed(algorithm: &str) {
+async fn mixed(algorithm: &str, verify_established: bool) {
     let f = fixture(algorithm).await;
     super::canonical_webtransport_media::endpoint(&f, &f.client, 0);
     let other = super::canonical_webtransport_media::other(&f);
@@ -219,8 +221,24 @@ async fn mixed(algorithm: &str) {
     let b = offer(&mut native, &cid).await;
     let a = wt.subscribe(&cid, 0, &recipient, a).await;
     let b = subscribe(&mut native, &cid, &initiator, b).await;
-    wt_to_native(&wt, &mut native, a, b, 1).await;
-    native_to_wt(&native, &wt, b, a, 1001).await;
+    wt_to_native(&wt, &mut native, a, b, 1, 16).await;
+    native_to_wt(&native, &wt, b, a, 1001, 32).await;
+    let held = if verify_established {
+        let until = tokio::time::Instant::now() + Duration::from_secs(6);
+        with_matching_media_writer(&f, &cid, until, async {
+            // The two new waveforms originate only after the matching writer
+            // has entered, proving fresh duplex media during that same hold.
+            tokio::time::timeout_at(until, async {
+                wt_to_native(&wt, &mut native, a, b, 1501, 8).await;
+                native_to_wt(&native, &wt, b, a, 1601, 4).await;
+            })
+            .await
+            .expect("mixed transport fresh decoded audio cutoff");
+        })
+        .await
+    } else {
+        Ok(())
+    };
     // A third authenticated physical peer cannot borrow another peer's live
     // numeric stream handle. Require actual ingress rejection before proving
     // that the two original authorized routes still decode both directions.
@@ -247,8 +265,8 @@ async fn mixed(algorithm: &str) {
     })
     .await
     .unwrap();
-    wt_to_native(&wt, &mut native, a, b, 3001).await;
-    native_to_wt(&native, &wt, b, a, 4001).await;
+    wt_to_native(&wt, &mut native, a, b, 3001, 16).await;
+    native_to_wt(&native, &wt, b, a, 4001, 32).await;
     let (started, _) = f
         .server
         .store
@@ -270,14 +288,23 @@ async fn mixed(algorithm: &str) {
     native.shutdown().await.unwrap();
     super::canonical_webtransport_lifecycle::drained(&f).await;
     f.server.shutdown().await.unwrap();
+    if let Err(failure) = held {
+        std::panic::resume_unwind(failure);
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_mixed_webtransport_and_native_duplex_survives_foreign_physical_handle_rejection_eddsa(
 ) {
-    mixed("EdDSA").await;
+    mixed("EdDSA", false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_mixed_webtransport_and_native_duplex_survives_foreign_physical_handle_rejection_es256(
 ) {
-    mixed("ES256").await;
+    mixed("ES256", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held(
+) {
+    mixed("ES256", true).await;
 }
