@@ -16,15 +16,30 @@ impl Worker {
             "session-records",
             stop.clone(),
             async move {
+                let mut history = connect_store::RuntimeHistoryCursor::default();
                 loop {
                     if cancelled.is_cancelled() {
                         break;
                     }
                     let finalized = service.finalize_record_outcomes(32).await;
                     let expired = service.expire_record_outcomes(32).await;
+                    let history_valid = if service.store.is_ephemeral() {
+                        let store = service.store.clone();
+                        let (cursor, result) = tokio::task::spawn_blocking(move || {
+                            let result = store.sweep_runtime_history(&mut history);
+                            (history, result)
+                        })
+                        .await?;
+                        history = cursor;
+                        // A live control write can occupy the try-only history
+                        // lane. Preserve the cursor and retry on the next tick.
+                        result.is_ok() || result.is_err_and(|error| error.code == "authority-busy")
+                    } else {
+                        true
+                    };
                     match (finalized, expired) {
                         (Ok(batch), Ok(retention))
-                            if batch.failed == 0 && retention.failed == 0 =>
+                            if batch.failed == 0 && retention.failed == 0 && history_valid =>
                         {
                             service.readiness.set(
                                 "session-records",

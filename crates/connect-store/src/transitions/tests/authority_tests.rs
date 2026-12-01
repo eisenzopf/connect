@@ -631,12 +631,17 @@ fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
     // broad owner Writer used by the persistent administrative maintenance.
     let identity_read = owner(&f, AuthorityMode::Read);
     let held = f.store.try_acquire_authority(&[identity_read]).unwrap();
-    assert_eq!(
-        f.store
-            .prune_runtime_transition_results(crate::now() - 3600, 1)
-            .unwrap(),
-        1
-    );
+    let cutoff = crate::now() - 3600;
+    let mut cursor = crate::RuntimeHistoryCursor::default();
+    assert!(f.store.sweep_runtime_history(&mut cursor).is_err());
+    // The first page contains the protected operation. The next tick
+    // advances to the next candidate and clears its terminal payload.
+    f.store
+        .sweep_runtime_history_at(&mut cursor, cutoff, 1)
+        .unwrap();
+    f.store
+        .sweep_runtime_history_at(&mut cursor, cutoff, 1)
+        .unwrap();
     drop(held);
     assert_eq!(
         blocked(&f, owner(&f, AuthorityMode::Read), || f

@@ -166,10 +166,14 @@ impl Store {
         }
         // The original SIP attempt can be reserved between admission and this transaction.
         // A signed decision must include its exact Record writer before changing that attempt.
-        if own.is_some() && row.telephone_commit_attempt
+        if own.is_some()
+            && row.telephone_commit_attempt
             && !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?)
         {
-            return Err(Error::new("authority-busy", "Current authority is busy; retry the same logical operation"));
+            return Err(Error::new(
+                "authority-busy",
+                "Current authority is busy; retry the same logical operation",
+            ));
         }
         if own.is_none() {
             // Expiry can cross after admission. Never perform newly required
@@ -425,31 +429,6 @@ impl Store {
     /// unresolved effects; keep digests and scope tombstones permanently.
     pub fn purge_transition_results(&self, limit: u32) -> Result<u32> {
         self.purge_transition_results_before(crate::now() - 30 * 86400, limit)
-    }
-
-    pub(crate) fn prune_runtime_transition_results(&self, cutoff: i64, limit: u32) -> Result<u32> {
-        let mut c = self.try_connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let (rows, permit) = self
-            .authority_writer_boundary
-            .capture_operation_retention(self, &tx, cutoff, limit)?;
-        let count = rows.len() as u32;
-        {
-            let mut update = tx.prepare_cached(
-                "UPDATE operations SET intent_json=NULL,result_json=NULL,problem_json=NULL,tombstoned=1
-                 WHERE record_id=?1",
-            ).map_err(|_| Error::storage())?;
-            for record in rows {
-                if update.execute([record]).map_err(|_| Error::storage())? != 1 {
-                    return Err(Error::storage());
-                }
-            }
-        }
-        drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(count)
     }
 
     fn purge_transition_results_before(&self, cutoff: i64, limit: u32) -> Result<u32> {

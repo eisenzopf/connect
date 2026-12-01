@@ -427,7 +427,14 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             .is_err());
         drop(permit);
     }
-    assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 1);
+    let mut cursor = crate::RuntimeHistoryCursor::default();
+    // Both old dependencies occupy their own scan window. The third page
+    // reclaims the eligible event and atomically advances the cursor floor.
+    for _ in 0..3 {
+        f.store
+            .sweep_runtime_history_at(&mut cursor, before, 1)
+            .unwrap();
+    }
     assert_eq!(f.store.prune_journal_before(before, 1).unwrap(), 0);
     {
         let c = f.store.connection().unwrap();

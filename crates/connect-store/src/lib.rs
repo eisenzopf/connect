@@ -211,6 +211,7 @@ use std::{
     time::Duration,
 };
 
+pub use authority_writer_boundary::history_retention::RuntimeHistoryCursor;
 pub use connection_control::sip_consultation::SipConsultationReservation;
 pub use identity::{Actor, IssuedCredential, Scope};
 pub use recovery::{Snapshot, SnapshotBlob};

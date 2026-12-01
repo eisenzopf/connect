@@ -1,6 +1,8 @@
 //! Exact history maintenance under the primary SQL Unit. The captured
 //! historical row changes leave current authority and media snapshots intact.
 use super::*;
+mod runtime;
+pub use runtime::RuntimeHistoryCursor;
 use rusqlite::{params, types::ValueRef, DatabaseName, TransactionState};
 use std::{collections::BTreeSet, marker::PhantomData};
 
@@ -118,30 +120,6 @@ impl State {
             .map_err(|_| Error::storage())?;
         let permit =
             self.install_history_batch(c, Rows::Journal(rows.iter().copied().collect()))?;
-        Ok((rows, permit))
-    }
-
-    pub(crate) fn capture_operation_retention<'a>(
-        self: &Arc<Self>,
-        store: &Store,
-        c: &'a Connection,
-        cutoff: i64,
-        limit: u32,
-    ) -> Result<(Vec<String>, Permit<'a>)> {
-        self.require_history_transaction(store, c, cutoff, limit)?;
-        let query = format!(
-            "SELECT o.record_id FROM operations o WHERE {PURGEABLE_TRANSITION}
-                             ORDER BY o.updated_at,o.record_id LIMIT ?1"
-        );
-        let rows = c
-            .prepare_cached(&query)
-            .map_err(|_| Error::storage())?
-            .query_map(params![limit, cutoff], |r| r.get(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<String>>>()
-            .map_err(|_| Error::storage())?;
-        let permit =
-            self.install_history_batch(c, Rows::Operations(rows.iter().cloned().collect()))?;
         Ok((rows, permit))
     }
 

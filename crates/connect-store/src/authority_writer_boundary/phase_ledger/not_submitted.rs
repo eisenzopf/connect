@@ -144,6 +144,7 @@ impl State {
             || slot.connection != c as *const Connection as usize
             || slot.birth.is_some()
             || slot.phase_ledger.is_some()
+            || slot.history.is_some()
         {
             return Err(Error::forbidden());
         }
