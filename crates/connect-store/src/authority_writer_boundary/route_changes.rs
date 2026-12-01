@@ -65,13 +65,22 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MediaCeiling {
+    Legacy,
+    Session,
+    Rtp,
+}
+
+const RTP_MEDIA: &str = "('audio','video','screen')";
+
 type Fact = (
     &'static str,
     &'static str,
     Option<&'static str>,
     &'static [&'static str],
 );
-fn fact(table: &str, media_ceiling: bool) -> Option<Fact> {
+fn fact(table: &str, media_ceiling: MediaCeiling) -> Option<Fact> {
     Some(match table {
         "identities" => (
             "identity",
@@ -196,7 +205,7 @@ fn fact(table: &str, media_ceiling: bool) -> Option<Fact> {
                 "audience_mode",
             ],
         ),
-        "session_control" if media_ceiling => (
+        "session_control" if media_ceiling != MediaCeiling::Legacy => (
             "session",
             "session_id",
             None,
@@ -351,26 +360,36 @@ fn ordinary_insert_is_relevant(table: &str) -> &'static str {
     }
 }
 
-fn loses_values(field: &str, wildcard: bool) -> String {
+fn loses_values(field: &str, wildcard: bool, rtp_only: bool) -> String {
     let wildcard = if wildcard {
         " OR replacement.value='*'"
     } else {
         ""
     };
+    let media = if rtp_only {
+        format!("original.value IN {RTP_MEDIA} AND ")
+    } else {
+        String::new()
+    };
     format!(
-        "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))"
+        "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original WHERE {media}NOT EXISTS(SELECT 1 FROM json_each(NEW.{field}) replacement WHERE replacement.value IS original.value{wildcard}))"
     )
 }
-fn loses_codec(field: &str) -> String {
+fn loses_codec(field: &str, rtp_only: bool) -> String {
     let normalized = |value: &str| {
         format!(
         "CASE lower({value}) WHEN 'pcmu' THEN 'g.711-mu' WHEN 'pcma' THEN 'g.711-a' ELSE lower({value}) END"
     )
     };
+    let media = if rtp_only {
+        format!("original_medium.key IN {RTP_MEDIA} AND ")
+    } else {
+        String::new()
+    };
     format!(
         "EXISTS(SELECT 1 FROM json_each(OLD.{field}) original_medium
            JOIN json_each(CASE WHEN original_medium.type='array' THEN original_medium.value ELSE '[]' END) original
-           WHERE original.type='text' AND NOT EXISTS(
+           WHERE {media}original.type='text' AND NOT EXISTS(
              SELECT 1 FROM json_each(NEW.{field}) desired_medium
              JOIN json_each(CASE WHEN desired_medium.type='array' THEN desired_medium.value ELSE '[]' END) desired
              WHERE desired_medium.key IS original_medium.key AND desired.type='text'
@@ -380,12 +399,13 @@ fn loses_codec(field: &str) -> String {
     )
 }
 
-fn update_changes(table: &str, fields: &[&str], media_ceiling: bool) -> String {
+fn update_changes(table: &str, fields: &[&str], media_ceiling: MediaCeiling) -> String {
+    let rtp_only = media_ceiling == MediaCeiling::Rtp;
     fields.iter().map(|field| match (table, *field) {
-        ("credentials", "operations" | "recipients") => loses_values(field, true),
-        ("endpoints", "capabilities_json") => loses_values(field, false),
-        ("sessions", "media") if media_ceiling => loses_values(field, false),
-        ("session_control" | "session_presence_capabilities", "capabilities_json") if media_ceiling => loses_codec(field),
+        ("credentials", "operations" | "recipients") => loses_values(field, true, false),
+        ("endpoints", "capabilities_json") => loses_values(field, false, rtp_only),
+        ("sessions", "media") if media_ceiling != MediaCeiling::Legacy => loses_values(field, false, rtp_only),
+        ("session_control" | "session_presence_capabilities", "capabilities_json") if media_ceiling != MediaCeiling::Legacy => loses_codec(field, rtp_only),
         ("credentials" | "peer_signing_keys", "expires_at") => "NEW.expires_at<OLD.expires_at".into(),
         ("peer_signing_keys", "not_before") => "NEW.not_before>OLD.not_before".into(),
         ("connections", "state") => "OLD.state IS NOT NEW.state AND NOT (OLD.state IN ('ready','active') AND NEW.state IN ('ready','active'))".into(),
@@ -400,7 +420,7 @@ pub(super) fn sql(
     table: &str,
     action: &str,
     collision_rows: Option<&str>,
-    media_ceiling: bool,
+    media_ceiling: MediaCeiling,
 ) -> String {
     let Some((relation, id, subject, fields)) = fact(table, media_ceiling) else {
         return String::new();

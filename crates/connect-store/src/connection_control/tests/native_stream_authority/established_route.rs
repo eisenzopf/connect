@@ -328,3 +328,99 @@ fn established_route_preserves_additive_codec_changes_and_stops_on_effective_los
         );
     }
 }
+
+#[test]
+fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
+    let f = Fixture::with_endpoint_capabilities(
+        ["audio", "video", "data"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    {
+        let c = f.change_fixture();
+        let capabilities = json!({"audio":["opus"],"video":["vp8"],"data":["reliable-ordered"]});
+        c.execute(
+            "UPDATE sessions SET media='[\"audio\",\"video\",\"data\"]' WHERE id='session'",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
+            [capabilities.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE session_presence_capabilities SET capabilities_json=?1 WHERE session_id='session' AND participant_id=?2",
+            params![capabilities.to_string(), f.pids[0]],
+        ).unwrap();
+    }
+    let mut request = f.native_request(600);
+    let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else {
+        panic!("fixture requires a Native connection offer");
+    };
+    intent.offer["streams_offered"].as_array_mut().unwrap().extend([
+        json!({"id":"camera","kind":"video","direction":"sendrecv","codec_preferences":["vp8"]}),
+        json!({"id":"application","kind":"data","direction":"sendonly","codec_preferences":["json"]}),
+    ]);
+    intent.offer["capabilities"]["data_protocols"] = json!(["json"]);
+    let origin = super::super::consultation_reads::ready_request(&f, 0, request);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let installed = f
+        .store
+        .try_install_native_established_media(&origin, None, |facts| {
+            let target = facts.target();
+            assert_eq!(target.session.session.media, ["audio", "video", "data"]);
+            assert_eq!(target.accepted_capabilities["audio"], json!(["opus"]));
+            assert_eq!(target.accepted_capabilities["video"], json!(["vp8"]));
+            assert_eq!(
+                target.accepted_capabilities["data"],
+                json!(["reliable-ordered"])
+            );
+            for medium in ["audio", "video", "data"] {
+                assert!(target.offer["streams_offered"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|stream| stream["kind"] == medium));
+            }
+            Ok(target.runtime_connection_id.clone())
+        })
+        .unwrap();
+    let epoch = installed.packet_epoch();
+    let held = f.controlled_conversation_writer(0);
+    let mut c = f.store.connection_with_authority(&held).unwrap();
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE sessions SET media='[\"audio\",\"video\"]' WHERE id=?1",
+            [origin.session_id()],
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(tx.execute(
+        "UPDATE session_control SET capabilities_json=json_remove(capabilities_json,'$.data') WHERE session_id=?1",
+        [origin.session_id()],
+    ).unwrap(), 1);
+    assert_eq!(tx.execute(
+        "UPDATE session_presence_capabilities SET capabilities_json=json_remove(capabilities_json,'$.data') WHERE session_id=?1 AND participant_id=?2",
+        params![origin.session_id(), origin.participant_id()],
+    ).unwrap(), 1);
+    for _ in 0..128 {
+        assert!(epoch.current());
+        assert_eq!(installed.admit().unwrap(), origin.runtime_connection_id());
+    }
+    tx.commit().unwrap();
+    assert!(
+        epoch.current(),
+        "Data-only commit must leave the RTP epoch current while SQL and signaling are still held"
+    );
+    assert_eq!(installed.admit().unwrap(), origin.runtime_connection_id());
+    drop(c);
+    drop(held);
+    assert!(epoch.current());
+    assert!(!installed.is_terminal());
+}

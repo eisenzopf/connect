@@ -802,6 +802,7 @@ enum WriterPrograms {
     Legacy,
     EstablishedRoutes,
     RecordRetention,
+    SessionCeiling,
     Current,
 }
 
@@ -863,8 +864,10 @@ fn definitions(
                     )
                 } else {
                     let mut ordinary = dormant(&table, action, &collisions);
-                    if matches!(programs, WriterPrograms::RecordRetention | WriterPrograms::Current)
-                        && table == "session_records"
+                    if matches!(
+                        programs,
+                        WriterPrograms::RecordRetention | WriterPrograms::SessionCeiling | WriterPrograms::Current
+                    ) && table == "session_records"
                         && action == "update"
                     {
                         // A frozen expiry worker owns the exact Record Write.
@@ -978,7 +981,11 @@ fn definitions(
                     &table,
                     action,
                     replacement_victims.as_deref(),
-                    programs == WriterPrograms::Current,
+                    match programs {
+                        WriterPrograms::Current => super::route_changes::MediaCeiling::Rtp,
+                        WriterPrograms::SessionCeiling => super::route_changes::MediaCeiling::Session,
+                        _ => super::route_changes::MediaCeiling::Legacy,
+                    },
                 ));
             }
             let sql = format!(
@@ -1069,6 +1076,7 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::SessionCeiling,
         WriterPrograms::RecordRetention,
         WriterPrograms::EstablishedRoutes,
         WriterPrograms::Legacy,
