@@ -21,7 +21,7 @@ pub(crate) fn native_offer_activation_scopes(
     intent: &connect_protocol::connection_control::OfferIntent,
 ) -> Result<[AuthorityScope; 2]> {
     Ok([
-        AuthorityScope::conversation(&intent.conversation_id, AuthorityMode::Write)?,
+        AuthorityScope::conversation(&intent.conversation_id, AuthorityMode::Read)?,
         AuthorityScope::connection(&intent.connection_id, AuthorityMode::Write)?,
     ])
 }
@@ -911,8 +911,8 @@ impl Store {
                     let PeerCommand::NativeConnectionOffer(intent) = &request.command else {
                         return Err(Error::forbidden());
                     };
-                    // Only this Conversation and Connection change. Identity
-                    // and other source Reads still pin every checked dependency.
+                    // Readiness mutates this Connection. Conversation membership
+                    // and the other checked dependencies remain read-fenced.
                     scopes.extend(native_offer_activation_scopes(intent)?);
                 }
             }

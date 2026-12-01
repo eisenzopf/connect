@@ -565,7 +565,7 @@ fn original_native_ready_publication_rejects_read_before_observing_a_core_result
 }
 
 #[test]
-fn native_offer_activation_preserves_participant_identity_readers_and_commits_once() {
+fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
     use crate::{AuthorityMode, AuthorityScope, NativeOfferObservation, NativeOfferRuntimeObservation, NativeReadyObservation};
     use connect_protocol::native_streams::CodecBinding;
 
@@ -588,14 +588,18 @@ fn native_offer_activation_preserves_participant_identity_readers_and_commits_on
         // owns this Conversation or the Connection being activated.
         let owner = f.store.read_authority(&f.keys[0], None, &wait).unwrap();
         let sibling = f.store.read_authority(&f.keys[1], None, &wait).unwrap();
+        let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap();
+        let sibling_connection = AuthorityScope::connection("sibling-media", AuthorityMode::Read).unwrap();
+        let sibling_media = f.store.try_acquire_authority(&[conversation.clone(), sibling_connection.clone()]).unwrap();
         let writer = f.store.resume_native_offer_activation_authority(
             &f.keys[0], &origin, &attempt, &AuthorityWait::new(Duration::from_secs(1)),
-        ).expect("initial offer activation waited behind a participant identity reader");
-        let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
+        ).expect("initial offer activation waited behind sibling media");
         let connection = AuthorityScope::connection(origin.connection_id(), AuthorityMode::Write).unwrap();
         let scopes = crate::Store::peer_scopes(&writer);
         assert!(f.store.authority_covers(scopes, &[conversation.clone(), connection.clone()]));
-        assert!(f.store.try_acquire_authority(&[conversation, connection]).is_err());
+        assert!(!f.store.authority_covers(scopes, &[conversation.write_scope()]));
+        assert!(f.store.try_acquire_authority(&[connection]).is_err());
+        assert!(f.store.try_acquire_authority(&[conversation, sibling_connection]).is_ok());
         for credential in &f.keys[..2] {
             let identity = f.store.revalidate(credential).unwrap().identity_id;
             let read = AuthorityScope::identity(&identity, AuthorityMode::Read).unwrap();
@@ -641,6 +645,7 @@ fn native_offer_activation_preserves_participant_identity_readers_and_commits_on
         drop(writer);
         drop(owner);
         drop(sibling);
+        drop(sibling_media);
         assert_eq!(f.count("native_offer_operations"), 1);
         assert_eq!(f.count("operation_effects"), 1);
         assert_eq!(f.count("native_connection_lifetimes"), 1);
