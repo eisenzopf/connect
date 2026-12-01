@@ -121,6 +121,9 @@ impl HandoffSeal {
     ) -> Result<CheckedFacts> {
         let (target_view, mut scopes, mut expires_at, life) =
             self.physical(store, c, target, owner)?;
+        if source.is_none() && target_view.presence_role == "observer" {
+            return Err(Error::forbidden());
+        }
         let target_actor = subscription_actor(c, target)?;
         let may_subscribe = target_actor.permits("stream.subscribe");
         let source_view = if let Some(source) = source {

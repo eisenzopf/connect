@@ -85,6 +85,22 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
     for route in &routes {
         assert!(route.admit().is_ok());
     }
+    // Force a real affected credential recheck after operation.cancel without
+    // removing the endpoint's connection/handoff/subscription rights.
+    {
+        let c = f.change_fixture();
+        c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unused.probe') WHERE id=?1",[&f.keys[2]]).unwrap();
+    }
+    {
+        let c = f.change_fixture();
+        c.execute("UPDATE credentials SET operations=(SELECT json_group_array(value) FROM json_each(credentials.operations) WHERE value!='unused.probe') WHERE id=?1",[&f.keys[2]]).unwrap();
+    }
+    for route in &routes {
+        assert!(
+            route.admit().is_ok(),
+            "cancelled receipt cannot erase admitted physical route during revalidation"
+        );
+    }
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[2]).unwrap();
     assert!(
@@ -114,6 +130,10 @@ fn installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required
     assert!(f
         .store
         .stage_native_handoff_rtp_cut(&admission, &cut, vec![request(&sources, 1, Some(0))])
+        .is_err());
+    assert!(f
+        .store
+        .stage_native_handoff_rtp_cut(&admission, &cut, vec![request(&sources, 0, None)])
         .is_err());
     let mut wrong = request(&sources, 1, Some(2));
     wrong.footprint.target =

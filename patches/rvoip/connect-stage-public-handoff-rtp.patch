@@ -44,7 +44,7 @@
                  for (target, source) in &edges {
                      let target_member = captured.get(target).ok_or(StreamControlError::Authority)?;
                      let source_member = captured.get(source).ok_or(StreamControlError::Authority)?;
-@@ -1300,13 +1306,38 @@
+@@ -1300,13 +1306,40 @@
          } else {
              BTreeSet::new()
          };
@@ -54,6 +54,8 @@
              .map_or_else(Vec::new, |member| member.controller.selected_rtp_publishers(&member.state));
 +        if include_handoff {
 +            for id in &self.plan.request.private_connections {
++                // The outgoing observer retains receive authority only.
++                if self.plan.handoff.as_ref().is_some_and(|handoff| handoff.outgoing.contains_key(id)) { continue; }
 +                let member = captured.get(id).ok_or(StreamControlError::Authority)?;
 +                replacement_rtp_publishers.extend(member.controller.selected_rtp_publishers(&member.state));
 +            }
