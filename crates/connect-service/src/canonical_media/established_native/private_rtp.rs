@@ -404,6 +404,7 @@ impl Policy {
                 staged: AtomicBool::new(true),
             }),
             routes: Vec::new(),
+            sip: Vec::new(),
         };
         let mut selections = Vec::new();
         for publisher in publishers
