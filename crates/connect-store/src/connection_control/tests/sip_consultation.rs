@@ -456,17 +456,44 @@ fn sip_reservation_canonical_connection_and_route_owner_cannot_be_rewritten() {
         .store
         .reserve_sip_consultation_leg(&origin, policy.clone())
         .unwrap();
+    let peer = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
+    let connect_protocol::Outcome::Session(other) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::SessionInvite {
+                request_id: "other-sip-reservation-session".into(),
+                conversation_id: f.cid.clone(),
+                participant_id: peer,
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("sibling Session was not created");
+    };
     let c = f.change_fixture();
-    for sql in [
-        "UPDATE connections SET endpoint_id=(SELECT id FROM endpoints WHERE device_id='device-2') WHERE id=?1",
-        "UPDATE connections SET membership_epoch=membership_epoch+1 WHERE id=?1",
-        "UPDATE connections SET session_id='another-session' WHERE id=?1",
+    for (sql, arguments) in [
+        (
+            "UPDATE connections SET endpoint_id=?2 WHERE id=?1",
+            params![reservation.connection_id(), f.endpoints[2]],
+        ),
+        (
+            "UPDATE connections SET membership_epoch=membership_epoch+1 WHERE id=?1",
+            params![reservation.connection_id()],
+        ),
+        (
+            "UPDATE connections SET session_id=?2 WHERE id=?1",
+            params![reservation.connection_id(), other.id],
+        ),
     ] {
-        assert!(c
-            .execute(sql, [reservation.connection_id()])
-            .unwrap_err()
-            .to_string()
-            .contains("connection ownership is immutable"));
+        let error = c.execute(sql, arguments).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("connection ownership is immutable"),
+            "{sql}: {error}"
+        );
     }
     assert!(c
         .execute(
