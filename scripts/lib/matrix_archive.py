@@ -126,6 +126,22 @@ def _actor_enrollment_abort_joined(report):
             and cleanup_evidence(report)['confirmed'] is True)
 
 
+def _startup_probe_abort_joined(report):
+    probe = report.get('physical_peer_startup', {})
+    code = probe.get('exit_code')
+    return (report.get('passed') is False
+            and report.get('failure', {}).get('phase') == 'mac-native-physical-peer-startup'
+            and report.get('native_programme_started') is False
+            and report.get('servers') == []
+            and report.get('source_inputs_unchanged') is True
+            and report.get('executables_unchanged') is True
+            and all(key not in report for key in (
+                'native_process_profile', 'conversation_control', 'packet_capture', 'current_authority'))
+            and probe.get('passed') is False
+            and probe.get('original_joined') is True
+            and (type(code) is int or code == 'timeout'))
+
+
 def archive_native_scratch(directory, destination, revision, *, report_sha256=None):
     """Move one sealed Mac native rehearsal to its admitted evidence volume."""
     from .matrix_archive_drain import original_owners_joined
@@ -157,7 +173,8 @@ def archive_native_scratch(directory, destination, revision, *, report_sha256=No
     if (report.get('source_revision') != revision or report.get('network_profile') != 'local'
             or report.get('host', {}).get('platform') != 'macos-arm64'
             or report.get('mac_local_scratch', {}).get('directory') != str(directory)
-            or not (original_owners_joined(report) or _actor_enrollment_abort_joined(report))):
+            or not (original_owners_joined(report) or _actor_enrollment_abort_joined(report)
+                    or _startup_probe_abort_joined(report))):
         raise ValueError('Matching native rehearsal and original owner joins required')
 
     original = inventory(directory)

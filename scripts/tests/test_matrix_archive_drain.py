@@ -323,6 +323,35 @@ class OriginalArchiveCreation(unittest.TestCase):
                             matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
                         self.assertTrue(path.exists())
 
+    def test_native_scratch_accepts_only_a_joined_startup_probe_before_any_media_owners(self):
+        from lib import matrix_archive
+        for state in ('joined', 'unjoined', 'server-present', 'capture-present'):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temp:
+                directory, destination, original = self.scratch(temp)
+                report = json.loads(original)
+                for key in ('packet_capture', 'conversation_control', 'native_process_profile'):
+                    report.pop(key, None)
+                report.update(passed=False, native_programme_started=False,
+                              source_inputs_unchanged=True, executables_unchanged=True,
+                              failure=dict(phase='mac-native-physical-peer-startup'),
+                              servers=[] if state != 'server-present' else [{}],
+                              physical_peer_startup=dict(passed=False, exit_code='timeout',
+                                                         original_joined=state != 'unjoined'))
+                if state == 'capture-present':
+                    report['packet_capture'] = {'owner_created': True}
+                path = directory / 'evidence/media/rehearsal.json'
+                path.write_text(json.dumps(report))
+                spool = dict(device=directory.stat().st_dev + 1, free_bytes=50 * 1024**3,
+                             available_inodes=10000)
+                with patch.object(matrix_archive, 'volume', return_value=spool):
+                    if state == 'joined':
+                        receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(receipt['verified_before_removal'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'original owner joins required'):
+                            matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+                        self.assertTrue(path.exists())
+
     def test_native_scratch_keeps_exact_original_on_unjoined_storage_and_publish_failure(self):
         from lib import matrix_archive
         for outcome in ('unjoined','wrong-candidate','same-device','no-space','archive-sidecar'):

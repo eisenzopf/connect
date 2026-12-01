@@ -82,6 +82,10 @@ async fn run() -> Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .ok_or("expected private input file")?;
+    if path == "--fixture-startup-probe" && std::env::args_os().nth(2).is_none() {
+        emit(json!({"format":"connect/physical-peer-startup/1"})).await?;
+        return Ok(());
+    }
     // Load the complete, durably saved original case before any network IO.
     let input: Journey = serde_json::from_slice(&std::fs::read(path)?)?;
     match input {

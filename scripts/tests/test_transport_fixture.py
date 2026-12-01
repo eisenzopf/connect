@@ -241,6 +241,34 @@ class FixtureBoundary(unittest.TestCase):
 
 
 class FixtureExecutableEvidence(unittest.TestCase):
+    def test_peer_startup_requires_exact_ack_from_the_sealed_executable(self):
+        path = ROOT / "scripts/check-transport-fixtures.py"
+        spec = importlib.util.spec_from_file_location("physical_fixture_startup", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as temporary:
+            peer = Path(temporary) / "sealed-peer"
+            log = Path(temporary) / "startup.log"
+            env = {"CONNECT_G6_TARGET_SETUP_TRACE": "1"}
+            for code, output, expected in (
+                (0, '{"format":"connect/physical-peer-startup/1"}', True),
+                ("timeout", '', False),
+                (0, '{"format":"another-executable"}', False),
+                (1, '{"format":"connect/physical-peer-startup/1"}', False),
+            ):
+                with self.subTest(code=code, output=output):
+                    def launch(cmd, path, observed_env, timeout):
+                        self.assertEqual(cmd, [str(peer), "--fixture-startup-probe"])
+                        self.assertEqual(timeout, 8)
+                        self.assertNotIn("CONNECT_G6_TARGET_SETUP_TRACE", observed_env)
+                        path.write_text(output)
+                        return code
+
+                    result = module.peer_startup_probe(launch, peer, log, env)
+                    self.assertEqual(result["passed"], expected)
+                    self.assertEqual(result["exit_code"], code)
+                    self.assertIn("CONNECT_G6_TARGET_SETUP_TRACE", env)
+
     def test_missing_sealed_executable_does_not_replace_earlier_failure(self):
         path = ROOT / "scripts/check-transport-fixtures.py"
         tree = ast.parse(path.read_text())

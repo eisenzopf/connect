@@ -67,6 +67,22 @@ def record_server_exit(row, process, code, *, forced):
     return retired
 
 
+def peer_startup_probe(launcher, peer, log, env):
+    """Check the sealed application reaches its entry before starting any media."""
+    began = time.monotonic()
+    # A readiness check counts only the exact application response. A child
+    # terminated before main has no receipt and never starts the timed run.
+    probe_env = dict(env)
+    probe_env.pop("CONNECT_G6_TARGET_SETUP_TRACE", None)
+    exit_code = launcher([str(peer), "--fixture-startup-probe"], log, probe_env, 8)
+    try:
+        reply = json.loads(log.read_bytes())
+    except (OSError, ValueError):
+        reply = None
+    return dict(passed=exit_code == 0 and reply == {"format": "connect/physical-peer-startup/1"},
+                exit_code=exit_code, original_joined=True, elapsed_ms=int((time.monotonic() - began) * 1000))
+
+
 def mac_local_scratch(parent):
     admitted = native_scratch_admission(parent)
     root = Path(tempfile.mkdtemp(prefix="g6058-native-", dir=admitted["observation"]["path"])) / ".local"
@@ -253,6 +269,11 @@ def main(actors=False, conversation=False, data_workload=False, signing_algorith
             peer = PRIVATE / "physical-media-peer"
             seal_executable(peers[0], peer, report["peer_binary_sha256"], pool=PRIVATE / "sealed",
                             private_root=private_root)
+            if target == "aarch64-apple-darwin":
+                phase = "mac-native-physical-peer-startup"
+                probe = peer_startup_probe(bounded, peer, PRIVATE / "peer-startup.log", env)
+                report["physical_peer_startup"] = probe
+                assert probe["passed"], "Sealed native peer did not reach its application entry"
 
         if mac_remote:
             phase = "owned-mac-linux-client-setup"
