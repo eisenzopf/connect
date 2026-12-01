@@ -1,0 +1,431 @@
+diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/src/transport/udp.rs
+--- a/crates/media/rtp-core/src/transport/udp.rs
++++ b/crates/media/rtp-core/src/transport/udp.rs
+@@ -298,6 +298,24 @@
+             runtime.spawn(async move {
+                 let _ = allocator.release_session(&session_id).await;
+             });
++        }
++    }
++}
++
++/// Socket readiness is awaited without any publication or crypto guard.
++/// Every actual attributed read is then stamped atomically with its owner.
++async fn receive_owned_datagram(
++    ownership: &TransportPublication,
++    socket: &UdpSocket,
++    buffer: &mut [u8],
++) -> std::io::Result<ownership::ReceivedDatagram> {
++    loop {
++        socket.readable().await?;
++        match ownership.try_receive(socket, buffer) {
++            Ok(Some(receipt)) => return Ok(receipt),
++            Ok(None) => continue, // Explicitly counted publication-contention drop.
++            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
++            Err(error) => return Err(error),
+         }
+     }
+ }
+@@ -610,12 +628,12 @@
+                     let mut buffer = vec![0u8; recv_buffer_size];
+ 
+                     // Receive packet
+-                    match rtp_socket.recv_from(&mut buffer).await {
+-                        Ok((size, addr)) => {
+-                            let received_at = Instant::now();
+-                            // Capture both authorities at actual socket admission,
+-                            // before any crypto wait, parsing or event queue.
+-                            let ingress = ownership.snapshot();
++                    match receive_owned_datagram(&ownership, &rtp_socket, &mut buffer).await {
++                        Ok(receipt) => {
++                            let size = receipt.size;
++                            let addr = receipt.source;
++                            let received_at = receipt.received_at;
++                            let ingress = receipt.original;
+                             #[cfg(test)]
+                             received_packets.fetch_add(1, Ordering::Release);
+                             trace!("UDP recv_from returned {} bytes from {}", size, addr);
+@@ -884,9 +902,11 @@
+                         let mut buffer = vec![0u8; rtcp_recv_buffer_size];
+ 
+                         // Receive packet
+-                        match rtcp_socket.recv_from(&mut buffer).await {
+-                            Ok((size, addr)) => {
+-                                let ingress = ownership.snapshot();
++                        match receive_owned_datagram(&ownership, &rtcp_socket, &mut buffer).await {
++                            Ok(receipt) => {
++                                let size = receipt.size;
++                                let addr = receipt.source;
++                                let ingress = receipt.original;
+                                 let route = ingress.route.negotiated_rtcp.as_ref();
+                                 if route.map_or(default_rtcp_mux, |route| route.mux)
+                                     || route.is_some_and(|route| route.peer != addr)
+@@ -1017,6 +1037,23 @@
+         before_publish: impl FnOnce() + Send,
+     ) -> Result<()> {
+         self.ownership.rollback_with(token, before_publish)
++    }
++
++    /// Aggregate-only accounting for datagrams conservatively consumed while
++    /// a route publication owns the final admission gate.
++    pub fn receive_publication_drops(&self) -> u64 {
++        self.ownership.receive_publication_drops()
++    }
++
++    pub(crate) async fn receive_owned_from_socket(
++        &self,
++        socket: &UdpSocket,
++        buffer: &mut [u8],
++    ) -> std::io::Result<(usize, SocketAddr, Instant, TransportPacketOwner)> {
++        let receipt = receive_owned_datagram(&self.ownership, socket, buffer).await?;
++        let mut owner = self.ownership.ticket(&receipt.original);
++        owner.rtcp = is_rtcp_packet(&buffer[..receipt.size]);
++        Ok((receipt.size, receipt.source, receipt.received_at, owner))
+     }
+ 
+     pub(crate) fn packet_owner(&self, rtcp: bool) -> TransportPacketOwner {
+@@ -1388,20 +1425,14 @@
+     }
+ 
+     async fn receive_packet(&self, buffer: &mut [u8]) -> Result<(usize, SocketAddr)> {
+-        // Receive data from the RTP socket
+-        let (size, addr) = self
+-            .rtp_socket
+-            .recv_from(buffer)
++        let receipt = receive_owned_datagram(&self.ownership, &self.rtp_socket, buffer)
+             .await
+-            .map_err(|e| Error::Transport(format!("Failed to receive packet: {}", e)))?;
+-
+-        let original = self.ownership.snapshot();
++            .map_err(|error| Error::Transport(format!("Failed to receive packet: {error}")))?;
++        let (size, addr, original) = (receipt.size, receipt.source, receipt.original);
+         if !original.crypto.required {
+-            if !self.ownership.current_rtp(&original) {
+-                return Err(Error::InvalidState(
+-                    "original media receive owner is retired".into(),
+-                ));
+-            }
++            let _admission =
++                self.ownership
++                    .admit(&original, is_rtcp_packet(&buffer[..size]), false)?;
+             return Ok((size, addr));
+         }
+         let (plaintext, rtcp) = match classify_rtp_mux_packet(&buffer[..size]) {
+@@ -1433,22 +1464,13 @@
+                 )))
+             }
+         };
+-        let current = if rtcp {
+-            self.ownership.current_rtcp(&original)
+-        } else {
+-            self.ownership.current_rtp(&original)
+-        };
+-        if !current {
+-            return Err(Error::InvalidState(
+-                "original media receive owner is retired".into(),
+-            ));
+-        }
+         if plaintext.len() > buffer.len() {
+             return Err(Error::BufferTooSmall {
+                 required: plaintext.len(),
+                 available: buffer.len(),
+             });
+         }
++        let _admission = self.ownership.admit(&original, rtcp, false)?;
+         buffer[..plaintext.len()].copy_from_slice(&plaintext);
+         Ok((plaintext.len(), addr))
+     }
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
+@@ -7,7 +7,7 @@
+ use std::{
+     net::SocketAddr,
+     sync::{
+-        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicU64, Ordering},
+         Arc,
+     },
+ };
+@@ -64,6 +64,13 @@
+     pub(super) route: Arc<RouteSnapshot>,
+ }
+ 
++pub(super) struct ReceivedDatagram {
++    pub(super) size: usize,
++    pub(super) source: SocketAddr,
++    pub(super) received_at: std::time::Instant,
++    pub(super) original: Arc<TransportSnapshot>,
++}
++
+ pub(super) struct TransportPublication {
+     state: ArcSwap<TransportSnapshot>,
+     // Metadata control only. Packet protection/authentication never locks it.
+@@ -72,6 +79,7 @@
+     // Control waits for this short section, never for crypto or readiness.
+     admission: RwLock<()>,
+     closed: AtomicBool,
++    receive_publication_drops: AtomicU64,
+ }
+ 
+ impl TransportPublication {
+@@ -100,6 +108,7 @@
+             crypto_update: Mutex::new(()),
+             admission: RwLock::new(()),
+             closed: AtomicBool::new(false),
++            receive_publication_drops: AtomicU64::new(0),
+         }
+     }
+ 
+@@ -128,6 +137,65 @@
+     pub(super) fn close(&self) {
+         let _publish = self.admission.write();
+         self.closed.store(true, Ordering::Release);
++    }
++
++    pub(super) fn receive_publication_drops(&self) -> u64 {
++        self.receive_publication_drops.load(Ordering::Relaxed)
++    }
++
++    pub(super) fn try_receive(
++        &self,
++        socket: &tokio::net::UdpSocket,
++        buffer: &mut [u8],
++    ) -> std::io::Result<Option<ReceivedDatagram>> {
++        self.try_receive_inner(
++            socket,
++            buffer,
++            #[cfg(test)]
++            None,
++        )
++    }
++
++    fn try_receive_inner(
++        &self,
++        socket: &tokio::net::UdpSocket,
++        buffer: &mut [u8],
++        #[cfg(test)] after_read: Option<&dyn Fn()>,
++    ) -> std::io::Result<Option<ReceivedDatagram>> {
++        let Some(_admission) = self.admission.try_read() else {
++            // Never wait on signaling or spin on unchanged socket readiness.
++            // At most one available datagram is consumed without attribution.
++            return socket.try_recv_from(buffer).map(|_| {
++                self.receive_publication_drops
++                    .fetch_add(1, Ordering::Relaxed);
++                None
++            });
++        };
++        let (size, source) = socket.try_recv_from(buffer)?;
++        // The controlled race seam is absent from non-test builds. Production
++        // holds this gate only for the nonblocking read and immutable receipt.
++        #[cfg(test)]
++        if let Some(after_read) = after_read {
++            after_read();
++        }
++        let received_at = std::time::Instant::now();
++        let original = self.snapshot();
++        Ok(Some(ReceivedDatagram {
++            size,
++            source,
++            received_at,
++            original,
++        }))
++    }
++
++    #[cfg(test)]
++    pub(super) fn try_receive_at_test_seam(
++        &self,
++        socket: &tokio::net::UdpSocket,
++        buffer: &mut [u8],
++        after_read: &dyn Fn(),
++    ) -> std::io::Result<Option<ReceivedDatagram>> {
++        self.try_receive_inner(socket, buffer, Some(after_read))
+     }
+ 
+     #[cfg(test)]
+diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+--- a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
++++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+@@ -742,3 +742,164 @@
+         "media must not wait for publication control"
+     );
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn actual_socket_read_and_owner_snapshot_share_one_publication_cut() {
++    let transport = make_srtp_rollback_transport("physical-read-cut").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let old_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let new_peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let old_addr = old_peer.local_addr().unwrap();
++    let new_addr = new_peer.local_addr().unwrap();
++    transport
++        .set_remote_media_peers(old_addr, old_addr, true)
++        .await
++        .unwrap();
++    transport.stop_receiver().await.unwrap();
++    let local = transport.local_rtp_addr().unwrap();
++    let (mut sender, _) = make_srtp_ctx_pair();
++    old_peer
++        .send_to(
++            &sender
++                .protect(&ownership_packet(1, 480))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    let socket = transport.get_socket();
++    socket.readable().await.unwrap();
++    let owner = transport.ownership.clone();
++    let (read_tx, read_rx) = std::sync::mpsc::channel();
++    let (release_tx, release_rx) = std::sync::mpsc::channel();
++    let reader = std::thread::spawn(move || {
++        let mut bytes = [0; 2048];
++        let receipt = owner
++            .try_receive_at_test_seam(&socket, &mut bytes, &|| {
++                read_tx.send(()).unwrap(); // Actual UDP read already completed.
++                let _ = release_rx.recv();
++            })
++            .unwrap()
++            .unwrap();
++        (receipt, bytes)
++    });
++    read_rx.recv_timeout(Duration::from_secs(1)).unwrap();
++    let owner = transport.ownership.clone();
++    let (began_tx, began_rx) = std::sync::mpsc::channel();
++    let (done_tx, done_rx) = std::sync::mpsc::channel();
++    let publisher = std::thread::spawn(move || {
++        began_tx.send(()).unwrap();
++        owner.negotiate(new_addr, new_addr, true);
++        let published_at = Instant::now();
++        done_tx.send(()).unwrap();
++        published_at
++    });
++    began_rx.recv_timeout(Duration::from_secs(1)).unwrap();
++    let publication_waited_for_read = done_rx.recv_timeout(Duration::from_millis(20)).is_err();
++    release_tx.send(()).unwrap();
++    let (receipt, bytes) = reader.join().unwrap();
++    let published_at = publisher.join().unwrap();
++    assert!(
++        publication_waited_for_read,
++        "tuple publication must not overtake an actual read before its immutable receipt"
++    );
++    assert_eq!(receipt.source, old_addr);
++    assert_eq!(receipt.original.route.rtp, Some(old_addr));
++    assert!(receipt.received_at <= published_at);
++    let (_, mut independent_receiver) = make_srtp_ctx_pair();
++    assert_eq!(
++        independent_receiver
++            .unprotect(&bytes[..receipt.size])
++            .unwrap()
++            .header
++            .timestamp,
++        480
++    );
++    assert!(transport
++        .ownership
++        .unprotect_rtp(&receipt.original, &bytes[..receipt.size])
++        .is_err());
++    assert!(!transport.ownership.learn(&receipt.original, old_addr, true));
++    assert_eq!(transport.remote_rtp_addr().await, Some(new_addr));
++    let mut events = transport.subscribe();
++    transport.start_receiver().await.unwrap();
++    assert_eq!(transport.local_rtp_addr().unwrap(), local);
++    new_peer
++        .send_to(
++            &sender
++                .protect(&ownership_packet(2, 640))
++                .unwrap()
++                .serialize()
++                .unwrap(),
++            local,
++        )
++        .await
++        .unwrap();
++    ownership_media(&mut events, 640).await;
++    transport.close().await.unwrap();
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn contended_socket_publication_consumes_and_counts_without_waiting_or_reattributing() {
++    let transport = make_srtp_rollback_transport("contended-read-publication").await;
++    let (send, recv) = make_srtp_ctx_pair();
++    transport.set_srtp_contexts(send, recv).await.unwrap();
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let peer_addr = peer.local_addr().unwrap();
++    let local = transport.local_rtp_addr().unwrap();
++    let owner = transport.ownership.clone();
++    let held = HeldCryptoOwner::hold(move |ready, release| {
++        let (send, recv) = make_aes256_srtp_ctx_pair();
++        owner
++            .replace_secure_peers(peer_addr, peer_addr, true, send, recv, move || {
++                ready.send(()).unwrap();
++                let _ = release.recv();
++            })
++            .unwrap();
++    });
++    let mut events = transport.subscribe();
++    let (mut old_sender, _) = make_srtp_ctx_pair();
++    peer.send_to(
++        &old_sender
++            .protect(&ownership_packet(1, 480))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        local,
++    )
++    .await
++    .unwrap();
++    let counted = tokio::time::timeout(Duration::from_millis(100), async {
++        while transport.receive_publication_drops() == 0 {
++            tokio::task::yield_now().await;
++        }
++    })
++    .await;
++    let no_event_while_held = events.try_recv().is_err();
++    drop(held);
++    assert!(
++        counted.is_ok(),
++        "actual receiver must consume/count without waiting for publication"
++    );
++    assert!(
++        no_event_while_held,
++        "no old datagram may enter the event queue under publication contention"
++    );
++    assert_eq!(transport.receive_publication_drops(), 1);
++    let (mut current_sender, _) = make_aes256_srtp_ctx_pair();
++    peer.send_to(
++        &current_sender
++            .protect(&ownership_packet(2, 640))
++            .unwrap()
++            .serialize()
++            .unwrap(),
++        local,
++    )
++    .await
++    .unwrap();
++    ownership_media(&mut events, 640).await;
++    transport.close().await.unwrap();
++}
+diff --git a/crates/media/rtp-core/src/transport/security_transport.rs b/crates/media/rtp-core/src/transport/security_transport.rs
+--- a/crates/media/rtp-core/src/transport/security_transport.rs
++++ b/crates/media/rtp-core/src/transport/security_transport.rs
+@@ -101,12 +101,10 @@
+         tokio::spawn(async move {
+             let mut buffer = vec![0u8; crate::DEFAULT_MAX_PACKET_SIZE];
+             loop {
+-                match socket.recv_from(&mut buffer).await {
+-                    Ok((size, addr)) => {
+-                        let received_at = std::time::Instant::now();
++                match inner.receive_owned_from_socket(&socket, &mut buffer).await {
++                    Ok((size, addr, received_at, owner)) => {
+                         let packet_data = &buffer[..size];
+                         let is_rtcp = super::udp::is_rtcp_packet(packet_data);
+-                        let owner = inner.packet_owner(is_rtcp);
+                         if rtcp_only && !is_rtcp {
+                             trace!("Dropping non-RTCP datagram received on the secure RTCP socket");
+                             continue;

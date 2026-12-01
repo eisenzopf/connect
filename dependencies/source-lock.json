@@ -3714,6 +3714,12 @@
       "path": "patches/rvoip/connect-move-publication-witness-channel.patch",
       "sha256": "7c657686222c13cd62c7484a81013e2593ccb3a87f2af3ffb27fc8acff3ddc6a",
       "source": "G6-058 final-admission regression moves its owned channel receiver into the Send publication closure; no runtime transport change."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-own-physical-socket-read-and-snapshot.patch",
+      "sha256": "671207e7326d7637056fe31dbd813fc5e770ff49da1bdf2a14aff98d5266644c",
+      "source": "G6-058 attribute actual RTP/SRTCP/raw-wrapper socket reads, received_at and immutable route/crypto owner under one short nonwaiting publication gate; explicitly count conservative contended drops and prove the physical read/snapshot seam."
     }
   ]
 }
