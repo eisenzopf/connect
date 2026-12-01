@@ -94,6 +94,7 @@ fn original_attempt(f: &Fixture) -> TestResult<(String, String, String, i64, u64
 async fn faults(
     f: &Fixture,
     cid: &str,
+    unrelated: Option<&str>,
     admission: Arc<std::sync::atomic::AtomicUsize>,
     scene: Arc<std::sync::atomic::AtomicUsize>,
     progress: &[SharedProgress],
@@ -145,7 +146,14 @@ async fn faults(
         let (release_tx, release_rx) = oneshot::channel();
         release = Some(release_tx);
         let ephemeral = store.is_ephemeral();
+        let unrelated_writer = unrelated.map(str::to_owned);
         worker = Some(tokio::task::spawn_blocking(move || {
+            // The existing same-conversation Writer above invalidates its own
+            // affected epoch. This independent Writer must stay disjoint while
+            // SQLite is also actively excluded.
+            let _writer = unrelated_writer.as_deref().map(|cid| {
+                store.try_acquire_authority(&[AuthorityScope::conversation(cid, AuthorityMode::Write)?])
+            }).transpose()?;
             let hold = || {
                 let _ = entered_tx.send(Instant::now());
                 let _ = release_rx.blocking_recv();
@@ -157,6 +165,11 @@ async fn faults(
             }
         }));
         let sql_entered=timeout_at(until, entered_rx).await??;
+        if let Some(cid) = unrelated {
+            let read = AuthorityScope::conversation(cid, AuthorityMode::Read)?;
+            assert!(f.server.store.try_acquire_authority(&[read]).is_err(),
+                "unrelated signalling Writer was no longer held");
+        }
         let before_sql = clone_progress(progress);
         // These are temporary metadata-only subscriptions to the SAME already
         // running codec masters. No source, encoder or packet owner is recreated.
@@ -189,7 +202,10 @@ async fn faults(
                 if advanced {break;}tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }).await.expect("original video captured AFTER actual SQL exclusion must decode while that SQL owner remains held");
-        eprintln!("initial AV held-SQL decoded video capture watermarks={watermarks:?}; audio proof is PCM advance only, not source-quantum attribution");
+        eprintln!(
+            "initial AV held-SQL decoded video capture watermarks={watermarks:?} disjoint_conversation_writer={}; audio proof is PCM advance only, not source-quantum attribution",
+            unrelated.is_some()
+        );
         if !ephemeral {
             assert_eq!(original_attempt(f)?, original);
             assert_eq!(offers(f)?, before_offers);
@@ -334,6 +350,15 @@ async fn initial_six_source_av(ephemeral: bool) {
         .await
         .unwrap()
         .value;
+    let unrelated = if ephemeral {
+        Some(clients[0].create_conversation(
+            vec![identities[1].parse().unwrap()],
+            ConversationPolicy::Persistent,
+            mutation("ephemeral-disjoint-signalling-conversation"),
+        ).await.unwrap().wait(options()).await.unwrap().value)
+    } else {
+        None
+    };
     let view = room.refresh(options()).await.unwrap();
     assert_eq!(view.participants.len(), 4);
     let pids = identities
@@ -491,7 +516,10 @@ async fn initial_six_source_av(ephemeral: bool) {
             assert_eq!(operation.reference_json(),reference);
             done
         };
-        let(control,held)=tokio::join!(AssertUnwindSafe(original).catch_unwind(),AssertUnwindSafe(faults(&f,room.id().as_str(),admission.clone(),scene.clone(),&progress,&masters,until)).catch_unwind());
+        let(control,held)=tokio::join!(AssertUnwindSafe(original).catch_unwind(),AssertUnwindSafe(faults(
+            &f, room.id().as_str(), unrelated.as_ref().map(|other| other.id().as_str()),
+            admission.clone(), scene.clone(), &progress, &masters, until,
+        )).catch_unwind());
         let done=match control {Ok(done)=>done,Err(p)=>std::panic::resume_unwind(p)};
         let held=match held {Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)};held.unwrap();
         assert_eq!(offers(&f).unwrap(),original_offers);
