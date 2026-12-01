@@ -1,0 +1,288 @@
+diff --git a/crates/foundation/rvoip-core-traits/src/peer_switch.rs b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+index ee213ad..d519106 100644
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -23,15 +23,26 @@ impl Owner {
+     }
+ }
+ 
++/// Read-only observation of the exact edge that publishes a compound route cut.
++/// A prepared adapter can stage its successor state before Core changes media
++/// ownership and use this same fence to make the state visible at the cut.
++#[derive(Clone, Default)]
++pub struct PeerCutPublication(Arc<AtomicBool>);
++impl PeerCutPublication {
++    pub fn is_published(&self) -> bool {
++        self.0.load(Ordering::Acquire)
++    }
++}
++
+ /// All successors in a compound cut become visible on the same release store.
+ struct Publication {
+     before: Owner,
+-    after: Option<(Arc<AtomicBool>, Owner)>,
++    after: Option<(PeerCutPublication, Owner)>,
+ }
+ impl Publication {
+     fn visible(&self) -> &Owner {
+         match &self.after {
+-            Some((done, after)) if done.load(Ordering::Acquire) => after,
++            Some((done, after)) if done.is_published() => after,
+             _ => &self.before,
+         }
+     }
+@@ -111,6 +122,7 @@ impl<'a> HeldRouteState<'a> {
+ #[must_use]
+ pub struct PeerRouteGuardSet<'a> {
+     states: Vec<HeldRouteState<'a>>,
++    publication: Option<PeerCutPublication>,
+ }
+ impl<'a> PeerRouteGuardSet<'a> {
+     pub fn try_acquire(tickets: &'a [PeerRouteTicket]) -> Result<Self, PeerRouteGuardError> {
+@@ -128,12 +140,16 @@ impl<'a> PeerRouteGuardSet<'a> {
+             };
+             states.push(HeldRouteState::new(original, guard));
+         }
+-        Ok(Self { states })
++        Ok(Self {
++            states,
++            publication: None,
++        })
+     }
+     fn single(original: &'a PeerRouteTicket) -> Self {
+         let guard = original.state.lock().unwrap_or_else(|e| e.into_inner());
+         Self {
+             states: vec![HeldRouteState::new(original, guard)],
++            publication: None,
+         }
+     }
+     fn index(&self, ticket: &PeerRouteTicket) -> Result<usize, PeerRouteGuardError> {
+@@ -244,6 +260,12 @@ impl<'a> PeerRouteGuardSet<'a> {
+         held.changed = true;
+         true
+     }
++    /// Attach a freshly staged publication to an already successful final cut.
++    /// Every fallible cut check and private successor update must precede this.
++    pub fn publish_on_drop(&mut self, publication: PeerCutPublication) {
++        self.publication = Some(publication);
++    }
++
+     pub fn retire_if_current(&mut self, ticket: &PeerRouteTicket) -> bool {
+         let Ok(index) = self.index(ticket) else {
+             return false;
+@@ -260,14 +282,15 @@ impl<'a> PeerRouteGuardSet<'a> {
+ }
+ impl Drop for PeerRouteGuardSet<'_> {
+     fn drop(&mut self) {
+-        if !self
+-            .states
+-            .iter()
+-            .any(|s| s.paused_here.is_some() || s.changed)
++        if self.publication.is_none()
++            && !self
++                .states
++                .iter()
++                .any(|s| s.paused_here.is_some() || s.changed)
+         {
+             return;
+         }
+-        let published = Arc::new(AtomicBool::new(false));
++        let published = self.publication.take().unwrap_or_default();
+         for held in &mut self.states {
+             if held.changed {
+                 let old = held.original.route.owner.load().visible().clone();
+@@ -281,7 +304,7 @@ impl Drop for PeerRouteGuardSet<'_> {
+                 }
+             }
+         }
+-        published.store(true, Ordering::Release);
++        published.0.store(true, Ordering::Release);
+         for held in &mut self.states {
+             if held.changed {
+                 held.original.route.owner.store(Arc::new(Publication {
+@@ -550,6 +573,44 @@ mod tests {
+         assert!(!old.is_current());
+     }
+ 
++    #[test]
++    fn staged_observer_is_released_with_compound_successor_tickets() {
++        let upstream = PeerRouteTicket::initial();
++        let downstream = PeerRouteTicket::initial();
++        let next_upstream = upstream.stage().unwrap();
++        let next_downstream = downstream.stage().unwrap();
++        let publication = PeerCutPublication::default();
++        let originals = [upstream.clone(), downstream.clone()];
++
++        let delivery = upstream.try_begin_delivery().unwrap();
++        {
++            let mut blocked = PeerRouteGuardSet::try_acquire(&originals).unwrap();
++            assert_eq!(
++                blocked.try_quiesce(&originals),
++                Err(PeerRouteGuardError::DeliveryBusy)
++            );
++        }
++        assert!(!publication.is_published());
++        assert!(upstream.is_active() && downstream.is_active());
++        assert!(!next_upstream.is_active() && !next_downstream.is_active());
++        drop(delivery);
++
++        {
++            let mut cut = PeerRouteGuardSet::try_acquire(&originals).unwrap();
++            cut.try_quiesce(&originals).unwrap();
++            assert!(cut.commit_from(&next_upstream, &upstream));
++            assert!(cut.commit_from(&next_downstream, &downstream));
++            cut.publish_on_drop(publication.clone());
++            assert!(!publication.is_published());
++            assert!(upstream.is_current() && downstream.is_current());
++            assert!(!next_upstream.is_current() && !next_downstream.is_current());
++        }
++
++        assert!(publication.is_published());
++        assert!(!upstream.is_current() && !downstream.is_current());
++        assert!(next_upstream.is_active() && next_downstream.is_active());
++    }
++
+     #[test]
+     fn in_flight_transport_delivery_fences_commit_in_both_directions() {
+         let old = PeerRouteTicket::initial();
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index 50614b2..9a08552 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2612,6 +2612,7 @@ pub use managed_cut::{
+     ManagedCutResourceRequirements, ManagedReceiveResourceRequirement,
+     PreparedManagedCut, ReplacementFinalCurrent, StillUnpublishedManagedCut,
+ };
++pub use rvoip_core_traits::peer_switch::PeerCutPublication;
+ pub(crate) use managed_cut::{ManagedAudiencePublication, ManagedCutKind};
+ pub use replacement::{
+     CurrentReplacementPublication, DeviceReplacementAdapterRequest, DeviceReplacementAdapterRoute,
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+index 869eb1a..7e41087 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -4,6 +4,7 @@
+ //! must never put an invocation, authority lease or paused delivery guard in the
+ //! two opaque preparation objects.
+ use super::*;
++use rvoip_core_traits::peer_switch::PeerCutPublication;
+ use crate::staged_streams::{MediaControlIntent, MediaScope, MediaSource, MediaParticipantSource, StreamControlError, StreamController};
+ use crate::staged_streams::device_replacement::{AudioDeviceReplacementHandle, AudioDeviceReplacementOutcome};
+ use crate::staged_streams::handoff::{AudioHandoffHandle, AudioHandoffOutcome};
+@@ -19,6 +20,10 @@ pub trait ReplacementFinalCurrent {
+     fn media_is_current(&self, controller: &Arc<StreamController>, scope: &MediaScope<'_>, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
+     fn source_is_current(&self, controller: &Arc<StreamController>, source: &MediaSource, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
+     fn participant_source_is_current(&self, controller: &Arc<StreamController>, source: &MediaParticipantSource, intent: &MediaControlIntent<'_>, attempt: ManagedAttemptBinding<'_>) -> bool;
++    /// Optional, freshly staged observation of this successful physical cut.
++    fn peer_cut_publication(&self) -> crate::staged_streams::ControlResult<Option<PeerCutPublication>> {
++        Ok(None)
++    }
+ }
+ 
+ /// Handoff counterpart of the exact final-read witness, with the same purity
+@@ -82,6 +87,12 @@ pub enum FinalControlGrant<'a> {
+     },
+ }
+ impl FinalControlGrant<'_> {
++    pub(crate) fn peer_cut_publication(&self) -> crate::staged_streams::ControlResult<Option<PeerCutPublication>> {
++        match self {
++            Self::Replacement { current, .. } => current.peer_cut_publication(),
++            Self::Handoff { .. } => Ok(None),
++        }
++    }
+     pub(crate) fn attempt(&self) -> ManagedAttemptBinding<'_> {
+         match self { Self::Replacement { attempt, .. } | Self::Handoff { attempt, .. } => *attempt }
+     }
+@@ -132,6 +143,8 @@ pub struct ManagedCutResourceRequirements {
+     /// Candidate audio receiver/source pairs from the sealed replacement programmes.
+     /// Populated only by the directed replacement resource query.
+     pub replacement_audio_edges: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
++    /// Exact direct-media receiver/source pairs selected by the same cut.
++    pub replacement_direct_edges: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
+ }
+ pub enum ManagedReceiveResourceRequirement {
+     Concrete { connection: ConnectionId, controller: Arc<StreamController>, binding: crate::stream_lifecycle::ReadyMediaBinding },
+@@ -171,7 +184,12 @@ impl PreparedManagedCut {
+     /// Read the final replacement's selected audio pairs alongside the normal
+     /// resource observations. Selection alone grants no packet authority.
+     pub fn try_final_replacement_audio_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements,StreamControlError> {
+-        self.audience.try_resource_requirements(true)
++        self.audience.try_resource_requirements(true, false)
++    }
++    /// Prepare an adapter's authority binding for the exact selected audio and
++    /// direct-media peers while Core and the incumbent maintain their old route.
++    pub fn try_final_replacement_packet_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements, StreamControlError> {
++        self.audience.try_resource_requirements(true, true)
+     }
+     /// Exact metadata-only bank requested by the private final audience turn.
+     /// This neither checks nor confers permission or a physical resource grant.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index 246e1e7..9f1c97c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1215,10 +1215,10 @@ impl PreparedAudienceCut {
+     }
+ 
+     pub(crate) fn try_final_resource_requirements(&self)->ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
+-        self.try_resource_requirements(false)
++        self.try_resource_requirements(false, false)
+     }
+ 
+-    pub(crate) fn try_resource_requirements(&self, include_replacement_audio: bool) -> ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
++    pub(crate) fn try_resource_requirements(&self, include_replacement_audio: bool, include_replacement_direct: bool) -> ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
+         use crate::orchestrator::participant_control::{ManagedCutResourceRequirements,ManagedReceiveResourceRequirement};
+         // New metadata each caller turn; no authority/IO or live grant is
+         // acquired, and this snapshot is never accepted as publication proof.
+@@ -1228,6 +1228,10 @@ impl PreparedAudienceCut {
+             captured.insert(id.clone(),member.refresh_metadata(&state,poisoned)?);
+         }
+         let mut controls=Vec::with_capacity(self.targets.len());let mut sources=Vec::new();
++        let mut replacement_direct_edges = BTreeSet::new();
++        let candidate = include_replacement_direct
++            .then(|| self.plan.replacement.as_ref().map(|plan| &plan.request.admitted))
++            .flatten();
+         for target in &self.targets {
+             let member=captured.get(&target.controller.connection).ok_or(StreamControlError::Authority)?;
+             if !Arc::ptr_eq(&member.controller,&target.controller)||member.state.model.revision()!=self.plan.expected[&target.controller.connection] {return Err(MediaTransitionError::Conflict.into());}
+@@ -1245,6 +1249,11 @@ impl PreparedAudienceCut {
+             sources.extend(target.audio.selected_resource_sources(&captured)?);
+             if let Some(direct)=&target.direct {
+                 for (controller,logical) in direct.selected_source_scopes()? {
++                    if candidate.is_some_and(|candidate|
++                        &target.controller.connection == candidate || &controller.connection == candidate
++                    ) {
++                        replacement_direct_edges.insert((target.controller.connection.clone(), controller.connection.clone()));
++                    }
+                     let binding=if let Some(member)=captured.values().find(|member|Arc::ptr_eq(&member.controller,&controller)) {
+                         StreamController::direct_port(&member.state,&logical)?.binding.clone()
+                     } else {
+@@ -1260,7 +1269,7 @@ impl PreparedAudienceCut {
+         } else {
+             BTreeSet::new()
+         };
+-        Ok(ManagedCutResourceRequirements {controls,sources,replacement_audio_edges})
++        Ok(ManagedCutResourceRequirements {controls,sources,replacement_audio_edges,replacement_direct_edges})
+     }
+ 
+     fn replacement_audio_edges(
+@@ -1678,6 +1687,10 @@ impl GuardedMediaScene {
+             } else { None };
+             #[cfg(test)] if prepared.test_panic_at==Some(0) {panic!("actual managed audience before first effect");}
+             failure_boundary = "publication";
++            let peer_publication = grant.peer_cut_publication()?;
++            if peer_publication.as_ref().is_some_and(|value| value.is_published()) {
++                return Err(StreamControlError::Authority);
++            }
+             self.structural_epoch.invalidate_before_effect();
+             // No new lock, policy/adapter call, resource preparation or retry
+             // can occur after entering this original protection publication.
+@@ -1745,6 +1758,9 @@ impl GuardedMediaScene {
+                     audio[index].snapshot(&source.audio), port.ticket(TicketSide::Ingress));
+                 owner.release(successor_proof.take().expect("same original release proof"));
+             }
++            if let Some(publication) = peer_publication {
++                routes.publish_on_drop(publication);
++            }
+             Ok((AudioAudienceOutcome {operation_id:plan.request.operation_id.clone(),audience_revision:registry.revision,receiver_revisions:revisions,restored:plan.restore.is_some(),replacement_activation,departed_connections:departed,participant_handoff:observations.handoff,participant_replacement:observations.replacement},commit,Instant::now()))
+         }));
+         let attempt=match caught {Ok(attempt)=>attempt,Err(_)=>Err(StreamControlError::CleanupUnconfirmed)};
