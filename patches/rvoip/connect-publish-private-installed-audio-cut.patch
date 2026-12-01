@@ -170,3 +170,15 @@ index 1a0cee1..4bc410a 100644
              if let Some(id) = &plan.request.activate_muted {
                  registry.preparations.remove(id);
              }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -610,7 +610,7 @@
+     pub(super) id: u128,
+     conversation: ConversationId,
+     session: SessionId,
+-    policy: Arc<dyn MediaPolicy>,
++    pub(super) policy: Arc<dyn MediaPolicy>,
+     pub(super) rate: u32,
+     pub(super) selections:
+         Mutex<BTreeMap<ConnectionId, Arc<super::selection_intent::SelectionProgram>>>,
