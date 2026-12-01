@@ -10,6 +10,7 @@ import {closeOwnedChromium} from '../lib/browser_owned_chromium.mjs';
 
 let input='';for await(const part of process.stdin){input+=part;assert.ok(input.length<=65536);}
 const spec=JSON.parse(input);
+spec.verifyBridgeOverlap=process.env.CONNECT_VERIFY_BRIDGE_OVERLAP==="1";
 assert.equal(spec.format,'connect/chromium-original-public-b-roundtrip-integration/1');
 assert.equal(spec.operationId,'browser-wire-public-b-roundtrip');
 assert.equal(spec.actors.length,3);assert.equal(spec.sessions.length,2);
@@ -181,6 +182,7 @@ try{
   const continuation=BrowserClient.prototype.requestReplacementContinuation;
   const NativePeer=globalThis.RTCPeerConnection,begin=BrowserRtcConnection.begin,beginReplacement=BrowserRtcConnection.beginReplacement;
   const nativeFrame=HTMLVideoElement.prototype.requestVideoFrameCallback,nativeDraw=CanvasRenderingContext2D.prototype.drawImage;
+  const incumbentVideoByOperation=new Map(),incumbentVideoByConnection=new Map();
   const peers=new Map(),decoded=new Map(),warm=new Map(),phases=new Map(),publicMarkers=new Map(),publicDraws=new Map(),renderTargets=new Map(),publicReadyCalls=new Map(),privateReadyCalls=new Map();
   let arming=null;
   globalThis.RTCPeerConnection=class extends NativePeer {
@@ -195,7 +197,7 @@ try{
     try{const tracks=element.srcObject instanceof MediaStream?element.srcObject.getVideoTracks():[];
     if(tracks.length===1){const track=tracks[0];const matches=[...peers].flatMap(([id,peer])=>peer.getTransceivers().filter(t=>t.receiver.track===track).map(t=>({id,peer,transceiver:t})));
      check(matches.length===1&&typeof matches[0].transceiver.mid==='string','actual original receiver/track/MID per decoded callback');
-     let value=decoded.get(track);if(!value){check(decoded.size<16,'bounded original video elements');value={element,track,...matches[0],callbacks:0};decoded.set(track,value);}
+     let value=decoded.get(track);if(!value){check(decoded.size<16,'bounded original video elements');value={element,track,...matches[0],callbacks:0,first:performance.now()};decoded.set(track,value);}
      check(value.element===element&&value.callbacks<50000,'one original decoder element per track and bounded callbacks');value.callbacks++;value.last=performance.now();
     }
     }catch(error){invalid(`native callback ownership: ${String(error.message).slice(0,120)}`);}
@@ -229,7 +231,20 @@ try{
    warm.set(scope.connid,value);publicMarkers.set(scope.operation_id,{bytes:snapshot,marker:structuredClone(marker),phase:structuredClone(phase)});
    const match=new RegExp('^'+spec.operationId+'-([01])-([01])$').exec(scope.operation_id);check(match,'one original test Root');
    const cutoff=performance.now()+options.timeoutMs;
-   return globalThis.terminalCheckpoint(`before-public-ready-${match[1]}-${match[2]}`,{operation_id:scope.operation_id,record_id:marker.operation_record_id,connection_id:scope.connid,marker:structuredClone(marker),phase,native:{mid:transceiver.mid,track_id:track.id,decoded_callbacks:value.callbacks}},options.timeoutMs).then(()=>{
+   const overlap=async()=>{
+    if(!spec.verifyBridgeOverlap)return undefined;
+    const sample=incumbentVideoByOperation.get(scope.operation_id);
+    check(sample&&current.webrtc_public_video_bridge?.decoded_ready,'signed pre-cut bridge decode before checking overlap');
+    const decodedAt=performance.now(), initial=sample.frames;
+    await wait(()=>sample.frames>=initial+3,Math.min(cutoff,decodedAt+250),'incumbent kept presenting changing source video after candidate decoded');
+    check(value.first>=sample.started&&sample.last>value.first,'incumbent presented source pixels after the first successor decode');
+    check(sample.maxGap<=250,'incumbent source video remained continuous during bridge conversion');
+    return {incumbent_connection_id:sample.id,frames_through_ready:sample.frames,
+     frames_after_candidate_decoded:sample.frames-initial,max_gap_ms:sample.maxGap,
+     candidate_decoded_callbacks:value.callbacks,first_candidate_decode_ms:value.first-sample.started,
+     last_incumbent_frame_ms:sample.last-sample.started};
+   };
+   return overlap().then(incumbent_overlap=>globalThis.terminalCheckpoint(`before-public-ready-${match[1]}-${match[2]}`,{operation_id:scope.operation_id,record_id:marker.operation_record_id,connection_id:scope.connid,marker:structuredClone(marker),phase,native:{mid:transceiver.mid,track_id:track.id,decoded_callbacks:value.callbacks},incumbent_overlap},Math.floor(cutoff-performance.now()))).then(()=>{
     const remaining=Math.floor(cutoff-performance.now());check(remaining>0&&!options.signal?.aborted,'SAME original send cutoff after test checkpoint');
     check(peers.get(scope.connid)===peer&&peer.getTransceivers().filter(t=>t.mid===phase.binding.mid).length===1&&peer.getTransceivers().find(t=>t.mid===phase.binding.mid)===transceiver&&transceiver.receiver.track===track&&track.readyState==='live'&&decoded.get(track)===value,'same actual B pointers remain current across fixture checkpoint');
     const work=continuation.call(this,type,payload,scope,{...options,timeoutMs:remaining});return observeOriginalContinuation(work,type,scope.operation_id,scope);
@@ -292,6 +307,11 @@ try{
      if(!(Math.abs(pixel[0]-mark)<12&&Math.abs(pixel[1]-mark)<12)){invalid('actual selected source pixels');return;}
      const moving=ctx.getImageData(0,8,16,1).data,p=progress.get(id);
      if(p.lastPixels&&moving.some((v,n)=>v!==p.lastPixels[n]))p.changing++;
+     const sample=incumbentVideoByConnection.get(id);
+     if(sample&&p.lastPixels&&moving.some((v,n)=>v!==p.lastPixels[n])){
+      sample.maxGap=Math.max(sample.maxGap,at-sample.last);
+      sample.last=at;sample.frames++;
+     }
      p.lastPixels=[...moving];p.video++;p.lastVideo=at;
     }
    });
@@ -352,7 +372,15 @@ try{
      const view=await sourceSession.refresh(options()),source=await before.connection.refresh(options());
      check(source.generation===phase+1,'exact original source generation');
      const streams={audio:`browser-wire-${phase}-${sid}-audio`,send:`browser-wire-${phase}-${sid}-video`,receive:`browser-wire-${phase}-${sid}-incoming`};
+     if(spec.verifyBridgeOverlap){
+      const id=before.connection.id, last=progress.get(id).lastVideo;
+      check(last!==null,'incumbent video is already playing');
+      const sample={id,last,started,frames:0,maxGap:0};
+      incumbentVideoByOperation.set(operationId,sample);
+      incumbentVideoByConnection.set(id,sample);
+     }
      const operation=await before.connection.replaceDevice({retain:retain.connection.id,target:{endpoint:targetEndpoint},expectedTopologyRevision:view.topologyRevision,
+      ...(spec.verifyBridgeOverlap?{receiverVideoBridge:true}:{}),
       video:{publications:[{previous:before.send,replacement:streams.send}],receivers:[{previous:before.receive,replacement:streams.receive}]}},
       {...options(),operationId});
      const reference=operation.referenceJson();
