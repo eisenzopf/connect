@@ -1,0 +1,1253 @@
+{
+  "baseline": "88f0f627",
+  "baseline_test_count": 1946,
+  "baseline_failures": 121,
+  "counts": {
+    "verified-equivalent-renamed": 2,
+    "verified": 119
+  },
+  "tests": [
+    {
+      "test": "authority_fences::tests::actual_child_process_revocation_waits_for_parent_delivery_guard_and_admin_open_preserves_runtime",
+      "status": "verified-equivalent-renamed",
+      "owner": "integration_audit",
+      "receipts": [
+        "external_administration_refuses_live_write-a72b0038.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "current_test": "authority_fences::tests::external_administration_refuses_live_write_and_local_revoke_waits_for_delivery",
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "authority_fences::tests::cross_process_writer_invalidates_live_snapshot_and_waits_for_original_io",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "cross_process_writer-15ed6220.log",
+        "cross_process_writer-a72b0038.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "authority_fences::tests::cross_process_writer_preserves_disjoint_snapshot_without_rederivation",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "cross_process_writer-15ed6220.log",
+        "cross_process_writer-a72b0038.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "authority_fences::tests::mutations::owner_and_narrow_invocation_artifact_deletion_share_the_ordinary_write_fence",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "task-artifact-delete-71108a35.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_historical_receipts_defer_live_read_and_foreign_sql_then_reuse_same_capture",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_provider_captured_observation_survives_revocation_but_never_authorizes_more_io",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_provider_failure_observations_are_visible_and_cannot_be_overwritten_by_an_ack",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_provider_preserves_one_creation_original_selection_and_exact_ack",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical_identity",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::assistant_rejection_and_cleanup_defer_live_read_then_preserve_original_capture_after_revocation",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::activity_busy_preserves_cursor_and_synchronous_closure_hides_buffer_without_cleanup_sql",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::observation_source_is_captured_generation_audience_and_cannot_be_rebound_as_generic",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::original_memory_interval_publishes_without_reentering_behind_a_waiting_writer",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::provider_end_stops_publishing_and_hides_buffer_while_native_connection_remains_current",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::revoked_history_hides_already_buffered_derived_content_without_retiring_native_source",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::source_requires_committed_exact_ack_and_cannot_borrow_another_instance_receipt",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::uncertain_update_blocks_observation_reads_even_when_initial_receipt_stays_delivered",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::work_sources::committed_question_work_labels_are_exact_and_require_actual_export",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::work_sources::current_task_inspection_revocation_hides_labels_and_prevents_rebinding_after_prune",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::observation_sources::work_sources::pruned_closed_route_cannot_drop_work_or_activity_or_become_generic",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::every_earlier_update_remains_authorized_when_its_source_falls_out_of_latest_context",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::failed_or_uncertain_update_blocks_memory_and_exact_late_observations_never_create_another_attempt",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::fresh_update_read_cannot_renew_an_expired_original_control_cutoff",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::initialization_reserves_inline_export_before_reference_and_never_repeats_or_downgrades",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::unknown_inline_creation_keeps_possible_export_visible_without_an_adoptable_instance",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::update_begin_drains_original_memory_reader_and_returns_custody_before_fresh_io_read",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::update_begun_read_refuses_changed_authority_but_original_no_io_receipt_can_settle",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::update_historical_capture_defers_original_read_and_records_after_revocation_without_reexport",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::update_prebegin_retry_preserves_original_cutoff_and_stops_after_one_export",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::update_recovery_is_metadata_only_and_distinguishes_zero_io_from_possible_export",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::phases::updates_freeze_independent_receipts_and_replay_without_overwriting_initial_selection",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::assistant_context::routed_assistant_creation_rechecks_route_after_preparation_before_possible_provider_io",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::assistant_context::-15ed6220.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::handoff_lifetimes::handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenance_after_source_departure",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenance_after_source_departure-a72b0038.log",
+        "private-handoff-existing-ee88f2df.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::media_authority::packet_reads::native_packet_pair_owned_file_custody_cannot_supply_target_named_permission",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "media_authority::packet_reads-9aa7277d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::media_authority::packet_reads::native_packet_pair_owned_reader_cannot_extend_original_source_expiry",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "media_authority::packet_reads-9aa7277d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::media_authority::packet_reads::native_packet_pair_rederives_exact_target_under_owned_source_reader_and_queued_writer",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "media_authority::packet_reads-9aa7277d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::native_rejection::trusted_native_planner_can_refuse_only_an_unattempted_offer_and_rolls_back_failed_fanout",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::native_rejection::-2841a812.log",
+        "final-clean-historical-121-b2fb4a6d.log",
+        "native-rejection-ce88574c.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::private_consultation::private_native_leg_has_one_reserved_candidate_and_fences_changed_endpoint_revision",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::private_consultation::-9aa7277d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::private_consultation::private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_source",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::private_consultation::-9aa7277d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::private_consultation::private_native_leg_refuses_changed_parent_authority_and_cannot_convert_an_existing_public_slot",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::private_consultation::-9aa7277d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::private_consultation::registered_native_presence_preserves_original_endpoint_device_before_allocation",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "connection_control::tests::private_consultation::-9aa7277d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::replacement_sources::commit::diagnostics::captured_projection_drains_brief_primary_sql_exclusion_within_original_admission_budget",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sql-holder-deterministic-1-42cae325.log",
+        "sql-holder-deterministic-2-42cae325.log",
+        "sql-holder-deterministic-3-42cae325.log",
+        "sql-holder-deterministic-4-42cae325.log",
+        "sql-holder-deterministic-5-42cae325.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::replacement_sources::commit::scene_unary::completed_packet_capture_does_not_reuse_operator_endpoint_key_or_cancel_authority",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-blockers-b2fb4a6d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::replacement_sources::start::receiver_epoch::private_receiver_epoch_eligibility_ends_when_the_same_movement_commit_starts",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "private_receiver_epoch_eligibility_-2841a812.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::replacement_sources::start::receiver_epoch::private_receiver_epoch_eligibility_observes_current_authority_and_original_root",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "private_receiver_epoch_eligibility_-2841a812.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation-2841a812.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::answer::private_answer_accepted_replay_rechecks_current_authority_without_erasing_consent",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::answer::private_answer_backup_preserves_consent_detects_its_tampering_and_fences_old_runtime",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::answer::private_answer_sql_requires_exact_original_consent_and_keeps_it_immutable",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::answer::private_answer_withdrawal_preserves_actual_fact_without_acceptance_or_ready_publication",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_current_authority_is_rechecked_before_every_allocation_and_signal_interval",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_intent_cannot_retire_through_unused_metadata_cleanup_or_redial_after_abandon",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_parent_recovery_preserves_pending_custody_without_synthetic_completion",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_pending_allocation_prevents_false_parent_failure_until_owned_cleanup",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_pending_child_is_excluded_from_terminal_parent_purge_selection",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_prepare_refuses_claimed_root_and_receipt_capacity_without_partial_intent",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::private_call_sql_parent_binding_refuses_forged_audience_epoch_and_endpoint",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::private_admission_rechecks_original_authority_and_cannot_outlive_root_claim",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::private_ready_cleanup_records_original_absence_after_revocation_and_cannot_reopen",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::private_ready_is_not_public_reconnect_coverage_when_public_connections_are_lost",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::scheduling::sip_ready_hint_needs_current_named_consult_authority_and_owns_no_idle_reader",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::scheduling::sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_retirement",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::source::private_sip_captured_revision_and_cleanup_keep_original_kind_without_reauthorizing_it",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::source::private_sip_metadata_rechecks_own_keys_endpoint_device_presence_and_original_runtime",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::initial::readiness::source::private_sip_physical_metadata_is_independent_of_ended_controller_execution_but_grants_no_io",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-initial-38-0ac36762.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::scheduling::native_ready_hint_still_requires_the_original_registered_private_candidate",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::scheduling::reserved_sip_metadata_excludes_generic_execution_and_compensation_before_any_child",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::scheduling::sip_ready_hint_refuses_public_sibling_and_unobserved_ready_metadata_without_effects",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_cannot_rebind_to_a_later_membership_epoch",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_capacity_refusal_and_unused_retirement_do_not_leak_slots",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_cleanup_refuses_foreign_owner_or_observed_physical_custody",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_is_immutable_and_retirement_survives_revocation_without_resurrection",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_original_scope_must_authorize_both_private_identities",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_rechecks_each_authority_and_exact_endpoint_and_epoch",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-recheck-isolated-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "connection_control::tests::sip_consultation::sip_reservation_refuses_unknown_physical_custody_before_creating_a_slot",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "final-clean-historical-121-b2fb4a6d.log",
+        "sip-reservation-siblings-339fe0db.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::agent_capabilities_and_reported_results_do_not_execute_or_confirm_effects",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_operations",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::operation_progress_preserves_original_fact_state_and_is_not_a_public_room_event",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::original_resource_versions_provenance_and_owner_correlation_survive_later_changes",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::queued_observations_and_old_publishers_fail_after_connection_generation_or_credential_changes",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::slow_observation_consumers_resync_with_bounded_memory_without_private_gap_counts",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::source_scope_plan_matches_visible_topology_without_rendering_connection_children",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::source_scope_planning_keeps_the_snapshot_byte_bound_without_rendering_children",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::speech_observations_are_explicit_and_membership_readmission_cannot_reopen_a_frozen_route",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "events::tests::transient_sources_bind_scope_provenance_private_audience_and_declared_capabilities",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "peer_authority::tests::conversation_receipt_projection_retains_new_current_member_identity",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "peer_authority::tests::multi_credential_snapshot_keeps_each_credentials_projection_revalidation",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "peer_authority::tests::session_control::cancelled_invitation_observation_requires_its_exact_current_recipient_read_union",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "peer_authority::tests::session_control::invitation_relays_require_original_caller_receipt_current_key_scope_and_exact_read_proof",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "provider_dispatch::tests::current_source_changes_between_claim_and_dispatch_deny_without_admission",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/00.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "provider_dispatch::tests::dispatch_deadline_is_bounded_by_the_original_credential_expiry",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/01.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "provider_dispatch::tests::restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/02.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "provider_reconciliation::tests::status_deadline_uses_original_source_credential_expiry_without_changing_the_attempt",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/03.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "session_control::tests::current_session_participant_can_end_with_only_named_permission_and_replay_requires_current_rights",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "session_control::tests::invitation_metadata_requires_current_target_permission_and_source_ceiling",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "session_control::tests::terminal_session_journal_keeps_original_metadata_for_each_authorized_recipient",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "final-clean-blockers-b2fb4a6d.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "sessions::lifetime_tests::lost_membership_unknown_and_storage_failure_never_classify_as_terminal",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "sessions::presence_tests::four_party_presence_authorizes_current_members_and_removal_is_isolated",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "sessions::presence_tests::missing_invitation_presence_rolls_back_accept_and_retains_rejection",
+      "status": "verified",
+      "owner": "ephemeral_store",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/journal-session-fixture-writers/.local/journal-session-verification/exact-20-40cb9346.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::grant_boundaries::lost_membership_and_removed_issuer_operations_deny_previous_authority",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::media_authority::expiry_and_membership_loss_deny_before_physical_voice_dispatch",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::media_context::current_revocation_and_terminal_task_prevent_new_voice_context_intents",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::media_context::native_voice_selection_preserves_budget_and_conversation_boundary_without_owner_cursor",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::media_context::storage_failure_rolls_back_voice_intent_and_allows_definite_local_retry",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::media_context::voice_context_uses_invocation_ceiling_and_persists_exact_source_selection",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::native_reply::unknown_wrong_conversation_undelivered_and_ambiguous_questions_do_not_mutate",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::native_resource_boundaries::native_provider_route_cannot_inherit_the_owners_broader_context_projection",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::native_resources::participant_role_and_task_provenance_allow_only_the_bound_session",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-inbound-after-shared-writer-339fe0db.log",
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::native_resources::resource_reauthorization_observes_current_revocation_task_and_parent_state",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::recall_authority::current_grant_and_backing_authority_apply_to_every_continuation_page",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::recall_sources::missing_message_source_is_explicit_and_does_not_prevent_later_recall",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "tasks::tests::retained_inspection::retained_inspection_still_requires_current_reader_scope_owner_membership_and_lifetime",
+      "status": "verified",
+      "owner": "integration_audit",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/task-sip-scene-failure-batch.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::administration_child_get_retry_and_claim_preserve_live_transition_worker",
+      "status": "verified-equivalent-renamed",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/04.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "current_test": "transitions::tests::administration_child_cannot_adopt_live_transition_worker",
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::authority_tests::operation_get_and_admission_replay_fence_lazy_recovery_without_resubmission",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/05.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_again",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/06.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::consultation::consultation_cannot_treat_a_declared_ready_row_as_a_settled_native_retained_route",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/07.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_ids",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/08.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_partial_local_commit",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/09.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/10.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    },
+    {
+      "test": "transitions::tests::stable_owner_replay_conflict_current_scope_and_connection_epoch_are_enforced",
+      "status": "verified",
+      "owner": "root",
+      "receipts": [
+        "/Volumes/LaCie/Connect-G6-058/provider-transition-followups/.local/provider-transition-fixed-40cb9346/11.log",
+        "final-clean-historical-121-b2fb4a6d.log"
+      ],
+      "clean_batch": "b2fb4a6d"
+    }
+  ],
+  "clean_batch": {
+    "source": "b2fb4a6d7bd0f6d8395280cd8bbb39a3a2c49cc1",
+    "binary": "/private/tmp/connect-store-b2fb4a6d.zr6swj6n/connect_store",
+    "sha256": "965d24ba6efd5e816df44f7df3f864e3a264c9655b530b90d53352eb9092f7ae"
+  },
+  "scope": "Clean serial Mac Store component recovery; not full Store suite, signed whole-server, cell, or matrix qualification.",
+  "verified_at": "2026-12-01T23:40:22.863672+00:00",
+  "integration": "Changes cherry-picked into final-route-integration through a3f17e13; combined server and SDK proofs pending.",
+  "binary": {
+    "path": "/private/tmp/connect-store-b2fb4a6d.zr6swj6n/connect_store",
+    "sha256": "965d24ba6efd5e816df44f7df3f864e3a264c9655b530b90d53352eb9092f7ae"
+  },
+  "log": {
+    "path": "/Volumes/LaCie/Connect-G6-058/sip-programme-installation/.local/sip-verification/final-clean-historical-121-b2fb4a6d.log",
+    "sha256": "b414ef9f51e8cda79bfab0cdb92ecb1f40aff2e725a428f5f342a55f982b07e8"
+  },
+  "unchanged_requirements": [
+    "Exact current authorization and installation ownership remain enforced.",
+    "Immutable row checks run under genuine Writers so an infrastructure refusal cannot masquerade as a domain refusal.",
+    "Original control operation identity, expiry and media assertions remain."
+  ]
+}
