@@ -332,8 +332,19 @@ impl Policy {
                 RtpRouteSelection::Receive(vec![edge.clone()]),
             ));
         }
-        if selections.is_empty() {
-            return Ok(cut);
+        let has_publisher = selections
+            .iter()
+            .any(|(_, _, selection)| matches!(selection, RtpRouteSelection::Publish(_)));
+        if !has_publisher {
+            let retired = group
+                .routes
+                .snapshot()
+                .is_ok_and(|routes| routes.values().all(|route| route.selection.is_retired()));
+            return if selections.is_empty() && retired {
+                Ok(cut)
+            } else {
+                Err(connect_protocol::Error::forbidden())
+            };
         }
         let requests = selections
             .iter()

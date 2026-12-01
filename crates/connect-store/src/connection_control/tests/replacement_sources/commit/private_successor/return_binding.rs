@@ -244,7 +244,15 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
         )
         .unwrap()
         .into_iter()
-        .map(|permit| permit.into_binding(()))
+        .map(|permit| {
+            let facts = permit.facts();
+            assert!(facts.target().private_consultation.is_none());
+            assert!(!facts.target().handoff_preparation);
+            assert!(facts
+                .source()
+                .is_none_or(|source| source.private_consultation.is_none()));
+            permit.into_binding(())
+        })
         .collect::<Vec<_>>();
     drop(held);
     let observed = consultation_returns::observation(&plan);

@@ -60,7 +60,19 @@ impl PrivateReturn {
         let physical = |origin: &NativeMediaOrigin| {
             check_original_runtime(origin, owner)?;
             if origin.connection_id() == primary {
-                returns::closure_facts(store, c, origin)
+                let (mut view, scopes, expires_at) = returns::closure_facts(store, c, origin)?;
+                if view.handoff_preparation
+                    || view
+                        .private_consultation
+                        .as_deref()
+                        .is_some_and(|record| record != self.consultation)
+                {
+                    return Err(Error::forbidden());
+                }
+                // The matched Return closes only its original private
+                // context. Nobody else's pending preparation is reopened.
+                view.private_consultation = None;
+                Ok((view, scopes, expires_at))
             } else {
                 ordinary_origin(store, c, origin)?;
                 facts_for_with_runtime(store, c, origin, ReadPurpose::Media, Some(owner))
