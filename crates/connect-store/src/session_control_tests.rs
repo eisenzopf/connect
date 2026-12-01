@@ -1465,9 +1465,18 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
         .events
         .iter()
         .any(|e| matches!(&e.data,JournalData::SessionEnded(fact)if fact==&facts[0])));
-    let c = f.store.connection().unwrap();
-    c.execute("UPDATE credentials SET operations='[\"conversation.get\",\"conversation.subscribe\"]' WHERE id=?1",[&f.keys[1]]).unwrap();
-    drop(c);
+    {
+        let scope = AuthorityScope::identity(&f.ids[1], AuthorityMode::Write).unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        f.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET operations='[\"conversation.get\",\"conversation.subscribe\"]' WHERE id=?1",
+                [&f.keys[1]],
+            )
+            .unwrap();
+    }
     match f.store.conversation_events(
         &f.keys[1],
         &f.cid,
