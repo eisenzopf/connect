@@ -242,9 +242,14 @@ pub(crate) fn prepare_ephemeral_operator(
             "Ephemeral bootstrap directory must be private to the current user"
         );
     }
-    let root = tempfile::Builder::new()
-        .prefix("connect-ephemeral-")
-        .tempdir_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("connect-ephemeral-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let root = builder.tempdir_in(parent)?;
     let directory = root.path();
     private_write(&directory.join("certificate.der"), certificate)?;
     let signing = rcgen::KeyPair::try_from(signing_secret)?;

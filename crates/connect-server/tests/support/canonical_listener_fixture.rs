@@ -178,9 +178,15 @@ impl Fixture {
         parent: Option<&Path>,
         ephemeral: bool,
     ) -> Self {
+        let mut directory = tempfile::Builder::new();
+        #[cfg(unix)]
+        if ephemeral {
+            use std::os::unix::fs::PermissionsExt;
+            directory.permissions(std::fs::Permissions::from_mode(0o700));
+        }
         let mut temp = match parent {
-            Some(parent) => tempfile::tempdir_in(parent).unwrap(),
-            None => tempfile::tempdir().unwrap(),
+            Some(parent) => directory.tempdir_in(parent).unwrap(),
+            None => directory.tempdir().unwrap(),
         };
         if parent.is_some()
             || std::env::var("CONNECT_GATE6_KEEP_LISTENER_STATE").as_deref() == Ok("1")

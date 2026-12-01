@@ -21,6 +21,14 @@ use std::{
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+fn private_runtime_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 async fn enroll_signed_peer(operator: &Path, key_root: &Path) -> CanonicalClientConfig {
     let mut peer = CanonicalClientConfig::load(operator).unwrap();
     let application =
@@ -102,7 +110,7 @@ async fn enroll_signed_peer(operator: &Path, key_root: &Path) -> CanonicalClient
 
 #[tokio::test]
 async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
-    let root = tempfile::tempdir().unwrap();
+    let root = private_runtime_dir();
     let config_directory = root.path().join("config");
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
@@ -197,7 +205,7 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
 
 #[tokio::test]
 async fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit() {
-    let root = tempfile::tempdir().unwrap();
+    let root = private_runtime_dir();
     let config_directory = root.path().join("config");
     let address = UdpSocket::bind("127.0.0.1:0")
         .unwrap()
