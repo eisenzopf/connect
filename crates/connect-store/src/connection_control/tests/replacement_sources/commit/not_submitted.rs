@@ -147,10 +147,51 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
             recorded_snapshot
         );
     }
+    let sibling_media =
+        m.f.store
+            .try_native_media_read(&m.sources[1], None)
+            .unwrap();
+    // The exact permit refuses an unrelated effect delta even within the
+    // same original record. The same physical proof can retry afterward.
+    m.f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER candidate_cleanup_unplanned_effect
+             AFTER INSERT ON operation_effects WHEN NEW.compensates_effect_id IS NOT NULL
+             BEGIN
+               UPDATE operation_effects SET provider_ref='unexpected'
+               WHERE operation_record_id=NEW.operation_record_id
+                 AND provider='native-replacement-commit';
+             END;",
+        )
+        .unwrap();
+    assert_eq!(
+        m.f.store
+            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
+            .unwrap_err()
+            .code,
+        "storage-unavailable"
+    );
+    m.f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER candidate_cleanup_unplanned_effect")
+        .unwrap();
+    assert_eq!(
+        Store::inspect_snapshot(m.f.store.path()).unwrap(),
+        recorded_snapshot
+    );
+    assert!(sibling_media.current());
     let settled =
         m.f.store
             .record_native_replacement_started_candidate_stopped(&m.started, &gone)
             .unwrap();
+    assert!(
+        sibling_media.current(),
+        "stopping a never-public candidate must preserve the retained media authority"
+    );
+    drop(sibling_media);
     assert_eq!(settled.state, OperationState::Failed);
     let final_snapshot = Store::inspect_snapshot(m.f.store.path()).unwrap();
     assert_eq!(
@@ -206,6 +247,101 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
         )
         .unwrap();
     assert_eq!(ready, 0);
+}
+
+#[test]
+fn candidate_cleanup_still_records_an_actual_participant_departure() {
+    let m = fixture(true);
+    let read =
+        m.f.store
+            .try_native_replacement_scene_write(&m.origin, &m.sources)
+            .unwrap();
+    let attempt =
+        m.f.store
+            .begin_native_replacement_commit(m.origin.clone(), &read)
+            .unwrap();
+    let gone = Absent(
+        read.media().target().runtime_connection_id.clone(),
+        read.media().target().connection.generation,
+    );
+    let refusal = attempt.not_submitted();
+    drop(read);
+    m.f.store
+        .record_native_replacement_commit_not_submitted(&refusal)
+        .unwrap();
+
+    let departing = &m.sources[1];
+    {
+        // Model a real last-route departure awaiting its lifecycle projection.
+        let writer = m.f.controlled_conversation_writer(0);
+        let mut c = m.f.store.connection_with_authority(&writer).unwrap();
+        let tx = c.transaction().unwrap();
+        crate::session_participant_lifecycle::observed_join(
+            &tx,
+            &m.f.store,
+            departing.conversation_id(),
+            departing.session_id(),
+            departing.participant_id(),
+            departing.membership_epoch(),
+            departing.connection_id(),
+            crate::now() * 1000,
+        )
+        .unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE connections SET state='retired' WHERE id=?1",
+                [departing.connection_id()],
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            !crate::session_participant_lifecycle::reconcile_is_unchanged(
+                &tx,
+                &m.f.store,
+                departing.session_id(),
+            )
+            .unwrap()
+        );
+        tx.commit().unwrap();
+    }
+
+    let read =
+        m.f.store
+            .try_native_media_read(&m.sources[0], None)
+            .unwrap();
+    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    assert_eq!(
+        m.f.store
+            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
+            .unwrap_err()
+            .code,
+        "authority-busy",
+        "a real departure must retain its Conversation writer"
+    );
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    assert!(read.current());
+    drop(read);
+
+    let settled =
+        m.f.store
+            .record_native_replacement_started_candidate_stopped(&m.started, &gone)
+            .unwrap();
+    assert_eq!(settled.state, OperationState::Failed);
+    let c = m.f.store.connection().unwrap();
+    let state: String = c
+        .query_row(
+            "SELECT state FROM session_connected_presence
+             WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",
+            rusqlite::params![
+                departing.session_id(),
+                departing.participant_id(),
+                departing.membership_epoch()
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "left");
 }
 
 #[test]

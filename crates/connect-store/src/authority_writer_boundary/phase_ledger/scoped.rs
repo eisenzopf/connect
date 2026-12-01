@@ -9,6 +9,7 @@ mod retirement;
 pub(crate) use retirement::retire_plan;
 mod initial_receive;
 mod native_offer;
+pub(crate) mod stopped_candidate;
 mod strict_validation;
 mod telephone_programme;
 pub(super) use initial_receive::capture as initial_receive_capture;

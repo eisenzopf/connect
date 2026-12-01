@@ -732,10 +732,11 @@ impl Store {
         let allocated = &a.allocated.attempt;
         let p = &allocated.prepared;
         local_owner(self, &p.owner, &p.runtime)?;
+        let expected = absent.observe()?;
         let super::super::super::native_offers::NativeOfferObservation::Retired {
             runtime_connection_id,
             generation,
-        } = absent.observe()?
+        } = &expected
         else {
             return Err(Error::forbidden());
         };
@@ -744,19 +745,79 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        {
+            let (held, mut c) = self.try_replacement_capture_projection(None, |c| {
+                let row = rows::by_record(c, &p.record)?;
+                let cid = row
+                    .record
+                    .conversation_id
+                    .as_deref()
+                    .ok_or_else(Error::forbidden)?;
+                let mut scopes = crate::authority_admission::conversation_scopes(
+                    c,
+                    cid,
+                    crate::AuthorityMode::Read,
+                )?;
+                scopes.extend([
+                    AuthorityScope::identity(&row.owner, crate::AuthorityMode::Read)?,
+                    AuthorityScope::record(&p.record, crate::AuthorityMode::Write)?,
+                ]);
+                AuthorityScope::merged(&scopes)
+            })?;
+            if let Some(result) =
+                self.replacement_start_stopped_in(&mut c, &held, a, observation, true)?
+            {
+                return Ok(result);
+            }
+        }
+        // The physical observation reads adapter state. Keep it outside
+        // SQLite and the original authority wait.
+        if absent.observe()? != expected {
+            return Err(Error::forbidden());
+        }
         let held = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
-                admission::mutation_row_scopes(&rows::by_record(&c, &p.record)?)
+                let row = rows::by_record(&c, &p.record)?;
+                let mut scopes = admission::mutation_row_scopes(&row)?;
+                scopes.extend(self.native_replacement_bookkeeping_scopes(&c, &p.record)?.2);
+                AuthorityScope::merged(&scopes)
             },
         )?;
         let mut c = self.connection_with_authority(&held)?;
+        self.replacement_start_stopped_in(&mut c, &held, a, observation, false)?
+            .ok_or_else(Error::forbidden)
+    }
+
+    fn replacement_start_stopped_in(
+        &self,
+        c: &mut Connection,
+        held: &Arc<AuthorityGuardSet>,
+        a: &NativeReplacementStartAttempt,
+        observation: Option<&str>,
+        scoped: bool,
+    ) -> Result<Option<OperationRecord>> {
+        use crate::authority_writer_boundary::phase_ledger::{
+            scoped::stopped_candidate::{outcome, Compensation, StoppedCandidate},
+            Key, Stage,
+        };
+        let allocated = &a.allocated.attempt;
+        let p = &allocated.prepared;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &p.record)?;
-        admission::require_row(self, &held, &row)?;
+        admission::require_row(self, held, &row)?;
+        if !scoped {
+            let (_, _, scopes) = self.native_replacement_bookkeeping_scopes(&tx, &p.record)?;
+            if !self.authority_covers(held, &scopes) {
+                return Err(Error::new(
+                    "authority-busy",
+                    "Replacement cleanup authority changed",
+                ));
+            }
+        }
         let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='start' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json IS ?7 AND e.observation_json=?8 AND s.started=1 AND ((?7 IS NOT NULL AND e.state='confirmed') OR (?7 IS NULL AND e.state='unknown')))",params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,observation,a.target],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact || !commit::not_submitted::permits_candidate_cleanup(&tx, &p.record)? {
             return Err(Error::new(
@@ -767,7 +828,7 @@ impl Store {
         let cleanup = format!("nrc_{}", a.attempt);
         let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,p.record,a.effect],|r|r.get(0)).map_err(|_|Error::storage())?;
         if already {
-            return Ok(row.record);
+            return Ok(Some(row.record));
         }
         if !matches!(
             row.record.state,
@@ -775,7 +836,24 @@ impl Store {
         ) {
             return Err(conflict());
         }
-        for (id, effect, provider) in [
+        if scoped {
+            // A matching enrollment is an independent authority dependency of
+            // the original operation even when its subject has no media route.
+            let enrolled: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM client_enrollments e
+                     JOIN operations o ON o.tenant_id=e.tenant_id
+                      AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id
+                     WHERE o.record_id=?1)",
+                    [&p.record],
+                    |row| row.get(0),
+                )
+                .map_err(|_| Error::storage())?;
+            if enrolled {
+                return Ok(None);
+            }
+        }
+        let mut effects = [
             (
                 format!("nrc_{}", p.attempt),
                 &p.effect,
@@ -787,9 +865,15 @@ impl Store {
                 "native-replacement-allocate",
             ),
             (cleanup, &a.effect, "native-replacement-start"),
-        ] {
-            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id) VALUES(?1,?2,?3,?1,'none','confirmed',1,1,?4)",params![id,p.record,provider,effect]).map_err(|_|Error::storage())?;
-        }
+        ]
+        .into_iter()
+        .map(|(id, original, provider)| Compensation {
+            id,
+            original: original.clone(),
+            provider: provider.into(),
+            mark_unknown: false,
+        })
+        .collect::<Vec<_>>();
         let steps = {
             let mut q=tx.prepare("SELECT s.attempt_id,s.effect_id,s.phase FROM native_replacement_media_steps s WHERE s.operation_record_id=?1 AND s.started=1").map_err(|_|Error::storage())?;
             let values = q
@@ -805,21 +889,78 @@ impl Store {
                 .map_err(|_| Error::storage())?;
             values
         };
-        for (attempt, effect, phase) in steps {
-            tx.execute(
-                "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-                [&effect],
+        effects.extend(
+            steps
+                .into_iter()
+                .map(|(attempt, original, phase)| Compensation {
+                    id: format!("nrc_{attempt}"),
+                    original,
+                    provider: format!("native-replacement-{phase}"),
+                    mark_unknown: true,
+                }),
+        );
+        let recorded_at = crate::now();
+        let permit = if scoped {
+            Some(
+                self.authority_writer_boundary
+                    .native_candidate_stopped_ledger(
+                        self,
+                        &tx,
+                        held,
+                        StoppedCandidate {
+                            key: Key {
+                                record: p.record.clone(),
+                                phase: "replacement-candidate-stopped",
+                                stage: Stage::Confirm,
+                                attempt: a.attempt.clone(),
+                                effect: a.effect.clone(),
+                                expected: a.target.clone(),
+                                reservation: p.reservation.clone(),
+                                digest: p.hash.clone(),
+                                runtime: p.runtime.clone(),
+                            },
+                            effects: &effects,
+                            recorded_at,
+                        },
+                    )?,
             )
-            .map_err(|_| Error::storage())?;
-            let id = format!("nrc_{}", attempt);
-            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id) VALUES(?1,?2,?3,?1,'none','confirmed',1,1,?4)",params![id,p.record,format!("native-replacement-{}",phase),effect]).map_err(|_|Error::storage())?;
+        } else {
+            None
+        };
+        for effect in effects {
+            if effect.mark_unknown {
+                tx.execute(
+                    "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
+                    [&effect.original],
+                )
+                .map_err(|_| Error::storage())?;
+            }
+            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,compensates_effect_id) VALUES(?1,?2,?3,?1,'none','confirmed',1,1,?4)",params![effect.id,p.record,effect.provider,effect.original]).map_err(|_|Error::storage())?;
         }
-        tx.execute("UPDATE operations SET state=?2,problem_json=?3 WHERE record_id=?1",params![p.record,if row.record.cancel_requested{"cancelled"}else{"failed"},if row.record.cancel_requested{None}else{Some(serde_json::json!({"code":"native-target-stopped","source":"native-replacement"}).to_string())}]).map_err(|_|Error::storage())?;
+        let (state, problem) = outcome(row.record.cancel_requested);
+        tx.execute(
+            "UPDATE operations SET state=?2,problem_json=?3 WHERE record_id=?1",
+            params![p.record, state, problem],
+        )
+        .map_err(|_| Error::storage())?;
         workers::invalidate(&tx, &p.record)?;
-        native_handoffs::touch(&tx, &p.record, self)?;
+        if scoped {
+            let sid = row
+                .record
+                .session_id
+                .as_deref()
+                .ok_or_else(Error::forbidden)?;
+            if !crate::session_participant_lifecycle::reconcile_is_unchanged(&tx, self, sid)? {
+                // The original departure/reconnect behavior still owns a real
+                // Writer. Roll back this narrow attempt before deriving it.
+                return Ok(None);
+            }
+        }
+        native_handoffs::touch_at(&tx, &p.record, self, recorded_at)?;
         let result = rows::by_record(&tx, &p.record)?.record;
+        drop(permit);
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(result)
+        Ok(Some(result))
     }
 }
 

@@ -123,6 +123,18 @@ impl State {
         })
     }
 
+    pub(crate) fn native_candidate_stopped_ledger<'a>(
+        self: &Arc<Self>,
+        store: &Store,
+        c: &'a Connection,
+        proof: &Arc<AuthorityGuardSet>,
+        change: scoped::stopped_candidate::StoppedCandidate<'_>,
+    ) -> Result<Permit<'a>> {
+        self.original_row_ledger(store, c, proof, || {
+            scoped::stopped_candidate::capture(store, c, proof, change)
+        })
+    }
+
     fn original_row_ledger<'a>(
         self: &Arc<Self>,
         store: &Store,
