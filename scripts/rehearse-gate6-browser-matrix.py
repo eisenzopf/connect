@@ -27,7 +27,7 @@ from lib.package_environment import fixture_environment
 from lib.sealed_executable import seal_executable
 from lib.transport_actors import CONTROLLERS, DEVICES, enroll_actors
 from lib.transport_fixture import materialize, publish, toml_bytes
-from lib.transport_matrix import digest
+from lib.transport_matrix import digest, retained_mac_firefox
 from lib.transport_matrix_execution import browser_cycle_session_owners_verified
 from lib.matrix_browser_capture import BROWSER_CAPTURE_PATH, BrowserCapture
 from lib.rtc_source_frame_witness import PROFILE as RTC_SOURCE_FRAME_PROFILE, finalize as finalize_source_frames
@@ -155,19 +155,19 @@ def close_original_group(owner, *, stop_signal=signal.SIGTERM, timeout=10, coope
 def runtime_spec(args, linux):
     browser = "firefox" if args.transport.startswith("firefox") else "chrome"
     retained = Path.home() / ".codex/worktrees/private-sip-lifetime/Connect/.local/gate-6"
+    contract = json.loads((ROOT / "contracts/gate6-transport-matrix.json").read_text())
+    client_platform = "ubuntu24-arm64" if linux else "macos-arm64"
+    version = contract["expected_browsers_by_client_platform"][client_platform][browser]
     if linux:
         binary = (str(args.firefox or ROOT / ".local/matrix-browser-runtime/firefox/firefox") if browser == "firefox"
                   else str(args.chrome or "/ms-playwright/chromium-1248/chrome-linux-arm64/chrome"))
         playwright = "/opt/connect-browser-tools/node_modules/playwright/index.mjs"
         puppeteer = str(ROOT / ".local/matrix-browser-runtime/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js")
     else:
-        binary = (str(args.firefox or retained / "browser-runtimes/Firefox-158.0.1.app/Contents/MacOS/firefox") if browser == "firefox"
+        binary = (str(args.firefox or retained_mac_firefox(version)) if browser == "firefox"
                   else str(args.chrome or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
         playwright = str(ROOT / "scripts/video/observer-tools/node_modules/playwright/index.mjs")
         puppeteer = str(retained / "browser-bidi-tools/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js")
-    contract = json.loads((ROOT / "contracts/gate6-transport-matrix.json").read_text())
-    client_platform = "ubuntu24-arm64" if linux else "macos-arm64"
-    version = contract["expected_browsers_by_client_platform"][client_platform][browser]
     product = "Mozilla Firefox" if browser == "firefox" else (
         "Google Chrome for Testing" if linux else "Google Chrome")
     expected = product + " " + version

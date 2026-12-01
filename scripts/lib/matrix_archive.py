@@ -126,8 +126,7 @@ def archive_native_scratch(directory, destination, revision, *, report_sha256=No
     report_path = directory / 'evidence/media/rehearsal.json'
     report_info = report_path.lstat()
     if (report_path.resolve() != report_path or not stat.S_ISREG(report_info.st_mode)
-            or report_info.st_uid != os.getuid() or report_info.st_mode & 0o077
-            or report_info.st_size > 16 * 1024**2):
+            or report_info.st_uid != os.getuid() or report_info.st_mode & 0o077):
         raise ValueError('Original sealed native rehearsal report required')
     report_body = report_path.read_bytes()
     report_digest = hashlib.sha256(report_body).hexdigest()

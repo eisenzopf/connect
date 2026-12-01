@@ -19,7 +19,7 @@ import subprocess
 import sys
 import traceback
 
-from lib.transport_matrix import digest, inventory, load_contract
+from lib.transport_matrix import digest, inventory, load_contract, retained_mac_firefox
 from lib.vm_workload_lease import GuardedVmWorkloadLease
 from lib.matrix_storage import (MetadataReserve, StorageAdmissionError, atomic_json,
                                 atomic_bytes, metadata_failure, native_scratch_admission,
@@ -127,7 +127,7 @@ def probe(chrome=None, firefox=None, browser_image=None):
         linux_chrome = Path.home() / ".cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome"
     defaults = {"chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" if system == "Darwin"
                 else str(linux_chrome),
-                "firefox": "/Applications/Firefox.app/Contents/MacOS/firefox" if system == "Darwin" else "firefox"}
+                "firefox": retained_mac_firefox(expected["firefox"]) if system == "Darwin" else "firefox"}
     browsers = {}
     for name, supplied in (("chrome", chrome), ("firefox", firefox)):
         version = command_version([str(supplied or defaults[name]), "--version"])

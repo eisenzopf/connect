@@ -10,6 +10,11 @@ MEDIA_METRIC_SCOPE = "measurable-decoded-quality-source-quanta-diagnostic"
 AUDIO_QUANTUM_SCOPE = "diagnostic-only-source-clock-attribution"
 
 
+def retained_mac_firefox(version):
+    return (Path.home() / ".codex/worktrees/private-sip-lifetime/Connect/.local/gate-6/browser-runtimes"
+            / f"Firefox-{version}.app/Contents/MacOS/firefox")
+
+
 def media_quality_bound(decoded):
     """Prospective scope binding; never reinterpret a historical decoded report."""
     if not isinstance(decoded, dict) or (decoded.get("quality_profile") != MEDIA_QUALITY_PROFILE
