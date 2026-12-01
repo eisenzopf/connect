@@ -4,6 +4,52 @@
 use super::*;
 
 impl Store {
+    pub(crate) fn private_initial_sip_installed_facts(
+        &self,
+        c: &Connection,
+        origin: &InitialTelephoneMediaOrigin,
+        peer: &crate::peer_authority::EstablishedSipPeer,
+    ) -> Result<crate::sip_established::PhoneFacts> {
+        use crate::sip_established::PhoneFacts;
+
+        let (scopes, binding, _) = facts(self, c, origin)?;
+        let expiry = binding["physical_expires_at"]
+            .as_i64()
+            .ok_or_else(Error::storage)?;
+        let p = projection(c, origin, expiry)?;
+        let s = origin.source();
+        let native_identity = &peer.view.session.actor.identity_id;
+        if peer.view.session.session.id != s.session_id
+            || peer.view.session.session.conversation_id != s.conversation_id
+            || !peer.actor.permits_recipient(&s.target.identity_id)
+            || !p.endpoint_actor.permits_recipient(native_identity)
+            || !p.route_actor.permits_recipient(native_identity)
+            || !p.session.media.iter().any(|medium| medium == "audio")
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(PhoneFacts {
+            role: p.role,
+            member: p.member,
+            may_receive: p.endpoint_actor.permits("stream.subscribe"),
+            expires_at: expiry,
+            keys: PhoneFacts::capture_keys(
+                c,
+                origin.record_id(),
+                origin.connection_id(),
+                &s.conversation_id,
+                &s.session_id,
+                &s.target.participant_id,
+                &s.target.identity_id,
+                &s.endpoint_id,
+                &s.device_id,
+                origin.codec(),
+                &[&p.endpoint_actor, &p.route_actor],
+            )?,
+            scopes,
+        })
+    }
+
     pub(crate) fn initial_telephone_private_current_facts(
         &self,
         c: &Connection,

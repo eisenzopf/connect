@@ -1016,6 +1016,13 @@ fn definitions(
                     replacement_victims.as_deref(),
                 ));
             }
+            if programs == WriterPrograms::Current {
+                body.push_str(&super::sip_route_changes::mixed_private_sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                ));
+            }
             let sql = format!(
                 "CREATE TRIGGER {} BEFORE {} ON {quoted} BEGIN {body} END",
                 identifier(&name)?,

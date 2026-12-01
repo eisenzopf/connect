@@ -74,6 +74,10 @@ impl NativePrivateConsultationSeal {
         &self.record
     }
 
+    pub(crate) fn installation_owner(&self) -> Result<Arc<InstallationOwnership>> {
+        self.owner.upgrade().filter(|owner| owner.current()).ok_or_else(Error::forbidden)
+    }
+
     /// Check the exact original reciprocal pair before creating any private
     /// grant. No unused retained endpoint becomes an audio source.
     pub fn selected_pair(&self, target: &str, source: Option<&str>) -> bool {

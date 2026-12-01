@@ -136,3 +136,28 @@ pub(super) fn sql(table: &str, action: &str, collisions: Option<&str>) -> String
     }
     body
 }
+
+/// The private installed grant also reads the exact kind and connected scene
+/// recorded by the acknowledged SIP answer. Stream revision-only changes do
+/// not touch these fields. Reservations and their signed acceptance are
+/// immutable at the database layer.
+pub(super) fn mixed_private_sql(table: &str, action: &str, collisions: Option<&str>) -> String {
+    if table != "initial_telephone_answers" || action != "update" {
+        return String::new();
+    }
+    let mut sql = format!(
+        "SELECT {CHANGE}('sip-record', OLD.operation_record_id, NULL)
+          WHERE OLD.acceptance_kind='private-connection'
+            AND (OLD.acceptance_kind IS NOT NEW.acceptance_kind
+              OR OLD.acceptance_record_id IS NOT NEW.acceptance_record_id
+              OR OLD.codec IS NOT NEW.codec OR OLD.connected_json IS NOT NEW.connected_json);"
+    );
+    if let Some(collisions) = collisions {
+        sql.push_str(&format!(
+            "SELECT {CHANGE}('sip-record', existing.operation_record_id, NULL)
+              FROM initial_telephone_answers existing WHERE ({collisions})
+                AND existing.acceptance_kind='private-connection';"
+        ));
+    }
+    sql
+}

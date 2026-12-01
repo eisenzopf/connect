@@ -14,6 +14,9 @@ use connect_protocol::{Error, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
+mod private_audio;
+pub use private_audio::SipPrivateRequest;
+
 pub struct SipEstablishedMedia<T> {
     route: Arc<Route>,
     payload: T,

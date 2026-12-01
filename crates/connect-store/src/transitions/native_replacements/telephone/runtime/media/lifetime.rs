@@ -86,6 +86,10 @@ impl TelephoneMediaOrigin {
 }
 
 impl TelephoneMediaRead {
+    pub(crate) fn origin(&self) -> &TelephoneMediaOrigin {
+        &self.origin
+    }
+
     pub(crate) fn interval(&self) -> &Arc<crate::AuthorityGuardSet> {
         &self._interval
     }

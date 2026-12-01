@@ -1,0 +1,167 @@
+//! Install only an independently authorized phone in the exact private pair.
+use super::*;
+use crate::{
+    connection_control::private_consultation::active, NativeConsultationRead,
+    NativePrivateConsultationSeal, SipAudienceRead,
+};
+
+#[derive(Clone)]
+pub struct SipPrivateRequest {
+    pub phone: SipCutPeer,
+    pub native: Arc<NativeMediaOrigin>,
+    pub phone_audio: EstablishedRtpFormat,
+    pub native_audio: EstablishedRtpFormat,
+}
+
+impl SipPrivateRequest {
+    fn capture(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+        private: &NativePrivateConsultationSeal,
+    ) -> Result<Checked> {
+        if !private.selected_pair(
+            self.phone.connection_id(),
+            Some(self.native.connection_id()),
+        ) {
+            return Err(Error::forbidden());
+        }
+        let peer = store.established_sip_peer_private(
+            c,
+            &self.native,
+            owner,
+            &self.native_audio,
+            private,
+        )?;
+        let phone = if let SipCutPeer::Initial(origin) = &self.phone {
+            if origin.source().is_private_candidate() {
+                if origin.source().parent.record_id() != private.record_id() {
+                    return Err(Error::forbidden());
+                }
+                store.private_initial_sip_installed_facts(c, origin, &peer)?
+            } else {
+                self.phone.facts(store, c, Some(&peer))?
+            }
+        } else {
+            self.phone.facts(store, c, Some(&peer))?
+        };
+        let codec = match &self.phone {
+            SipCutPeer::Initial(origin) => origin.codec(),
+            SipCutPeer::Established(origin) => &origin.snapshot().media.codec,
+        };
+        if !phone.may_receive
+            || !peer.may_subscribe
+            || phone.role == "observer"
+            || self.phone_audio != EstablishedRtpFormat::new("audio", codec)?
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Checked {
+            phone,
+            peer: Some(peer),
+        })
+    }
+
+    fn matches_held_phone(&self, expected: &PhoneFacts, actual: &SipAudienceRead) -> bool {
+        let (same, role) = match (&self.phone, actual) {
+            (SipCutPeer::Initial(origin), SipAudienceRead::Initial(actual)) => (
+                std::ptr::eq(origin.as_ref(), actual.origin()),
+                actual.role(),
+            ),
+            (SipCutPeer::Established(origin), SipAudienceRead::Established(actual)) => (
+                std::ptr::eq(origin.as_ref(), actual.origin()),
+                actual.role(),
+            ),
+            _ => return false,
+        };
+        same && role == expected.role && actual.member() == &expected.member && actual.may_receive()
+    }
+}
+
+impl Store {
+    /// While planning still owns the exact two-way private scene, stage the
+    /// installed reciprocal SIP/native authorization. The host publishes it
+    /// with the same Core cut that selects the two actual audio ports.
+    pub fn stage_sip_private_audio(
+        &self,
+        request: &SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>,
+        read: &NativeConsultationRead,
+    ) -> Result<SipCutPermit> {
+        if !read.current() || read.origin().record_id() != private.record_id() {
+            return Err(Error::forbidden());
+        }
+        let native = request.native.connection_id();
+        let phone = request.phone.connection_id();
+        let (phone_read, native_read) = read
+            .sip_receive(native, phone)
+            .ok_or_else(Error::forbidden)?;
+        let (reverse_phone, reverse_native) =
+            read.sip_send(phone, native).ok_or_else(Error::forbidden)?;
+        if !std::ptr::eq(phone_read, reverse_phone) || !std::ptr::eq(native_read, reverse_native) {
+            return Err(Error::forbidden());
+        }
+        let owner = private.installation_owner()?;
+        let c = self.try_connection()?;
+        let facts = Arc::new(request.capture(self, &c, &owner, private)?);
+        if !request.matches_held_phone(&facts.phone, phone_read)
+            || !facts.matches_native(Some(native_read))
+            || !self.private_sip_interval_covers(native_read.interval(), &facts)
+        {
+            return Err(Error::forbidden());
+        }
+        self.publish_private_sip_cut(&owner, facts, request, private)
+    }
+
+    /// Renew only the unchanged physical pair after its real private media
+    /// proof. Prepared and Started rows alone cannot grant the longer epoch.
+    pub fn install_confirmed_sip_private_audio(
+        &self,
+        request: &SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>,
+    ) -> Result<SipCutPermit> {
+        let owner = private.installation_owner()?;
+        let scopes = {
+            let c = self.try_connection()?;
+            let facts = request.capture(self, &c, &owner, private)?;
+            let mut scopes = facts.phone.scopes;
+            scopes.extend(facts.peer.ok_or_else(Error::forbidden)?.scopes);
+            AuthorityScope::merged(&scopes)?
+        };
+        let held = self.try_acquire_authority(&scopes)?;
+        let c = self.try_connection()?;
+        if active::current_installed(self, &c, private.record_id())?.is_none() {
+            return Err(Error::forbidden());
+        }
+        let facts = Arc::new(request.capture(self, &c, &owner, private)?);
+        if !self.private_sip_interval_covers(&held, &facts) {
+            return Err(Error::forbidden());
+        }
+        self.publish_private_sip_cut(&owner, facts, request, private)
+    }
+
+    fn private_sip_interval_covers(&self, held: &AuthorityGuardSet, checked: &Checked) -> bool {
+        self.authority_covers(held, &checked.phone.scopes)
+            && checked
+                .peer
+                .as_ref()
+                .is_some_and(|peer| self.authority_covers(held, &peer.scopes))
+    }
+
+    fn publish_private_sip_cut(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        checked: Arc<Checked>,
+        request: &SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>,
+    ) -> Result<SipCutPermit> {
+        let request = request.clone();
+        let private = private.clone();
+        let binding =
+            self.publish_sip_checked(owner, checked.clone(), (), move |store, c, owner| {
+                request.capture(store, c, owner, &private)
+            })?;
+        Ok(SipCutPermit { binding, checked })
+    }
+}

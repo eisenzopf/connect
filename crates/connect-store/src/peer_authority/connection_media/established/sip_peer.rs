@@ -79,18 +79,63 @@ impl Store {
                 subscription_permission(c, origin)?,
             )
         };
+        if view.private_consultation.is_some() {
+            return Err(Error::forbidden());
+        }
+        self.sip_peer_from_facts(
+            c,
+            origin,
+            format,
+            view,
+            scopes,
+            expires_at,
+            may_subscribe,
+            BTreeSet::new(),
+        )
+    }
+
+    pub(crate) fn established_sip_peer_private(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+        format: &EstablishedRtpFormat,
+        private: &NativePrivateConsultationSeal,
+    ) -> Result<EstablishedSipPeer> {
+        let facts = private.checked_route(self, c, origin, None, owner)?;
+        self.sip_peer_from_facts(
+            c,
+            origin,
+            format,
+            facts.target,
+            facts.scopes,
+            facts.captured.expires_at,
+            facts.may_subscribe,
+            facts.keys,
+        )
+    }
+
+    fn sip_peer_from_facts(
+        &self,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        format: &EstablishedRtpFormat,
+        view: PeerConnectionProjection,
+        scopes: Vec<AuthorityScope>,
+        expires_at: i64,
+        may_subscribe: bool,
+        mut keys: BTreeSet<Key>,
+    ) -> Result<EstablishedSipPeer> {
         if !matches!(
             view.endpoint_transport,
             EndpointTransport::Quic | EndpointTransport::Webrtc | EndpointTransport::Webtransport
-        ) || view.private_consultation.is_some()
-            || view.handoff_preparation
+        ) || view.handoff_preparation
             || view.publication_suspended
             || format.medium != "audio"
             || !session_media_formats(&view).contains(format)
         {
             return Err(Error::forbidden());
         }
-        let mut keys = BTreeSet::new();
         attach_keys(c, origin, &view, &mut keys)?;
         let endpoint = origin.endpoint_id.as_str();
         let session = origin.session_id();
