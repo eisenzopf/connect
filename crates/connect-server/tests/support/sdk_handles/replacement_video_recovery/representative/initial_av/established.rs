@@ -37,7 +37,13 @@ pub(super) async fn verify_held_matching_writer(
         loop {
             let advanced = watermarks.iter().all(|&(i, timestamp)| {
                 let p = progress[i].lock().unwrap();
-                fresh(&p)
+                let now = Instant::now();
+                let current = [p.last_video, p.last_audio]
+                    .iter()
+                    .all(|at| at.is_some_and(|at| now.saturating_duration_since(at) < AGE));
+                assert!(current, "established route {i} stopped decoding during unchanged control authority");
+                !p.video_waiting_key
+                    && p.fragmented_keys > 0
                     && p.frames >= before[i].frames + 3
                     && p.audio_samples >= before[i].audio_samples + 2880
                     && p.timestamp.is_some_and(|observed| observed >= timestamp)
