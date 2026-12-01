@@ -1,4 +1,4 @@
-//! Bind the signed ordinary Native QUIC route to its process-owned epoch.
+//! Bind signed ordinary Native, WebRTC and WebTransport RTP routes to process-owned epochs.
 use super::*;
 mod replacement_cut;
 use crate::media_authorization::established::{Key, Route};
@@ -102,6 +102,7 @@ fn normalize_codec(codec: &str) -> String {
 #[derive(Clone, PartialEq)]
 struct Rights {
     role: String,
+    endpoint_transport: EndpointTransport,
     endpoint_address: String,
     media_formats: BTreeSet<EstablishedRtpFormat>,
     offer: serde_json::Value,
@@ -109,12 +110,13 @@ struct Rights {
 impl Rights {
     fn covered_by(&self, current: &Self) -> bool {
         self.role == current.role
+            && self.endpoint_transport == current.endpoint_transport
             && self.endpoint_address == current.endpoint_address
             && self.media_formats.is_subset(&current.media_formats)
             && self.offer == current.offer
     }
     fn capture(view: &PeerConnectionProjection) -> Result<Self> {
-        if view.endpoint_transport != EndpointTransport::Quic
+        if !owns_rtp_transport(&view.endpoint_transport)
             || !matches!(view.connection.state.as_str(), "ready" | "active")
             || view.private_consultation.is_some()
             || view.handoff_preparation
@@ -124,11 +126,16 @@ impl Rights {
         }
         Ok(Self {
             role: view.presence_role.clone(),
+            endpoint_transport: view.endpoint_transport.clone(),
             endpoint_address: view.endpoint_address.clone(),
             media_formats: session_media_formats(view),
             offer: view.offer.clone(),
         })
     }
+}
+
+fn owns_rtp_transport(transport: &EndpointTransport) -> bool {
+    matches!(transport, EndpointTransport::Quic | EndpointTransport::Webrtc | EndpointTransport::Webtransport)
 }
 
 // The installed RTP grant uses the endpoint, enabled Session media, Session

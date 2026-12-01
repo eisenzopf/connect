@@ -412,7 +412,7 @@ impl Runtime {
                                 "RTC established media publication did not settle",
                             ));
                         }
-                        match entry.install_established_unary(&self.media.store) {
+                        match entry.install_established_unary(&self.media.store, &ready.controller) {
                             Ok(true) => return Ok(()),
                             Ok(false) => return Err(Error::forbidden()),
                             Err(error) if error.code == "authority-busy" => {

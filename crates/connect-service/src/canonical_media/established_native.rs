@@ -1,4 +1,4 @@
-//! Installed Native QUIC packet authority. The control side constructs the
+//! Installed RTP packet authority for signed media endpoints. The control side constructs the
 //! owner and source projection once. Packets only load the published route.
 use super::*;
 use arc_swap::ArcSwapOption;
@@ -541,8 +541,12 @@ fn established_preparation_error(error: StreamControlError) -> connect_protocol:
     }
 }
 
+fn supports_installed_transport(transport: &EndpointTransport) -> bool {
+    crate::canonical_runtime::core_transport(transport).is_ok()
+}
+
 fn established_view(view: &PeerConnectionProjection) -> bool {
-    view.endpoint_transport == EndpointTransport::Quic
+    supports_installed_transport(&view.endpoint_transport)
         && view.private_consultation.is_none()
         && !view.handoff_preparation
         && matches!(view.connection.state.as_str(), "ready" | "active")
@@ -601,7 +605,7 @@ fn physical_owner(
 
 impl NativeQuicBindings {
     pub(super) fn for_view(view: &PeerConnectionProjection, ordinary: bool) -> Option<Self> {
-        (view.endpoint_transport == EndpointTransport::Quic
+        (supports_installed_transport(&view.endpoint_transport)
             && view.private_consultation.is_none()
             && !view.handoff_preparation)
             .then(|| Self::new(ordinary, false))

@@ -71,7 +71,7 @@ impl CutRoutes {
             .existing(candidate.runtime_connection_id(), None)
             .ok_or_else(Error::forbidden)?
             .owner;
-        if activation.target().endpoint_transport == EndpointTransport::Quic {
+        if owns_rtp_transport(&activation.target().endpoint_transport) {
             let old = &scene
                 .media()
                 .source()
@@ -90,10 +90,10 @@ impl CutRoutes {
                 let Some(read) = scene.existing(&key.0, key.1.as_deref()) else {
                     continue;
                 };
-                if read.target().endpoint_transport != EndpointTransport::Quic
+                if !owns_rtp_transport(&read.target().endpoint_transport)
                     || read
                         .source()
-                        .is_some_and(|source| source.endpoint_transport != EndpointTransport::Quic)
+                        .is_some_and(|source| !owns_rtp_transport(&source.endpoint_transport))
                     || (source.is_some() && !read.permits_subscriptions())
                 {
                     continue;
