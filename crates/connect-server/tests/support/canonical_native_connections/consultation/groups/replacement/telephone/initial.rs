@@ -589,7 +589,20 @@ async fn initial_selected_signal_case(
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
     if signal == Some("native-cut-held-ready") {
-        native_cut::exercise(&f, &peer, &mut native[0], &room.id).await;
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let outcome = AssertUnwindSafe(native_cut::exercise(&f, &peer, &mut native[0], &room.id))
+            .catch_unwind()
+            .await;
+        // This case owns a retired original and a separately joined successor.
+        // It must never continue through the old client's command/media checks.
+        native[0].client.close();
+        f.server.shutdown().await.unwrap();
+        if let Err(failure) = outcome {
+            std::panic::resume_unwind(failure);
+        }
+        assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+        return;
     }
     #[cfg(feature = "test-support")]
     let held_writer_observation = if signal == Some("matching-store-writer") {
@@ -677,7 +690,6 @@ async fn initial_selected_signal_case(
                 | "subscription-rehearsal"
                 | "registration-held"
                 | "matching-store-writer"
-                | "native-cut-held-ready"
                 | "received-custody"
                 | "received-rejected-timing"
                 | "received-authority"

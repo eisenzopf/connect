@@ -157,15 +157,24 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     let sql = rusqlite::Connection::open(&f.config.database).unwrap();
     sql.execute_batch("BEGIN IMMEDIATE").unwrap();
     pause.release();
-    tokio::time::timeout(Duration::from_secs(2), pause.left())
-        .await
-        .unwrap();
-    first_sip_markers(phone, &mut selected, 4, 20).await;
-    assert!(
-        candidate_missing(),
-        "held SQLite writer still excludes the original Ready write"
-    );
+    use futures_util::FutureExt;
+    let observed = std::panic::AssertUnwindSafe(async {
+        tokio::time::timeout(Duration::from_secs(2), pause.left())
+            .await
+            .unwrap();
+        first_sip_markers(phone, &mut selected, 4, 20).await;
+        assert!(
+            candidate_missing(),
+            "held SQLite writer still excludes the original Ready write"
+        );
+    })
+    .catch_unwind()
+    .await;
     sql.execute_batch("ROLLBACK").unwrap();
+    drop(sql);
+    if let Err(failure) = observed {
+        std::panic::resume_unwind(failure);
+    }
     let completed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let observed = status(f, &key.id, &command.operation_id).await;
