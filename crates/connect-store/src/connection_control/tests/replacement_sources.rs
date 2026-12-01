@@ -4,8 +4,10 @@ use connect_protocol::transitions::{OperationAction, TransitionCommand, Transiti
 
 // Explicitly adversarial file-owner access only. Ordinary fixture setup uses
 // Fixture::change_fixture and the real coordinated Writer. This private test
-// helper keeps production SQL functions, immutable triggers and foreign keys;
-// only coordination admission is bypassed to test an out-of-protocol writer.
+// helper keeps immutable triggers and foreign keys. It deliberately bypasses
+// writer admission AND installed-route notifications to model file tampering
+// outside the supported Store protocol. These tests qualify fresh control
+// projection reads, never installed media revocation or supported mutation.
 fn uncooperative_file_owner_at(f: &Fixture, database: &std::path::Path) -> rusqlite::Connection {
     // Prove the ordinary registered Store still refuses uncoordinated DML.
     let rejected = {
@@ -42,6 +44,40 @@ fn uncooperative_file_owner_at(f: &Fixture, database: &std::path::Path) -> rusql
             },
         )
         .unwrap();
+    // The writer bypass above must not accidentally bypass the independent
+    // installation-owner requirement. Exercise a real changed value before
+    // installing the explicit file-tampering fault, and always roll it back.
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let rejected = external.execute(
+        "UPDATE credentials SET revoked=1-revoked WHERE id=?1",
+        [&f.keys[0]],
+    );
+    external.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        matches!(rejected, Err(rusqlite::Error::SqliteFailure(_, Some(ref message)))
+        if message == "Current installation owner is required for authority changes"),
+        "raw external DML must require an installed owner before fault injection: {rejected:?}"
+    );
+    // This external file owner is intentionally not a coordinated writer.
+    // Suppress only the notification functions which would otherwise reject
+    // its missing owner. The primary Store and its actual route registry are
+    // untouched; original packet/control recheck assertions stay mandatory.
+    for (function, arity) in [
+        ("connect_store_established_route_change_v1", 3),
+        ("connect_store_established_rtp_change_v1", 5),
+        ("connect_store_pending_insert_route_change_v1", 3),
+        ("connect_store_pending_insert_rtp_change_v1", 5),
+        ("connect_store_established_insert_outcome_v1", 1),
+    ] {
+        external
+            .create_scalar_function(
+                function,
+                arity,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                |_| Ok(1_i64),
+            )
+            .unwrap();
+    }
     assert_eq!(
         external
             .query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))
