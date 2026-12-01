@@ -192,3 +192,41 @@ fn established_route_same_process_admin_uses_the_original_installation_fence() {
         &f.store.require_runtime_owner().unwrap()
     ));
 }
+
+#[test]
+fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
+    let (f, request, _, target) = parent_permissions_origin(true, true, false, false, true);
+    let (_foreign, _, _, other) = parent_permissions_origin(true, true, false, false, true);
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let mut proof = admit(&f, &request).unwrap();
+    proof.limit_expiry(crate::now() + 5).unwrap();
+    let (read, _) = f
+        .store
+        .native_stream_preflight_media_reads_with_peer(&target, &[], &proof)
+        .unwrap();
+    let unsealed = f.store.try_native_media_read(&target, None).unwrap();
+    let sql = f.store.connection().unwrap();
+    assert!(f
+        .store
+        .try_install_native_established_media_with_read(&target, None, &unsealed, |_| Ok(()))
+        .is_err());
+    assert!(f
+        .store
+        .try_install_native_established_media_with_read(&other, None, &read, |_| Ok(()))
+        .is_err());
+    let route = f
+        .store
+        .try_install_native_established_media_with_read(&target, None, &read, |facts| {
+            assert!(facts.expires_at() > read.expires_at());
+            Ok(facts.target().connection.connection_id.clone())
+        })
+        .unwrap();
+    assert_eq!(route.admit().unwrap(), target.connection_id());
+    drop(sql);
+    drop(unsealed);
+    drop(read);
+    drop(proof);
+    let writer = f.controlled_conversation_writer(0);
+    assert_eq!(route.admit().unwrap(), target.connection_id());
+    drop(writer);
+}

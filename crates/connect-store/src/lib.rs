@@ -877,7 +877,12 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
-        authority_writer_boundary::schema::validate(&connection)?;
+        authority_writer_boundary::schema::validate_or_upgrade(&connection, || {
+            match runtime_ownership.permit(path)? {
+                Some(owner) => Ok(owner),
+                None => InstallationOwnership::for_store(path),
+            }
+        })?;
         Ok(Self {
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
