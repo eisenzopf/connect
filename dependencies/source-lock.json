@@ -3606,6 +3606,12 @@
       "path": "patches/rvoip/connect-release-retired-sip-audio-transport.patch",
       "sha256": "75e4c640f07822bf406dbf6060b8dcab2733f761b2906503a9267b1b36609cc4",
       "source": "G6-058 retirement permanently unpublishes the exact SIP RTP writer so stale local handles cannot retain the physical transport."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-classify-sip-terminal-rtcp.patch",
+      "sha256": "a566e8b04ec0d238b45b7193dc097be866fd521631883ad65cca54e5b1d7f957",
+      "source": "G6-058 SIP loopback requires the exact compound RTCP BYE when the retired media socket closes and rejects any subsequent datagrams."
     }
   ]
 }
