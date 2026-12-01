@@ -256,3 +256,59 @@ class OriginalArchiveCreation(unittest.TestCase):
                 saved=json.load(archive.extractfile('evidence/media/rehearsal.json'))
             self.assertFalse(saved['passed']);self.assertEqual(saved['servers'][0]['original_exit_code'],1)
             self.assertTrue((root/'cell.archive.json').exists())
+
+    def scratch(self, temporary, joined=True):
+        root = Path(temporary).resolve()
+        directory = root / 'g6058-native-run' / '.local'
+        directory.mkdir(mode=0o700, parents=True)
+        path = directory / 'evidence/media/rehearsal.json'
+        path.parent.mkdir(parents=True)
+        report = dict(joined_report(joined), source_revision='a'*40, network_profile='local',
+                      host={'platform': 'macos-arm64'}, mac_local_scratch={'directory': str(directory)})
+        report['conversation_control']['all_observed_helpers_joined'] = joined
+        body = json.dumps(report).encode()
+        path.write_bytes(body)
+        path.chmod(0o600)
+        spool = root / 'external' / '.local'
+        spool.mkdir(parents=True)
+        return directory, spool / 'native-es256', body
+
+    def test_native_scratch_is_retired_after_verified_external_archive_and_sidecar(self):
+        from lib import matrix_archive
+        with tempfile.TemporaryDirectory() as temp:
+            directory, destination, body = self.scratch(temp)
+            payload = directory / 'wire.bin'
+            payload.write_bytes(b'original owner capture')
+            spool = dict(device=directory.stat().st_dev+1, free_bytes=50*1024**3, available_inodes=10000)
+            with patch.object(matrix_archive, 'volume', return_value=spool) as observe:
+                receipt = matrix_archive.archive_native_scratch(directory, destination, 'a'*40)
+            observe.assert_called_once_with(destination.parent)
+            self.assertFalse(directory.exists())
+            with tarfile.open(receipt['path'], 'r:gz') as archive:
+                self.assertEqual(archive.extractfile('evidence/media/rehearsal.json').read(), body)
+                self.assertEqual(archive.extractfile('wire.bin').read(), b'original owner capture')
+            sidecar = json.loads(destination.with_suffix('.archive.json').read_text())
+            self.assertEqual(sidecar['archive_sha256'], receipt['sha256'])
+
+    def test_native_scratch_keeps_exact_original_on_unjoined_storage_and_publish_failure(self):
+        from lib import matrix_archive
+        for outcome in ('unjoined','wrong-candidate','same-device','no-space','archive-sidecar'):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as temp:
+                directory, destination, original = self.scratch(temp, joined=outcome != 'unjoined')
+                device = directory.stat().st_dev + (outcome != 'same-device')
+                spool = dict(device=device, free_bytes=0 if outcome == 'no-space' else 50*1024**3,
+                             available_inodes=10000)
+                revision = ('b' if outcome == 'wrong-candidate' else 'a')*40
+                with patch.object(matrix_archive, 'volume', return_value=spool):
+                    if outcome != 'archive-sidecar':
+                        with self.assertRaises(ValueError):
+                            matrix_archive.archive_native_scratch(directory, destination, revision)
+                    else:
+                        with patch.object(matrix_archive, 'atomic_json', side_effect=OSError('disk full')):
+                            with self.assertRaises(OSError):
+                                matrix_archive.archive_native_scratch(directory, destination, revision)
+                    self.assertEqual((directory / 'evidence/media/rehearsal.json').read_bytes(), original)
+                    self.assertFalse(destination.with_suffix('.archive.json').exists())
+                    if outcome == 'archive-sidecar':
+                        matrix_archive.archive_native_scratch(directory, destination, revision)
+                        self.assertFalse(directory.exists())

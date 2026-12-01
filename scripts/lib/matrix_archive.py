@@ -6,8 +6,10 @@ from pathlib import Path
 import shutil
 import stat
 import tarfile
+import tempfile
 
-from .matrix_storage import archive_budget, atomic_json, preflight, sync_file, sync_directory, sync_ancestors
+from .matrix_storage import (SPOOL_RESERVE_BYTES, archive_budget, atomic_json, preflight,
+                             sync_file, sync_directory, sync_ancestors, volume)
 
 
 def inventory(directory):
@@ -70,25 +72,98 @@ def archive_joined(directory, report):
     archive = directory.with_suffix(".tar.gz")
     if archive.exists():
         raise ValueError("Original cell archive already exists")
+    pack(directory, archive, original)
+    verify(archive, original)
+    if inventory(directory) != original:
+        raise ValueError("Original cell changed during archival")
+    cell_roots = [p.parent for p in directory.parents if p.name == "cells"]
+    return publish_archive_receipt(directory, archive, directory.with_suffix(".archive.json"), original,
+                                   cell_roots[0].parent if cell_roots else directory.parent)
+
+
+def pack(directory, archive, original):
     with tarfile.open(archive, "x:gz", compresslevel=1, dereference=False) as packed:
         for name in original:
             # Retain each file's bytes; do not replace sealed executable copies
             # with tar hard-link records that lack an independent content hash.
             packed.inodes.clear()
             packed.add(directory / name, arcname=name, recursive=False)
-    verify(archive, original)
-    if inventory(directory) != original:
-        raise ValueError("Original cell changed during archival")
+
+
+def publish_archive_receipt(directory, archive, sidecar, original, sync_root):
     with archive.open("rb") as source:
         sha = hashlib.file_digest(source, "sha256").hexdigest()
     with archive.open("rb") as source:
         sync_file(source.fileno())
-    cell_roots = [p.parent for p in directory.parents if p.name == "cells"]
-    sync_ancestors(archive.parent,cell_roots[0].parent if cell_roots else directory.parent)
+    sync_ancestors(archive.parent, sync_root)
     receipt = dict(format="connect/g6-058-original-cell-archive/1", archive_sha256=sha,
         archive_bytes=archive.stat().st_size, entries=original, verified_before_removal=True)
-    atomic_json(directory.with_suffix(".archive.json"), receipt, limit=32 * 1024**2)
+    atomic_json(sidecar, receipt, limit=32 * 1024**2)
     shutil.rmtree(directory)
     sync_directory(directory.parent)
     return dict(path=str(archive), sha256=sha, bytes=archive.stat().st_size,
                 original_entries=len(original), verified_before_removal=True)
+
+
+def archive_native_scratch(directory, destination, revision):
+    """Move one sealed Mac native rehearsal to its admitted evidence volume."""
+    from .matrix_archive_drain import original_owners_joined
+
+    directory, destination = Path(directory), Path(destination)
+    owner = directory.lstat()
+    if (not stat.S_ISDIR(owner.st_mode) or stat.S_IMODE(owner.st_mode) != 0o700
+            or owner.st_uid != os.getuid() or directory.resolve() != directory
+            or directory.name != '.local' or not directory.parent.name.startswith('g6058-native-')):
+        raise ValueError('Original private Mac scratch workspace required')
+    destination_parent = destination.parent
+    if (destination_parent.resolve(strict=True) != destination_parent
+            or destination_parent.is_relative_to(directory.parent) or '.local' not in destination_parent.parts
+            or destination.suffix or destination.is_symlink() or destination.exists()):
+        raise ValueError('A separate private archive destination stem is required')
+    spool = volume(destination_parent)
+    if spool['device'] == owner.st_dev:
+        raise ValueError('A separate archive backing volume is required to reclaim original scratch')
+    report_path = directory / 'evidence/media/rehearsal.json'
+    report_info = report_path.lstat()
+    if (report_path.resolve() != report_path or not stat.S_ISREG(report_info.st_mode)
+            or report_info.st_uid != os.getuid() or report_info.st_mode & 0o077
+            or report_info.st_size > 16 * 1024**2):
+        raise ValueError('Original sealed native rehearsal report required')
+    report_body = report_path.read_bytes()
+    report = json.loads(report_body)
+    if (report.get('source_revision') != revision or report.get('network_profile') != 'local'
+            or report.get('host', {}).get('platform') != 'macos-arm64'
+            or report.get('mac_local_scratch', {}).get('directory') != str(directory)
+            or not original_owners_joined(report)):
+        raise ValueError('Matching native rehearsal and original owner joins required')
+
+    original = inventory(directory)
+    report_digest = hashlib.sha256(report_body).hexdigest()
+    if original['evidence/media/rehearsal.json']['sha256'] != report_digest:
+        raise ValueError('Original sealed native rehearsal report changed during admission')
+    if (spool['free_bytes'] < archive_budget(original) + SPOOL_RESERVE_BYTES
+            or spool['available_inodes'] < 4096):
+        raise ValueError('Insufficient archive volume capacity; original scratch retained')
+    archive, sidecar = destination.with_suffix('.tar.gz'), destination.with_suffix('.archive.json')
+    if archive.is_symlink() or sidecar.is_symlink() or sidecar.exists():
+        raise ValueError('Original scratch archive destination is already bound')
+    if not archive.exists():
+        # Write in a private sibling directory. A partial compression leaves
+        # the original unchanged and cannot bind the final archive destination.
+        with tempfile.TemporaryDirectory(prefix='.g6058-archive-', dir=destination_parent) as temporary:
+            candidate = Path(temporary) / archive.name
+            pack(directory, candidate, original)
+            candidate.chmod(0o600)
+            verify(candidate, original)
+            os.link(candidate, archive)
+    else:
+        # Recover only an identical already-published archive if a prior effort
+        # stopped before its durable sidecar. Never replace an existing file.
+        if not archive.is_file() or archive.stat().st_mode & 0o077:
+            raise ValueError('An existing original archive must be a private regular file')
+        verify(archive, original)
+    current = directory.lstat()
+    if ((current.st_dev, current.st_ino) != (owner.st_dev, owner.st_ino)
+            or inventory(directory) != original):
+        raise ValueError('Original Mac scratch changed during archival')
+    return publish_archive_receipt(directory, archive, sidecar, original, destination_parent)
