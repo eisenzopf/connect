@@ -30,6 +30,14 @@ fn private_runtime_dir() -> tempfile::TempDir {
         .unwrap()
 }
 
+fn connect_cli() -> tokio::process::Command {
+    // Local Gate 6 rehearsals can stage the same built executable on fast
+    // fixture storage so cold I/O does not consume the ownership deadline.
+    let executable = std::env::var_os("CONNECT_G6_EPHEMERAL_TEST_CONNECT")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_connect").into());
+    tokio::process::Command::new(executable)
+}
+
 async fn enroll_signed_peer(operator: &Path, key_root: &Path) -> CanonicalClientConfig {
     let mut peer = CanonicalClientConfig::load(operator).unwrap();
     let application =
@@ -165,7 +173,7 @@ async fn canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart() {
     peer.close();
     let config_path = config_directory.join("ephemeral.toml");
     std::fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
-    let mut duplicate = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"));
+    let mut duplicate = connect_cli();
     duplicate
         .args(["serve", "--config"])
         .arg(&config_path)
@@ -226,7 +234,7 @@ async fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit() {
     config.ephemeral_bootstrap_directory = Some(root.path().into());
     std::fs::write(&config_path, toml::to_string(&config).unwrap()).unwrap();
 
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+    let mut child = connect_cli()
         .args(["serve", "--config"])
         .arg(&config_path)
         .kill_on_drop(true)
