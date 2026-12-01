@@ -5,7 +5,15 @@ fn native_packet_pair_rederives_exact_target_under_owned_source_reader_and_queue
     let f = Fixture::new();
     let target = f.origin(0, "target");
     let source = f.origin(1, "source");
-    let held = f.store.try_native_media_read(&source, None).unwrap();
+    let unary_only = f.store.try_native_media_read(&source, None).unwrap();
+    assert_eq!(
+        f.store.try_native_media_read_under(&target, &source, &unary_only)
+            .err().unwrap().code,
+        "forbidden",
+        "the source-only lifetime does not name the receiver Connection"
+    );
+    drop(unary_only);
+    let held = f.store.try_native_media_read(&source, Some(&target)).unwrap();
     let foreign = Fixture::new();
     let other_source = foreign.origin(1, "source");
     let other = foreign
@@ -70,7 +78,7 @@ fn native_packet_pair_owned_file_custody_cannot_supply_target_named_permission()
         .id;
     let target = f.origin(0, "receiver");
     let source = f.origin(1, "publisher");
-    let held = f.store.try_native_media_read(&source, None).unwrap();
+    let held = f.store.try_native_media_read(&source, Some(&target)).unwrap();
     assert!(f
         .store
         .try_native_media_read_under(&target, &source, &held)
@@ -101,7 +109,7 @@ fn native_packet_pair_owned_file_custody_cannot_supply_target_named_permission()
     f.change_fixture()
         .execute(sql, params![f.keys[0], narrowed_operations])
         .unwrap();
-    let held = f.store.try_native_media_read(&source, None).unwrap();
+    let held = f.store.try_native_media_read(&source, Some(&target)).unwrap();
     let narrowed = f
         .store
         .try_native_media_read_under(&target, &source, &held)
@@ -155,7 +163,7 @@ fn native_packet_pair_owned_reader_cannot_extend_original_source_expiry() {
         .native_media_origin_with_peer(&f.keys[1], &proof, &lease)
         .unwrap();
     drop(proof);
-    let held = f.store.try_native_media_read(&source, None).unwrap();
+    let held = f.store.try_native_media_read(&source, Some(&target)).unwrap();
     let paired = f
         .store
         .try_native_media_read_under(&target, &source, &held)
