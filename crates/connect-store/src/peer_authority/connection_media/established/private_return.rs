@@ -219,6 +219,7 @@ impl Store {
                     private: None,
                     private_replacement: None,
                     private_return: Some(returned.clone()),
+                    handoff: None,
                 };
                 let route =
                     self.build_established_route(seal.selected(&request.footprint)?, &held.owner)?;
