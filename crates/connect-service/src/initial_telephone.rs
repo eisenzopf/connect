@@ -780,6 +780,9 @@ impl Runner {
                 Err(_) => {}
                 Ok(false) => return Ok(()),
             }
+            if leg.installed_routes().needs_refresh() {
+                leg.enrollment.invalidate();
+            }
             runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
             if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
                 for source in &leg.signal.origin().source().audience {

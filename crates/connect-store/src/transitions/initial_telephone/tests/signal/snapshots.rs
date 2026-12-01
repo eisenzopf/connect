@@ -85,6 +85,54 @@ fn installed_initial_sip_survives_held_control_and_only_committed_route_revoke_r
         std::panic::resume_unwind(failure);
     }
 }
+
+#[test]
+fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_codec() {
+    let f = Fixture::new();
+    let phone = connected(&f);
+    let mut watcher = f.store.start_media_authorization_watcher().unwrap();
+    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let install = || {
+            f.store
+                .try_install_initial_sip_established(phone.clone(), None, |read, _| {
+                    Ok(read.role().to_owned())
+                })
+        };
+        let first = enroll(Instant::now() + Duration::from_secs(2), install);
+        let first_epoch = first.packet_epoch();
+        let sql = change_connection(&f, &[1], true);
+        sql.execute(
+            "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
+            params![f.request.session_id, f.parts[1]],
+        ).unwrap();
+        drop(sql);
+        assert!(!first_epoch.current() && first.is_terminal());
+        let second = enroll(Instant::now() + Duration::from_secs(2), install);
+        assert_eq!(second.admit().unwrap(), "observer");
+        let second_epoch = second.packet_epoch();
+        let apply_codecs = |audio: &str| {
+            let sql = change_connection(&f, &[1], true);
+            sql.execute(
+                "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
+                params![f.request.session_id, f.parts[1], audio],
+            ).unwrap();
+        };
+        apply_codecs(r#"{"audio":["g.711-mu","g.711-a"]}"#);
+        apply_codecs(r#"{"audio":["g.711-mu"]}"#);
+        assert!(second_epoch.current());
+        apply_codecs(r#"{"audio":["g.711-a"]}"#);
+        assert!(!second_epoch.current() && second.is_terminal());
+        apply_codecs(r#"{"audio":["g.711-mu"]}"#);
+        let restored = enroll(Instant::now() + Duration::from_secs(2), install);
+        assert!(restored.packet_epoch().current());
+        assert!(!first_epoch.current() && !second_epoch.current());
+    }));
+    watcher.shutdown().unwrap();
+    if let Err(failure) = observed {
+        std::panic::resume_unwind(failure);
+    }
+}
+
 #[test]
 fn ordinary_initial_sip_snapshot_keeps_connected_owner_without_packet_sql_or_idle_fence() {
     let f = Fixture::new();

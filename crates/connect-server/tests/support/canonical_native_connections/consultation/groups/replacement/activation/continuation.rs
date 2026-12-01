@@ -91,7 +91,7 @@ async fn production_native_replacement_reuses_pending_audio_snapshot_at_ordinary
 }
 
 #[tokio::test]
-async fn production_paused_replacement_projection_writer_drains_and_fresh_authority_recovers() {
+async fn production_paused_replacement_projection_keeps_current_duplex_during_matching_writer() {
     exercise(Case::Writer).await;
 }
 #[tokio::test]
@@ -268,23 +268,23 @@ pub(in super::super) async fn paused(
         probe(
             peers,
             0,
-            &[],
-            "paused-current-writer-withdraws-all-media-readers",
-        )
-        .await;
-        drop(held);
-        probe(
-            peers,
-            0,
             &[2],
-            "paused-current-writer-release-reacquires-target",
+            "paused-held-writer-retained-to-selected-target",
         )
         .await;
         probe(
             peers,
             2,
             &[0],
-            "paused-current-writer-release-reacquires-source",
+            "paused-held-writer-selected-target-to-retained",
+        )
+        .await;
+        drop(held);
+        probe(
+            peers,
+            2,
+            &[0],
+            "paused-writer-release-keeps-selected-target",
         )
         .await;
     }

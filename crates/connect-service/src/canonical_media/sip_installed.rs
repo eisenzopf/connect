@@ -564,6 +564,25 @@ impl PacketRoutes {
                     .flatten()
             })
     }
+
+    pub(crate) fn needs_refresh(&self) -> bool {
+        let Ok(paths) = self.paths.snapshot() else {
+            return false;
+        };
+        paths
+            .publish
+            .iter()
+            .chain(paths.into_sip.values().flatten())
+            .chain(paths.out_of_sip.values().flatten())
+            .any(|route| {
+                route.permit.is_terminal()
+                    && !route.target.is_retired()
+                    && route
+                        .source
+                        .as_ref()
+                        .is_none_or(|source| !source.is_retired())
+            })
+    }
 }
 
 impl Installed {
