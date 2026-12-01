@@ -3702,6 +3702,12 @@
       "path": "patches/rvoip/connect-use-compound-bye-builder-in-regression.patch",
       "sha256": "258b261fb1999662100915ef097b13c2c5d4eedddfd126d8bd128a3bdcbb9631",
       "source": "G6-058 construct the authenticated compound BYE using the existing typed RTCP builder."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bound-final-media-admission-to-enqueue.patch",
+      "sha256": "6d238502b650eb67ba4013e32c83c0f77041990e57aab1ef047def9422cf37c0",
+      "source": "G6-058 final media admission encloses only the synchronous event enqueue; subscriber inspection, event construction and warning logging execute outside the publication gate."
     }
   ]
 }
