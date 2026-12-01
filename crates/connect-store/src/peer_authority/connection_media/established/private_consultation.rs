@@ -365,6 +365,7 @@ impl Store {
             private: Some(private.clone()),
             private_replacement: None,
             private_return: None,
+            handoff: None,
         }
         .selected(footprint)
     }

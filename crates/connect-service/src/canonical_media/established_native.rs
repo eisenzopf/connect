@@ -1,6 +1,7 @@
 //! Installed RTP packet authority for signed media endpoints. The control side constructs the
 //! owner and source projection once. Packets only load the published route.
 use super::*;
+mod handoff;
 pub(super) mod private_rtp;
 use arc_swap::ArcSwapOption;
 use connect_protocol::provisioning::EndpointTransport;
@@ -622,7 +623,10 @@ impl Epoch {
                 .as_ref()
                 .is_none_or(|cut| cut.staged.load(Ordering::Acquire))
             && self.restore.as_ref().is_none_or(|signal| {
-                signal.load().as_ref().is_none_or(|release| !release.published())
+                signal
+                    .load()
+                    .as_ref()
+                    .is_none_or(|release| !release.published())
             })
     }
 
@@ -691,10 +695,13 @@ fn physical_owner(
     ports: &[&SelectedRtpPort],
     private: bool,
 ) -> connect_protocol::Result<MediaOwner> {
-    if !established_view(view) && !(private && supports_installed_transport(&view.endpoint_transport)
-        && view.private_consultation.is_some()
-        && !view.handoff_preparation
-        && matches!(view.connection.state.as_str(), "ready" | "active")) {
+    if !established_view(view)
+        && !(private
+            && supports_installed_transport(&view.endpoint_transport)
+            && view.private_consultation.is_some()
+            && !view.handoff_preparation
+            && matches!(view.connection.state.as_str(), "ready" | "active"))
+    {
         return Err(connect_protocol::Error::forbidden());
     }
     let physical = crate::canonical_runtime::core_transport(&view.endpoint_transport)?;

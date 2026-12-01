@@ -5,12 +5,14 @@ use std::sync::Weak;
 mod admission;
 mod credential_refresh;
 mod established;
+pub(crate) use established::handoff_cut::HandoffSeal as NativeInstalledHandoffSeal;
 pub(crate) use established::CutRoutes;
 pub(crate) use established::EstablishedSipPeer;
 mod retired_source;
 pub use established::{
     EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedMedia,
-    NativeEstablishedMediaFacts, NativePrivateConsultationSeal, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
+    NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
+    NativePrivateConsultationSeal,
 };
 mod webrtc;
 pub use credential_refresh::{
@@ -1516,7 +1518,7 @@ impl Store {
                     Ok(mut read) => {
                         self.seal_native_establishment(&c, target, Some(source), &mut read)?;
                         Ok(Some(read))
-                    },
+                    }
                     Err(error) if error.code == "forbidden" => Ok(None),
                     Err(error) => Err(error),
                 }

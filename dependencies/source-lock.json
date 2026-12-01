@@ -3665,6 +3665,12 @@
       "path": "patches/rvoip/connect-publish-returned-private-audio.patch",
       "sha256": "52f0c2873dc8c788b744400925a4df1482dde3402b77465a3135d3e71f162ebf",
       "source": "G6-058 expose exact selected restored audio Ports so a prior private-device move can stage its first public grants before the same Core restoration cut."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-stage-public-handoff-rtp.patch",
+      "sha256": "6a7bb935e8fd4d03ca14c848cdb5b307f127f8c9c5171e37dc81feffa41d83aa",
+      "source": "G6-058 capture actual selected handoff RTP ports before the single Core publication, so public successors carry installed authority independent of receipt writers."
     }
   ]
 }

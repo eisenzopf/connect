@@ -1,0 +1,243 @@
+//! Installed post-handoff routes, staged by the exact original Started attempt.
+//! Only the host's actual Core publication exposes these routes to packets.
+use super::*;
+use std::sync::Weak;
+
+pub(crate) struct HandoffSeal {
+    owner: Weak<InstallationOwnership>,
+    record: String,
+    attempt: String,
+    effect: String,
+    digest: String,
+    plan_json: String,
+    selection_json: String,
+    request: connect_protocol::transitions::TransitionRequest,
+    plan: serde_json::Value,
+    selection: serde_json::Value,
+}
+
+impl HandoffSeal {
+    pub(crate) fn capture(
+        store: &Store,
+        record: &str,
+        attempt: &str,
+        effect: &str,
+        digest: &str,
+        plan: &str,
+        selection: &str,
+        request: connect_protocol::transitions::TransitionRequest,
+    ) -> Result<Self> {
+        Ok(Self {
+            owner: Arc::downgrade(&store.require_runtime_owner()?),
+            record: record.into(),
+            attempt: attempt.into(),
+            effect: effect.into(),
+            digest: digest.into(),
+            plan_json: plan.into(),
+            selection_json: selection.into(),
+            request,
+            plan: serde_json::from_str(plan).map_err(|_| Error::storage())?,
+            selection: serde_json::from_str(selection).map_err(|_| Error::storage())?,
+        })
+    }
+
+    fn physical(
+        &self,
+        store: &Store,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<(
+        PeerConnectionProjection,
+        Vec<AuthorityScope>,
+        i64,
+        handoff_lifetime::Current,
+    )> {
+        if !self
+            .owner
+            .upgrade()
+            .is_some_and(|same| Arc::ptr_eq(&same, owner))
+        {
+            return Err(Error::forbidden());
+        }
+        check_original_runtime(origin, owner)?;
+        let settled: Option<bool> = c
+            .query_row(
+                "SELECT o.result_json IS NOT NULL FROM native_handoffs n
+             JOIN operations o ON o.record_id=n.operation_record_id
+             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+             WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3
+               AND n.plan_digest=?4 AND n.plan_json=?5 AND n.selection_json=?6
+               AND n.runtime_epoch=?7 AND n.started=1
+               AND o.state IN ('preparing','unknown','completed')
+               AND e.provider='native-handoff' AND e.correlation_key=n.operation_record_id
+               AND e.idempotency_mode='none' AND e.attempt=1 AND e.submission_generation=1
+               AND e.state IN ('submitting','unknown','confirmed')",
+                params![
+                    self.record,
+                    self.attempt,
+                    self.effect,
+                    self.digest,
+                    self.plan_json,
+                    self.selection_json,
+                    store.runtime_epoch()
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        let life = handoff_lifetime::validate_physical(
+            store,
+            c,
+            origin,
+            &self.record,
+            &self.request,
+            &self.plan,
+            &self.selection,
+            &self.plan["handoff"]["incoming_role"],
+            settled.ok_or_else(Error::forbidden)?,
+            true,
+        )?;
+        let (mut view, mut scopes, expiry) = returns::handoff_facts(store, c, origin)?;
+        // The exact typed cut, not a fresh generic admission, replaces this
+        // operation's preparation/private audience with its selected public one.
+        if let Some(role) = &life.role {
+            view.presence_role.clone_from(role);
+        }
+        view.private_consultation = None;
+        view.handoff_preparation = false;
+        view.publication_suspended = false;
+        scopes.extend(life.scopes.iter().cloned());
+        Ok((view, scopes, expiry.min(life.expires_at), life))
+    }
+
+    pub(super) fn checked_route(
+        &self,
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        let (target_view, mut scopes, mut expires_at, life) =
+            self.physical(store, c, target, owner)?;
+        let target_actor = subscription_actor(c, target)?;
+        let may_subscribe = target_actor.permits("stream.subscribe");
+        let source_view = if let Some(source) = source {
+            if !may_subscribe
+                || !life
+                    .pairs
+                    .contains(&(target.connection_id().into(), source.connection_id().into()))
+            {
+                return Err(Error::forbidden());
+            }
+            let (view, source_scopes, expiry, source_life) =
+                self.physical(store, c, source, owner)?;
+            if source_life.record != life.record
+                || !target_actor.permits_recipient(&view.session.actor.identity_id)
+                || !subscription_actor(c, source)?
+                    .permits_recipient(&target_view.session.actor.identity_id)
+            {
+                return Err(Error::forbidden());
+            }
+            scopes.extend(source_scopes);
+            expires_at = expires_at.min(expiry);
+            Some(view)
+        } else {
+            None
+        };
+        let mut keys = BTreeSet::new();
+        attach_keys(c, target, &target_view, &mut keys)?;
+        if let Some((source, view)) = source.zip(source_view.as_ref()) {
+            attach_keys(c, source, view, &mut keys)?;
+        }
+        // The immutable cut record is retained for the runtime. Settling or
+        // cancelling its receipt cannot revoke an already published route;
+        // live identity/credential/member/format changes still revoke exactly.
+        Ok(CheckedFacts {
+            captured: Capture {
+                target: Rights::capture(&target_view)?,
+                source: source_view.as_ref().map(Rights::capture).transpose()?,
+                may_subscribe,
+                expires_at,
+            },
+            target: target_view,
+            source: source_view,
+            scopes: AuthorityScope::merged(&scopes)?,
+            keys,
+            may_subscribe,
+        })
+    }
+}
+
+impl Store {
+    /// The held original Started scene authorizes staging only. Service must
+    /// keep every result invisible until this original Core handoff publishes.
+    pub fn stage_native_handoff_rtp_cut(
+        &self,
+        attempt: &crate::NativeHandoffAdmission,
+        read: &crate::NativeHandoffRead,
+        requests: Vec<NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
+        if !read.current()
+            || read.context().operation_record_id != attempt.record_id()
+            || requests.len() > crate::media_authorization::MAX_PUBLICATIONS
+        {
+            return Err(Error::forbidden());
+        }
+        let c = self.try_connection()?;
+        let handoff = Arc::new(attempt.installed_seal(self, &c)?);
+        let mut seen = BTreeSet::new();
+        requests
+            .into_iter()
+            .map(|request| {
+                let target = request.target.as_ref();
+                let source = request.source.as_deref();
+                let held = read
+                    .media(
+                        target.connection_id(),
+                        source.map(NativeMediaOrigin::connection_id),
+                    )
+                    .ok_or_else(Error::forbidden)?;
+                if !held.current()
+                    || !seen.insert((
+                        target.connection_id().to_owned(),
+                        source.map(|s| s.connection_id().to_owned()),
+                        request.footprint.clone(),
+                    ))
+                {
+                    return Err(Error::forbidden());
+                }
+                let facts = handoff.checked_route(self, &c, target, source, &held.owner)?;
+                if !self.authority_covers(held.interval(), &facts.scopes)
+                    || facts.target.runtime_connection_id != held.target().runtime_connection_id
+                    || facts.source.as_ref().map(|v| &v.runtime_connection_id)
+                        != held.source().map(|v| &v.runtime_connection_id)
+                {
+                    return Err(Error::forbidden());
+                }
+                let seal = Seal {
+                    captured: facts.captured,
+                    target: target.clone(),
+                    source: source.cloned(),
+                    keys: facts.keys,
+                    replacement: None,
+                    private: None,
+                    private_replacement: None,
+                    private_return: None,
+                    handoff: Some(handoff.clone()),
+                }
+                .selected(&request.footprint)?;
+                let expires_at = seal.captured.expires_at;
+                let route = self.build_established_route(seal, &held.owner)?;
+                Ok(NativeEstablishedReplacementPermit {
+                    route,
+                    target: facts.target,
+                    source: facts.source,
+                    expires_at,
+                    may_subscribe: facts.may_subscribe,
+                })
+            })
+            .collect()
+    }
+}

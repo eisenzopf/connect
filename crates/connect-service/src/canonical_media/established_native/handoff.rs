@@ -1,0 +1,136 @@
+//! Public handoff routes staged beside the incumbent, on the same Core release.
+use super::*;
+
+impl Policy {
+    pub(crate) fn stage_public_handoff_rtp(
+        &self,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        edges: &[SelectedRtpEdge],
+        publishers: &[SelectedRtpPort],
+        attempt: &connect_store::NativeHandoffAdmission,
+        read: &connect_store::NativeHandoffRead,
+        publication: PeerCutPublication,
+    ) -> connect_protocol::Result<NativeQuicCut> {
+        let mut selections = Vec::new();
+        for edge in edges {
+            selections.push((
+                edge.target.connection.clone(),
+                Some(edge.source.connection.clone()),
+                RtpRouteSelection::Receive(vec![edge.clone()]),
+            ));
+        }
+        for port in publishers {
+            selections.push((
+                port.connection.clone(),
+                None,
+                RtpRouteSelection::Publish(vec![port.clone()]),
+            ));
+        }
+        if selections.is_empty()
+            || selections.len() > super::super::native_snapshots::MAX_ROUTE_SNAPSHOTS
+        {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        // Coalesce equivalent formats on distinct selected physical Ports.
+        let mut grouped = BTreeMap::<
+            (ConnectionId, Option<ConnectionId>, EstablishedRtpFootprint),
+            RtpRouteSelection,
+        >::new();
+        for (target, source, selection) in selections {
+            let key = (target, source, selection.footprint()?);
+            if let Some(existing) = grouped.get_mut(&key) {
+                match (existing, selection) {
+                    (RtpRouteSelection::Publish(a), RtpRouteSelection::Publish(b)) => a.extend(b),
+                    (RtpRouteSelection::Receive(a), RtpRouteSelection::Receive(b)) => a.extend(b),
+                    _ => return Err(connect_protocol::Error::forbidden()),
+                }
+            } else {
+                grouped.insert(key, selection);
+            }
+        }
+        let requests = grouped
+            .keys()
+            .map(|(target, source, footprint)| {
+                Ok(NativeEstablishedRouteRequest {
+                    target: entries
+                        .get(target)
+                        .ok_or_else(connect_protocol::Error::forbidden)?
+                        .origin
+                        .clone(),
+                    source: source
+                        .as_ref()
+                        .map(|source| {
+                            entries
+                                .get(source)
+                                .map(|entry| entry.origin.clone())
+                                .ok_or_else(connect_protocol::Error::forbidden)
+                        })
+                        .transpose()?,
+                    footprint: footprint.clone(),
+                })
+            })
+            .collect::<connect_protocol::Result<_>>()?;
+        let permits = self
+            .store
+            .stage_native_handoff_rtp_cut(attempt, read, requests)?;
+        let mut cut = NativeQuicCut {
+            visibility: Arc::new(CutVisibility {
+                publication,
+                staged: AtomicBool::new(true),
+            }),
+            routes: Vec::new(),
+        };
+        for (((target_id, source_id, _), selection), permit) in grouped.into_iter().zip(permits) {
+            let target_entry = entries
+                .get(&target_id)
+                .ok_or_else(connect_protocol::Error::forbidden)?;
+            let target = target_entry
+                .established_quic
+                .as_ref()
+                .ok_or_else(connect_protocol::Error::forbidden)?;
+            let source = source_id
+                .as_ref()
+                .map(|id| {
+                    let entry = entries
+                        .get(id)
+                        .ok_or_else(connect_protocol::Error::forbidden)?;
+                    Ok((
+                        entry.as_ref(),
+                        entry
+                            .established_quic
+                            .as_ref()
+                            .ok_or_else(connect_protocol::Error::forbidden)?,
+                    ))
+                })
+                .transpose()?;
+            let ports = selection
+                .ports(false)
+                .into_iter()
+                .map(|port| port.binding.transport_id.clone())
+                .collect::<BTreeSet<_>>();
+            let payload = target.prepare(target_entry, source, &permit.facts(), selection)?;
+            let route = target.bind(
+                permit.into_binding(payload),
+                source.map(|(_, state)| state),
+                Some(cut.visibility.clone()),
+            )?;
+            cut.routes.push(StagedRoute {
+                target: Arc::downgrade(target_entry),
+                source: source_id.clone(),
+                ports: ports.clone(),
+                route: route.clone(),
+            });
+            for port in ports {
+                if !target.publish_selected(source_id.as_ref(), &port, &route)? {
+                    return Err(connect_protocol::Error::forbidden());
+                }
+            }
+            // Prepared/private entries become ordinary only on this release.
+            // Unpublished retries leave the old route and this flag inactive.
+            if !target.is_ordinary() {
+                target.replacement_cut.store(Some(cut.visibility.clone()));
+            }
+        }
+        Ok(cut)
+    }
+}

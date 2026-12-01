@@ -59,8 +59,41 @@ pub(super) fn current_except(
     let mut request: serde_json::Value =
         serde_json::from_str(&request).map_err(|_| Error::storage())?;
     request["operation_id"] = serde_json::json!(operation);
-    let request: connect_protocol::transitions::TransitionRequest =
-        serde_json::from_value(request).map_err(|_| Error::storage())?;
+    let request = serde_json::from_value(request).map_err(|_| Error::storage())?;
+    let plan = serde_json::from_str(&plan).map_err(|_| Error::storage())?;
+    let selected = serde_json::from_str(&selected).map_err(|_| Error::storage())?;
+    let observed: serde_json::Value =
+        serde_json::from_str(&observed).map_err(|_| Error::storage())?;
+    let current = validate_physical(
+        store,
+        c,
+        origin,
+        &record,
+        &request,
+        &plan,
+        &selected,
+        &observed["participant_handoff"]["incoming_role"],
+        result.is_some(),
+        false,
+    )?;
+    Ok(Some(current))
+}
+
+/// Shared physical validation. Only the original Started cut's sealed installer
+/// may use the negotiated physical lifetime before its receipt is settled.
+/// Ordinary command Readers retain their five-second custody bound.
+pub(super) fn validate_physical(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    record: &str,
+    request: &connect_protocol::transitions::TransitionRequest,
+    plan: &serde_json::Value,
+    selected: &serde_json::Value,
+    incoming_role: &serde_json::Value,
+    settled: bool,
+    installed: bool,
+) -> Result<Current> {
     let connect_protocol::transitions::TransitionIntent::Handoff {
         source_participant,
         target_participant,
@@ -70,11 +103,6 @@ pub(super) fn current_except(
     else {
         return Err(Error::storage());
     };
-    let plan: serde_json::Value = serde_json::from_str(&plan).map_err(|_| Error::storage())?;
-    let selected: serde_json::Value =
-        serde_json::from_str(&selected).map_err(|_| Error::storage())?;
-    let observed: serde_json::Value =
-        serde_json::from_str(&observed).map_err(|_| Error::storage())?;
     let group = plan["private_connections"]
         .as_array()
         .ok_or_else(Error::storage)?
@@ -84,7 +112,7 @@ pub(super) fn current_except(
     if !group.contains(origin.runtime_connection_id()) {
         return Err(Error::forbidden());
     }
-    if result.is_none() {
+    if !settled {
         let unchanged:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND topology_revision=?2 AND state IN ('accepted','ready','active'))",params![request.session_id,request.expected_revision],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !unchanged {
             return Err(Error::forbidden());
@@ -95,7 +123,11 @@ pub(super) fn current_except(
         &request.conversation_id,
         AuthorityMode::Read,
     )?;
-    let mut expires_at = crate::now() + 5;
+    let mut expires_at = if installed {
+        i64::MAX
+    } else {
+        crate::now() + 5
+    };
     let mut bindings = BTreeMap::new();
     for slot in selected.as_array().ok_or_else(Error::storage)? {
         let runtime = slot["runtime_connection_id"]
@@ -162,7 +194,7 @@ pub(super) fn current_except(
             Some("observer".to_owned())
         } else if pid == *target_participant {
             Some(
-                observed["participant_handoff"]["incoming_role"]
+                incoming_role
                     .as_str()
                     .ok_or_else(Error::storage)?
                     .to_owned(),
@@ -180,7 +212,7 @@ pub(super) fn current_except(
             return Err(Error::forbidden());
         }
         let _ = presence;
-        if result.is_none() {
+        if !settled {
             role_override = desired;
         }
     }
@@ -199,11 +231,11 @@ pub(super) fn current_except(
             pairs.insert((target.clone(), publisher.clone()));
         }
     }
-    Ok(Some(Current {
-        record,
+    Ok(Current {
+        record: record.to_owned(),
         pairs,
         scopes: AuthorityScope::merged(&scopes)?,
         expires_at,
         role: role_override,
-    }))
+    })
 }

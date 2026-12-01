@@ -163,6 +163,7 @@ impl CutRoutes {
                     private: None,
                     private_replacement: None,
                     private_return: None,
+                    handoff: None,
                 });
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
@@ -236,10 +237,13 @@ impl CutRoutes {
                             Error::forbidden()
                         }
                     })?;
-                if !pairs.insert((key, request.footprint.clone())) || !seal.names(&request.target, request.source.as_deref()) {
+                if !pairs.insert((key, request.footprint.clone()))
+                    || !seal.names(&request.target, request.source.as_deref())
+                {
                     return Err(Error::forbidden());
                 }
-                let route = store.build_established_route(seal.selected(&request.footprint)?, &owner)?;
+                let route =
+                    store.build_established_route(seal.selected(&request.footprint)?, &owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
                     target: target.clone(),
