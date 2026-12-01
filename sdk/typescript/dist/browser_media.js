@@ -80,6 +80,8 @@ export class BrowserMediaPeer {
                 route.video?.expire(performance.now());
                 this.requestVideoRecovery(route);
             }
+            if (this.feedbackWrites.size && (this.writer.desiredSize ?? 0) > 0)
+                this.tasks.track(this.drain().catch((error) => this.die(error)));
         }, 50);
         this.tasks.track(this.receive().catch((error) => this.die(error)));
     }
@@ -129,9 +131,22 @@ export class BrowserMediaPeer {
             this.connections.get(route.binding.connectionId)?.routes.get(route.binding.streamId) === route);
     }
     installVideoNotice(route, notice) {
+        if (notice.role === "receiver" && route.receiveEpoch && route.video?.currentReceiver(route.receiveEpoch)) {
+            if (!route.video.acceptsReceiverNotice(notice) ||
+                (route.stagedReceiveEpoch && notice.revision <= route.stagedReceiveEpoch.revision))
+                return;
+            if (!route.video.hasReceiverPacket(notice, performance.now())) {
+                route.stagedReceiveEpoch = notice;
+                return;
+            }
+        }
+        this.applyVideoNotice(route, notice);
+    }
+    applyVideoNotice(route, notice) {
         if (!route.video?.observe(notice))
             return;
         if (notice.role === "receiver") {
+            route.stagedReceiveEpoch = undefined;
             this.feedbackWrites.delete(route);
             route.receiveEpoch = notice;
             route.assembler?.clear();
@@ -164,7 +179,6 @@ export class BrowserMediaPeer {
         try {
             await Promise.race([
                 (async () => {
-                    await this.writer.ready;
                     if (!current())
                         return;
                     // This sequence was consumed on capture. An uncertain write
@@ -191,6 +205,7 @@ export class BrowserMediaPeer {
             for (const route of routes)
                 if (payload.strm_ids.includes(route.binding.streamId)) {
                     route.video.unselect();
+                    route.stagedReceiveEpoch = undefined;
                     route.assembler?.clear();
                     route.order?.clear();
                     route.vp8?.resetReceiveHistory();
@@ -260,6 +275,7 @@ export class BrowserMediaPeer {
                 (direction === "recvonly" || direction === "sendrecv");
             route.video.gates(send, receive);
             if (!receive) {
+                route.stagedReceiveEpoch = undefined;
                 route.assembler?.clear();
                 route.order?.clear();
                 route.vp8?.resetReceiveHistory();
@@ -727,17 +743,18 @@ export class BrowserMediaPeer {
         this.sending = true;
         try {
             for (;;) {
-                const feedback = this.feedbackWrites.entries().next().value;
-                if (feedback) {
+                const bytes = this.queue.pop();
+                if (!bytes) {
+                    const feedback = this.feedbackWrites.entries().next().value;
+                    if (!feedback || this.stopped || (this.writer.desiredSize ?? 0) <= 0)
+                        return;
                     const [route, write] = feedback;
                     this.feedbackWrites.delete(route);
                     await this.writeVideoFeedback(route, write);
                     continue;
                 }
-                const bytes = this.queue.pop();
-                if (!bytes || this.stopped) {
-                    if (bytes)
-                        settlePublicationPacket(bytes, false);
+                if (this.stopped) {
+                    settlePublicationPacket(bytes, false);
                     return;
                 }
                 const packetHandle = new DataView(bytes.buffer, bytes.byteOffset).getUint16(2);
@@ -842,6 +859,11 @@ export class BrowserMediaPeer {
                     if (!route?.video)
                         throw new Error();
                     this.registry.require(packet.packet.handle, "receive", packet.packet.payloadType);
+                    const staged = route.stagedReceiveEpoch;
+                    const now = performance.now();
+                    if (staged && now - arrived < 200 &&
+                        route.video.matchesReceiverPacket(staged, packet))
+                        this.applyVideoNotice(route, staged);
                     const count = [...this.routes.values()].reduce((n, r) => n + (r.video?.pendingPackets ?? 0), 0);
                     const admitted = route.video.packet(packet, arrived, performance.now(), count < 128);
                     if (admitted)

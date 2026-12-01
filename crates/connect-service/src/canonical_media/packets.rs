@@ -1,4 +1,5 @@
 //! Current per-packet policy; only exact active source file custody is reused.
+use super::public_continuation::PublicationProgress;
 use super::*;
 #[cfg(feature = "test-support")]
 use rvoip_core::staged_streams::audio_diagnostic::{self, Stage};
@@ -72,6 +73,13 @@ fn packet_error(
     }
 }
 
+fn packet_publication_advanced(phases: &[Option<Arc<PublicationProgress>>; 2]) -> bool {
+    phases
+        .iter()
+        .flatten()
+        .any(|phase| phase.ordinary.load(std::sync::atomic::Ordering::Acquire))
+}
+
 impl Policy {
     pub(super) fn packet_current(
         &self,
@@ -90,15 +98,23 @@ impl Policy {
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         #[cfg(feature = "test-support")]
         let _probe = self.store.observe_packet_policy_for_test();
-        let result = self
-            .packet_current_observed(scope, held, queued, original)
-            .map_err(|error| packet_error(original, &scope.purpose, error))
-            .inspect_err(|error| {
-                tracing::debug!(target: "connect_service::packet_refusal",
+        let mut phases = [None, None];
+        let first =
+            self.packet_current_observed(scope, held.clone(), queued, original, &mut phases);
+        // If classification straddled publication, re-admit once from the
+        // ordinary registry. Keep the original packet and custody unchanged.
+        let result = if first.is_err() && packet_publication_advanced(&phases) {
+            self.packet_current_observed(scope, held, queued, original, &mut [None, None])
+        } else {
+            first
+        }
+        .map_err(|error| packet_error(original, &scope.purpose, error))
+        .inspect_err(|error| {
+            tracing::debug!(target: "connect_service::packet_refusal",
                     connection = %scope.connection,
                     publishing = matches!(scope.purpose, MediaPurpose::Publish),
                     queued, original, ?error, "Current packet policy refused");
-            });
+        });
         #[cfg(feature = "test-support")]
         self.observe_route_original_publish_for_test(scope, original, &result);
         #[cfg(feature = "test-support")]
@@ -111,6 +127,7 @@ impl Policy {
         held: Option<Arc<NativeMediaRead>>,
         queued: bool,
         original: bool,
+        phases: &mut [Option<Arc<PublicationProgress>>; 2],
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         // Registry leaves load immutable Published maps. They cannot report
         // mutex NotReady; preserve downstream semantic refusal/retry handling.
@@ -120,10 +137,21 @@ impl Policy {
         if let Some(target) = self.telephone_target(scope.connection)? {
             return target.current(scope);
         }
-        let target_continuation = if let Some(target) = self.replacement_target(scope.connection)? {
-            match target.current_continuation()? {
-                Some(current) if !matches!(scope.purpose, MediaPurpose::Control) => Some(current),
-                _ => {
+        let target_continuation = if let Some(target) = self
+            .replacement_target(scope.connection)?
+            .filter(|target| !target.packet_publication_is_ordinary())
+        {
+            match target.current_continuation() {
+                Err(StreamControlError::MetadataBusy)
+                    if target.packet_publication_is_ordinary() =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+                Ok(Some(current)) if !matches!(scope.purpose, MediaPurpose::Control) => {
+                    Some(current)
+                }
+                Ok(_) => {
                     return match (held.as_deref(), &scope.purpose) {
                         (Some(held), MediaPurpose::Receive { .. }) => {
                             target.current_packet_read(scope, held)
@@ -135,6 +163,9 @@ impl Policy {
         } else {
             None
         };
+        phases[0] = target_continuation
+            .as_ref()
+            .map(|phase| phase.publication.clone());
         let entry = match &target_continuation {
             Some(current) => current.entry.clone(),
             None => self.entry(scope.connection)?,
@@ -151,11 +182,21 @@ impl Policy {
         let source_continuation = match scope.purpose {
             MediaPurpose::Receive { source } => self
                 .replacement_target(&source.connection)?
-                .map(|target| target.current_continuation())
+                .map(|target| match target.current_continuation() {
+                    Err(StreamControlError::MetadataBusy)
+                        if target.packet_publication_is_ordinary() =>
+                    {
+                        Ok(None)
+                    }
+                    result => result,
+                })
                 .transpose()?
                 .flatten(),
             _ => None,
         };
+        phases[1] = source_continuation
+            .as_ref()
+            .map(|phase| phase.publication.clone());
         let source = match scope.purpose {
             MediaPurpose::Receive { source } => Some((
                 source,
@@ -310,6 +351,21 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packet_reclassification_requires_its_own_route_publication() {
+        use std::sync::atomic::Ordering;
+
+        let source = Arc::new(PublicationProgress::default());
+        let recipient = Arc::new(PublicationProgress::default());
+        let unrelated = PublicationProgress::default();
+        let phases = [Some(recipient), Some(source.clone())];
+        unrelated.ordinary.store(true, Ordering::Release);
+        assert!(!packet_publication_advanced(&phases));
+        source.ordinary.store(true, Ordering::Release);
+        assert!(packet_publication_advanced(&phases));
+        assert!(!packet_publication_advanced(&[None, None]));
+    }
+
     #[test]
     fn packet_trace_clock_only_observes_existing_elapsed_event_targets() {
         use tracing_subscriber::prelude::*;

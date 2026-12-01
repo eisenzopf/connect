@@ -180,17 +180,24 @@ export class BrowserVideoEpochs {
             this.receiveActive &&
             this.receiver === notice);
     }
-    admits(value) {
-        const n = this.receiver, p = value.packet;
-        return (!this.stopped &&
-            this.receiveGate &&
-            this.receiveActive &&
-            !!n &&
-            value.epoch === n.epoch &&
-            p.ssrc === n.ssrc &&
+    acceptsReceiverNotice(n) {
+        return !this.stopped && n.role === "receiver" && this.matches(n) &&
+            (!this.receiver || n.revision > this.receiver.revision);
+    }
+    matchesReceiverPacket(n, value) {
+        const p = value.packet;
+        return p.handle === this.binding.handle && p.payloadType === this.binding.payloadType &&
+            value.epoch === n.epoch && p.ssrc === n.ssrc &&
             (p.datagramSequence - n.firstSequence) >>> 0 < 0x80000000 &&
-            (p.datagramSequence !== n.firstSequence ||
-                p.timestamp === n.firstTimestamp));
+            (p.datagramSequence !== n.firstSequence || p.timestamp === n.firstTimestamp);
+    }
+    hasReceiverPacket(n, now) {
+        this.expire(now);
+        return this.pending.some(item => this.matchesReceiverPacket(n, item.value));
+    }
+    admits(value) {
+        const n = this.receiver;
+        return !!n && this.currentReceiver(n) && this.matchesReceiverPacket(n, value);
     }
     stale(value) {
         const n = this.receiver;

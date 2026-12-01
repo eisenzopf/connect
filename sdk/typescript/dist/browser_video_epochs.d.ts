@@ -63,6 +63,9 @@ export declare class BrowserVideoEpochs {
     gates(send: boolean, receive: boolean): void;
     /** Exact installed signed history, never an authorization grant. */
     currentReceiver(notice: VideoNotice): boolean;
+    acceptsReceiverNotice(n: VideoNotice): boolean;
+    matchesReceiverPacket(n: VideoNotice, value: NativeVideoEpochPacket): boolean;
+    hasReceiverPacket(n: VideoNotice, now: number): boolean;
     private admits;
     private stale;
     packet(value: NativeVideoEpochPacket, arrived: number, now: number, capacity?: boolean): RtpDatagram | undefined;

@@ -126,8 +126,8 @@ test('browser physical owner stages signed epochs, resets same-SSRC decode histo
   assert.equal(decoded.length,0,'initial delta cannot bootstrap');await until(()=>c.writes.some(b=>b.length===48));
   assert.equal(decodeNativeVideoFeedback(c.writes.find(b=>b.length===48)).epoch,epoch(1));
   c.incoming.enqueue(packet(1,11,33000,83,true));await until(()=>decoded.length===1);const firstTimestamp=decoded[0].timestamp;
-  const before=resets;c.emit(notice(2,'receiver',12));assert.ok(resets>before);
-  c.incoming.enqueue(packet(2,12,36000,83,false));await until(()=>peer.routeDiagnostics[0].counters.complete===3);assert.equal(decoded.length,1);
+  const before=resets;c.emit(notice(2,'receiver',12));assert.equal(resets,before,'the signed successor notice alone must not stop incumbent video');
+  c.incoming.enqueue(packet(2,12,36000,83,false));await until(()=>peer.routeDiagnostics[0].counters.complete===3);assert.ok(resets>before);assert.equal(decoded.length,1);
   c.incoming.enqueue(packet(1,11,33000,83,true));await tick();assert.equal(decoded.length,1,'late previous history cannot decode after reselection');
   c.incoming.enqueue(packet(2,13,39000,83,true));await until(()=>decoded.length===2);assert.ok(decoded[1].timestamp>firstTimestamp,'receive clock is not reset with history');
   // Whole frames can arrive out of order even when each frame's fragments

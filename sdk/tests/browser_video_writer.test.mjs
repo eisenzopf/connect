@@ -17,6 +17,13 @@ const hex=n=>n.toString(16).padStart(32,'0');
 const allocation={profile,original_operation:'offer',original_offer:'wire1',stream_generation:1,connection_generation:1};
 const notice=n=>envelope('stream.epoch',{...allocation,strm_id:'video',stream_local_id:7,incarnation:hex(99),revision:n,direction:'receiver',epoch:hex(n),ssrc:83,first_sequence:n*10,first_timestamp:n*30000},root);
 
+function successorPacket(n){
+ const sequence=n*10,timestamp=n*30000,bytes=new Uint8Array(40),v=new DataView(bytes.buffer);
+ bytes.set([1,1,0,7]);v.setUint32(4,sequence);bytes.set(Buffer.from(hex(n),'hex'),8);
+ bytes.set([0x80,0xe0],24);v.setUint16(26,sequence);v.setUint32(28,timestamp);v.setUint32(32,83);
+ bytes.set([0x10,1,2,3],36);return bytes;
+}
+
 async function fixture(mode){
  const release=deferred(),errors=[],writes=[],readyAt=[],old=new Map();let seeded,aborted=0,cancelled=0;
  class Codec{state='unconfigured';encodeQueueSize=0;decodeQueueSize=0;static async isConfigSupported(){return{supported:true};}configure(){this.state='configured';}reset(){}close(){this.state='closed';}}
@@ -39,7 +46,7 @@ async function fixture(mode){
  writable.getWriter=()=>{const writer=getWriter();Object.defineProperty(writer,'ready',{get(){readyAt.push(performance.now());return ready.call(writer);}});return writer;};
  class Control{
   closed=false;events=new Set();lifetimes=new Set();count=0;
-  datagrams={maxDatagramSize:1200,readable:new ReadableStream({cancel(){cancelled++;}}),writable};
+  datagrams={maxDatagramSize:1200,readable:new ReadableStream({start:c=>{this.incoming=c;},cancel(){cancelled++;}}),writable};
   onEvent(f){this.events.add(f);return()=>this.events.delete(f);}
   onClose(f){this.lifetimes.add(f);return()=>this.lifetimes.delete(f);}
   emit(frame){for(const f of this.events)f(frame);}
@@ -55,7 +62,7 @@ async function fixture(mode){
  const control=new Control(),peer=new BrowserMediaPeer(control,{error:error=>errors.push({error,at:performance.now()})});
  try{
   await peer.offerConnection({conversationId:'room',sessionId:'session',connectionId:'connection',operationId:'offer',video:'video',nativeVideoFeedback:true});
-  await until(()=>readyAt.length>0,'owned feedback write must actually await readiness');
+  if(mode==='ready')await pause(10);
  }catch(error){release.resolve();await peer.shutdown();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];throw error;}
  return{peer,control,release,writes,errors,readyAt,get aborted(){return aborted;},get cancelled(){return cancelled;},async finish(){release.resolve();await seeded;await peer.shutdown();for(const[n,d]of old)if(d)Object.defineProperty(globalThis,n,d);else delete globalThis[n];}};
 }
@@ -68,17 +75,19 @@ async function joinedAfterRelease(f){
  assert.equal(f.control.events.size,0);assert.equal(f.control.lifetimes.size,0);assert.equal(f.aborted,1);assert.equal(f.cancelled,1);
 }
 
-test('browser feedback ready delay expires at original age without a late write and joins ownership', {timeout:5000},async()=>{
+test('browser feedback waiting for shared capacity expires without closing media', {timeout:5000},async()=>{
  const f=await fixture('ready');try{
-  await until(()=>f.errors.length===1,'original feedback age must expire');
-  assert.equal(f.errors[0].error.code,'timeout');assert.match(f.errors[0].error.message,/original age/);
-  assert.ok(f.errors[0].at-f.readyAt[0]>=150 && f.errors[0].at-f.readyAt[0]<1000);
-  assert.equal(f.writes.length,0);await joinedAfterRelease(f);await pause(10);assert.equal(f.writes.length,0,'resolving readiness after expiry cannot submit');
+  await pause(240);
+  assert.equal(f.readyAt.length,0,'optional feedback must not await native readiness inside the media drain');
+  assert.equal(f.errors.length,0);assert.equal(f.writes.length,0);assert.equal(f.control.closed,false);
+  f.control.emit(notice(2));f.control.incoming.enqueue(successorPacket(2));f.release.resolve();
+  await until(()=>f.writes.length===1,'the active history can recover once capacity returns');
+  assert.equal(f.writes[0].value.epoch,hex(2));
  }finally{await f.finish();}
 });
 test('browser feedback ready delay discards captured history and consumes a new serial for the new epoch', {timeout:5000},async()=>{
  const f=await fixture('ready');try{
-  f.control.emit(notice(2));f.release.resolve();
+  f.control.emit(notice(2));f.control.incoming.enqueue(successorPacket(2));f.release.resolve();
   await until(()=>f.writes.length===1,'new history feedback must arrive');
   assert.equal(f.writes[0].value.epoch,hex(2));assert.equal(f.writes[0].value.datagramSequence,1,'old captured serial is consumed even though never submitted');
   await f.peer.shutdown();assert.equal(f.errors.length,0);assert.equal(f.writes.length,1);assert.equal(f.control.datagrams.writable.locked,false);

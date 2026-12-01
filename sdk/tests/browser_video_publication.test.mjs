@@ -82,6 +82,18 @@ test('actual drain drops queued private bytes, preserves an already-started priv
  queue.push(packets(accepted(publication,133333)),false);await peer.drain();assert.equal(written.length,3);assert.equal(publication.needed,false);
 }));
 
+test('the actual drain sends queued media before optional recovery feedback',()=>clock(async()=>{
+ const queue=new MediaSendQueue();
+ queue.push(sender().packetize(new Uint8Array([0,2,3]),9000),true);
+ const order=[];
+ const peer=peerFor(undefined,queue,async()=>{order.push('media');});
+ peer.writer.desiredSize=1;
+ peer.feedbackWrites.set({}, {});
+ peer.writeVideoFeedback=async()=>{order.push('feedback');};
+ await peer.drain();
+ assert.deepEqual(order,['media','feedback']);
+}));
+
 test('actual drain failures, original age, revoked registry and retired owner cannot clear the public request',()=>clock(async set=>{
  for(const mode of ['write-error','revoked','retired','age']){
   set(100);const publication=p.videoPublication();p.completeVideoPublication(publication);const queue=new MediaSendQueue();queue.push(packets(accepted(publication)),false);

@@ -63,6 +63,7 @@ interface Route {
     nativeEgress?: NativeEgressIdentity;
     decodedObservation?: NativeDecodedObservation;
     receiveEpoch?: VideoNotice;
+    stagedReceiveEpoch?: VideoNotice;
     audioSource?: NativeDecodeIdentity;
     audioDatagramHighWater?: number;
     binding: Readonly<MediaBinding>;
@@ -136,6 +137,7 @@ export declare class BrowserMediaPeer {
     private die;
     private currentVideoRoute;
     private installVideoNotice;
+    private applyVideoNotice;
     private requestVideoRecovery;
     private writeVideoFeedback;
     private applyVideoControl;

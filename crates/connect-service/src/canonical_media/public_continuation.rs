@@ -88,6 +88,12 @@ impl Continuation {
     }
 }
 impl crate::canonical_replacement::TargetPolicy {
+    pub(super) fn packet_publication_is_ordinary(&self) -> bool {
+        self.public_continuation
+            .get()
+            .is_some_and(|continuation| continuation.ordinary())
+    }
+
     pub(crate) fn current_continuation(&self) -> ControlResult<Option<Arc<Continuation>>> {
         let Some(continuation) = self.public_continuation.get() else {
             return Ok(None);
