@@ -454,7 +454,7 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         let c = f.change_fixture();
         for table in ["session_control", "session_presence_capabilities"] {
             assert!(c.execute(
-                &format!("UPDATE {table} SET capabilities_json='{{\"audio\":[\"opus\",\"PCMU\",\"pcma\"]}}' WHERE session_id='session'"),
+                &format!("UPDATE {table} SET capabilities_json='{{\"audio\":[\"opus\",\"pcmu\",\"pcma\"]}}' WHERE session_id='session'"),
                 [],
             ).unwrap() > 0);
         }
@@ -495,6 +495,9 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET capabilities_json=?4";
     let username = target.participant_id();
     let session = target.session_id();
+    let replace = "INSERT OR REPLACE INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
+        SELECT session_id,participant_id,membership_epoch,?3 FROM session_presence_capabilities
+        WHERE session_id=?1 AND participant_id=?2";
     {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -514,6 +517,11 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
             assert_eq!(pair.admit().unwrap(), target.runtime_connection_id());
             assert!(unary.admit().is_ok());
         }
+        assert_eq!(tx.execute(
+            "INSERT OR IGNORE INTO session_presence_capabilities(session_id,participant_id,membership_epoch,capabilities_json)
+             SELECT session_id,participant_id,membership_epoch,'{}' FROM session_presence_capabilities WHERE session_id=?1",
+            [session],
+        ).unwrap(), 0);
         tx.commit().unwrap();
         assert!(
             epoch.current(),
@@ -562,5 +570,41 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
     drop(c);
     drop(writer);
     assert!(pair.is_terminal());
+    assert!(unary.admit().is_ok());
+
+    // A different exact grant can replace the retired epoch. A real matched
+    // REPLACE, with ordinary recursive DELETE triggers disabled, must fence it.
+    {
+        let c = f.change_fixture();
+        c.execute(
+            upsert,
+            params![session, username, "{}", r#"{"audio":["opus","PCMU"]}"#],
+        )
+        .unwrap();
+    }
+    let pair = f
+        .store
+        .try_install_native_selected_rtp(
+            &target,
+            Some(&source),
+            &crate::EstablishedRtpFootprint {
+                target: audio_rtp("g.711-mu"),
+                source: Some(audio_rtp("opus")),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    let writer = f.controlled_conversation_writer(1);
+    let c = f.store.connection_with_authority(&writer).unwrap();
+    c.pragma_update(None, "recursive_triggers", false).unwrap();
+    assert_eq!(
+        c.execute(replace, params![session, username, r#"{"audio":["opus"]}"#])
+            .unwrap(),
+        1
+    );
+    assert!(
+        pair.admit().is_err(),
+        "actual REPLACE confirms the exact removed victim before returning"
+    );
     assert!(unary.admit().is_ok());
 }
