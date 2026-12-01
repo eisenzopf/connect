@@ -2,7 +2,10 @@ use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Instan
 
 /// An endpoint created on this runtime keeps all its Quinn drivers on it,
 /// including connections accepted by a different signaling scheduler.
-pub(super) struct DatagramIo(Option<tokio::runtime::Runtime>);
+pub(super) struct DatagramIo(
+    Option<tokio::runtime::Runtime>,
+    #[cfg(test)] Option<tracing::Dispatch>,
+);
 
 impl DatagramIo {
     pub(super) fn start() -> io::Result<Self> {
@@ -11,7 +14,11 @@ impl DatagramIo {
             .thread_name("connect-quic-io")
             .enable_all()
             .build()?;
-        Ok(Self(Some(runtime)))
+        Ok(Self(
+            Some(runtime),
+            #[cfg(test)]
+            None,
+        ))
     }
 
     pub(super) fn bind(
@@ -25,7 +32,11 @@ impl DatagramIo {
         let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
         config.transport_config(Arc::new(transport));
         let runtime = self.0.as_ref().expect("live canonical datagram owner");
-        let quinn_runtime = Arc::new(BoundQuinnRuntime(runtime.handle().clone()));
+        let quinn_runtime = Arc::new(BoundQuinnRuntime(
+            runtime.handle().clone(),
+            #[cfg(test)]
+            self.1.clone(),
+        ));
         quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
             Some(config),
@@ -51,7 +62,10 @@ impl Drop for DatagramIo {
 }
 
 #[derive(Debug)]
-struct BoundQuinnRuntime(tokio::runtime::Handle);
+struct BoundQuinnRuntime(
+    tokio::runtime::Handle,
+    #[cfg(test)] Option<tracing::Dispatch>,
+);
 
 impl quinn::Runtime for BoundQuinnRuntime {
     fn new_timer(&self, when: Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
@@ -60,6 +74,12 @@ impl quinn::Runtime for BoundQuinnRuntime {
     }
 
     fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        #[cfg(test)]
+        if let Some(dispatch) = &self.1 {
+            use tracing::instrument::WithSubscriber;
+            self.0.spawn(future.with_subscriber(dispatch.clone()));
+            return;
+        }
         self.0.spawn(future);
     }
 
@@ -75,14 +95,17 @@ impl quinn::Runtime for BoundQuinnRuntime {
 #[cfg(test)]
 mod regression {
     use super::DatagramIo;
+    use crate::cli::quinn_queue_diagnostics;
     use quinn::{Endpoint, ServerConfig, TransportConfig};
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     use std::{
+        io::{self, Write},
         net::SocketAddr,
-        sync::{mpsc, Arc},
+        sync::{mpsc, Arc, Mutex},
         time::{Duration, Instant},
     };
     use tokio::runtime::{Builder, Runtime};
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
 
     fn rt(name: &str) -> Runtime {
         Builder::new_multi_thread()
@@ -228,5 +251,161 @@ mod regression {
     #[test]
     fn original_quinn_driver_and_application_media_survive_non_yielding_control() {
         assert!(with_original_driver(true));
+    }
+
+    #[derive(Clone)]
+    struct RetirementSink {
+        entered: mpsc::SyncSender<String>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+        retired: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Write for RetirementSink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            use std::sync::atomic::Ordering::AcqRel;
+            if String::from_utf8_lossy(bytes).contains("QUIC datagram queue retired")
+                && !self.retired.swap(true, AcqRel)
+            {
+                let thread = std::thread::current();
+                self.entered.send(thread.name().unwrap().into()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn sibling_wire_during_retirement_report(buffered: bool) -> (String, bool) {
+        let (report_entered, entered) = mpsc::sync_channel(1);
+        let (release_report, release) = mpsc::sync_channel(1);
+        let sink = RetirementSink {
+            entered: report_entered,
+            release: Arc::new(Mutex::new(release)),
+            retired: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let filter = || tracing_subscriber::EnvFilter::new("off,quinn_proto::datagram_queue=debug");
+        let (dispatch, _reporter) = if buffered {
+            let (output, reporter) = quinn_queue_diagnostics::buffered(sink, 8).unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_env_filter(filter())
+                .with_writer(
+                    output
+                        .with_filter(quinn_queue_diagnostics::is_queue_event)
+                        .or_else(io::sink),
+                )
+                .finish();
+            (tracing::Dispatch::new(subscriber), Some(reporter))
+        } else {
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_env_filter(filter())
+                .with_writer(move || sink.clone())
+                .finish();
+            (tracing::Dispatch::new(subscriber), None)
+        };
+        let mut socket = DatagramIo::start().unwrap();
+        socket.1 = Some(dispatch);
+        let control = rt("fixture-quinn-retirement-control");
+        let client = rt("fixture-quinn-retirement-client");
+        let (server, certificate) = make_native_server(Some(&socket));
+        let accepting = server.clone();
+        let accept = control.spawn(async move {
+            let sibling = accepting.accept().await.unwrap().await.unwrap();
+            let retiring = accepting.accept().await.unwrap().await.unwrap();
+            (sibling, retiring)
+        });
+        let address = server.local_addr().unwrap();
+        let (dial, peer, retiring_peer) = client.block_on(async move {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(certificate).unwrap();
+            let mut dial = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            dial.set_default_client_config(
+                quinn::ClientConfig::with_root_certificates(Arc::new(roots)).unwrap(),
+            );
+            let peer = dial.connect(address, "localhost").unwrap().await.unwrap();
+            let retiring = dial.connect(address, "localhost").unwrap().await.unwrap();
+            (dial, peer, retiring)
+        });
+        let (sibling, retiring) = control.block_on(accept).unwrap();
+
+        sibling.send_datagram(b"warm".as_slice().into()).unwrap();
+        client.block_on(async {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), peer.read_datagram())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_ref(),
+                b"warm"
+            );
+        });
+        retiring.close(0u32.into(), b"retire only this original connection");
+        drop(retiring);
+        let reporter_thread = entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let marker = b"independent peer egress during original Quinn retirement";
+        // Admission into Quinn's sibling queue must succeed in both cases.
+        // The asynchronous receive proves whether actual UDP kept moving.
+        let accepted = sibling.send_datagram(marker.as_slice().into());
+        let received = client.block_on(async {
+            tokio::time::timeout(Duration::from_millis(200), peer.read_datagram()).await
+        });
+        release_report.send(()).unwrap();
+        accepted.unwrap();
+        let progressed = match received {
+            Ok(Ok(bytes)) => {
+                assert_eq!(bytes.as_ref(), marker);
+                true
+            }
+            Ok(Err(error)) => panic!("sibling closed while retiring another peer: {error}"),
+            Err(_) => {
+                // A shared driver's logging stall must be recoverable after
+                // releasing the original sink. Do not resubmit the datagram.
+                client.block_on(async {
+                    assert_eq!(
+                        tokio::time::timeout(Duration::from_secs(1), peer.read_datagram())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .as_ref(),
+                        marker
+                    );
+                });
+                false
+            }
+        };
+        server.close(0u32.into(), b"fixture done");
+        dial.close(0u32.into(), b"fixture done");
+        drop((sibling, peer, retiring_peer));
+        client.block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), server.wait_idle())
+                .await
+                .unwrap();
+            socket.join().await.unwrap();
+        });
+        (reporter_thread, progressed)
+    }
+
+    #[test]
+    fn an_inline_quinn_retirement_sink_can_suspend_a_sibling_wire() {
+        assert_eq!(
+            sibling_wire_during_retirement_report(false),
+            ("connect-quic-io".into(), false)
+        );
+    }
+
+    #[test]
+    fn buffered_quinn_retirement_diagnostics_cannot_suspend_a_sibling_wire() {
+        assert_eq!(
+            sibling_wire_during_retirement_report(true),
+            ("connect-quinn-diagnostics".into(), true)
+        );
     }
 }

@@ -16,6 +16,8 @@ pub mod stdio;
 pub mod agent_access;
 pub mod presence;
 pub mod provisioning;
+#[doc(hidden)]
+pub mod quinn_queue_diagnostics;
 pub mod request;
 pub mod task_access;
 pub mod task_diagnostics;
