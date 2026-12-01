@@ -14,11 +14,11 @@ pub struct NativeEstablishedRouteRequest {
 /// A Store route sealed for Service's private Core cut staging. The binding
 /// must stay private until the Core publication that owns this exact cut.
 pub struct NativeEstablishedReplacementPermit {
-    route: Arc<Route>,
-    target: PeerConnectionProjection,
-    source: Option<PeerConnectionProjection>,
-    expires_at: i64,
-    may_subscribe: bool,
+    pub(super) route: Arc<Route>,
+    pub(super) target: PeerConnectionProjection,
+    pub(super) source: Option<PeerConnectionProjection>,
+    pub(super) expires_at: i64,
+    pub(super) may_subscribe: bool,
 }
 impl NativeEstablishedReplacementPermit {
     pub fn facts(&self) -> NativeEstablishedMediaFacts<'_> {
@@ -161,6 +161,7 @@ impl CutRoutes {
                     keys,
                     replacement: Some(activation.clone()),
                     private: None,
+                    private_replacement: None,
                 });
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
@@ -314,7 +315,7 @@ pub(super) fn check_route(
     })
 }
 
-fn pending_candidate(
+pub(super) fn pending_candidate(
     store: &Store,
     c: &Connection,
     activation: &NativeReplacementActivation,
@@ -381,14 +382,15 @@ fn pending_candidate(
          JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
           AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
          WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6
-          AND e.verification_state='verified' AND e.transport='quic'",
+          AND e.verification_state='verified' AND e.transport=?7",
             params![
                 origin.session_id(),
                 origin.participant_id(),
                 origin.membership_epoch(),
                 origin.endpoint_id,
                 origin.binding.device.id,
-                meta.actor.identity_id
+                meta.actor.identity_id,
+                activation.target().endpoint_transport.as_str()
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )

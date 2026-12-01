@@ -418,6 +418,26 @@ impl Store {
             .stage_sip(self, attempt.activation(), request)
     }
 
+    /// Off-media private successor staging. The original Started row and
+    /// complete held scene are still current, before any Core media switch.
+    pub fn stage_native_private_replacement_rtp(
+        &self,
+        attempt: &NativeReplacementCommitAttempt,
+        read: &NativeReplacementSceneRead,
+        prior: Arc<crate::NativePrivateConsultationSeal>,
+        requests: Vec<crate::NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<crate::NativeEstablishedReplacementPermit>> {
+        if !read.current() || !self.authority.owns(read.snapshot_interval()) {
+            return Err(Error::forbidden());
+        }
+        let lineage = attempt.private_successor.clone().ok_or_else(Error::forbidden)?;
+        let c = self.try_connection()?;
+        self.require_unpublished_native_commit_attempt(&c, &attempt.admission())?;
+        self.build_native_private_replacement_rtp(
+            &c, read, prior, attempt.activation().clone(), lineage, requests,
+        )
+    }
+
     fn try_native_replacement_commit_attempt_cut_with_scope(
         &self,
         attempt: &NativeReplacementCommitAdmission,

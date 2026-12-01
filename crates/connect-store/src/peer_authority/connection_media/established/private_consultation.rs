@@ -13,8 +13,8 @@ pub struct NativePrivateConsultationSeal {
     effect: String,
     digest: String,
     execution_expires_at: i64,
-    selection: String,
-    audience: String,
+    pub(super) selection: String,
+    pub(super) audience: String,
     members: BTreeSet<String>,
 }
 
@@ -85,12 +85,12 @@ impl NativePrivateConsultationSeal {
             && source.is_none_or(|source| source != target && self.members.contains(source))
     }
 
-    pub(crate) fn current(
+    pub(super) fn require_original(
         &self,
         store: &Store,
         c: &Connection,
         owner: &Arc<InstallationOwnership>,
-    ) -> Result<active::Established> {
+    ) -> Result<()> {
         if !self
             .owner
             .upgrade()
@@ -126,6 +126,16 @@ impl NativePrivateConsultationSeal {
         if !live {
             return Err(Error::forbidden());
         }
+        Ok(())
+    }
+
+    pub(crate) fn current(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<active::Established> {
+        self.require_original(store, c, owner)?;
         let current = match active::current_installed(store, c, &self.record)? {
             Some(current) => current,
             None => {
@@ -192,7 +202,7 @@ impl NativePrivateConsultationSeal {
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
             attach_keys(c, source, view, &mut keys)?;
         }
-        self.attach_physical_dependencies(c, &mut keys)?;
+        self.attach_physical_dependencies(c, &mut keys, None)?;
         Ok(CheckedFacts {
             captured: Capture {
                 target: Rights::capture_selected(&target_view)?,
@@ -213,7 +223,12 @@ impl NativePrivateConsultationSeal {
         })
     }
 
-    fn attach_physical_dependencies(&self, c: &Connection, keys: &mut BTreeSet<Key>) -> Result<()> {
+    pub(super) fn attach_physical_dependencies(
+        &self,
+        c: &Connection,
+        keys: &mut BTreeSet<Key>,
+        exclude: Option<&str>,
+    ) -> Result<()> {
         let selected: serde_json::Value =
             serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
         let private = selected["private"].as_array().ok_or_else(Error::storage)?;
@@ -221,6 +236,9 @@ impl NativePrivateConsultationSeal {
             let connection = binding["connection_id"]
                 .as_str()
                 .ok_or_else(Error::storage)?;
+            if exclude == Some(connection) {
+                continue;
+            }
             keys.insert(Key::new("connection", connection, None));
             for (relation, field) in [
                 ("credential", "credential_id"),
@@ -345,6 +363,7 @@ impl Store {
             keys: facts.keys,
             replacement: None,
             private: Some(private.clone()),
+            private_replacement: None,
         }
         .selected(footprint)
     }

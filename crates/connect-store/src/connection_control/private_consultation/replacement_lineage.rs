@@ -347,7 +347,7 @@ pub(crate) fn capture(
     if runtime != store.runtime_epoch() {
         return Err(Error::forbidden());
     }
-    let current = active::current(store, c, &floor.record)?.ok_or_else(Error::forbidden)?;
+    let current = active::current_installed(store, c, &floor.record)?.ok_or_else(Error::forbidden)?;
     if current.primary != source
         || current.candidate != retained
         || !store.authority_covers(held, &current.scopes)
