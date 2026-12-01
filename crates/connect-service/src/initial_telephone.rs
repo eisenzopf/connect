@@ -587,6 +587,7 @@ impl Runner {
             }
         };
         let callback_read = admission_read.clone();
+        let callback_cancel = cancel.clone();
 
         let adapter = self.adapter.clone();
         let callback_leg = leg.clone();
@@ -634,7 +635,7 @@ impl Runner {
                             &[policy::Leg::desired()],
                             &std::collections::BTreeSet::new(),
                             deadline,
-                            cancel.clone(),
+                            callback_cancel,
                             Arc::new(invocation.clone()),
                         )
                         .await.map_err(|error| {tracing::debug!(target:"connect_service::initial_telephone",?error,"Initial guarded streams refused");error})?;
