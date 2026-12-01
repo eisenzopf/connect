@@ -134,7 +134,7 @@ export declare class BrowserMediaPeer {
     }>;
     private check;
     private die;
-    private videoControlling;
+    private currentVideoRoute;
     private installVideoNotice;
     private requestVideoRecovery;
     private writeVideoFeedback;
