@@ -1019,8 +1019,22 @@ impl Runtime {
         drop(current);
         drop(activation_proof);
         *stage = "established-media-binding";
-        self.native_preflight(&a, deadline, || entry.install_established_unary(&self.media.store))
-            .await?;
+        let has_rtp = outcome.bindings.iter().any(|binding| {
+            matches!(
+                binding.negotiated.requested.medium,
+                Medium::Audio | Medium::Video | Medium::Screen
+            )
+        });
+        if !isolated && has_rtp {
+            let installed = self
+                .native_preflight(&a, deadline, || {
+                    entry.install_established_unary(&self.media.store, &evidence.controller)
+                })
+                .await?;
+            if !installed {
+                return Err(Error::forbidden());
+            }
+        }
         self.enroll_selected_media_routes(&sid, &id, &entry.enrollment);
         if handoff_preparation {
             self.queue_handoff_preparation(entry.clone(), evidence.physical.lifetime.clone());

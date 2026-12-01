@@ -378,6 +378,13 @@ impl Runtime {
             .insert(origin.record_id().into(), receipt.clone());
         let carry_failed = !self.carry_audio_audience_commit(handle.commit(), &invocation);
         drop(invocation);
+        #[cfg(feature = "test-support")]
+        self.media.await_replacement_projection_for_test(
+            &format!("private-return:{}", origin.request().operation_id),
+            false,
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            &self.stop,
+        ).await?;
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let receipt = receipt.clone();

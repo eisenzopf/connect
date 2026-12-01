@@ -16,6 +16,7 @@ pub(super) struct Current<'a> {
     resources: &'a crate::canonical_media::FinalResourceBank,
     sip: Option<&'a rvoip_sip::adapter::SipCurrentMediaRoute<'a>>,
     native_quic: Option<&'a crate::canonical_media::NativeQuicCut>,
+    private: Option<&'a dyn rvoip_core::staged_streams::PrivateAudioPublication>,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, rvoip_core::AuthenticatedPrincipal>,
 }
@@ -28,6 +29,7 @@ impl<'a> Current<'a> {
         resources: &'a crate::canonical_media::FinalResourceBank,
         sip: Option<&'a rvoip_sip::adapter::SipCurrentMediaRoute<'a>>,
         native_quic: Option<&'a crate::canonical_media::NativeQuicCut>,
+        private: Option<&'a dyn rvoip_core::staged_streams::PrivateAudioPublication>,
     ) -> rvoip_core::staged_streams::ControlResult<Self> {
         let mut owners = BTreeMap::new();
         let mut principals = BTreeMap::new();
@@ -41,6 +43,7 @@ impl<'a> Current<'a> {
             resources,
             sip,
             native_quic,
+            private,
             owners,
             principals,
         })
@@ -73,6 +76,13 @@ impl ReplacementFinalCurrent for Current<'_> {
     fn peer_cut_publication(
         &self,
     ) -> rvoip_core::staged_streams::ControlResult<Option<PeerCutPublication>> {
+        if let Some(private) = self.private {
+            return if private.current() {
+                Ok(Some(private.publication()))
+            } else {
+                Err(StreamControlError::Authority)
+            };
+        }
         self.native_quic
             .map(|cut| {
                 if cut.is_current() {

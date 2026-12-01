@@ -85,6 +85,83 @@ pub(crate) fn validate_for(
     audience: &str,
     purpose: Purpose,
 ) -> Result<Established> {
+    validate_with_expiry(
+        store,
+        c,
+        record,
+        selected,
+        audience,
+        purpose,
+        SipExpiry::Control,
+        None,
+    )
+}
+
+pub(crate) fn validate_installed(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+    selected: &str,
+    audience: &str,
+) -> Result<Established> {
+    validate_with_expiry(
+        store,
+        c,
+        record,
+        selected,
+        audience,
+        Purpose::Media,
+        SipExpiry::Physical,
+        None,
+    )
+}
+
+/// A prospective presence exists only in the original Started replacement
+/// ledger and signed activation. Store separately reconstructs those live
+/// facts before using this exact candidate in place of the old primary.
+pub(crate) struct ProspectivePrimary<'a> {
+    pub lineage: &'a replacement_lineage::Successor,
+    pub view: &'a crate::PeerConnectionProjection,
+    pub scopes: &'a [AuthorityScope],
+    pub expires_at: i64,
+}
+
+pub(crate) fn validate_installed_replacement(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+    selected: &str,
+    audience: &str,
+    pending: ProspectivePrimary<'_>,
+) -> Result<Established> {
+    validate_with_expiry(
+        store,
+        c,
+        record,
+        selected,
+        audience,
+        Purpose::Media,
+        SipExpiry::Physical,
+        Some(pending),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SipExpiry {
+    Control,
+    Physical,
+}
+
+fn validate_with_expiry(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+    selected: &str,
+    audience: &str,
+    purpose: Purpose,
+    sip_expiry: SipExpiry,
+    pending: Option<ProspectivePrimary<'_>>,
+) -> Result<Established> {
     let audience: Vec<(String, String, u64)> =
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
     let (candidate, primary, session, conversation, kind): (String,String,String,String,String) = c.query_row(
@@ -93,6 +170,18 @@ pub(crate) fn validate_for(
     ).map_err(|_|Error::storage())?;
     let resolved =
         replacement_lineage::resolve(c, record, selected, &primary, store.runtime_epoch())?;
+    let resolved = if let Some(pending) = &pending {
+        pending.lineage.prospective(
+            resolved,
+            record,
+            selected,
+            &primary,
+            pending.view,
+            pending.expires_at,
+        )?
+    } else {
+        resolved
+    };
     let primary = resolved.primary;
     let private_expires_at = resolved.private_expires_at;
     if purpose.media() && private_expires_at.is_some_and(|expiry| crate::now() >= expiry) {
@@ -137,6 +226,30 @@ pub(crate) fn validate_for(
     {
         if crate::now() >= original.physical_expires_at {
             return Err(Error::forbidden());
+        }
+        if let Some(pending) = pending
+            .as_ref()
+            .filter(|_| original.connection_id == primary)
+        {
+            let actor = crate::identity::actor_from_connection(c, &original.credential_id)?;
+            actor.require("stream.subscribe")?;
+            let identity = &pending.view.session.actor.identity_id;
+            if &actor.identity_id != identity
+                || !audience.iter().any(|(i, p, e)| {
+                    i == identity
+                        && p == &original.participant_id
+                        && *e == original.membership_epoch
+                })
+            {
+                return Err(Error::forbidden());
+            }
+            scopes.extend_from_slice(pending.scopes);
+            expires_at = expires_at
+                .min(pending.expires_at)
+                .min(original.physical_expires_at)
+                .min(actor.expires_at);
+            private_actors.push((identity.clone(), vec![actor]));
+            continue;
         }
         let current:Option<(String,i64,i64,Vec<u8>)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key FROM connections v
              JOIN connection_offers mapping ON mapping.connection_id=v.id
@@ -247,6 +360,15 @@ pub(crate) fn validate_for(
             store.sip_audience_snapshot_facts_for(c, &binding, &conversation, &session, purpose)?
         };
         scopes.extend(required);
+        // Current SIP validation above compares the complete original
+        // incarnation with the observed physical one, including this expiry.
+        // The scoped read cutoff only bounds control-time custody.
+        let expiry = match sip_expiry {
+            SipExpiry::Control => expiry,
+            SipExpiry::Physical => binding["physical_expires_at"]
+                .as_i64()
+                .ok_or_else(Error::storage)?,
+        };
         expires_at = expires_at.min(expiry);
     }
     for (_, actors) in &private_actors {
@@ -277,6 +399,24 @@ pub(crate) fn current_for(
     record: &str,
     purpose: Purpose,
 ) -> Result<Option<Established>> {
+    current_with_expiry(store, c, record, purpose, SipExpiry::Control)
+}
+
+pub(crate) fn current_installed(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+) -> Result<Option<Established>> {
+    current_with_expiry(store, c, record, Purpose::Media, SipExpiry::Physical)
+}
+
+fn current_with_expiry(
+    store: &Store,
+    c: &Connection,
+    record: &str,
+    purpose: Purpose,
+    sip_expiry: SipExpiry,
+) -> Result<Option<Established>> {
     let row:Option<(String,String,String,Option<i64>)>=c.query_row(
         "SELECT runtime_epoch,selection_json,audience_json,restored_at FROM native_private_lifetimes WHERE operation_record_id=?1",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
@@ -287,7 +427,9 @@ pub(crate) fn current_for(
     if runtime != store.runtime_epoch() || restored.is_some() {
         return Err(Error::forbidden());
     }
-    let mut current = validate_for(store, c, record, &selection, &audience, purpose)?;
+    let mut current = validate_with_expiry(
+        store, c, record, &selection, &audience, purpose, sip_expiry, None,
+    )?;
     require_provider(store, c, record, &selection, &audience, &mut current)?;
     Ok(Some(current))
 }

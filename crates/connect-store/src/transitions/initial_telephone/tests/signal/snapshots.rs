@@ -16,6 +16,123 @@ fn enroll<T>(until: Instant, mut register: impl FnMut() -> connect_protocol::Res
         }
     }
 }
+
+#[test]
+fn installed_initial_sip_survives_held_control_and_only_committed_route_revoke_retires_it() {
+    let f = Fixture::new();
+    let phone = connected(&f);
+    let cid = phone.source().conversation_id.clone();
+    let store = Arc::new(f.store);
+    let mut watcher = store.start_media_authorization_watcher().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let installed = enroll(Instant::now() + Duration::from_secs(2), || {
+            store.try_install_initial_sip_established(phone.clone(), None, |read, native| {
+                assert!(native.is_none() && read.is_connected());
+                Ok(read.role().to_owned())
+            })
+        });
+        let epoch = installed.packet_epoch();
+        let role = installed.admit().unwrap().clone();
+        assert!(installed.expires_at() > crate::now() + 30);
+        let guards = [
+            AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap(),
+            AuthorityScope::identity(&phone.source().route_owner_id, AuthorityMode::Write).unwrap(),
+        ];
+        let held = store
+            .acquire_authority(&guards, &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
+        {
+            let _sql = store.connection().unwrap();
+            let observation = store.packet_connections.observe().unwrap();
+            let _no_packet_sql = (0..crate::packet_observation::OBSERVERS)
+                .map(|_| store.try_packet_connection(&observation).unwrap())
+                .collect::<Vec<_>>();
+            for _ in 0..32 {
+                assert!(epoch.current());
+                assert_eq!(installed.admit().unwrap(), &role);
+            }
+        }
+        {
+            let mut sql = store.connection_with_authority(&held).unwrap();
+            let tx = sql.transaction().unwrap();
+            assert_eq!(
+                tx.execute(
+                    "UPDATE credentials SET revoked=1 WHERE id=?1",
+                    [&f.policy.route_credential_id]
+                )
+                .unwrap(),
+                1
+            );
+            assert!(epoch.current());
+            tx.rollback().unwrap();
+        }
+        assert!(epoch.current() && !installed.is_terminal());
+        {
+            let sql = store.connection_with_authority(&held).unwrap();
+            assert_eq!(
+                sql.execute(
+                    "UPDATE credentials SET revoked=1 WHERE id=?1",
+                    [&f.policy.route_credential_id]
+                )
+                .unwrap(),
+                1
+            );
+        }
+        assert!(!epoch.current() && installed.is_terminal() && installed.admit().is_err());
+    }));
+    watcher.shutdown().unwrap();
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[test]
+fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_codec() {
+    let f = Fixture::new();
+    let phone = connected(&f);
+    let mut watcher = f.store.start_media_authorization_watcher().unwrap();
+    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let install = || {
+            f.store
+                .try_install_initial_sip_established(phone.clone(), None, |read, _| {
+                    Ok(read.role().to_owned())
+                })
+        };
+        let first = enroll(Instant::now() + Duration::from_secs(2), install);
+        let first_epoch = first.packet_epoch();
+        let sql = change_connection(&f, &[1], true);
+        sql.execute(
+            "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
+            params![f.request.session_id, f.parts[1]],
+        ).unwrap();
+        drop(sql);
+        assert!(!first_epoch.current() && first.is_terminal());
+        let second = enroll(Instant::now() + Duration::from_secs(2), install);
+        assert_eq!(second.admit().unwrap(), "observer");
+        let second_epoch = second.packet_epoch();
+        let apply_codecs = |audio: &str| {
+            let sql = change_connection(&f, &[1], true);
+            sql.execute(
+                "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
+                params![f.request.session_id, f.parts[1], audio],
+            ).unwrap();
+        };
+        apply_codecs(r#"{"audio":["g.711-mu","g.711-a"]}"#);
+        apply_codecs(r#"{"audio":["g.711-mu"]}"#);
+        assert!(second_epoch.current());
+        apply_codecs(r#"{"audio":["g.711-a"]}"#);
+        assert!(!second_epoch.current() && second.is_terminal());
+        apply_codecs(r#"{"audio":["g.711-mu"]}"#);
+        let restored = enroll(Instant::now() + Duration::from_secs(2), install);
+        assert!(restored.packet_epoch().current());
+        assert!(!first_epoch.current() && !second_epoch.current());
+    }));
+    watcher.shutdown().unwrap();
+    if let Err(failure) = observed {
+        std::panic::resume_unwind(failure);
+    }
+}
+
 #[test]
 fn ordinary_initial_sip_snapshot_keeps_connected_owner_without_packet_sql_or_idle_fence() {
     let f = Fixture::new();

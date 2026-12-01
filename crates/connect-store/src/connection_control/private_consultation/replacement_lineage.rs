@@ -24,6 +24,52 @@ pub(crate) struct Resolved {
     pub selection: Value,
     pub private_expires_at: Option<i64>,
 }
+impl Successor {
+    pub(crate) fn original_primary(&self) -> &str {
+        &self.original_primary_connection_id
+    }
+
+    pub(crate) fn moves(&self, source: &str, target: &str) -> bool {
+        self.predecessor["connection_id"] == source && self.target["connection_id"] == target
+    }
+
+    pub(super) fn prospective(
+        &self,
+        mut resolved: Resolved,
+        record: &str,
+        selected: &str,
+        primary: &str,
+        view: &crate::PeerConnectionProjection,
+        expires_at: i64,
+    ) -> Result<Resolved> {
+        let slots = resolved.selection["private"]
+            .as_array_mut()
+            .ok_or_else(Error::storage)?;
+        let original = slots
+            .iter_mut()
+            .find(|slot| **slot == self.predecessor)
+            .ok_or_else(Error::forbidden)?;
+        if self.consultation_record_id != record
+            || self.original_primary_connection_id != primary
+            || self.original_selection_sha256 != hash(selected)
+            || original["connection_id"] != resolved.primary
+            || self.target["connection_id"] != view.connection.connection_id
+            || self.target["runtime_connection_id"] != view.runtime_connection_id
+            || self.target["participant_id"] != view.connection.participant_id
+            || self.target["membership_epoch"] != view.connection.membership_epoch
+            || self.target["generation"] != view.connection.generation
+            || self.target["endpoint_id"] != view.connection.endpoint_id
+            || self.target["device_id"] != view.device_id
+        {
+            return Err(Error::forbidden());
+        }
+        *original = self.target.clone();
+        resolved.primary.clone_from(&view.connection.connection_id);
+        resolved.private_expires_at = Some(self.private_expires_at.min(expires_at));
+        Ok(resolved)
+    }
+}
+
 pub(crate) struct Floor {
     pub record: String,
     pub partner: String,
@@ -347,7 +393,8 @@ pub(crate) fn capture(
     if runtime != store.runtime_epoch() {
         return Err(Error::forbidden());
     }
-    let current = active::current(store, c, &floor.record)?.ok_or_else(Error::forbidden)?;
+    let current =
+        active::current_installed(store, c, &floor.record)?.ok_or_else(Error::forbidden)?;
     if current.primary != source
         || current.candidate != retained
         || !store.authority_covers(held, &current.scopes)

@@ -8,6 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
+pub(crate) use connection_media::EstablishedSipPeer;
+pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::{NativeReplacementPacketFacts, SceneFacts};
 pub(crate) mod connection_projection;
 
@@ -38,20 +40,20 @@ pub use connection_media::{
     AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
-    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
-    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
-    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
-    NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter, NativeEstablishedMedia,
-    NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest,
-    NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin, NativeMediaRead,
-    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
-    NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
-    NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
-    NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
-    NativeSignalRead, NativeVideoRestoreRead, SessionRoleMediaRead, SipAudienceOrigin,
-    SipAudienceRead,
+    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
+    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
+    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
+    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
+    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataRead, NativeDataWriter,
+    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
+    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
+    NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    NativePrivateConsultationSeal, NativeReconciliationRead, NativeReplacementActivation,
+    NativeReplacementInstallationGuard, NativeReplacementInstallationObservation,
+    NativeReplacementPacketProjection, NativeReplacementPreparationRead,
+    NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
+    NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
+    NativeVideoRestoreRead, SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};

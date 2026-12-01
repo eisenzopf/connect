@@ -410,6 +410,23 @@ impl MediaAuthorityLease for StreamHeld {
     fn authority(&self) -> &MediaOwner {
         &self.owner
     }
+    fn stages_selected_rtp(&self) -> bool {
+        self.invocation.connection.established_quic.as_ref()
+            .is_some_and(|route| route.is_ordinary())
+    }
+
+    fn stage_selected_rtp(
+        &self,
+        publishers: &[rvoip_core::staged_streams::SelectedRtpPort],
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::StagedRtpAuthority>>> {
+        let i = &self.invocation;
+        i.current()?;
+        super::established_native::stage_command_rtp(
+            &i.policy, &i.connection, &i.target, &i.sources, publishers, edges,
+        )
+    }
+
     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
         Ok(Box::new(self.invocation.owner(false)?))
     }

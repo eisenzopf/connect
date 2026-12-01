@@ -14,6 +14,52 @@ async fn production_initial_sip_and_native_duplex_while_route_registration_is_he
     .await;
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_signed_initial_sip_and_native_decode_fresh_duplex_while_store_writer_is_held() {
+    initial_selected_signal_case(
+        false,
+        "ES256",
+        EndpointTransport::Telephone,
+        "participant",
+        false,
+        Some("matching-store-writer"),
+    )
+    .await;
+}
+
+#[cfg(feature = "test-support")]
+pub(super) async fn scoped_writer_case(
+    f: &Fixture, cid: &str, peer: &PeerSip, native: &mut Peer,
+) -> std::thread::Result<()> {
+    use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+    let store = f.server.store.clone();
+    let scope = AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, retained) = tokio::sync::oneshot::channel::<()>();
+    let writer = tokio::task::spawn_blocking(move || {
+        let guard = store
+            .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
+        entered.send(()).unwrap();
+        let _ = retained.blocking_recv();
+        drop(guard);
+    });
+    let observed = AssertUnwindSafe(async {
+        waiting.await.unwrap();
+        // Different frequencies from the previous ordinary playback. These
+        // are born only after control is held on the same Conversation.
+        first_sip_markers(peer, native, 4, 20).await;
+    })
+    .catch_unwind()
+    .await;
+    drop(release);
+    writer.await.unwrap();
+    observed
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_subscription_signed_rehearsals_preserve_completed_route_and_replay()
 {

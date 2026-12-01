@@ -128,24 +128,24 @@ pub use peer_authority::{
     AssistantProviderRead, AssistantProviderRejected, AssistantProviderTiming,
     AssistantProviderUpdate, AssistantProviderUpdateApplied, AssistantProviderUpdateExport,
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, ConsultationMediaOrigin,
-    NativeAssistantContextRead, NativeCommittedSuccessorProjection, NativeConnectionFlowFact,
-    NativeConnectionFlowObservation, NativeConnectionLifetimeSnapshot,
-    NativeConnectionLifetimeStamp, NativeConsultationRead, NativeConsultationSelection,
-    NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
-    NativeCredentialRefreshTarget, NativeDataProjection, NativeDataRead, NativeDataWriter,
-    NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
-    NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeIceOrigin,
-    NativeMediaOrigin, NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch,
-    NativeMediaSnapshotStamp, NativeReconciliationRead, NativeReplacementActivation,
-    NativeReplacementInstallationGuard, NativeReplacementInstallationObservation,
-    NativeReplacementPacketProjection, NativeReplacementPreparationRead,
-    NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
-    NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
-    NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard, PeerAuthorityRequest,
-    PeerCommand, PeerConnectionProjection, PeerConversationCommand, PeerDataCommand,
-    PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand, PeerSessionProjection,
-    PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource, SessionRoleMediaRead,
-    SipAudienceOrigin, SipAudienceRead,
+    EstablishedRtpFootprint, EstablishedRtpFormat, NativeAssistantContextRead,
+    NativeCommittedSuccessorProjection, NativeConnectionFlowFact, NativeConnectionFlowObservation,
+    NativeConnectionLifetimeSnapshot, NativeConnectionLifetimeStamp, NativeConsultationRead,
+    NativeConsultationSelection, NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt,
+    NativeCredentialRefreshPlan, NativeCredentialRefreshTarget, NativeDataProjection,
+    NativeDataRead, NativeDataWriter, NativeEstablishedMedia, NativeEstablishedMediaFacts,
+    NativePrivateConsultationSeal, NativeEstablishedReplacementPermit, NativeEstablishedRouteRequest, NativeHandoffRead,
+    NativeHandoffSelection, NativeIceOrigin, NativeMediaOrigin, NativeMediaRead,
+    NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
+    NativeReconciliationRead, NativeReplacementActivation, NativeReplacementInstallationGuard,
+    NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
+    NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
+    NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
+    NativeSignalRead, NativeStreamProjection, NativeVideoRestoreRead, PeerAuthorityGuard,
+    PeerAuthorityRequest, PeerCommand, PeerConnectionProjection, PeerConversationCommand,
+    PeerDataCommand, PeerDeviceClaim, PeerOperationClaim, PeerReadReceiptCommand,
+    PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead, PeerSubscriptionSource,
+    SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
 };
 pub use user_delegation::{IssuedUserDelegation, UserAuthorization};
 mod private_provider;
@@ -1174,6 +1174,10 @@ pub use initial_telephone_snapshot::{
     InitialTelephoneMediaSnapshot, InitialTelephoneMediaSnapshotEpoch,
     InitialTelephoneMediaSnapshotLease, InitialTelephoneMediaSnapshotStamp,
     InitialTelephonePacketPhase,
+};
+mod sip_established;
+pub use sip_established::{
+    SipCutPeer, SipCutPermit, SipCutRequest, SipEstablishedMedia, SipEstablishedPacketEpoch, SipPrivateRequest,
 };
 
 mod replacement_preparation_snapshot;

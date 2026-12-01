@@ -26,6 +26,7 @@ pub(crate) mod replacement;
 #[cfg(feature = "test-support")]
 pub(crate) mod route_enrollment_fixture;
 pub(crate) mod source_binding_witness;
+pub(crate) mod sip_installed;
 mod sources;
 #[cfg(feature = "test-support")]
 pub(crate) mod video_preparation_fixture;
@@ -52,7 +53,7 @@ use rvoip_uctp::v2::{
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{atomic::AtomicBool, Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -86,6 +87,7 @@ pub(crate) struct Connection {
     pub(crate) enrollment: route_enrollment::EnrollmentGeneration,
     snapshots: Published<native_snapshots::Routes>,
     established_quic: Option<established_native::NativeQuicBindings>,
+    private_audio_retired: Arc<AtomicBool>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
     activation: Published<Option<Arc<crate::canonical_replacement::Activation>>>,
@@ -97,6 +99,7 @@ pub(crate) struct Connection {
 pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
+    private_rtp: Published<established_native::private_rtp::Groups>,
     replacement_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:
@@ -757,6 +760,7 @@ impl Policy {
         if let Ok(mut targets) = self.initial_targets.lock() {
             targets.remove(id);
         }
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn initial_dtmf_targets(
         &self,
@@ -819,6 +823,7 @@ impl Policy {
         if let Ok(mut targets) = self.telephone_targets.lock() {
             targets.remove(id);
         }
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn register_telephone_target(
         &self,
@@ -901,6 +906,7 @@ impl Policy {
         Arc::new(Self {
             store,
             entries: Published::new(BTreeMap::new()),
+            private_rtp: Published::new(BTreeMap::new()),
             replacement_targets: Published::new(BTreeMap::new()),
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
@@ -971,6 +977,7 @@ impl Policy {
             plan,
             enrollment: Default::default(),
             snapshots: Default::default(),
+            private_audio_retired: Default::default(),
             established_quic: established_native::NativeQuicBindings::for_view(read.target(), true),
             lifetime: Default::default(),
             negotiated_remote,
@@ -1024,6 +1031,8 @@ impl Policy {
             binding.retire();
         }
         entries.remove(id);
+        drop(entries);
+        self.remove_private_rtp_member(id);
     }
     pub(crate) fn assistant_source(
         &self,
@@ -1245,11 +1254,43 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
-    fn current_established_packet(
+    fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
+        self.needs_restored_rtp(held)
+    }
+
+    fn stage_private_audio_restore(
+        &self,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        publishers: &[rvoip_core::staged_streams::SelectedRtpPort],
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.stage_restored_rtp(plan, edges, publishers, held)
+    }
+
+    fn stage_private_audio_publication(
+        &self,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.stage_private_rtp(plan, edges, held)
+    }
+
+    fn current_established_rtp_packet(
         &self,
         scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
-        self.current_native_quic_packet(scope)
+        self.current_private_rtp_packet(scope, transport, binding)
+            .or_else(|| {
+                if transport == Transport::Sip {
+                    return self.current_sip_rtp_packet(scope, transport, binding);
+                }
+                self.current_native_quic_packet(scope, transport, binding)
+                    .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
+            })
     }
     fn current_original_old_video_restore(
         &self,

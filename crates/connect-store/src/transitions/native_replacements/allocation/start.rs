@@ -745,12 +745,16 @@ impl NativeReplacementSceneRead {
     pub fn has_current_source(&self, id: &str) -> bool {
         self.current()
             && (self.existing(id, None).is_some()
+                || self.cut_routes.as_ref().is_some_and(|routes| routes.supports_sip_source(id))
                 || (id == self.media.source.context().source_runtime_connection_id
                     && self.media.source.source().telephone().is_some()))
     }
     pub fn permits_receive(&self, target: &str, source: &str) -> bool {
         if !self.current() {
             return false;
+        }
+        if self.cut_routes.as_ref().is_some_and(|routes| routes.permits_sip_pair(target, source)) {
+            return true;
         }
         let phone = &self.media.source.context().source_runtime_connection_id;
         if self.media.source.source().telephone().is_some() {

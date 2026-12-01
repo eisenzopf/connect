@@ -56,6 +56,50 @@ fn fixture(
         std::panic::resume_unwind(panic);
     }
 }
+
+#[test]
+fn installed_replacement_sip_packets_survive_held_control_until_exact_cleanup() {
+    fixture(|store, phone, _| {
+        let until = Instant::now() + Duration::from_secs(2);
+        let installed = enroll(until, || {
+            store.try_install_replacement_sip_established(phone.clone(), None, |read, native| {
+                assert!(native.is_none());
+                Ok(read.snapshot().runtime_connection_id.clone())
+            })
+        });
+        let epoch = installed.packet_epoch();
+        assert!(installed.expires_at() > crate::now() + 5);
+        let held = store
+            .acquire_authority(
+                &[AuthorityScope::conversation(
+                    &phone.snapshot().conversation_id,
+                    AuthorityMode::Write,
+                )
+                .unwrap()],
+                &AuthorityWait::new(Duration::from_secs(2)),
+            )
+            .unwrap();
+        {
+            let _sql = store.connection().unwrap();
+            for _ in 0..32 {
+                assert!(epoch.current());
+                assert_eq!(
+                    installed.admit().unwrap(),
+                    &phone.snapshot().runtime_connection_id
+                );
+            }
+        }
+        drop(held);
+        let absent = Absent {
+            id: phone.snapshot().runtime_connection_id.clone(),
+            generation: phone.snapshot().generation,
+        };
+        store
+            .settle_telephone_connection_cleanup(&phone, &absent)
+            .unwrap();
+        assert!(!epoch.current() && installed.admit().is_err());
+    });
+}
 #[test]
 fn established_sip_unary_and_pair_delivery_do_not_reenter_sql() {
     fixture(|store, phone, native| {
@@ -291,6 +335,7 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                     origin: &sources[1],
                     native_receives,
                     telephone_receives: true,
+                    native_audio: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()].into(),
                 }],
                 &AuthorityWait::new(Duration::from_secs(2)),
                 cut.clone(),
@@ -357,11 +402,9 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
             tx.commit().unwrap();
             drop(c);
             drop(metadata);
-            assert!(!epoch.current());
-            let refreshed = enroll(Instant::now() + Duration::from_secs(2), || {
-                programme.admit(Some(&sources[1]))
-            });
-            assert!(refreshed.permits_native_receive() && refreshed.permits_telephone_receive());
+            assert!(epoch.current(), "retiring the actual incumbent stopped its selected successor");
+            let unchanged = programme.admit(Some(&sources[1])).unwrap();
+            assert!(unchanged.permits_native_receive() && unchanged.permits_telephone_receive());
             let observation_missing: bool = store
                 .connection()
                 .unwrap()
@@ -400,14 +443,18 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
             recorded.revision,
             "same observation does not re-run the cut"
         );
-        // Re-admit only the exact still-authorized original after a
-        // coordinated writer invalidates the old packet epoch.
+        // The matching Writer may own control while this exact selected
+        // binding still authorizes media. No fresh packet check can take SQL.
         drop(active_reader);
         let metadata = store
             .acquire_authority(&required, &AuthorityWait::new(Duration::from_secs(2)))
             .unwrap();
-        assert!(!epoch.current());
-        assert!(programme.admit(Some(&sources[1])).is_err());
+        let sql = store.connection_with_authority(&metadata).unwrap();
+        sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(epoch.current());
+        assert!(programme.admit(Some(&sources[1])).unwrap().current());
+        sql.execute_batch("ROLLBACK").unwrap();
+        drop(sql);
         drop(metadata);
         let active_reader = enroll(Instant::now() + Duration::from_secs(2), || {
             programme.admit(Some(&sources[1]))
@@ -446,7 +493,7 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
         let installed_writer = store
             .acquire_authority(&required, &AuthorityWait::new(Duration::from_secs(2)))
             .unwrap();
-        assert!(!epoch.current());
+        assert!(epoch.current());
         drop(installed_writer);
         let epoch = enroll(Instant::now() + Duration::from_secs(2), || {
             programme.admit(Some(&sources[1]))
@@ -512,7 +559,7 @@ fn staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_r
                 _ => panic!("recorded={receipt_recorded}, original revoked, control returned {error:?}"),
             }
         }
-        assert_eq!(programme.admit(None).err().unwrap().code, "authority-busy");
+        assert_eq!(programme.admit(None).err().unwrap().code, "forbidden");
         let (observed, published): (bool, bool) = store.connection().unwrap().query_row(
             "SELECT t.observation_json IS NOT NULL, EXISTS(SELECT 1 FROM telephone_route_publications p
             WHERE p.operation_record_id=t.operation_record_id) FROM telephone_replacement_commits t

@@ -6,7 +6,7 @@ use rvoip_core::{
     ids::ParticipantId,
     participant_transitions::{ParticipantChange, ParticipantMutation},
     staged_streams::{MediaActivation, MediaOwner, StreamController},
-    stream_lifecycle::ReadyMediaBinding,
+    stream_lifecycle::{Medium, ReadyMediaBinding},
 };
 use std::collections::BTreeSet;
 
@@ -391,6 +391,41 @@ impl Runtime {
         }
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
+        let has_rtp = ready.bindings.iter().any(|binding| {
+            matches!(
+                binding.negotiated.requested.medium,
+                Medium::Audio | Medium::Video | Medium::Screen
+            )
+        });
+        if !handoff_preparation && has_rtp {
+            // The original SDP and Core admission already ran. A busy
+            // metadata read may only retry the installed RTP publication.
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = ready.physical.lifetime.cancelled() => return Err(Error::forbidden()),
+                _ = attempt.closed() => return Err(Error::forbidden()),
+                result = async {
+                    loop {
+                        if Instant::now() >= deadline {
+                            return Err(Error::new(
+                                "authority-busy",
+                                "RTC established media publication did not settle",
+                            ));
+                        }
+                        match entry.install_established_unary(&self.media.store, &ready.controller) {
+                            Ok(true) => return Ok(()),
+                            Ok(false) => return Err(Error::forbidden()),
+                            Err(error) if error.code == "authority-busy" => {
+                                tokio::time::sleep_until(
+                                    deadline.min(Instant::now() + Duration::from_millis(5)),
+                                ).await;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                } => result?,
+            }
+        }
         self.enroll_selected_media_routes(&sid, id, &entry.enrollment);
         if !handoff_preparation {
             // Original sealed Store completion succeeded; metadata only.

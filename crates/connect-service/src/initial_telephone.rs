@@ -587,6 +587,7 @@ impl Runner {
             }
         };
         let callback_read = admission_read.clone();
+        let callback_cancel = cancel.clone();
 
         let adapter = self.adapter.clone();
         let callback_leg = leg.clone();
@@ -634,7 +635,7 @@ impl Runner {
                             &[policy::Leg::desired()],
                             &std::collections::BTreeSet::new(),
                             deadline,
-                            cancel.clone(),
+                            callback_cancel,
                             Arc::new(invocation.clone()),
                         )
                         .await.map_err(|error| {tracing::debug!(target:"connect_service::initial_telephone",?error,"Initial guarded streams refused");error})?;
@@ -691,6 +692,29 @@ impl Runner {
                     }
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        if !private {
+            loop {
+                match runtime.media.enroll_selected_route(
+                    &runtime.core,
+                    &sid,
+                    &leg.connection(),
+                    None,
+                ) {
+                    Ok(()) => break,
+                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy)
+                        if tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::select! { biased;
+                            _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
+                            _ = cancel.cancelled() => return Err(Error::forbidden()),
+                            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+                            _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+                        }
+                    }
+                    Err(_) => return Err(Error::forbidden()),
+                }
             }
         }
         writer
@@ -756,6 +780,9 @@ impl Runner {
                 // The packet owner enforces its own grant during a control refresh.
                 Err(_) => {}
                 Ok(false) => return Ok(()),
+            }
+            if leg.installed_routes().needs_refresh() {
+                leg.enrollment.invalidate();
             }
             runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
             if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {

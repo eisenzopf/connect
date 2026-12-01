@@ -434,6 +434,11 @@ async fn hold_sip_registration(
 }
 #[cfg(feature = "test-support")]
 async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
+    first_sip_markers(peer, native, 8, 32).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, to_sip: usize) {
     use super::super::super::super::cleanup::pcmu_marker;
     use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
 
@@ -441,7 +446,7 @@ async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
     // Only one packet per direction contains its new frequency. Silent fillers
     // keep playout moving without polluting the following duplex audience check.
     let source = async {
-        peer.send_rtp_marker(0, 8).await;
+        peer.send_rtp_marker(0, to_native).await;
         for _ in 0..12 {
             tokio::time::sleep(Duration::from_millis(20)).await;
             peer.send_rtp_frame(0, &[0xff; 160]).await;
@@ -450,7 +455,7 @@ async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
     let receive = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let bytes = native.client.receive_native_media_datagram().await.unwrap();
-            if pcmu_marker::tone_decoded(&bytes, native.handle, 8) {
+            if pcmu_marker::tone_decoded(&bytes, native.handle, to_native) {
                 break;
             }
         }
@@ -461,7 +466,7 @@ async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
     let source = async {
         for frame in 0..13 {
             native.sequence += 1;
-            let samples = (0..160).map(|i| if frame != 0 { 0xff } else if i % 32 < 16 { 0x80 } else { 0x00 }).collect::<Vec<_>>();
+            let samples = (0..160).map(|i| if frame != 0 { 0xff } else if i % to_sip < to_sip / 2 { 0x80 } else { 0x00 }).collect::<Vec<_>>();
             let packet = pack_rtp_datagram(&RtpDatagram {
                 flags: 0,
                 stream_local_id: native.handle,
@@ -482,7 +487,7 @@ async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
         let mut buffer = [0; 4096];
         loop {
             let (n, _) = peer.media.recv_from(&mut buffer).await.unwrap();
-            if sip_rtp_payload(&buffer[..n], 0).is_some_and(|data| pcmu_marker::payload_has_tone(data, 32)) {
+            if sip_rtp_payload(&buffer[..n], 0).is_some_and(|data| pcmu_marker::payload_has_tone(data, to_sip)) {
                 break;
             }
         }

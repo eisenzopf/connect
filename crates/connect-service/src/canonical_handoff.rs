@@ -357,6 +357,13 @@ impl Runtime {
             },
         );
         observed_custody.recorded();
+        #[cfg(feature = "test-support")]
+        self.media.await_replacement_projection_for_test(
+            &format!("handoff:{}", command.operation_id),
+            false,
+            tokio::time::Instant::now() + Duration::from_secs(25),
+            &self.stop,
+        ).await?;
         self.settle_handoff(receipt).await?;
         if carry_failed {
             return Err(Error::new(

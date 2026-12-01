@@ -242,6 +242,10 @@ impl NativeConsultationSelection {
     }
 }
 impl NativeConsultationRead {
+    pub fn private_selection_is_native(&self) -> bool {
+        self.selection.private.iter().all(|member| member.native().is_some())
+    }
+
     pub fn is_private_sip(&self, id: &str) -> bool {
         self.selection
             .private

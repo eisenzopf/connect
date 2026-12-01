@@ -376,6 +376,40 @@ impl MediaAuthorityLease for Fresh {
     }
 }
 impl MediaPolicy for Policy {
+    fn current_established_rtp_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: rvoip_core::Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        use crate::canonical_media::sip_installed::Direction;
+        if self
+            .installed_routes()
+            .is_ok_and(|routes| routes.private_audio_is_retired())
+        {
+            return Some(Err(StreamControlError::Authority));
+        }
+        if let Some(private) = self.runtime.upgrade().and_then(|runtime| {
+            runtime
+                .media
+                .current_private_rtp_packet(scope, transport, binding)
+        }) {
+            return Some(private);
+        }
+        if let Some(programme) = self.selected_programme_packet(scope, transport, binding) {
+            return Some(programme);
+        }
+        if !self.uses_installed_rtp() {
+            return None;
+        }
+        let direction = match scope.purpose {
+            MediaPurpose::Publish => Direction::Publish,
+            MediaPurpose::Receive { .. } => Direction::IntoSip,
+            MediaPurpose::Control => return None,
+        };
+        Some(self.installed_rtp(direction, scope, transport, binding))
+    }
+
     fn current_audio_preparation(
         &self,
         scope: &MediaScope<'_>,
@@ -393,7 +427,7 @@ impl MediaPolicy for Policy {
     fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         if !matches!(scope.purpose, MediaPurpose::Control) {
             if let Some(programme) = self.programme.load_full() {
-                return programme.telephone_packet(self, scope);
+                return programme.boxed_packet(scope);
             }
         }
         if self.established.get().is_some() {

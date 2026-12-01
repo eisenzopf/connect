@@ -1,5 +1,6 @@
 //! Bounded routing metadata only. Real IO authority belongs to the Store lease.
 use super::*;
+use crate::canonical_media::sip_installed::{self, Direction, PacketRoutes, Requested};
 use crate::canonical_media::weak_identity::WeakIdentity;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use connect_store::{
@@ -45,12 +46,14 @@ impl Route {
 pub(crate) struct Routes {
     published: ArcSwap<BTreeMap<Option<Key>, Arc<Route>>>,
     registration: Mutex<()>,
+    installed: PacketRoutes,
 }
 impl Default for Routes {
     fn default() -> Self {
         Self {
             published: ArcSwap::from_pointee(BTreeMap::new()),
             registration: Mutex::new(()),
+            installed: PacketRoutes::default(),
         }
     }
 }
@@ -64,6 +67,53 @@ fn error(e: connect_protocol::Error) -> StreamControlError {
     crate::canonical_media::packet_authority_error(e)
 }
 impl Leg {
+    pub(crate) fn installed_routes(&self) -> &PacketRoutes {
+        &self.snapshots.installed
+    }
+
+    pub(crate) fn uses_installed_rtp(&self) -> bool {
+        !self.signal.origin().source().is_private_candidate()
+    }
+
+    pub(crate) fn enroll_installed_rtp(
+        &self,
+        store: &connect_store::Store,
+        requested: Requested<'_>,
+    ) -> ControlResult<()> {
+        let origin = self.origin()?;
+        self.snapshots
+            .installed
+            .install(
+                requested,
+                self.cancel.clone(),
+                &self.target.principal,
+                |peer, compose| {
+                    store.try_install_initial_sip_established(origin, peer, |read, native| {
+                        let owner = self
+                            .owner(read)
+                            .map_err(sip_installed::packet_prepare_error)?;
+                        compose(owner, read.role(), native)
+                    })
+                },
+            )
+            .map_err(error)
+    }
+
+    pub(crate) fn installed_rtp(
+        &self,
+        direction: Direction,
+        scope: &MediaScope<'_>,
+        transport: rvoip_core::Transport,
+        binding: &ReadyMediaBinding,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
+        if direction != Direction::OutOfSip {
+            self.scope(scope)?;
+        }
+        self.snapshots
+            .installed
+            .admit(direction, scope, transport, binding)
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn with_registration_writer_for_test(
         &self,
@@ -82,7 +132,10 @@ impl Leg {
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        let context = self.context.get().and_then(Weak::upgrade)
+        let context = self
+            .context
+            .get()
+            .and_then(Weak::upgrade)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         if !context.with_mapping_writer_for_test(hold) {
             return Err(connect_protocol::Error::forbidden());
@@ -143,11 +196,9 @@ impl Leg {
         origin: &InitialTelephoneMediaOrigin,
         fallback: impl FnOnce() -> connect_protocol::Result<bool>,
     ) -> connect_protocol::Result<bool> {
-        if self.snapshot_read(None).is_ok_and(|(_, read)| {
-            read.phase() == connect_store::InitialTelephonePacketPhase::Ordinary
-                && read.phone().origin().record_id() == origin.record_id()
-                && read.current()
-        }) {
+        if origin.record_id() == self.signal.origin().record_id()
+            && self.snapshots.installed.current_publish_role().is_some()
+        {
             return Ok(true);
         }
         fallback()

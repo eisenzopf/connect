@@ -658,6 +658,7 @@ impl super::Policy {
             plan: target.plan.clone(),
             enrollment: Default::default(),
             snapshots: Default::default(),
+            private_audio_retired: Default::default(),
             established_quic: super::established_native::NativeQuicBindings::for_view(metadata.target(), false),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),
@@ -767,29 +768,51 @@ fn prepare_armed_routes<T>(
 }
 
 impl ReplacementAdoption {
+    pub(crate) fn packet_candidate(&self) -> &Arc<super::Connection> {
+        &self.entry
+    }
+
     pub(crate) fn has_native_quic_candidate(&self) -> bool {
         self.entry.established_quic.is_some()
     }
 
-    pub(crate) fn has_published_native_quic_cut(&self) -> bool {
+    pub(crate) fn has_published_media_cut(&self) -> bool {
+        let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
         self.entry.established_quic.as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::has_published_cut)
+            || self.target.base.published_private_replacement(&id).is_some()
     }
 
-    pub(crate) fn retains_published_native_quic_cut(&self) -> bool {
+    pub(crate) fn retains_published_media_cut(&self) -> bool {
+        let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
         self.entry.established_quic.as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::retains_published_cut)
+            || self.target.base.published_private_replacement(&id).unwrap_or(false)
+    }
+
+    pub(crate) fn stage_private_rtp_cut(
+        &self,
+        parent: &str,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        attempt: &connect_store::NativeReplacementCommitAttempt,
+        read: &connect_store::NativeReplacementSceneRead,
+    ) -> connect_protocol::Result<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+        self.target.base.stage_private_device_replacement(
+            parent, &self.entry, entries, edges, attempt, read,
+        )
     }
 
     pub(crate) fn stage_native_quic_cut(
         &self,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,
-        edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+        edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
+        publishers: Vec<rvoip_core::staged_streams::SelectedRtpPort>,
         attempt: &connect_store::NativeReplacementCommitAttempt,
         read: &connect_store::NativeReplacementSceneRead,
     ) -> connect_protocol::Result<Option<super::NativeQuicCut>> {
         super::established_native::NativeQuicCutPlan::stage_replacement(
-            &self.target.base.store, self.entry.clone(), entries, edges, attempt, read,
+            &self.target.base.store, self.entry.clone(), entries, edges, publishers, attempt, read,
         )
     }
 

@@ -1,0 +1,142 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1215,13 +1215,16 @@
+     }
+ 
+     pub(crate) fn try_final_resource_requirements(&self)->ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
+-        self.try_resource_requirements(false, false)
++        self.try_resource_requirements(false, false, false)
+     }
+ 
+-    pub(crate) fn try_resource_requirements(&self, include_replacement_audio: bool, include_replacement_direct: bool) -> ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
++    pub(crate) fn try_resource_requirements(&self, include_replacement_audio: bool, include_replacement_direct: bool, include_handoff: bool) -> ControlResult<crate::orchestrator::participant_control::ManagedCutResourceRequirements> {
+         use crate::orchestrator::participant_control::{ManagedCutResourceRequirements,ManagedReceiveResourceRequirement};
+         // New metadata each caller turn; no authority/IO or live grant is
+         // acquired, and this snapshot is never accepted as publication proof.
++        if include_handoff && (self.plan.handoff.is_none() || self.plan.replacement.is_some()) {
++            return Err(StreamControlError::Unsupported);
++        }
+         let mut captured=std::collections::HashMap::with_capacity(self.members.len());
+         for (id,member) in &self.members {
+             let (state,poisoned)=match member.controller.state.try_lock() {Ok(state)=>(state,false),Err(std::sync::TryLockError::WouldBlock)=>return Err(StreamControlError::MetadataBusy),Err(std::sync::TryLockError::Poisoned(error))=>(error.into_inner(),true)};
+@@ -1252,7 +1255,9 @@
+                 for (controller, logical, output) in direct.selected_binding_scopes()? {
+                     let selected = candidate.is_some_and(|candidate|
+                         &target.controller.connection == candidate || &controller.connection == candidate
+-                    );
++                    ) || (include_handoff
++                        && self.plan.request.private_connections.contains(&target.controller.connection)
++                        && self.plan.request.private_connections.contains(&controller.connection));
+                     let port=if let Some(member)=captured.values().find(|member|Arc::ptr_eq(&member.controller,&controller)) {
+                         StreamController::direct_port(&member.state,&logical)?.clone()
+                     } else {
+@@ -1272,9 +1277,10 @@
+                 }
+             }
+         }
+-        let replacement_audio_edges = if include_replacement_audio {
+-            let edges = self.replacement_audio_edges(&captured)?;
+-            if include_replacement_direct {
++        let replacement_audio_edges = if include_replacement_audio || include_handoff {
++            let edges = if include_handoff { self.handoff_audio_edges(&captured)? }
++                else { self.replacement_audio_edges(&captured)? };
++            if include_replacement_direct || include_handoff {
+                 for (target, source) in &edges {
+                     let target_member = captured.get(target).ok_or(StreamControlError::Authority)?;
+                     let source_member = captured.get(source).ok_or(StreamControlError::Authority)?;
+@@ -1300,13 +1306,40 @@
+         } else {
+             BTreeSet::new()
+         };
+-        let replacement_rtp_publishers = candidate
++        let mut replacement_rtp_publishers = candidate
+             .and_then(|candidate| captured.get(candidate))
+             .map_or_else(Vec::new, |member| member.controller.selected_rtp_publishers(&member.state));
++        if include_handoff {
++            for id in &self.plan.request.private_connections {
++                // The outgoing observer retains receive authority only.
++                if self.plan.handoff.as_ref().is_some_and(|handoff| handoff.outgoing.contains_key(id)) { continue; }
++                let member = captured.get(id).ok_or(StreamControlError::Authority)?;
++                replacement_rtp_publishers.extend(member.controller.selected_rtp_publishers(&member.state));
++            }
++        }
+         Ok(ManagedCutResourceRequirements {
+             controls, sources, replacement_audio_edges, replacement_direct_edges,
+             replacement_rtp_edges, replacement_rtp_publishers,
+         })
++    }
++
++    fn handoff_audio_edges(
++        &self,
++        members: &std::collections::HashMap<ConnectionId, super::control_snapshot::CapturedMember>,
++    ) -> ControlResult<BTreeSet<(ConnectionId, ConnectionId)>> {
++        let mut edges = BTreeSet::new();
++        for target in &self.targets {
++            if !self.plan.request.private_connections.contains(&target.controller.connection) { continue; }
++            let selected = target.audio.try_lock()?;
++            for (id, member) in members {
++                if !self.plan.request.private_connections.contains(id) || id == &target.controller.connection { continue; }
++                let Some(descriptor) = member.view().current_descriptor(&member.state, true)? else { continue; };
++                if selected.selects_source(&target.audio, &member.controller, &descriptor.logical_id) {
++                    edges.insert((target.controller.connection.clone(), id.clone()));
++                }
++            }
++        }
++        Ok(edges)
+     }
+ 
+     fn replacement_audio_edges(
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -189,12 +189,17 @@
+     /// Read the final replacement's selected audio pairs alongside the normal
+     /// resource observations. Selection alone grants no packet authority.
+     pub fn try_final_replacement_audio_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements,StreamControlError> {
+-        self.audience.try_resource_requirements(true, false)
++        self.audience.try_resource_requirements(true, false, false)
+     }
+     /// Prepare an adapter's authority binding for the exact selected audio and
+     /// direct-media peers while Core and the incumbent maintain their old route.
+     pub fn try_final_replacement_packet_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements, StreamControlError> {
+-        self.audience.try_resource_requirements(true, true)
++        self.audience.try_resource_requirements(true, true, false)
++    }
++    /// Exact ports from the prepared handoff programmes, including the newly
++    /// public incoming endpoint and retained receiver. Metadata grants no IO.
++    pub fn try_final_handoff_packet_requirements(&self) -> std::result::Result<ManagedCutResourceRequirements, StreamControlError> {
++        self.audience.try_resource_requirements(false, false, true)
+     }
+     /// Exact metadata-only bank requested by the private final audience turn.
+     /// This neither checks nor confers permission or a physical resource grant.
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -527,6 +527,17 @@
+                 Ok(facts)=>break facts,Err(ParticipantControlError::Media(StreamControlError::MetadataBusy))=>{assert!(tokio::time::Instant::now()<command.until);tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_millis(1)).min(command.until)).await;},Err(error)=>panic!("actual Handoff capture refused: {error:?}"),
+             }};
+             let mut prepared=room.orch.prepare_staged_managed_cut(facts).await.unwrap();
++            let selected=prepared.try_final_handoff_packet_requirements().unwrap();
++            let pairs=selected.replacement_rtp_edges.iter().map(|edge|(edge.target.connection.clone(),edge.source.connection.clone())).collect::<BTreeSet<_>>();
++            let mut expected=BTreeSet::from([(retained.clone(),admitted.clone()),(admitted.clone(),retained.clone())]);
++            if disposition==OldHandoffDisposition::Observer { expected.extend([(old.clone(),retained.clone()),(old.clone(),admitted.clone())]); }
++            assert_eq!(pairs,expected,"actual prepared public handoff ports must match its directed plan");
++            let publishers=selected.replacement_rtp_publishers.iter().map(|port|port.connection.clone()).collect::<BTreeSet<_>>();
++            assert_eq!(publishers,BTreeSet::from([retained.clone(),admitted.clone()]),"outgoing observer never retains publisher authority");
++            for edge in &selected.replacement_rtp_edges {
++                assert!(edge.target.matches(edge.target.transport,&edge.target.binding));
++                assert!(edge.source.matches(edge.source.transport,&edge.source.binding));
++            }
+             let witness=HandoffCurrent::capture(&room,&command);let cancel=CancellationToken::new();
+             let role=command.authority(&ParticipantHandoffScope {conversation:&room.conversation,session:&room.session,principal:&outgoing.principal,plan:&plan}).unwrap();
+             let hold=hold_model(&room);
+@@ -550,6 +561,11 @@
+             room.orch.finish_managed_cut_publication(post).await.unwrap();
+             assert_eq!(room.orch.session_of(&old),if disposition==OldHandoffDisposition::Leave {None}else{Some(room.session.clone())});
+             assert_eq!(room.orch.session_of(&admitted),Some(room.session.clone()));
++            room.nodes.get_mut(&admitted).unwrap().publish(4310).unwrap();
++            room.nodes.get_mut(&retained).unwrap().hear(4310).await;
++            room.nodes.get_mut(&retained).unwrap().publish(6110).unwrap();
++            room.nodes.get_mut(&admitted).unwrap().hear(6110).await;
++            if disposition==OldHandoffDisposition::Observer { room.nodes.get_mut(&old).unwrap().hear(6110).await; }
+         }).await;
+         let clean=room.close_originals().await.into_iter().all(|value|value);
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);

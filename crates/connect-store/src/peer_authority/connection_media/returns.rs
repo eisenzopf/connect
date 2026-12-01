@@ -48,6 +48,9 @@ impl NativeReturnRead {
         &self.selection.origin
     }
 
+    pub fn consultation_record_id(&self) -> &str {
+        self.origin().consultation_record_id()
+    }
     pub fn is_primary_sip(&self, id: &str) -> bool {
         self.selection.origin.request.connection_id.as_deref() == Some(id)
             && self.sip_reads.contains_key(id)

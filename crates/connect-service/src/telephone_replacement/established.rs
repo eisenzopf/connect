@@ -246,7 +246,7 @@ impl media::Policy {
         native: &Arc<crate::canonical_media::Connection>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
         if let Some(programme) = self.programme.load_full() {
-            return programme.native_packet(self, scope, source, native);
+            return programme.boxed_packet(scope);
         }
         let (route, read) = self.snapshot_read(Some(native))?;
         if !read.permits_native_receive() {

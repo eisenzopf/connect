@@ -953,6 +953,7 @@ dependencies = [
  "ring",
  "rvoip-auth-core",
  "rvoip-core",
+ "rvoip-core-traits",
  "rvoip-infra-common",
  "rvoip-sip",
  "rvoip-sip-core",

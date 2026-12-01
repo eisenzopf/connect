@@ -383,6 +383,7 @@ impl Runtime {
             final_turn: false,
             managed_capture: false,
             final_sip_route: None,
+            retained_sip: Arc::default(),
         })
     }
     async fn begin_continuation(

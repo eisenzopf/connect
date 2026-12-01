@@ -1,0 +1,372 @@
+//! Separate installed authority for the two sides of the original private cut.
+use super::*;
+use crate::connection_control::private_consultation::active;
+use std::sync::Weak;
+
+/// Original durable Started invitation and its exact captured audience.
+/// This is control metadata. It owns neither SQL nor the original Writer,
+/// and cannot publish a route until the host stages the actual Core cut.
+pub struct NativePrivateConsultationSeal {
+    owner: Weak<InstallationOwnership>,
+    record: String,
+    attempt: String,
+    effect: String,
+    digest: String,
+    execution_expires_at: i64,
+    pub(super) selection: String,
+    pub(super) audience: String,
+    members: BTreeSet<String>,
+}
+
+impl NativePrivateConsultationSeal {
+    pub(crate) fn capture(
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+        record: &str,
+        attempt: &str,
+        effect: &str,
+        digest: &str,
+        selection: &str,
+        execution_expires_at: i64,
+    ) -> Result<Self> {
+        let audience = c
+            .query_row(
+                "SELECT audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?2",
+                params![record, store.runtime_epoch()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?
+            .ok_or_else(Error::forbidden)?;
+        let selected: serde_json::Value =
+            serde_json::from_str(selection).map_err(|_| Error::storage())?;
+        let members = selected["private"]
+            .as_array()
+            .ok_or_else(Error::forbidden)?
+            .iter()
+            .map(|binding| {
+                binding["connection_id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(Error::forbidden)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        if members.len() != 2 {
+            return Err(Error::forbidden());
+        }
+        let sealed = Self {
+            owner: Arc::downgrade(owner),
+            record: record.into(),
+            attempt: attempt.into(),
+            effect: effect.into(),
+            digest: digest.into(),
+            execution_expires_at,
+            selection: selection.into(),
+            audience,
+            members,
+        };
+        sealed.current(store, c, owner)?;
+        Ok(sealed)
+    }
+
+    pub fn record_id(&self) -> &str {
+        &self.record
+    }
+
+    pub(crate) fn installation_owner(&self) -> Result<Arc<InstallationOwnership>> {
+        self.owner.upgrade().filter(|owner| owner.current()).ok_or_else(Error::forbidden)
+    }
+
+    /// Check the exact original reciprocal pair before creating any private
+    /// grant. No unused retained endpoint becomes an audio source.
+    pub fn selected_pair(&self, target: &str, source: Option<&str>) -> bool {
+        self.members.contains(target)
+            && source.is_none_or(|source| source != target && self.members.contains(source))
+    }
+
+    pub(super) fn require_original(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<()> {
+        if !self
+            .owner
+            .upgrade()
+            .is_some_and(|current| Arc::ptr_eq(&current, owner))
+            || !owner.current()
+        {
+            return Err(Error::forbidden());
+        }
+        let live: bool = c.query_row(
+            "SELECT EXISTS(
+             SELECT 1 FROM native_consultation_attempts n
+             JOIN operations o ON o.record_id=n.operation_record_id
+             JOIN operation_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
+             JOIN consultation_candidate_bindings a ON a.operation_record_id=o.record_id
+             WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND
+                   n.plan_digest=?4 AND n.selection_json=?5 AND a.audience_json=?6
+               AND n.runtime_epoch=?7 AND a.runtime_epoch=n.runtime_epoch AND n.started=1
+               AND n.media_failure IS NULL AND o.cancel_requested=0
+               AND o.state IN ('preparing','ready','committing','completed')
+               AND e.provider='native-consultation' AND e.attempt=1 AND e.submission_generation=1
+               AND e.state IN ('submitting','confirmed')
+               AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r
+                   JOIN operation_effects f ON f.id=r.effect_id AND f.state='confirmed'
+                   WHERE r.consultation_record_id=o.record_id AND r.applied_json IS NOT NULL)
+               AND NOT EXISTS(SELECT 1 FROM native_handoffs h
+                   JOIN operations move ON move.record_id=h.operation_record_id
+                   JOIN operation_effects f ON f.id=h.effect_id AND f.state='confirmed'
+                   WHERE h.applied_json IS NOT NULL
+                     AND json_extract(move.intent_json,'$.payload_extensions.consultation_record_id')=o.record_id))",
+            params![self.record,self.attempt,self.effect,self.digest,self.selection,self.audience,store.runtime_epoch()],
+            |row| row.get(0),
+        ).map_err(|_| Error::storage())?;
+        if !live {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn current(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<active::Established> {
+        self.require_original(store, c, owner)?;
+        let current = match active::current_installed(store, c, &self.record)? {
+            Some(current) => current,
+            None => {
+                let mut current = active::validate_installed(
+                    store,
+                    c,
+                    &self.record,
+                    &self.selection,
+                    &self.audience,
+                )?;
+                active::require_provider(
+                    store,
+                    c,
+                    &self.record,
+                    &self.selection,
+                    &self.audience,
+                    &mut current,
+                )?;
+                current.expires_at = current.expires_at.min(self.execution_expires_at);
+                current
+            }
+        };
+        if !self.members.contains(&current.primary)
+            || !self.members.contains(&current.candidate)
+            || current.primary == current.candidate
+            || crate::now() >= current.expires_at
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(current)
+    }
+
+    pub(super) fn checked_route(
+        &self,
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        let private = self.current(store, c, owner)?;
+        if !self.selected_pair(
+            target.connection_id(),
+            source.map(NativeMediaOrigin::connection_id),
+        ) || private.session != target.session_id()
+        {
+            return Err(Error::forbidden());
+        }
+        let may_subscribe = subscription_permission(c, target)?;
+        if source.is_some() && !may_subscribe {
+            return Err(Error::forbidden());
+        }
+        let (target_view, source_view, mut scopes, view_expiry) = views_for_with_runtime(
+            store,
+            c,
+            target,
+            source,
+            ReadPurpose::InstalledPrivateMedia,
+            Some(owner),
+        )?;
+        scopes.extend(private.scopes);
+        let mut keys = BTreeSet::from([Key::new("private-consultation", &self.record, None)]);
+        attach_keys(c, target, &target_view, &mut keys)?;
+        if let Some((source, view)) = source.zip(source_view.as_ref()) {
+            attach_keys(c, source, view, &mut keys)?;
+        }
+        self.attach_physical_dependencies(c, &mut keys, None)?;
+        Ok(CheckedFacts {
+            captured: Capture {
+                target: Rights::capture_selected(&target_view)?,
+                source: source_view
+                    .as_ref()
+                    .map(Rights::capture_selected)
+                    .transpose()?,
+                may_subscribe,
+                // Keep the original per-side delegated, enrollment and
+                // physical expiry. Receipt progress cannot extend this epoch.
+                expires_at: private.expires_at.min(view_expiry),
+            },
+            target: target_view,
+            source: source_view,
+            scopes: AuthorityScope::merged(&scopes)?,
+            keys,
+            may_subscribe,
+        })
+    }
+
+    pub(super) fn attach_physical_dependencies(
+        &self,
+        c: &Connection,
+        keys: &mut BTreeSet<Key>,
+        exclude: Option<&str>,
+    ) -> Result<()> {
+        let selected: serde_json::Value =
+            serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
+        let private = selected["private"].as_array().ok_or_else(Error::storage)?;
+        for binding in private.iter().chain(std::iter::once(&selected["remote"])) {
+            let connection = binding["connection_id"]
+                .as_str()
+                .ok_or_else(Error::storage)?;
+            if exclude == Some(connection) {
+                continue;
+            }
+            keys.insert(Key::new("connection", connection, None));
+            for (relation, field) in [
+                ("credential", "credential_id"),
+                ("signing-key", "key_id"),
+                ("device", "device_id"),
+                ("endpoint", "endpoint_id"),
+                ("participant", "participant_id"),
+            ] {
+                if let Some(id) = binding[field].as_str() {
+                    keys.insert(Key::new(relation, id, None));
+                }
+            }
+            let identity: Option<String> = c
+                .query_row(
+                    "SELECT identity_id FROM connections WHERE id=?1",
+                    [connection],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| Error::storage())?;
+            if let Some(identity) = identity {
+                keys.insert(Key::new("identity", &identity, None));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Actual decoded confirmation establishes a physical lifetime. Reissue
+    /// only this original selected route under current signed physical facts,
+    /// so the execution operation's short cutoff does not mute an established
+    /// consultation. Its earlier epoch keeps the original expiry.
+    pub fn install_confirmed_native_private_audio<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        private: &Arc<NativePrivateConsultationSeal>,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        let owner = current_owner(self, target)?;
+        let scopes = {
+            let c = self.try_connection()?;
+            if active::current_installed(self, &c, private.record_id())?.is_none() {
+                return Err(Error::forbidden());
+            }
+            private
+                .checked_route(self, &c, target, source, &owner)?
+                .scopes
+        };
+        let interval = self.try_acquire_authority(&scopes)?;
+        let held = self.native_media_read_at(target, source, Some(&interval))?;
+        let c = self.try_connection()?;
+        if active::current_installed(self, &c, private.record_id())?.is_none() {
+            return Err(Error::forbidden());
+        }
+        let seal = self.private_audio_route_seal(&c, target, source, &held, private, footprint)?;
+        drop(c);
+        self.publish_native_established(&held, seal, install)
+    }
+
+    /// Stage only a selected duplex-private side or its exact directed pair.
+    /// Service must keep the returned epoch hidden behind the actual Core cut.
+    pub fn stage_native_private_audio<T: Send + Sync + 'static>(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        read: &crate::NativeConsultationRead,
+        private: &Arc<NativePrivateConsultationSeal>,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<NativeEstablishedMedia<T>> {
+        if read.origin().record_id() != private.record_id() || !read.current() {
+            return Err(Error::forbidden());
+        }
+        let held = read
+            .media(
+                target.connection_id(),
+                source.map(NativeMediaOrigin::connection_id),
+            )
+            .ok_or_else(Error::forbidden)?;
+        let c = self.try_connection()?;
+        let seal = self.private_audio_route_seal(&c, target, source, held, private, footprint)?;
+        drop(c);
+        self.publish_native_established(held, seal, install)
+    }
+
+    fn private_audio_route_seal(
+        &self,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        held: &NativeMediaRead,
+        private: &Arc<NativePrivateConsultationSeal>,
+        footprint: &EstablishedRtpFootprint,
+    ) -> Result<Arc<Seal>> {
+        if footprint.target.is_empty()
+            || footprint
+                .target
+                .iter()
+                .chain(footprint.source.iter().flatten())
+                .any(|format| format.medium != "audio")
+        {
+            return Err(Error::forbidden());
+        }
+        let facts = private.checked_route(self, c, target, source, &held.owner)?;
+        if !self.authority_covers(held.interval(), &facts.scopes)
+            || facts.target.runtime_connection_id != held.target().runtime_connection_id
+            || facts
+                .source
+                .as_ref()
+                .map(|view| &view.runtime_connection_id)
+                != held.source().map(|view| &view.runtime_connection_id)
+        {
+            return Err(Error::forbidden());
+        }
+        Seal {
+            captured: facts.captured,
+            target: target.clone(),
+            source: source.cloned(),
+            keys: facts.keys,
+            replacement: None,
+            private: Some(private.clone()),
+            private_replacement: None,
+            private_return: None,
+            handoff: None,
+        }
+        .selected(footprint)
+    }
+}

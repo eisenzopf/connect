@@ -138,7 +138,8 @@ impl Runtime {
                 }
                 let cut = prepared.as_ref().expect("same linear cut");
                 let native_quic = adoption.has_native_quic_candidate() && source_phone.is_none();
-                let mut requirements = if native_quic {
+                let private_parent = plan.media().private_predecessor();
+                let mut requirements = if native_quic || private_parent.is_some() {
                     cut.try_final_replacement_packet_requirements()
                 } else {
                     cut.try_final_resource_requirements()
@@ -153,8 +154,17 @@ impl Runtime {
                             Error::forbidden()
                         }
                     })?;
-                let mut edges = std::mem::take(&mut requirements.replacement_audio_edges);
-                edges.append(&mut requirements.replacement_direct_edges);
+                let edges = std::mem::take(&mut requirements.replacement_rtp_edges);
+                let publishers = std::mem::take(&mut requirements.replacement_rtp_publishers);
+                let sip_paths = if native_quic && private_parent.is_none() {
+                    self.media.sip_paths_for_native_cut(adoption.packet_candidate(), &edges)
+                        .map_err(crate::canonical_media::sip_installed::packet_prepare_error)?
+                } else {
+                    Vec::new()
+                };
+                let retained_sip = Arc::new(sip_paths.iter().map(|route| {
+                    (route.owner.owner.connection.connection().clone(), route.owner.clone())
+                }).collect::<std::collections::BTreeMap<_, _>>());
                 let entries = self
                     .media
                     .scene_entries(&root.origin.request().session_id)
@@ -178,6 +188,9 @@ impl Runtime {
                         return Ok(FinalResourceOwner::Sip {
                             generation: phone.pending.generation(),
                         });
+                    }
+                    if let Some(retained) = retained_sip.get(id) {
+                        return Ok(FinalResourceOwner::RetainedSip(retained.clone()));
                     }
                     let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
                     Ok(FinalResourceOwner::Canonical {
@@ -222,10 +235,12 @@ impl Runtime {
                 let _cancel_wait = wait.cancel_on_drop();
                 let read = if let Some(original) = attempt.as_ref() {
                     let admission = original.admission();
+                    let sip_requests = sip_paths.iter().map(|path| path.request.clone()).collect::<Vec<_>>();
                     let read = store_call(move || {
-                        store.try_native_replacement_commit_attempt_physical_cut(
+                        store.try_native_replacement_commit_attempt_physical_cut_with_sip(
                             &admission,
                             &sources,
+                            &sip_requests,
                             &wait,
                         )
                     })
@@ -297,6 +312,7 @@ impl Runtime {
                     final_turn: true,
                     managed_capture: false,
                     final_sip_route: None,
+                    retained_sip,
                 };
                 #[cfg(feature = "test-support")]
                 if let Some(probe) = &control_probe {
@@ -307,11 +323,26 @@ impl Runtime {
                     );
                 }
                 let original = attempt.as_ref().expect("same actual started attempt");
-                let installed = if native_quic {
-                    adoption.stage_native_quic_cut(entries, &edges, original, &i.read)?
+                let private = if let Some(parent) = private_parent {
+                    adoption.stage_private_rtp_cut(parent, entries, &edges, original, &i.read)?
                 } else {
                     None
                 };
+                let mut installed = if native_quic && private_parent.is_none() {
+                    adoption.stage_native_quic_cut(entries, &edges, publishers, original, &i.read)?
+                } else {
+                    None
+                };
+                if !sip_paths.is_empty() {
+                    let cut = installed.as_mut().ok_or_else(Error::forbidden)?;
+                    for path in &sip_paths {
+                        let route = path.stage(
+                            adoption.packet_candidate(), &self.media.store,
+                            original, &i.read, cut.publication(),
+                        )?;
+                        cut.stage_sip(route);
+                    }
+                }
                 // Same durable Started with Native bindings staged privately.
                 // A definite refusal must drop those bindings without selecting
                 // the candidate or interrupting the incumbent.
@@ -345,7 +376,7 @@ impl Runtime {
                         phase: ReplacementPhase::Commit,
                         plan: Some(plan.media()),
                     };
-                    let current = final_current::Current::capture(i, binding, bank, sip, installed.as_ref()).map_err(
+                    let current = final_current::Current::capture(i, binding, bank, sip, installed.as_ref(), private.as_deref()).map_err(
                         |error| {
                             if matches!(
                                 error,
@@ -482,6 +513,7 @@ impl Runtime {
                 // Drops ALL returned callback leases through sync Core return,
                 // then actual Invocation/authority/role before bank/controller Arcs.
                 drop(installed);
+                drop(private);
                 drop(i);
                 drop(roles);
                 result

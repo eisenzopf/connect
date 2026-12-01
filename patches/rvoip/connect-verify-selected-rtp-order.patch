@@ -1,0 +1,144 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+index e72df85..a1a973b 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/guarded_mixer.rs
+@@ -593,6 +593,16 @@ async fn guarded_mixer_dynamic_payload_names_and_stereo_resampling_use_negotiate
+     for i in 0..2 {
+         s.bind(i, true).await;
+     }
++    let toward_opus = s.mixer.selected_rtp_pair(&s.controllers[1].connection, &s.controllers[0].connection).unwrap();
++    let toward_pcmu = s.mixer.selected_rtp_pair(&s.controllers[0].connection, &s.controllers[1].connection).unwrap();
++    for (edge, input, output) in [(&toward_opus, s.port(0), s.port(1)), (&toward_pcmu, s.port(1), s.port(0))] {
++        assert_eq!(edge.len(), 1);
++        assert_eq!(edge[0].source.binding.negotiated.format, input.binding().negotiated.format);
++        assert_eq!(edge[0].target.binding.negotiated.format, output.binding().negotiated.format);
++        assert_ne!(edge[0].source.binding.negotiated.format, edge[0].target.binding.negotiated.format);
++        assert_eq!(edge[0].source.binding.transport_id, input.binding().transport_id);
++        assert_eq!(edge[0].target.binding.transport_id, output.binding().transport_id);
++    }
+     let mut opus_out = s.port(1).take_egress().unwrap();
+     let mut pcmu_out = s.port(0).take_egress().unwrap();
+     s.publish(0, 4000);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+index b52265c..2ad9690 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -383,3 +383,118 @@ async fn selected_rtp_port_witness_refuses_foreign_transport_codec_and_generatio
+     assert!(witness.is_retired());
+     tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
+ }
++
++struct SelectedStageProbe {
++    original: AdapterMediaPort,
++    cancel: CancellationToken,
++    abort: bool,
++    commits: AtomicUsize,
++    discards: AtomicUsize,
++}
++struct SelectedStagePolicy {
++    base: Arc<Policy>,
++}
++struct SelectedStageControl {
++    owner: Box<dyn MediaAuthorityLease>,
++    probe: Arc<SelectedStageProbe>,
++}
++struct SelectedRegistration {
++    probe: Arc<SelectedStageProbe>,
++    committed: bool,
++}
++impl StagedRtpAuthority for SelectedRegistration {
++    fn commit(&mut self) {
++        self.committed = true;
++        self.probe.commits.fetch_add(1, Ordering::AcqRel);
++    }
++}
++impl Drop for SelectedRegistration {
++    fn drop(&mut self) {
++        if !self.committed {
++            self.probe.discards.fetch_add(1, Ordering::AcqRel);
++        }
++    }
++}
++impl MediaAuthorityLease for SelectedStageControl {
++    fn authority(&self) -> &MediaOwner {
++        self.owner.authority()
++    }
++    fn stages_selected_rtp(&self) -> bool {
++        true
++    }
++    fn stage_selected_rtp(
++        &self,
++        publishers: &[SelectedRtpPort],
++        edges: &[SelectedRtpEdge],
++    ) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
++        assert_eq!(publishers.len(), 1);
++        assert!(edges.is_empty());
++        let pending = AdapterMediaPort(publishers[0].port.upgrade().unwrap());
++        assert_ne!(pending.binding().transport_id, self.probe.original.binding().transport_id);
++        self.probe.original.try_publish(&frame(&self.probe.original, 160)).unwrap();
++        assert!(pending.try_publish(&frame(&pending, 160)).is_err());
++        if self.probe.abort {
++            self.probe.cancel.cancel();
++        }
++        Ok(Some(Box::new(SelectedRegistration {
++            probe: self.probe.clone(),
++            committed: false,
++        })))
++    }
++}
++impl MediaPolicy for SelectedStagePolicy {
++    fn current(&self, scope: &MediaScope<'_>) -> ControlResult<Box<dyn MediaAuthorityLease>> {
++        self.base.current(scope)
++    }
++
++    fn current_control(
++        &self,
++        scope: &MediaScope<'_>,
++        _intent: &MediaControlIntent<'_>,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<MediaControl> {
++        let probe = held.downcast_ref::<Arc<SelectedStageProbe>>().unwrap().clone();
++        let owner = self.base.current(scope)?;
++        MediaControl::new(
++            Box::new(SelectedStageControl { owner, probe: probe.clone() }),
++            probe.cancel.clone(), deadline(),
++        )
++    }
++}
++
++#[tokio::test]
++async fn selected_rtp_staging_keeps_original_port_until_commit_and_rolls_back_on_cancel() {
++    for abort in [true, false] {
++        let f = Fixture::with_policy(8, Some(Box::new(|base| Arc::new(SelectedStagePolicy { base }))));
++        f.start_unsubscribed(&[Medium::Audio]).await;
++        let original = f.aa.port(Medium::Audio);
++        let probe = Arc::new(SelectedStageProbe {
++            original: original.clone(),
++            cancel: CancellationToken::new(),
++            abort,
++            commits: AtomicUsize::new(0),
++            discards: AtomicUsize::new(0),
++        });
++        let replacement = [original.binding().negotiated.requested.logical_id.clone()].into_iter().collect();
++        let held: Arc<dyn Any + Send + Sync> = Arc::new(probe.clone());
++        let prepared = f.a.stage_selected_with_held(
++            f.a.revision(), &[original.binding().negotiated.clone()], &replacement, deadline(),
++            CancellationToken::new(), held.clone(),
++        ).await.unwrap().prepare().await.unwrap();
++        let result = prepared.activate_with_held(held).await;
++        if abort {
++            assert!(matches!(result, Err(StreamControlError::Cancelled)));
++            assert_eq!(probe.discards.load(Ordering::Acquire), 1);
++            assert_eq!(probe.commits.load(Ordering::Acquire), 0);
++            original.try_publish(&frame(&original, 320)).unwrap();
++        } else {
++            result.unwrap();
++            assert_eq!(probe.discards.load(Ordering::Acquire), 0);
++            assert_eq!(probe.commits.load(Ordering::Acquire), 1);
++            let actual = f.aa.port(Medium::Audio);
++            assert!(original.try_publish(&frame(&original, 320)).is_err());
++            actual.try_publish(&frame(&actual, 320)).unwrap();
++        }
++        tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
++    }
++}

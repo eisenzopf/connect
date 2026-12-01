@@ -358,7 +358,7 @@ impl Store {
         sources: &[Arc<crate::NativeMediaOrigin>],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeReplacementSceneRead> {
-        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, false)
+        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, false, &[])
     }
 
     /// Re-admit only the exact started attempt for its physical Core cut.
@@ -371,7 +371,17 @@ impl Store {
         sources: &[Arc<crate::NativeMediaOrigin>],
         wait: &crate::AuthorityWait,
     ) -> Result<NativeReplacementSceneRead> {
-        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true)
+        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true, &[])
+    }
+
+    pub fn try_native_replacement_commit_attempt_physical_cut_with_sip(
+        &self,
+        attempt: &NativeReplacementCommitAdmission,
+        sources: &[Arc<crate::NativeMediaOrigin>],
+        sip: &[crate::SipCutRequest],
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeReplacementSceneRead> {
+        self.try_native_replacement_commit_attempt_cut_with_scope(attempt, sources, wait, true, sip)
     }
 
     /// Stage only routes sealed by the same Started physical-cut read. This
@@ -395,12 +405,46 @@ impl Store {
             .stage(self, attempt.activation(), requests)
     }
 
+    pub fn stage_native_replacement_sip_cut(
+        &self,
+        attempt: &NativeReplacementCommitAttempt,
+        read: &NativeReplacementSceneRead,
+        request: &crate::SipCutRequest,
+    ) -> Result<crate::SipCutPermit> {
+        if !read.current() || !self.authority.owns(read.snapshot_interval()) {
+            return Err(Error::forbidden());
+        }
+        read.cut_routes.as_ref().ok_or_else(Error::forbidden)?
+            .stage_sip(self, attempt.activation(), request)
+    }
+
+    /// Off-media private successor staging. The original Started row and
+    /// complete held scene are still current, before any Core media switch.
+    pub fn stage_native_private_replacement_rtp(
+        &self,
+        attempt: &NativeReplacementCommitAttempt,
+        read: &NativeReplacementSceneRead,
+        prior: Arc<crate::NativePrivateConsultationSeal>,
+        requests: Vec<crate::NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<crate::NativeEstablishedReplacementPermit>> {
+        if !read.current() || !self.authority.owns(read.snapshot_interval()) {
+            return Err(Error::forbidden());
+        }
+        let lineage = attempt.private_successor.clone().ok_or_else(Error::forbidden)?;
+        let c = self.try_connection()?;
+        self.require_unpublished_native_commit_attempt(&c, &attempt.admission())?;
+        self.build_native_private_replacement_rtp(
+            &c, read, prior, attempt.activation().clone(), lineage, requests,
+        )
+    }
+
     fn try_native_replacement_commit_attempt_cut_with_scope(
         &self,
         attempt: &NativeReplacementCommitAdmission,
         sources: &[Arc<crate::NativeMediaOrigin>],
         wait: &crate::AuthorityWait,
         allow_shared_endpoints: bool,
+        sip: &[crate::SipCutRequest],
     ) -> Result<NativeReplacementSceneRead> {
         wait.check()?;
         let provisional = self.try_native_replacement_scene_read(&attempt.origin, sources)?;
@@ -408,7 +452,10 @@ impl Store {
             return Err(Error::forbidden());
         }
         let read_fenced = allow_shared_endpoints && provisional.supports_scoped_commit();
-        let scopes = provisional.physical_cut_scopes(read_fenced)?;
+        if !sip.is_empty() && !read_fenced {
+            return Err(Error::forbidden());
+        }
+        let mut scopes = provisional.physical_cut_scopes(read_fenced)?;
         let until = provisional.expires_at().min(attempt.original_until);
         drop(provisional);
         let wait = wait.bounded(std::time::Duration::from_secs(
@@ -419,6 +466,10 @@ impl Store {
         let connection = self.try_connection()?;
         wait.check()?;
         self.require_unpublished_native_commit_attempt(&connection, attempt)?;
+        for request in sip {
+            scopes.extend(crate::sip_established::SipCutSeal::scopes_for(self, &connection, request)?);
+        }
+        let scopes = AuthorityScope::merged(&scopes)?;
         let held = self.try_acquire_authority(&scopes)?;
         let mut read = self.native_replacement_scene_with_interval(
             &attempt.origin,
@@ -457,7 +508,11 @@ impl Store {
                 attempt.activation.clone(),
                 &read,
                 sources,
+                sip,
             )?);
+            for request in sip {
+                super::super::audience::sip_cut_origin(&connection, &request.phone, &mut read.audience_sources)?;
+            }
         }
         drop(connection);
         wait.check()?;

@@ -3635,9 +3635,69 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-seal-selected-rtp-port-authority.patch",
+      "sha256": "32d86dbe545fe4dd957e90f1d55e26e21b2615952ea6ec93f03fa21a3b5b10cd",
+      "source": "G6-058 capture actual negotiated RTP Port bindings and generations for installed packet authority during original Core selection and replacement publication."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-selected-rtp-order.patch",
+      "sha256": "ea19cb2ca6c48793846b88963c57b6c1fe45990a8dcccd2dafdc0ac2f17c3dbf",
+      "source": "G6-058 prove selected PCMU and Opus Port formats match actual decoded transcoding and prepared native Port activation leaves the incumbent usable until commit or preserves it on cancellation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-installed-rtcp-authority.patch",
+      "sha256": "353e4d24d96cc218809471d4be68d202f402e7ff6f55dbdd1410f30299a80718",
+      "source": "G6-058 verify a delivered video route can dispatch RTCP while original signaling and legacy policy are held, and either exact installed epoch revocation refuses feedback IO."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-borrow-installed-packet-lease-target.patch",
       "sha256": "17335ac22f031cb6f3e14f3a63d9fff3a7b47f367a37e02bbff46a1357c5aad4",
       "source": "Borrow the authority behind the installed PacketLease wrapper through Deref, without changing ownership or allocating a per-packet lease."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-release-selected-rtp-control-borrow.patch",
+      "sha256": "ccddb9ac1cc4be253e9fe43393bb2766e9fcbf7ce68145c3db357b523eed5a1f",
+      "source": "G6-058 end the selected RTP command lease borrow before waiting to retry control metadata, retaining only its owned cancellation token."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-stage-retained-rtp-peers-before-port-change.patch",
+      "sha256": "9e37836120c81e1e2bdc486023786abe6af42d467871032d1b1610809d5ea071",
+      "source": "G6-058 stage currently selected publisher and receiver RTP pairs whose confirmed Port changes before Core commits the resource change, preserving the compatible incumbent through refusal."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-private-installed-audio-cut.patch",
+      "sha256": "0442b9fa25c2e16d02458d53bcd101bee96a4ffa3b49a5bd5112570db932d8da",
+      "source": "G6-058 stage exactly the two selected private audio Ports before a Native consultation or restoration and publish host authority with the same Core route tickets."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-private-audio-handoff-exit.patch",
+      "sha256": "bd15fef052037b82218454917f0c7f29c71924a6f9c9e8b6cd3ec310deed7374",
+      "source": "G6-058 retire installed private audio using the physical Handoff audience publication, without waiting for its historical SQL projection."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-publish-returned-private-audio.patch",
+      "sha256": "52f0c2873dc8c788b744400925a4df1482dde3402b77465a3135d3e71f162ebf",
+      "source": "G6-058 expose exact selected restored audio Ports so a prior private-device move can stage its first public grants before the same Core restoration cut."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-stage-public-handoff-rtp.patch",
+      "sha256": "eeaf0cccef959e4a47480b37e8abdb5248c0d3f9df3720e693ba9ab1114e107c",
+      "source": "G6-058 capture actual selected handoff RTP ports before the single Core publication, so public successors carry installed authority independent of receipt writers."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-prove-only-selected-public-handoff-publishers.patch",
+      "sha256": "517e1527a9ba12bd6af9e600572a1e70dd717f7378b7aba6c35009485454a603",
+      "source": "G6-058 resolve and validate a physical public handoff publisher only when its logical Stream is in the actual prepared recipient programme; a receive-only outgoing observer cannot block the selected incoming and retained routes."
     }
   ]
 }

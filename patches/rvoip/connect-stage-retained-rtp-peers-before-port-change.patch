@@ -1,0 +1,148 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 51e277f..9ea161d 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -2610,7 +2610,7 @@ pub struct StreamController {
+     successor_ingress: arc_swap::ArcSwapOption<successor_ingress::Registration>,
+     scene_consumer: audio_consumer::ConsumerSlot<scene_consumer::SceneConsumer>,
+     direct_subscriptions: Arc<direct_subscriptions::DirectGate>,
+-    selection_changed: Mutex<Option<Weak<subscription_plan::SelectionChangeSignal>>>,
++    selection_scene: Mutex<Option<Weak<media_scene::GuardedMediaScene>>>,
+     cleanup_lock: tokio::sync::Mutex<()>,
+     inflight: Arc<Semaphore>,
+     // Physical retirement and installed publication share only this control
+@@ -2889,16 +2889,12 @@ impl PreparedSubscriptionMedia {
+ }
+ impl StreamController {
+     fn notify_selection_change(&self) {
+-        if let Some(changed) = self
+-            .selection_changed
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .as_ref()
+-            .and_then(Weak::upgrade)
+-        {
+-            changed.notify_waiters();
++        if let Some(scene) = self.selection_scene.lock().unwrap_or_else(|p| p.into_inner())
++            .as_ref().and_then(Weak::upgrade) {
++            scene.selection_changed.notify_waiters();
+         }
+     }
++
+     pub fn new(
+         conversation: ConversationId,
+         session: SessionId,
+@@ -3078,7 +3074,7 @@ impl StreamController {
+             successor_ingress: arc_swap::ArcSwapOption::empty(),
+             scene_consumer: audio_consumer::ConsumerSlot::default(),
+             direct_subscriptions: direct_subscriptions::DirectGate::new(lifetime.child_token()),
+-            selection_changed: Mutex::new(None),
++            selection_scene: Mutex::new(None),
+             cleanup_lock: tokio::sync::Mutex::new(()),
+             inflight: Arc::new(Semaphore::new(1)),
+             publication_retirement: std::sync::RwLock::new(()),
+@@ -4635,10 +4631,17 @@ impl StreamController {
+                 .collect::<Vec<_>>();
+             loop {
+                 let stage = (|| {
+-                    let edges = match routes.as_ref() {
++                    let mut edges = match routes.as_ref() {
+                         Some(routes) => routes.selected_rtp_edges(self, &ports)?,
+                         None => Vec::new(),
+                     };
++                    if candidate.ports.iter().any(|port| port.binding.negotiated.requested.medium != Medium::Data) {
++                        let scene = control_metadata::try_lock(&self.selection_scene)?
++                            .as_ref().and_then(Weak::upgrade);
++                        if let Some(scene) = scene {
++                            edges.extend(scene.selected_rtp_rebind(self, &ports)?);
++                        }
++                    }
+                     control.as_ref().ok_or(StreamControlError::Authority)?
+                         .stage_selected_rtp(&publishers, &edges)
+                 })();
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+index d75a76d..4342fd8 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -573,6 +573,47 @@ impl GuardedMediaScene {
+         Ok(result)
+     }
+ 
++    /// Exact already-selected routes that must follow a replaced physical
++    /// Port. Port construction and its current authority are separate from the
++    /// later selector/physical publication. An incompatible direct codec must
++    /// leave the old compatible route selected until both sides are ready.
++    pub(super) fn selected_rtp_rebind(
++        &self,
++        owner: &StreamController,
++        ports: &[Arc<Port>],
++    ) -> ControlResult<Vec<SelectedRtpEdge>> {
++        let routes = self.media_route_preparation_hints(&owner.connection)?;
++        let bind = |original: &SelectedRtpPort| {
++            if original.connection != owner.connection {
++                return Some(original.clone());
++            }
++            ports.iter()
++                .find(|port| port.binding.negotiated.requested.logical_id == original.binding.negotiated.requested.logical_id)
++                .and_then(|port| SelectedRtpPort::new(owner, port))
++        };
++        let mut changed = Vec::new();
++        for (target, source) in routes {
++            let Some(source) = source else { continue; };
++            for original in self.selected_rtp_pair(&target, &source)? {
++                let (Some(target), Some(source)) = (bind(&original.target), bind(&original.source)) else {
++                    continue;
++                };
++                if target.matches(original.target.transport, &original.target.binding)
++                    && source.matches(original.source.transport, &original.source.binding)
++                {
++                    continue;
++                }
++                if target.binding.negotiated.requested.medium != Medium::Audio
++                    && target.binding.negotiated.format != source.binding.negotiated.format
++                {
++                    return Err(StreamControlError::Unsupported);
++                }
++                changed.push(SelectedRtpEdge { target, source });
++            }
++        }
++        Ok(changed)
++    }
++
+     /// The control owner uses these exact currently selected pairs to enroll
+     /// media snapshot handles. No route or authority is installed by this read.
+     pub(crate) fn media_route_preparation_hints(
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+index a1d266f..321a977 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_scene.rs
+@@ -605,6 +605,7 @@ pub(super) struct TerminalClearBookkeeping {
+     selections: BTreeMap<ConnectionId, Arc<super::selection_intent::SelectionProgram>>,
+ }
+ pub(crate) struct GuardedMediaScene {
++    self_ref: Weak<Self>,
+     pub(super) structural_epoch: super::freeze_structural_fences::StructuralEpoch,
+     pub(super) id: u128,
+     conversation: ConversationId,
+@@ -696,7 +697,8 @@ impl GuardedMediaScene {
+         policy: Arc<dyn MediaPolicy>,
+         rate: u32,
+     ) -> Arc<Self> {
+-        Arc::new(Self {
++        Arc::new_cyclic(|self_ref| Self {
++            self_ref: self_ref.clone(),
+             structural_epoch: super::freeze_structural_fences::StructuralEpoch::default(),
+             id: uuid::Uuid::new_v4().as_u128(),
+             tick_summary: Mutex::new(TickSummary::default()),
+@@ -750,9 +752,9 @@ impl GuardedMediaScene {
+             return Err(StreamControlError::Authority);
+         }
+         *controller
+-            .selection_changed
++            .selection_scene
+             .lock()
+-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(&self.selection_changed));
++            .unwrap_or_else(|p| p.into_inner()) = Some(self.self_ref.clone());
+         let flight = controller
+             .inflight
+             .clone()

@@ -247,6 +247,24 @@ impl NativeHandoffAdmission {
         Ok(())
     }
 
+    pub(crate) fn installed_seal(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
+        self.require_unpublished(store, c)?;
+        crate::peer_authority::NativeInstalledHandoffSeal::capture(
+            store,
+            self.record_id(),
+            &self.lease.attempt,
+            &self.lease.effect,
+            &self.lease.hash,
+            &self.lease.plan,
+            &self.lease.selection_json,
+            self.lease.selection.origin.request().clone(),
+        )
+    }
+
     pub fn expires_at(&self) -> i64 {
         self.lease.expires_at.min(self.original_until)
     }

@@ -374,11 +374,33 @@ impl Runtime {
                 return Err(error);
             }
         };
+        let private_seal = if read.private_selection_is_native() {
+            let seal = loop {
+                match self.media.store.seal_native_private_consultation(&attempt, &read) {
+                    Ok(seal) => break Ok(seal),
+                    Err(error) if error.code == "authority-busy" && read.current() && !self.stop.is_cancelled() => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            match seal {
+                Ok(seal) => Some(seal),
+                Err(error) => {
+                    drop(read);
+                    let store = self.media.store.clone();
+                    store_call(move || store.native_consultation_uncertain(attempt)).await?;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.audience().clone(),
-            read: AudienceRead::Consult(Arc::new(read)),
+            read: AudienceRead::Consult(Arc::new(read), private_seal),
             cancel: self.stop.child_token(),
         };
         let original_receivers = plan
@@ -530,6 +552,13 @@ impl Runtime {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        if failure.is_none() {
+            retry_metadata(&self.stop, || {
+                let media = self.media.clone();
+                let record = record.to_owned();
+                store_call(move || media.promote_active_private_routes(&record))
+            }).await?;
         }
         Ok(())
     }

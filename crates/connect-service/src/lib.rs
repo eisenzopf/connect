@@ -404,6 +404,30 @@ impl Service {
             .pause_replacement_projection_for_test(record, false)
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_private_return_recording_for_test(
+        &self,
+        operation: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(&format!("private-return:{operation}"), false)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_handoff_recording_for_test(
+        &self,
+        operation: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(&format!("handoff:{operation}"), false)
+    }
+
     /// Pause after durable Capture and before the final ordinary projection.
     #[cfg(feature = "test-support")]
     pub fn pause_canonical_replacement_ordinary_promotion_for_test(

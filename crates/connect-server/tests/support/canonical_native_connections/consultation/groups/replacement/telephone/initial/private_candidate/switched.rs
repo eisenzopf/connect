@@ -255,9 +255,53 @@ pub(super) async fn exercise(
         tokio::time::sleep(Duration::from_secs(remaining as u64)).await;
     }
     assert!(chrono::Utc::now().timestamp() > expires);
+    let writer = f.server.store.clone();
+    let held_cid = cid.clone();
+    let held = tokio::task::spawn_blocking(move || {
+        writer.acquire_authority(
+            &[connect_store::AuthorityScope::conversation(
+                &held_cid,
+                connect_store::AuthorityMode::Write,
+            )
+            .unwrap()],
+            &connect_store::AuthorityWait::new(Duration::from_secs(2)),
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+    sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Cross the former SIP projection window with both real control locks
+    // still held. Drain earlier markers before starting two fresh directions.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    observe_marked(clients, Duration::from_millis(250)).await;
     let after_expiry = marked(peer, clients).await;
+    drain_audio(peer).await;
+    let (_, held_duplex) = tokio::join!(
+        probe(
+            clients,
+            1,
+            &[],
+            "private-sip-duplex-with-held-writer-and-sql"
+        ),
+        audio_by_call(peer, private_media.unwrap(), public_media.unwrap())
+    );
+    sql.execute_batch("ROLLBACK").unwrap();
+    drop(held);
     assert_eq!(after_expiry[0], 0);
-    assert!(after_expiry[1] > 10);
+    assert!(
+        after_expiry[1] > 10,
+        "held Writer or SQL muted private SIP-to-native audio"
+    );
+    assert!(
+        held_duplex[0] > 10,
+        "held Writer or SQL muted private native-to-SIP audio"
+    );
+    assert_eq!(
+        held_duplex[1], 0,
+        "private media reached the distinct public call"
+    );
     assert_eq!(
         peer.unique(),
         2,
@@ -429,6 +473,8 @@ pub(super) async fn exercise(
     observed["public_sibling_private_counts"] = json!(sibling_counts);
     observed["private_native_to_sip_by_call"] = json!(duplex);
     observed["after_expired_admission_and_revoked_controller"] = json!(after_expiry);
+    observed["held_writer_and_sql_private_native_to_sip_by_call"] = json!(held_duplex);
+
     observed["recovered_public_counts"] = json!(recovered);
     observed["distinct_sip_calls"] = json!(peer.unique());
     if let Some(path) = std::env::var_os("CONNECT_PRIVATE_SIP_SWITCH_CAPTURE") {

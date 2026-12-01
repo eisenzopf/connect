@@ -1,0 +1,601 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index 9a08552..93e6919 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -1160,6 +1160,28 @@ impl Orchestrator {
+         Ok(scene.media_route_preparation_hints(connection)?)
+     }
+ 
++    pub fn try_selected_rtp_pair(
++        &self,
++        session: &SessionId,
++        target: &ConnectionId,
++        source: &ConnectionId,
++    ) -> ControlResult<Vec<crate::staged_streams::SelectedRtpEdge>> {
++        let runtime = self.try_participant_runtime(session)?.ok_or(ParticipantControlError::Unsupported)?;
++        let scene = runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
++        Ok(scene.selected_rtp_pair(target, source)?)
++    }
++
++    pub fn try_selected_rtp_publishers(
++        &self,
++        session: &SessionId,
++        connection: &ConnectionId,
++    ) -> ControlResult<Vec<crate::staged_streams::SelectedRtpPort>> {
++        let (_runtime, scene) = self.try_staged_route_scene(session, connection,
++            #[cfg(feature = "test-support")] None,
++        )?;
++        Ok(scene.try_published_rtp_inputs(connection)?)
++    }
++
+     /// Exact currently selected audio route hints touching this endpoint.
+     /// Metadata only: all scene/controller locks end before host SQL work.
+     pub fn staged_audio_route_preparation_hints(
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+index 7e41087..40788f8 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -145,6 +145,11 @@ pub struct ManagedCutResourceRequirements {
+     pub replacement_audio_edges: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
+     /// Exact direct-media receiver/source pairs selected by the same cut.
+     pub replacement_direct_edges: std::collections::BTreeSet<(ConnectionId, ConnectionId)>,
++    /// Actual independent publisher inputs and receiver outputs chosen by the
++    /// same prepared replacement programmes. Does not publish either side.
++    pub replacement_rtp_edges: Vec<crate::staged_streams::SelectedRtpEdge>,
++    /// Candidate ingress ready Ports, from the same controller observations.
++    pub replacement_rtp_publishers: Vec<crate::staged_streams::SelectedRtpPort>,
+ }
+ pub enum ManagedReceiveResourceRequirement {
+     Concrete { connection: ConnectionId, controller: Arc<StreamController>, binding: crate::stream_lifecycle::ReadyMediaBinding },
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index d6f0857..475e2a3 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -187,6 +187,66 @@ pub struct MediaScope<'a> {
+     pub principal: &'a AuthenticatedPrincipal,
+     pub purpose: MediaPurpose<'a>,
+ }
++/// Exact physical RTP Port chosen by Core. This is a control-plane witness,
++/// not a publication signal or permission to use the selected Port.
++#[derive(Clone, Debug)]
++pub struct SelectedRtpPort {
++    pub connection: ConnectionId,
++    pub transport: crate::Transport,
++    pub binding: ReadyMediaBinding,
++    port: Weak<Port>,
++}
++
++impl SelectedRtpPort {
++    fn new(controller: &StreamController, port: &Arc<Port>) -> Option<Self> {
++        (port.binding.negotiated.requested.medium != Medium::Data).then(|| Self {
++            connection: controller.connection.clone(),
++            transport: controller.origin_endpoint.transport(),
++            binding: port.binding.clone(),
++            port: Arc::downgrade(port),
++        })
++    }
++
++    /// Control-side reclamation only. The actual Core ticket still owns
++    /// queued packet validation and publication.
++    pub fn is_retired(&self) -> bool {
++        self.port.upgrade().is_none_or(|port| port.terminal_requested())
++    }
++
++
++    pub fn matches(&self, transport: crate::Transport, binding: &ReadyMediaBinding) -> bool {
++        self.transport == transport
++            && self.binding.negotiated == binding.negotiated
++            && self.binding.transport_id == binding.transport_id
++            && self.binding.stream_local_id == binding.stream_local_id
++            && self.binding.generation == binding.generation
++            && self.binding.connection_generation == binding.connection_generation
++    }
++
++    pub fn matches_source(&self, source: &MediaSource) -> bool {
++        self.connection == source.connection
++            && self.binding.negotiated.requested.logical_id == source.logical_id
++            && self.binding.transport_id == source.transport_id
++            && self.binding.generation == source.stream_generation
++            && self.binding.connection_generation == source.connection_generation
++    }
++}
++
++/// Independent negotiated publisher ingress and receiver egress. A decoded
++/// audio programme can use a different codec at its output.
++#[derive(Clone, Debug)]
++pub struct SelectedRtpEdge {
++    pub target: SelectedRtpPort,
++    pub source: SelectedRtpPort,
++}
++
++/// Host-owned private registration of concrete RTP ports. On refusal the
++/// original registration stays installed. A dropped preparation may discard
++/// only the resources it created and must never revoke the active incumbent.
++pub trait StagedRtpAuthority: Send {
++    fn commit(&mut self);
++}
++
+ /// Immutable revocation metadata for one original media admission. Implementations
+ /// must check only atomic state/expiry and retain no authority readers, IO or
+ /// physical resources. Queues may retain this token; a later grant cannot reset it.
+@@ -243,6 +303,19 @@ pub trait MediaAuthorityLease: Send {
+     ) -> ControlResult<Box<MediaOwner>> {
+         self.control_owner()
+     }
++    fn stages_selected_rtp(&self) -> bool { false }
++
++    /// Stage the exact adapter-ready Ports while the original route is
++    /// usable. This callback runs off the packet path without Core model locks
++    /// and uses the control lease's already validated authority.
++    fn stage_selected_rtp(
++        &self,
++        _publishers: &[SelectedRtpPort],
++        _edges: &[SelectedRtpEdge],
++    ) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
++        Ok(None)
++    }
++
+     fn control_owner(&self) -> ControlResult<Box<MediaOwner>> {
+         Ok(Box::new(self.authority().clone()))
+     }
+@@ -411,6 +484,16 @@ pub trait MediaPolicy: Send + Sync {
+     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+         None
+     }
++    /// Supply the actual local Port, without cloning its format or acquiring
++    /// its mutable control state, to an installed RTP packet reader.
++    fn current_established_rtp_packet(
++        &self,
++        scope: &MediaScope<'_>,
++        _transport: crate::Transport,
++        _binding: &ReadyMediaBinding,
++    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
++        self.current_established_packet(scope)
++    }
+     /// Fresh current authorization for an already retained realtime packet
+     /// when no active packet-context custody exists. The engine owns bounded
+     /// retry under original packet metadata; this callback must not park that
+@@ -489,6 +572,19 @@ pub struct MediaControl {
+     subscription_observation: Option<Arc<subscription_observation::SubscriptionCommitObservation>>,
+ }
+ impl MediaControl {
++    fn stages_selected_rtp(&self) -> bool {
++        self.lease.stages_selected_rtp()
++    }
++
++    fn stage_selected_rtp(
++        &self,
++        publishers: &[SelectedRtpPort],
++        edges: &[SelectedRtpEdge],
++    ) -> ControlResult<Option<Box<dyn StagedRtpAuthority>>> {
++        self.valid()?;
++        self.lease.stage_selected_rtp(publishers, edges)
++    }
++
+     pub fn new(
+         lease: Box<dyn MediaAuthorityLease>,
+         cancellation: CancellationToken,
+@@ -684,6 +780,7 @@ impl Port {
+         ) {
+             return;
+         }
++        self.terminal_requested.store(true, Ordering::Release);
+         self.cancel_delivery();
+         state.status = PortStatus::Retired;
+     }
+@@ -3143,6 +3240,23 @@ impl StreamController {
+         }
+         Ok((state.model.revision(), state.active.values().map(|port| port.binding.clone()).collect()))
+     }
++    /// Capture the publisher inputs after the exact original controller has
++    /// installed the negotiated resources. Keep temporarily muted/held inputs
++    /// in the grant; the existing Core directional gate controls their use.
++    pub fn try_selected_rtp_publishers(&self) -> ControlResult<Vec<SelectedRtpPort>> {
++        let state = control_metadata::try_lock(&self.state)?;
++        if state.closed || self.shutdown.is_cancelled() {
++            return Err(StreamControlError::Cancelled);
++        }
++        Ok(self.selected_rtp_publishers(&state))
++    }
++
++    fn selected_rtp_publishers(&self, state: &State) -> Vec<SelectedRtpPort> {
++        state.active.values()
++            .filter(|port| port.binding.source_ready && port.binding.negotiated.requested.direction != StreamDirection::Send)
++            .filter_map(|port| SelectedRtpPort::new(self, port))
++            .collect()
++    }
+     /// Current binding metadata only; never permission for publication or IO.
+     pub fn active_bindings(&self) -> Vec<ReadyMediaBinding> {
+         self.state
+@@ -3612,7 +3726,9 @@ impl StreamController {
+                 if !sending || source.is_none() || data.is_some() || !warm.is_current() {return Err(StreamControlError::Authority);}
+                 self.policy.current_public_video_warm(&scope,warm,held).map(PacketLease::Current)
+             } else if let Some(installed) = (published && data.is_none())
+-                .then(|| self.policy.current_established_packet(&scope))
++                .then(|| self.policy.current_established_rtp_packet(
++                    &scope, self.origin_endpoint.transport(), &port.binding,
++                ))
+                 .flatten()
+             {
+                 installed.map(PacketLease::Established)
+@@ -4510,6 +4626,33 @@ impl StreamController {
+             tokio::select! {biased;_ = cancellation.cancelled()=>return Err(StreamControlError::Cancelled),_=control_cancel.cancelled()=>return Err(StreamControlError::Cancelled),_=self.shutdown.cancelled()=>return Err(StreamControlError::Cancelled),result=tokio::time::timeout_at(deadline,self.adapter.prepare(selected.clone(),deadline,candidate.cancellation.clone()))=>result.map_err(|_|StreamControlError::Deadline)??}
+         }
+         self.validate_audio_consumer_ports(&selected)?;
++        let bindings = selected.iter().map(|port| port.port.0.binding.clone()).collect::<Vec<_>>();
++        let mut staged_rtp = if let Some(control) = control.as_ref().filter(|c| c.stages_selected_rtp()) {
++            let ports = selected.iter().map(|preparation| preparation.port.0.clone()).collect::<Vec<_>>();
++            let publishers = ports.iter()
++                .filter(|port| port.binding.source_ready && port.binding.negotiated.requested.direction != StreamDirection::Send)
++                .filter_map(|port| SelectedRtpPort::new(self, port))
++                .collect::<Vec<_>>();
++            loop {
++                let stage = (|| {
++                    let edges = match routes.as_ref() {
++                        Some(routes) => routes.selected_rtp_edges(self, &ports)?,
++                        None => Vec::new(),
++                    };
++                    control.stage_selected_rtp(&publishers, &edges)
++                })();
++                match stage {
++                    Err(StreamControlError::Backpressure | StreamControlError::MetadataBusy | StreamControlError::NotReady) => {
++                        media_subscriptions::metadata_wait(
++                            self.shutdown.clone(), cancellation.clone(), control_cancel.clone(), deadline,
++                        ).await?;
++                    }
++                    result => break result?,
++                }
++            }
++        } else {
++            None
++        };
+         let next_audio = selected
+             .iter()
+             .find(|p| p.port.0.binding.negotiated.requested.medium == Medium::Audio)
+@@ -4546,7 +4689,6 @@ impl StreamController {
+         // The endpoint has already confirmed this exact prepared candidate.
+         // Retry only effect-free routing metadata validation, never adapter IO,
+         // handle allocation, offer/answer, quiescence, or the model commit.
+-        let bindings = selected.iter().map(|port| port.port.0.binding.clone()).collect::<Vec<_>>();
+         let commit_started = tokio::time::Instant::now();
+         let mut metadata_turns = 0u32;
+         loop {
+@@ -4743,6 +4885,9 @@ impl StreamController {
+                         }
+                         self.publish_media_ports(&state);
+                         candidate.committed = true;
++                        if let Some(registration) = staged_rtp.as_mut() {
++                            registration.commit();
++                        }
+                         if let Some(observation) = observation {
+                             observation.publish(
+                                 self,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index 9f1c97c..1a0cee1 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1229,6 +1229,7 @@ impl PreparedAudienceCut {
+         }
+         let mut controls=Vec::with_capacity(self.targets.len());let mut sources=Vec::new();
+         let mut replacement_direct_edges = BTreeSet::new();
++        let mut replacement_rtp_edges = Vec::new();
+         let candidate = include_replacement_direct
+             .then(|| self.plan.replacement.as_ref().map(|plan| &plan.request.admitted))
+             .flatten();
+@@ -1248,28 +1249,64 @@ impl PreparedAudienceCut {
+             controls.push((target.controller.connection.clone(),target.controller.clone(),outputs));
+             sources.extend(target.audio.selected_resource_sources(&captured)?);
+             if let Some(direct)=&target.direct {
+-                for (controller,logical) in direct.selected_source_scopes()? {
+-                    if candidate.is_some_and(|candidate|
++                for (controller, logical, output) in direct.selected_binding_scopes()? {
++                    let selected = candidate.is_some_and(|candidate|
+                         &target.controller.connection == candidate || &controller.connection == candidate
+-                    ) {
+-                        replacement_direct_edges.insert((target.controller.connection.clone(), controller.connection.clone()));
+-                    }
+-                    let binding=if let Some(member)=captured.values().find(|member|Arc::ptr_eq(&member.controller,&controller)) {
+-                        StreamController::direct_port(&member.state,&logical)?.binding.clone()
++                    );
++                    let port=if let Some(member)=captured.values().find(|member|Arc::ptr_eq(&member.controller,&controller)) {
++                        StreamController::direct_port(&member.state,&logical)?.clone()
+                     } else {
+                         let state=match controller.state.try_lock() {Ok(state)=>state,Err(std::sync::TryLockError::WouldBlock)=>return Err(StreamControlError::MetadataBusy),Err(std::sync::TryLockError::Poisoned(_))=>return Err(MediaTransitionError::Conflict.into())};
+-                        StreamController::direct_port(&state,&logical)?.binding.clone()
++                        StreamController::direct_port(&state,&logical)?.clone()
+                     };
+-                    sources.push(ManagedReceiveResourceRequirement::Concrete {connection:controller.connection.clone(),controller,binding});
++                    if selected {
++                        replacement_direct_edges.insert((target.controller.connection.clone(), controller.connection.clone()));
++                        let output = StreamController::direct_port(&member.state, &output)?;
++                        let target = SelectedRtpPort::new(&target.controller, output)
++                            .ok_or(StreamControlError::Authority)?;
++                        let source = SelectedRtpPort::new(&controller, &port)
++                            .ok_or(StreamControlError::Authority)?;
++                        replacement_rtp_edges.push(SelectedRtpEdge { target, source });
++                    }
++                    sources.push(ManagedReceiveResourceRequirement::Concrete {connection:controller.connection.clone(),controller,binding:port.binding.clone()});
+                 }
+             }
+         }
+         let replacement_audio_edges = if include_replacement_audio {
+-            self.replacement_audio_edges(&captured)?
++            let edges = self.replacement_audio_edges(&captured)?;
++            if include_replacement_direct {
++                for (target, source) in &edges {
++                    let target_member = captured.get(target).ok_or(StreamControlError::Authority)?;
++                    let source_member = captured.get(source).ok_or(StreamControlError::Authority)?;
++                    let target_logical = target_member.view().current_logical()
++                        .ok_or(StreamControlError::NotReady)?;
++                    let source_logical = if candidate == Some(source) {
++                        self.plan.replacement.as_ref().ok_or(StreamControlError::Authority)?.new_logical.clone()
++                    } else {
++                        source_member.view().current_logical().ok_or(StreamControlError::NotReady)?
++                    };
++                    let target_binding = target_member.state.active.get(&target_logical)
++                        .ok_or(StreamControlError::NotReady)?;
++                    let source_binding = source_member.state.active.get(&source_logical)
++                        .ok_or(StreamControlError::NotReady)?;
++                    let target = SelectedRtpPort::new(&target_member.controller, target_binding)
++                        .ok_or(StreamControlError::Authority)?;
++                    let source = SelectedRtpPort::new(&source_member.controller, source_binding)
++                        .ok_or(StreamControlError::Authority)?;
++                    replacement_rtp_edges.push(SelectedRtpEdge { target, source });
++                }
++            }
++            edges
+         } else {
+             BTreeSet::new()
+         };
+-        Ok(ManagedCutResourceRequirements {controls,sources,replacement_audio_edges,replacement_direct_edges})
++        let replacement_rtp_publishers = candidate
++            .and_then(|candidate| captured.get(candidate))
++            .map_or_else(Vec::new, |member| member.controller.selected_rtp_publishers(&member.state));
++        Ok(ManagedCutResourceRequirements {
++            controls, sources, replacement_audio_edges, replacement_direct_edges,
++            replacement_rtp_edges, replacement_rtp_publishers,
++        })
+     }
+ 
+     fn replacement_audio_edges(
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+index af0647a..d75a76d 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs
+@@ -515,6 +515,64 @@ pub(super) fn validate(change: &AudioSubscriptionChange) -> ControlResult<()> {
+ }
+ 
+ impl GuardedMediaScene {
++    pub(crate) fn try_published_rtp_inputs(&self, connection: &ConnectionId) -> ControlResult<Vec<SelectedRtpPort>> {
++        let members = super::control_metadata::try_lock(&self.members)?;
++        let member = members.get(connection).ok_or(StreamControlError::NotReady)?;
++        member.controller.try_selected_rtp_publishers()
++    }
++
++    /// Read the physical ports of one already selected, ordinary directed
++    /// pair. Both negotiated formats and exact Port generations survive the
++    /// control metadata read, while its locks end before host registration.
++    pub(crate) fn selected_rtp_pair(
++        &self,
++        target: &ConnectionId,
++        source: &ConnectionId,
++    ) -> ControlResult<Vec<SelectedRtpEdge>> {
++        let members = super::control_metadata::try_lock(&self.members)?;
++        let target = members.get(target).ok_or(StreamControlError::NotReady)?;
++        let source = members.get(source).ok_or(StreamControlError::NotReady)?;
++        if Arc::ptr_eq(&target.controller, &source.controller) {
++            return Err(StreamControlError::Authority);
++        }
++        let source_state = source.controller.try_control_state("selected-rtp-pair-source")?;
++        let target_state = target.controller.try_control_state("selected-rtp-pair-target")?;
++        if source_state.closed || target_state.closed {
++            return Err(StreamControlError::Cancelled);
++        }
++        let mut result = Vec::new();
++        let ports = |input: &Arc<Port>, output: &Arc<Port>| {
++            Some(SelectedRtpEdge {
++                target: SelectedRtpPort::new(&target.controller, output)?,
++                source: SelectedRtpPort::new(&source.controller, input)?,
++            })
++        };
++        let source_audio = source.current_descriptor(&source_state, true);
++        let target_audio = target.current_descriptor(&target_state, false);
++        if let (Ok(Some(input)), Ok(Some(output))) = (source_audio, target_audio) {
++            let subscribed = super::control_metadata::try_lock(&target.audio_consumer.subscriptions.state)?;
++            if source.audio_consumer.role_snapshot().0
++                && subscribed.program.allows(&source.controller, &input.logical_id)
++                && subscribed.rules.iter().all(|rule| rule.allows(&source.controller))
++            {
++                let input = source_state.active.get(&input.logical_id).ok_or(StreamControlError::NotReady)?;
++                let output = target_state.active.get(&output.logical_id).ok_or(StreamControlError::NotReady)?;
++                result.extend(ports(input, output));
++            }
++        }
++        for selection in target.controller.direct_subscriptions.try_saved_selections()? {
++            if selection.source.connection != source.controller.connection
++                || !selection.publisher().is_some_and(|controller| Arc::ptr_eq(&controller, &source.controller))
++            {
++                continue;
++            }
++            let input = StreamController::direct_port(&source_state, &selection.source.logical)?;
++            let output = StreamController::direct_port(&target_state, &selection.receiver)?;
++            result.extend(ports(input, output));
++        }
++        Ok(result)
++    }
++
+     /// The control owner uses these exact currently selected pairs to enroll
+     /// media snapshot handles. No route or authority is installed by this read.
+     pub(crate) fn media_route_preparation_hints(
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+index c46f77d..6a9d196 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions.rs
+@@ -757,6 +757,19 @@ impl StreamController {
+ }
+ impl DirectPlan {
+ 
++    pub(super) fn selected_binding_scopes(
++        &self,
++    ) -> ControlResult<Vec<(Arc<StreamController>, StreamId, StreamId)>> {
++        let DirectSubscriptionChange::Subscribe(items) = &self.change else {
++            return Ok(Vec::new());
++        };
++        items.iter().map(|selection| Ok((
++            selection.publisher().ok_or(StreamControlError::NotReady)?,
++            selection.source.logical.clone(),
++            selection.receiver.clone(),
++        ))).collect()
++    }
++
+     pub(super) fn selected_source_scopes(&self)->ControlResult<Vec<(Arc<StreamController>,StreamId)>> {
+         let DirectSubscriptionChange::Subscribe(items)=&self.change else {return Ok(Vec::new());};
+         items.iter().map(|selection|Ok((selection.publisher.upgrade().ok_or(StreamControlError::NotReady)?,selection.source.logical.clone()))).collect()
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+index 309afda..60b494f 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/media_subscriptions.rs
+@@ -119,6 +119,53 @@ pub(super) async fn metadata_wait(
+         _=tokio::time::sleep(Duration::from_millis(2))=>Ok(())
+     }
+ }
++fn selected_rtp_edges(
++    scene: &GuardedMediaScene,
++    controller: &StreamController,
++    audio: Option<&AudioPlan>,
++    direct: Option<&direct_subscriptions::DirectPlan>,
++    outputs: &[Arc<Port>],
++) -> ControlResult<Vec<SelectedRtpEdge>> {
++    let mut edges = Vec::new();
++    if let Some(audio) = audio {
++        let members = control_metadata::try_lock(&scene.members)?;
++        let selected = audio.selected_source_controllers(&members);
++        let target = outputs.iter()
++            .find(|port| port.binding.negotiated.requested.medium == Medium::Audio
++                && port.binding.negotiated.requested.direction != StreamDirection::Receive)
++            .and_then(|binding| SelectedRtpPort::new(controller, binding));
++        if let Some(target) = target {
++            for publisher in selected {
++                let member = members.get(&publisher.connection).ok_or(StreamControlError::NotReady)?;
++                let state = publisher.try_control_state("selected-rtp-audio-publisher")?;
++                match member.current_descriptor(&state, true) {
++                    Ok(Some(source)) => {
++                        let source = state.active.get(&source.logical_id)
++                            .and_then(|port| SelectedRtpPort::new(&publisher, port))
++                            .ok_or(StreamControlError::NotReady)?;
++                        edges.push(SelectedRtpEdge { target: target.clone(), source });
++                    }
++                    Ok(None) | Err(StreamControlError::NotReady | StreamControlError::Cancelled) => {}
++                    Err(error) => return Err(error),
++                }
++            }
++        }
++    }
++    if let Some(direct) = direct {
++        for (publisher, logical, receiver) in direct.selected_binding_scopes()? {
++            let output = outputs.iter()
++                .find(|port| port.binding.negotiated.requested.logical_id == receiver)
++                .ok_or(StreamControlError::NotReady)?;
++            let Some(target) = SelectedRtpPort::new(controller, output) else { continue; };
++            let state = publisher.try_control_state("selected-rtp-direct-publisher")?;
++            let input = StreamController::direct_port(&state, &logical)?;
++            let source = SelectedRtpPort::new(&publisher, input).ok_or(StreamControlError::Authority)?;
++            edges.push(SelectedRtpEdge { target, source });
++        }
++    }
++    Ok(edges)
++}
++
+ pub(super) async fn change(
+     controller: Arc<StreamController>,
+     scene: Option<&GuardedMediaScene>,
+@@ -268,6 +315,29 @@ pub(super) async fn change(
+             result => break result?,
+         }
+     };
++    let mut staged_rtp = if let (Some(control), Some(scene)) = (control.as_ref().filter(|c| c.stages_selected_rtp()), scene) {
++        loop {
++            let stage = (|| {
++                let outputs = {
++                    let state = controller.try_control_state("selected-rtp-subscription-outputs")?;
++                    if state.closed || state.model.revision() != expected {
++                        return Err(MediaTransitionError::Conflict.into());
++                    }
++                    state.active.values().cloned().collect::<Vec<_>>()
++                };
++                let edges = selected_rtp_edges(scene, &controller, audio.as_ref(), direct.as_ref(), &outputs)?;
++                control.stage_selected_rtp(&[], &edges)
++            })();
++            match stage {
++                Err(StreamControlError::Backpressure | StreamControlError::MetadataBusy | StreamControlError::NotReady) => {
++                    metadata_wait(controller.shutdown.clone(), cancel.clone(), control.cancellation.clone(), deadline).await?;
++                }
++                result => break result?,
++            }
++        }
++    } else {
++        None
++    };
+     let tickets = audio
+         .as_ref()
+         .map_or_else(Vec::new, |p| p.tickets())
+@@ -390,6 +460,9 @@ pub(super) async fn change(
+             if let Some(commit) = selection_commit.as_mut() {
+                 commit.commit();
+             }
++            if let Some(registration) = staged_rtp.as_mut() {
++                registration.commit();
++            }
+             if let Some(observation) = observation {
+                 observation.publish(
+                     &controller,
+@@ -568,6 +641,13 @@ impl PreparedRoutes {
+         }
+         Ok(())
+     }
++    pub(super) fn selected_rtp_edges(
++        &self,
++        controller: &StreamController,
++        outputs: &[Arc<Port>],
++    ) -> ControlResult<Vec<SelectedRtpEdge>> {
++        selected_rtp_edges(&self.scene, controller, self.audio.as_ref(), self.direct.as_ref(), outputs)
++    }
+     pub(super) fn scene(&self) -> &GuardedMediaScene {
+         &self.scene
+     }
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+index e272a6c..b52265c 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/packet_epochs.rs
+@@ -355,3 +355,31 @@ async fn installed_native_packet_dispatch_bypasses_held_policy_and_fences_exact_
+     drop(held);
+     tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
+ }
++
++#[tokio::test]
++async fn selected_rtp_port_witness_refuses_foreign_transport_codec_and_generation() {
++    let f = Fixture::with_policy(8, None);
++    f.start(&[Medium::Audio, Medium::Video]).await;
++    let original = f.aa.port(Medium::Audio);
++    let witness = f.a.try_selected_rtp_publishers().unwrap().into_iter()
++        .find(|port| port.binding.negotiated.requested.medium == Medium::Audio).unwrap();
++    assert!(witness.matches(f.a.origin_endpoint.transport(), original.binding()));
++    let mut foreign = original.binding().clone();
++    foreign.generation += 1;
++    assert!(!witness.matches(f.a.origin_endpoint.transport(), &foreign));
++    let mut foreign = original.binding().clone();
++    foreign.negotiated.format = MediaFormat::Encoded {
++        name: "g.711-mu".into(), clock_rate_hz: 8_000, channels: 1, fmtp: None,
++    };
++    assert!(!witness.matches(f.a.origin_endpoint.transport(), &foreign));
++    let foreign_transport = if witness.transport == crate::Transport::Quic {
++        crate::Transport::WebRtc
++    } else {
++        crate::Transport::Quic
++    };
++    assert!(!witness.matches(foreign_transport, original.binding()));
++    assert!(!witness.is_retired());
++    original.0.retire();
++    assert!(witness.is_retired());
++    tokio::join!(f.a.shutdown(deadline()), f.b.shutdown(deadline()));
++}

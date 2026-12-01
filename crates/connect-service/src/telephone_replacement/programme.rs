@@ -3,17 +3,20 @@ use super::media::Policy;
 use crate::canonical_media::Connection;
 use connect_protocol::{Error, Result};
 use connect_store::{
-    TelephoneProgrammeCut, TelephoneProgrammeLease, TelephoneProgrammePreparation,
+    EstablishedRtpFormat, TelephoneProgrammeCut, TelephoneProgrammeLease,
+    TelephoneProgrammePreparation,
 };
 use rvoip_core::ids::ConnectionId;
 use rvoip_core::{
     orchestrator::participant_control::DeviceReplacementPreparation,
     relationships::BindingState,
     staged_streams::{
-        reliable_data::same_credential, ControlResult, MediaActivation, MediaAuthorityLease, MediaOwner,
-        MediaPurpose, MediaScope, MediaSource, PacketEpoch, PreparedMediaObservation,
+        reliable_data::same_credential, ControlResult, MediaActivation, MediaAuthorityLease,
+        MediaOwner, MediaPurpose, MediaScope, PacketEpoch, SelectedRtpEdge, SelectedRtpPort,
         StreamControlError,
     },
+    stream_lifecycle::ReadyMediaBinding,
+    AuthenticatedPrincipal, Transport,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
@@ -30,6 +33,7 @@ pub(super) struct SelectedPeer {
     origin: Arc<connect_store::NativeMediaOrigin>,
     native_receives: bool,
     telephone_receives: bool,
+    native_audio: BTreeSet<EstablishedRtpFormat>,
 }
 impl SelectedPeer {
     pub(super) fn request(&self) -> connect_store::TelephoneProgrammePeer<'_> {
@@ -37,6 +41,7 @@ impl SelectedPeer {
             origin: &self.origin,
             native_receives: self.native_receives,
             telephone_receives: self.telephone_receives,
+            native_audio: self.native_audio.clone(),
         }
     }
 }
@@ -47,8 +52,21 @@ pub(super) fn selected_peers(
     candidate: &ConnectionId,
     retiring: &ConnectionId,
     edges: &BTreeSet<(ConnectionId, ConnectionId)>,
+    selected_ports: &[SelectedRtpEdge],
     entries: &BTreeMap<ConnectionId, Arc<Connection>>,
 ) -> Result<Vec<SelectedPeer>> {
+    let selected_pairs = selected_ports
+        .iter()
+        .map(|edge| {
+            (
+                edge.target.connection.clone(),
+                edge.source.connection.clone(),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    if &selected_pairs != edges || selected_pairs.len() != selected_ports.len() {
+        return Err(Error::forbidden());
+    }
     let mut peers = BTreeMap::new();
     for (target, source) in edges {
         let (peer, native_receives) = if source == candidate && target != candidate {
@@ -76,10 +94,27 @@ pub(super) fn selected_peers(
                 .ok_or_else(Error::forbidden)?
                 .origin
                 .clone();
+            let mut native_audio = BTreeSet::new();
+            for edge in selected_ports {
+                let port = match (&edge.target.connection, &edge.source.connection) {
+                    (target, source) if target == &peer && source == candidate && native => {
+                        &edge.target
+                    }
+                    (target, source) if target == candidate && source == &peer && telephone => {
+                        &edge.source
+                    }
+                    _ => continue,
+                };
+                native_audio.insert(crate::canonical_media::sip_installed::audio(port)?);
+            }
+            if native_audio.is_empty() {
+                return Err(Error::forbidden());
+            }
             Ok(SelectedPeer {
                 origin,
                 native_receives: native,
                 telephone_receives: telephone,
+                native_audio,
             })
         })
         .collect()
@@ -87,9 +122,9 @@ pub(super) fn selected_peers(
 
 pub(super) struct Programme {
     prepared: Arc<TelephoneProgrammePreparation>,
-    owner: MediaOwner,
-    proof: Arc<PreparedMediaObservation>,
-    physical: Weak<Policy>,
+    publisher: Option<Arc<Packet>>,
+    receive: BTreeMap<ConnectionId, Arc<Packet>>,
+    send: BTreeMap<ConnectionId, Arc<Packet>>,
     incumbent_offer_record: String,
 }
 
@@ -103,6 +138,9 @@ impl Programme {
         prepared: Arc<TelephoneProgrammePreparation>,
         owner: MediaOwner,
         attempt: (&str, &str, &str),
+        publisher: Option<SelectedRtpPort>,
+        edges: &[SelectedRtpEdge],
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
     ) -> ControlResult<Arc<Self>> {
         let snapshot = prepared.snapshot();
         let incumbent = policy.base()?.entry(&policy.pending.intent().source)?;
@@ -123,123 +161,161 @@ impl Programme {
         {
             return Err(StreamControlError::Authority);
         }
-        let proof = policy
-            .proof
-            .get()
-            .cloned()
-            .ok_or(StreamControlError::NotReady)?;
+        let proof = policy.proof.get().ok_or(StreamControlError::NotReady)?;
+        let mut phone = proof.current(owner)?;
+        phone.may_control = false;
+        let principal = policy.principal()?;
+        let stop = policy
+            .runtime
+            .upgrade()
+            .ok_or(StreamControlError::Cancelled)?
+            .stop
+            .clone();
+        let format = EstablishedRtpFormat::new("audio", &snapshot.media.codec)
+            .map_err(crate::canonical_media::packet_authority_error)?;
+        let check_phone = |port: &SelectedRtpPort| {
+            port.transport == Transport::Sip
+                && port.connection == *phone.connection.connection()
+                && port.binding.connection_generation == snapshot.generation
+                && crate::canonical_media::sip_installed::audio(port)
+                    .is_ok_and(|audio| audio == format)
+        };
+        let unary = prepared
+            .staged(None)
+            .map_err(crate::canonical_media::packet_authority_error)?;
+        let publisher = publisher
+            .filter(|_| unary.staged_permissions().0)
+            .map(|port| {
+                if !check_phone(&port) {
+                    return Err(StreamControlError::Authority);
+                }
+                Packet::new(phone.clone(), principal.clone(), port, None, &unary, &stop)
+            })
+            .transpose()?;
+        let mut receive = BTreeMap::new();
+        let mut send = BTreeMap::new();
+        for edge in edges {
+            let into_phone = check_phone(&edge.target);
+            let native_port = if into_phone && edge.source.transport != Transport::Sip {
+                &edge.source
+            } else if check_phone(&edge.source) && edge.target.transport != Transport::Sip {
+                &edge.target
+            } else {
+                return Err(StreamControlError::Authority);
+            };
+            let native = entries
+                .get(&native_port.connection)
+                .ok_or(StreamControlError::Authority)?;
+            if native_port.binding.connection_generation != native.origin.generation() {
+                return Err(StreamControlError::Authority);
+            }
+            let read = prepared
+                .staged(Some(&native.origin))
+                .map_err(crate::canonical_media::packet_authority_error)?;
+            let (may_publish, native_receives, phone_receives) = read.staged_permissions();
+            if (into_phone && !phone_receives)
+                || (!into_phone && (!native_receives || !may_publish))
+            {
+                return Err(StreamControlError::Authority);
+            }
+            let native_owner = native.owner(
+                read.native_target().ok_or(StreamControlError::Authority)?,
+                &native.principal,
+                !into_phone,
+            )?;
+            let mut native_owner = native
+                .activation()?
+                .ok_or(StreamControlError::NotReady)?
+                .current(native_owner)?;
+            native_owner.may_control = false;
+            let (paths, target_owner, target_principal, source_owner) = if into_phone {
+                let mut receiver = phone.clone();
+                receiver.may_route_source = true;
+                (&mut receive, receiver, principal.clone(), native_owner)
+            } else {
+                (
+                    &mut send,
+                    native_owner,
+                    native.principal.clone(),
+                    phone.clone(),
+                )
+            };
+            let route = Packet::new(
+                target_owner,
+                target_principal,
+                edge.target.clone(),
+                Some((source_owner.member, edge.source.clone())),
+                &read,
+                &stop,
+            )?;
+            if paths
+                .insert(native_port.connection.clone(), route)
+                .is_some()
+            {
+                return Err(StreamControlError::Authority);
+            }
+        }
         Ok(Arc::new(Self {
             prepared,
-            owner,
-            proof,
-            physical: Arc::downgrade(policy),
+            publisher,
+            receive,
+            send,
             incumbent_offer_record: incumbent.origin.offer_record_id().to_owned(),
         }))
     }
 
-    /// The lease enforces the exact committed cut, programme epoch, original
-    /// direction and credential. The physical binding is independently revocable.
-    fn actual_owner(
-        &self,
-        policy: &Policy,
-        read: &TelephoneProgrammeLease,
-    ) -> ControlResult<MediaOwner> {
-        if !read.current()
-            || !policy.physical_current()
-            || policy.principal()?.is_expired_at(chrono::Utc::now())
-        {
+    fn packet(&self, scope: &MediaScope<'_>) -> ControlResult<&Arc<Packet>> {
+        let route = match scope.purpose {
+            MediaPurpose::Publish => self.publisher.as_ref(),
+            MediaPurpose::Receive { source }
+                if scope.connection.as_str() == self.prepared.snapshot().runtime_connection_id =>
+            {
+                self.receive.get(&source.connection)
+            }
+            MediaPurpose::Receive { .. } => self.send.get(scope.connection),
+            MediaPurpose::Control => None,
+        }
+        .ok_or(StreamControlError::Authority)?;
+        if !route.matches_scope(scope) || !route.epoch.current() {
             return Err(StreamControlError::Authority);
         }
-        self.proof.current(self.owner.clone())
+        Ok(route)
     }
 
-    pub(super) fn telephone_packet(
+    pub(super) fn selected_packet(
         &self,
-        policy: &Policy,
         scope: &MediaScope<'_>,
-    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        if scope.connection != self.owner.connection.connection()
-            || scope.session != self.owner.presence.session()
-            || scope.conversation != self.owner.member.conversation()
-            || !same_credential(scope.principal, &policy.principal()?)
-        {
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
+        let packet = self.packet(scope)?;
+        if !packet.epoch.target.matches(transport, binding) {
             return Err(StreamControlError::Authority);
         }
-        let (read, mut owner) = match scope.purpose {
-            MediaPurpose::Publish => {
-                let read = self
-                    .prepared
-                    .admit(None)
-                    .map_err(|error| crate::canonical_media::packet_authority_error(error))?;
-                if !read.may_publish() {
-                    return Err(StreamControlError::Authority);
-                }
-                let owner = self.actual_owner(policy, &read)?;
-                (read, owner)
-            }
-            MediaPurpose::Receive { source } => {
-                let source_entry = policy.base()?.entry(&source.connection)?;
-                let read = self
-                    .prepared
-                    .admit(Some(&source_entry.origin))
-                    .map_err(|error| crate::canonical_media::packet_authority_error(error))?;
-                if !read.permits_telephone_receive() {
-                    return Err(StreamControlError::Authority);
-                }
-                crate::canonical_media::source_matches(
-                    source,
-                    &source_entry,
-                    read.native_target().ok_or(StreamControlError::Authority)?,
-                )?;
-                let owner = self.actual_owner(policy, &read)?;
-                (read, owner)
-            }
-            MediaPurpose::Control => return Err(StreamControlError::Authority),
-        };
-        owner.may_control = false;
-        owner.may_route_source = matches!(scope.purpose, MediaPurpose::Receive { .. });
-        Ok(Box::new(Packet {
-            owner,
-            read,
-            physical: self.physical.clone(),
-        }))
+        Ok(packet.clone())
     }
 
-    pub(super) fn native_packet(
+    pub(super) fn boxed_packet(
         &self,
-        policy: &Policy,
         scope: &MediaScope<'_>,
-        source: &MediaSource,
-        native: &Arc<Connection>,
     ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
-        let read = self
-            .prepared
-            .admit(Some(&native.origin))
-            .map_err(|error| crate::canonical_media::packet_authority_error(error))?;
-        if !read.permits_native_receive() || !read.may_publish() {
-            return Err(StreamControlError::Authority);
-        }
-        policy.source_matches(source)?;
-        self.actual_owner(policy, &read)?;
-        let native_owner = native.owner(
-            read.native_target().ok_or(StreamControlError::Authority)?,
-            scope.principal,
-            true,
-        )?;
-        let mut owner = native
-            .activation()?
-            .ok_or(StreamControlError::NotReady)?
-            .current(native_owner)?;
-        owner.may_control = false;
-        Ok(Box::new(Packet {
-            owner,
-            read,
-            physical: self.physical.clone(),
-        }))
+        Ok(Box::new(self.packet(scope)?.as_ref().clone()))
     }
 }
 
 impl Policy {
+    pub(crate) fn selected_programme_packet(
+        &self,
+        scope: &MediaScope<'_>,
+        transport: Transport,
+        binding: &ReadyMediaBinding,
+    ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        self.programme
+            .load()
+            .as_ref()
+            .map(|routes| routes.selected_packet(scope, transport, binding))
+    }
+
     /// Release the original custodian when the same movement projects its
     /// appearance or exits. This control observation authorizes no media.
     pub(crate) fn incumbent_projection_for(
@@ -254,7 +330,10 @@ impl Policy {
             || self.pending.intent().source.as_str() != original.runtime_connection_id()
             || snapshot.source_connection_id != original.connection_id()
             || snapshot.source_generation != original.generation()
-            || self.root.upgrade().is_none_or(|root| !root.handle.is_committed())
+            || self
+                .root
+                .upgrade()
+                .is_none_or(|root| !root.handle.is_committed())
             || !self.physical_current()
         {
             return None;
@@ -263,37 +342,87 @@ impl Policy {
     }
 }
 
+#[derive(Clone)]
 struct Packet {
     owner: MediaOwner,
-    read: TelephoneProgrammeLease,
-    physical: Weak<Policy>,
+    principal: AuthenticatedPrincipal,
+    source: Option<rvoip_core::relationships::Membership>,
+    epoch: Arc<ProgrammeEpoch>,
+    expires: chrono::DateTime<chrono::Utc>,
 }
+
+impl Packet {
+    fn new(
+        owner: MediaOwner,
+        principal: AuthenticatedPrincipal,
+        target: SelectedRtpPort,
+        source: Option<(rvoip_core::relationships::Membership, SelectedRtpPort)>,
+        read: &TelephoneProgrammeLease,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> ControlResult<Arc<Self>> {
+        let (source_member, source_port) = source.unzip();
+        Ok(Arc::new(Self {
+            owner,
+            principal,
+            source: source_member,
+            epoch: Arc::new(ProgrammeEpoch {
+                grant: read.packet_epoch(),
+                target,
+                source: source_port,
+                stop: stop.clone(),
+            }),
+            expires: chrono::DateTime::from_timestamp(read.expires_at(), 0)
+                .ok_or(StreamControlError::Authority)?,
+        }))
+    }
+
+    fn matches_scope(&self, scope: &MediaScope<'_>) -> bool {
+        self.owner.connection.connection() == scope.connection
+            && self.owner.member.conversation() == scope.conversation
+            && self.owner.presence.session() == scope.session
+            && same_credential(scope.principal, &self.principal)
+            && match (&self.source, &scope.purpose, &self.epoch.source) {
+                (None, MediaPurpose::Publish, None) => true,
+                (Some(member), MediaPurpose::Receive { source }, Some(port)) => {
+                    port.matches_source(source)
+                        && source.conversation == *member.conversation()
+                        && source.session == *scope.session
+                        && source.participant == *member.participant()
+                        && source.membership_epoch == member.epoch()
+                }
+                _ => false,
+            }
+    }
+}
+
 impl MediaAuthorityLease for Packet {
     fn authority(&self) -> &MediaOwner {
         &self.owner
     }
     fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        chrono::DateTime::from_timestamp(self.read.expires_at(), 0)
+        Some(self.expires)
     }
     fn packet_epoch(&self) -> Option<Arc<dyn PacketEpoch>> {
-        Some(Arc::new(ProgrammeEpoch {
-            grant: self.read.packet_epoch(),
-            physical: self.physical.clone(),
-        }))
+        Some(self.epoch.clone())
     }
 }
 
 struct ProgrammeEpoch {
     grant: connect_store::TelephoneProgrammeEpoch,
-    physical: Weak<Policy>,
+    target: SelectedRtpPort,
+    source: Option<SelectedRtpPort>,
+    stop: tokio_util::sync::CancellationToken,
 }
+
 impl PacketEpoch for ProgrammeEpoch {
     fn current(&self) -> bool {
         self.grant.current()
+            && !self.stop.is_cancelled()
+            && !self.target.is_retired()
             && self
-                .physical
-                .upgrade()
-                .is_some_and(|policy| policy.physical_current())
+                .source
+                .as_ref()
+                .is_none_or(|source| !source.is_retired())
     }
 }
 

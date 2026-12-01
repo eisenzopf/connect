@@ -181,16 +181,14 @@ impl Policy {
             _ => Error::forbidden(),
         })?;
         for source in selected.into_inner() {
-            if let Some(StreamSource::Native(entry, read)) = preflight.sources.get(&source) {
-                if preflight.connection.install_established_receive_with_read(
-                    &self.store,
-                    entry,
-                    Some(read),
-                )? {
-                    continue;
-                }
+            if matches!(preflight.sources.get(&source), Some(StreamSource::Native(entry, _))
+                if entry.has_ordinary_established_rtp() && preflight.connection.has_ordinary_established_rtp())
+            {
+                // The exact adapter-ready target/source Ports are staged under
+                // the resource/selector commit's fresh held command.
+                continue;
             }
-            self.enroll_selected_route(id, Some(&source))
+            self.enroll_selected_route(core, &sid, id, Some(&source))
                 .map_err(|error| match error {
                     StreamControlError::MetadataBusy | StreamControlError::NotReady => {
                         Error::new("authority-busy", "Subscription route enrollment is pending")

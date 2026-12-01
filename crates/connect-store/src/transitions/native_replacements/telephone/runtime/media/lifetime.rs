@@ -86,6 +86,10 @@ impl TelephoneMediaOrigin {
 }
 
 impl TelephoneMediaRead {
+    pub(crate) fn origin(&self) -> &TelephoneMediaOrigin {
+        &self.origin
+    }
+
     pub(crate) fn interval(&self) -> &Arc<crate::AuthorityGuardSet> {
         &self._interval
     }
@@ -146,6 +150,47 @@ pub(super) fn scopes(
     crate::AuthorityScope::merged(&scopes)
 }
 impl Store {
+    pub(crate) fn replacement_sip_established_facts(
+        &self,
+        c: &Connection,
+        origin: &TelephoneMediaOrigin,
+        peer: Option<&crate::peer_authority::EstablishedSipPeer>,
+    ) -> Result<crate::sip_established::PhoneFacts> {
+        use crate::sip_established::PhoneFacts;
+        let s = origin.snapshot();
+        let p = self.telephone_projection(c, origin, i64::MAX, ProjectionPurpose::Media)?;
+        if let Some(peer) = peer {
+            let id = &peer.view.session.actor.identity_id;
+            if peer.view.session.session.id != s.session_id
+                || peer.view.session.session.conversation_id != s.conversation_id
+                || !peer.actor.permits_recipient(&s.identity_id)
+                || !p.actor.permits_recipient(id)
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(PhoneFacts {
+            role: p.role,
+            member: p.member,
+            expires_at: p.expires,
+            may_receive: p.actor.permits("stream.subscribe"),
+            keys: PhoneFacts::capture_keys(
+                c,
+                origin.record_id(),
+                &s.connection_id,
+                &s.conversation_id,
+                &s.session_id,
+                &s.participant_id,
+                &s.identity_id,
+                &s.endpoint_id,
+                &s.device_id,
+                &s.media.codec,
+                &[&p.actor],
+            )?,
+            scopes: scopes(c, s)?,
+        })
+    }
+
     pub(crate) fn telephone_established_scopes(
         &self,
         c: &Connection,

@@ -82,10 +82,12 @@ pub(crate) enum FinalResourceOwner {
     Sip {
         generation: u64,
     },
+    RetainedSip(super::sip_installed::CutOwner),
 }
 enum Physical {
     Canonical(FinalPhysicalWitness),
     Sip { generation: u64 },
+    RetainedSip(super::sip_installed::CutOwner),
 }
 struct Resource {
     connection: ConnectionId,
@@ -177,6 +179,13 @@ impl FinalResourceBank {
             FinalResourceOwner::Sip { generation } => {
                 (Physical::Sip { generation }, generation, None)
             }
+            FinalResourceOwner::RetainedSip(owner) => {
+                if !owner.is_current() || !owner.names(&connection, &bindings) {
+                    return Err(StreamControlError::Authority);
+                }
+                let generation = owner.owner.connection.generation();
+                (Physical::RetainedSip(owner), generation, None)
+            }
         };
         if generation == 0
             || bindings
@@ -250,6 +259,7 @@ impl FinalResourceBank {
                     && proof.belongs_to(controller)
                     && proof.is_current()
             }),
+            Physical::RetainedSip(owner) => owner.is_current() && owner.names(connection, &r.concrete),
         };
         (current
             && r.selected

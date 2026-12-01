@@ -217,7 +217,7 @@ fn unsubmitted_cancel_releases_primary_floor_but_uncertain_submission_keeps_it_c
     }
 }
 
-type EstablishedFixture = (
+pub(in crate::connection_control::tests) type EstablishedFixture = (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     Arc<NativeMediaOrigin>,
@@ -229,6 +229,19 @@ pub(super) fn established_fixture() -> EstablishedFixture {
     established_fixture_with_preparation(true)
 }
 fn established_fixture_with_preparation(qualified: bool) -> EstablishedFixture {
+    capture_started_fixture(qualified, |_, _, _, _, _| ()).0
+}
+
+pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
+    qualified: bool,
+    capture: impl FnOnce(
+        &Fixture,
+        &[Arc<NativeMediaOrigin>],
+        &Arc<NativeMediaOrigin>,
+        &crate::NativeConsultationAttempt,
+        &crate::NativeConsultationRead,
+    ) -> T,
+) -> (EstablishedFixture, T) {
     let (f, sources, command, _) = consultation_reads::fixture();
     {
         // This is ordinary controlled setup, not adversarial corruption. The
@@ -268,6 +281,7 @@ fn established_fixture_with_preparation(qualified: bool) -> EstablishedFixture {
     let plan = lease.plan().unwrap();
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
+    let captured = capture(&f, &sources, &candidate, &attempt, &read);
     drop(read);
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
@@ -279,7 +293,128 @@ fn established_fixture_with_preparation(qualified: bool) -> EstablishedFixture {
     f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    (f, sources, candidate, origin, controller, receipt)
+    (
+        (f, sources, candidate, origin, controller, receipt),
+        captured,
+    )
+}
+
+#[test]
+fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
+    let formats =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let footprint = crate::EstablishedRtpFootprint {
+        target: formats.clone(),
+        source: Some(formats),
+    };
+    let ((f, sources, candidate, origin, controller, receipt), (seal, original, _watcher)) =
+        capture_started_fixture(true, |f, sources, candidate, attempt, read| {
+            let watcher = f.store.start_media_authorization_watcher().unwrap();
+            let seal = f
+                .store
+                .seal_native_private_consultation(attempt, read)
+                .unwrap();
+            let provisional = f
+                .store
+                .stage_native_private_audio(
+                    candidate,
+                    Some(&sources[0]),
+                    read,
+                    &seal,
+                    &footprint,
+                    |facts| {
+                        assert!(facts.permits_subscriptions());
+                        assert_eq!(
+                            facts.target().runtime_connection_id,
+                            candidate.runtime_connection_id()
+                        );
+                        assert_eq!(
+                            facts.source().unwrap().runtime_connection_id,
+                            sources[0].runtime_connection_id()
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert!(provisional.expires_at() <= attempt.expires_at());
+            assert!(f
+                .store
+                .stage_native_private_audio(
+                    candidate,
+                    Some(&sources[1]),
+                    read,
+                    &seal,
+                    &footprint,
+                    |_| Ok(()),
+                )
+                .is_err());
+            (seal, provisional, watcher)
+        });
+
+    let original_epoch = original.packet_epoch();
+    {
+        let writer = f.controlled_conversation_writer(0);
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        assert!(f
+            .store
+            .try_acquire_authority(&[crate::AuthorityScope::conversation(
+                &f.cid,
+                crate::AuthorityMode::Read
+            )
+            .unwrap(),])
+            .is_err());
+        c.execute(
+            "UPDATE native_consultation_attempts SET applied_json=applied_json WHERE operation_record_id=?1",
+            [origin.record_id()],
+        ).unwrap();
+        assert!(original_epoch.current());
+    }
+
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+    let established = f
+        .store
+        .install_confirmed_native_private_audio(
+            &candidate,
+            Some(&sources[0]),
+            &seal,
+            &footprint,
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(established.expires_at() > original.expires_at());
+    let installed_epoch = established.packet_epoch();
+    {
+        let actor = f.store.revalidate(&controller).unwrap();
+        let scope =
+            crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Write)
+                .unwrap();
+        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        c.execute(
+            "UPDATE credentials SET revoked=1 WHERE id=?1",
+            [&controller],
+        )
+        .unwrap();
+        assert!(installed_epoch.current());
+    }
+    {
+        let writer = f.controlled_conversation_writer(2);
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
+            .unwrap();
+        assert!(!installed_epoch.current());
+        assert!(!established.is_terminal());
+        drop(c);
+        assert!(established.is_terminal());
+    }
 }
 
 #[test]

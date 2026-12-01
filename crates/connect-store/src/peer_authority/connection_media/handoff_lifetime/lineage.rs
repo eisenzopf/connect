@@ -1,0 +1,114 @@
+//! Committed device replacements preserve a handoff's original directed roles.
+//! A staged or stopped replacement never enters this lineage.
+use super::*;
+
+const SETTLED_REPLACEMENTS: &str = "
+ FROM native_replacements replacement
+ JOIN operations o ON o.record_id=replacement.operation_record_id
+ JOIN native_replacement_lifetimes n ON n.operation_record_id=o.record_id
+ JOIN native_connection_lifetimes child_life ON child_life.operation_record_id=o.record_id
+  AND child_life.runtime_epoch=n.attempt_runtime AND child_life.generation=n.generation
+ JOIN connections child ON child.id=child_life.connection_id
+  AND child.id=replacement.candidate_connection_id AND child.replaces=o.connection_id
+  AND child.session_id=o.session_id AND child.participant_id=n.participant_id
+  AND child.membership_epoch=n.membership_epoch AND child.endpoint_id=n.endpoint_id
+ JOIN connections parent ON parent.id=child.replaces AND parent.session_id=child.session_id
+  AND parent.participant_id=child.participant_id AND parent.membership_epoch=child.membership_epoch
+  AND parent.identity_id=child.identity_id
+ JOIN native_connection_lifetimes parent_life ON parent_life.connection_id=parent.id
+  AND parent_life.runtime_epoch=n.attempt_runtime AND parent_life.generation+1=n.generation
+  AND parent_life.retired=1
+ JOIN connection_offers child_offer ON child_offer.connection_id=child.id
+  AND child_offer.runtime_connection_id=replacement.candidate_runtime_id
+ JOIN connection_offers parent_offer ON parent_offer.connection_id=parent.id
+  AND parent_offer.runtime_connection_id=json_extract(replacement.plan_json,'$.expected_preparation.source')
+ JOIN devices d ON d.id=n.device_id AND d.identity_id=child.identity_id
+ JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.device_id=n.device_id
+ JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+  AND e.provider='native-replacement-commit' AND e.state='confirmed'
+ WHERE replacement.runtime_epoch=?1 AND n.attempt_runtime=?1
+   AND o.command_type='connection.replace' AND o.state='completed'
+   AND replacement.original_digest=o.digest AND replacement.generation=n.generation
+   AND json_extract(replacement.plan_json,'$.source_generation')=parent_life.generation";
+
+pub(super) fn predecessors(
+    store: &Store,
+    c: &Connection,
+    id: &str,
+    generation: u64,
+) -> Result<Vec<String>> {
+    let sql = format!(
+        "SELECT parent.id, parent_life.generation {SETTLED_REPLACEMENTS}
+         AND child.id=?2 AND n.generation=?3"
+    );
+    let mut query = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    let mut connections = vec![id.to_owned()];
+    let mut generation = generation;
+    while generation > 1 {
+        let previous = query
+            .query_row(
+                params![store.runtime_epoch(), connections.last(), generation],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        let Some((previous, previous_generation)) = previous else {
+            break;
+        };
+        connections.push(previous);
+        generation = previous_generation;
+    }
+    Ok(connections)
+}
+
+pub(super) fn latest_slot(
+    store: &Store,
+    c: &Connection,
+    mut slot: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let sql = format!(
+        "SELECT child.id, child_offer.runtime_connection_id, n.generation, n.credential_id,
+                n.key_id, k.algorithm, k.public_key, n.device_id, d.kind, d.platform,
+                n.endpoint_id, n.source_expires_at
+         {SETTLED_REPLACEMENTS}
+         AND parent.id=?2 AND parent_offer.runtime_connection_id=?3 AND parent_life.generation=?4
+         LIMIT 2"
+    );
+    let mut query = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    loop {
+        let mut rows = query
+            .query(params![
+                store.runtime_epoch(),
+                slot["connection_id"].as_str().ok_or_else(Error::storage)?,
+                slot["runtime_connection_id"]
+                    .as_str()
+                    .ok_or_else(Error::storage)?,
+                slot["generation"].as_u64().ok_or_else(Error::storage)?,
+            ])
+            .map_err(|_| Error::storage())?;
+        let Some(row) = rows.next().map_err(|_| Error::storage())? else {
+            return Ok(slot);
+        };
+        let read = |i| row.get::<_, String>(i).map_err(|_| Error::storage());
+        let public_key: Vec<u8> = row.get(6).map_err(|_| Error::storage())?;
+        slot = serde_json::json!({
+            "connection_id": read(0)?,
+            "runtime_connection_id": read(1)?,
+            "participant_id": slot["participant_id"],
+            "membership_epoch": slot["membership_epoch"],
+            "generation": row.get::<_, u64>(2).map_err(|_| Error::storage())?,
+            "credential_id": read(3)?,
+            "key_id": read(4)?,
+            "key_algorithm": read(5)?,
+            "public_key_sha256": hex::encode(Sha256::digest(&public_key)),
+            "device_id": read(7)?,
+            "device_kind": read(8)?,
+            "device_platform": read(9)?,
+            "endpoint_id": read(10)?,
+            "physical_expires_at": row.get::<_, i64>(11).map_err(|_| Error::storage())?,
+        });
+        if rows.next().map_err(|_| Error::storage())?.is_some() {
+            return Err(Error::forbidden());
+        }
+    }
+}

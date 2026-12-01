@@ -455,10 +455,20 @@ fn started_fixture() -> (
         .record_native_connection_flow(&origin, &read, &observed(&origin))
         .unwrap();
     drop(read);
-    // Controlled prior departures leave this established fixture with one
-    // remaining live Connection for the last-Connection grace tests.
+    // This fixture begins after the other participants have left, so settle
+    // both their physical retirement and the resulting public presence.
     reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE session_id='session' AND id!=?1",[origin.connection_id()]).unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        tx.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE session_id='session' AND id!=?1",[origin.connection_id()]).unwrap();
+        crate::session_participant_lifecycle::reconcile(
+            &tx,
+            &f.store,
+            &f.cid,
+            origin.session_id(),
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
     });
     (f, request, origin)
 }

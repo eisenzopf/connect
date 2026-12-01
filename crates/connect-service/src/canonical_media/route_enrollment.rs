@@ -2,6 +2,7 @@
 //! refresh job, never a packet grant. Packets can only read published handles.
 use super::*;
 use crate::canonical_runtime::Runtime;
+use super::sip_installed::Requested;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Owned by one physical endpoint. Credential successors start unenrolled.
@@ -65,18 +66,61 @@ impl Policy {
         Ok(Endpoint::Native(self.entry(id)?, None))
     }
 
-    pub(super) fn enroll_selected_route(
+    pub(crate) fn enroll_selected_route(
         &self,
+        core: &rvoip_core::Orchestrator,
+        session: &SessionId,
         target: &ConnectionId,
         source: Option<&ConnectionId>,
     ) -> ControlResult<()> {
         use Endpoint::*;
+        let target_id = target;
+        let source_id = source;
         let target = self.enrollment_endpoint(target)?;
         let source = source.map(|id| self.enrollment_endpoint(id)).transpose()?;
         match (target, source) {
-            (Native(target, None), None) if target.install_established_unary(&self.store).map_err(packet_authority_error)? => Ok(()),
+            (Initial(leg), None) if leg.uses_installed_rtp() => {
+                let ports = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                if ports.is_empty() {
+                    return Err(StreamControlError::NotReady);
+                }
+                for port in &ports {
+                    leg.enroll_installed_rtp(&self.store, Requested::publish(port))?;
+                }
+                Ok(())
+            }
+            (Telephone(leg), None) if leg.established_origin().is_some() => {
+                let ports = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                if ports.is_empty() {
+                    return Err(StreamControlError::NotReady);
+                }
+                for port in &ports {
+                    leg.enroll_installed_rtp(&self.store, Requested::publish(port))?;
+                }
+                Ok(())
+            }
+            (Native(target, None), None) if target.has_ordinary_established_rtp() => {
+                let publishers = core.try_selected_rtp_publishers(session, target_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                target.install_selected_rtp_publishers(&self.store, &publishers)
+                    .map_err(packet_authority_error)?;
+                Ok(())
+            }
             (Native(target, None), Some(Native(source, None)))
-                if target.install_established_receive(&self.store, &source).map_err(packet_authority_error)? => Ok(()),
+                if target.has_ordinary_established_rtp() && source.has_ordinary_established_rtp() =>
+            {
+                let source_id = ConnectionId::from_string(source.origin.runtime_connection_id());
+                let edges = core.try_selected_rtp_pair(session, target_id, &source_id)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                let routes = edges.into_iter().map(|edge| (source.clone(), None, edge));
+                if let Some(mut staged) = target.stage_selected_rtp(&self.store, None, &[], routes)
+                    .map_err(packet_authority_error)? {
+                    rvoip_core::staged_streams::StagedRtpAuthority::commit(&mut staged);
+                }
+                Ok(())
+            }
             (Native(target, phase), None) => target
                 .register_snapshot_route_for(&self.store, None, phase.as_ref(), None)
                 .map_err(packet_authority_error),
@@ -90,6 +134,28 @@ impl Policy {
                 .map_err(packet_authority_error),
             (Initial(leg), None) => leg.enroll_snapshot_route(&self.store, None),
             (Telephone(leg), None) => leg.enroll_snapshot_route(&self.store, None),
+            (Initial(leg), Some(Native(native, None)))
+            | (Native(native, None), Some(Initial(leg)))
+                if leg.uses_installed_rtp() && native.has_ordinary_established_rtp() =>
+            {
+                let edges = core.try_selected_rtp_pair(session, target_id, source_id.ok_or(StreamControlError::Authority)?)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                for edge in &edges {
+                    leg.enroll_installed_rtp(&self.store, Requested::pair(&native, edge))?;
+                }
+                Ok(())
+            }
+            (Telephone(leg), Some(Native(native, None)))
+            | (Native(native, None), Some(Telephone(leg)))
+                if leg.established_origin().is_some() && native.has_ordinary_established_rtp() =>
+            {
+                let edges = core.try_selected_rtp_pair(session, target_id, source_id.ok_or(StreamControlError::Authority)?)
+                    .map_err(super::established_native::core_rtp_metadata_error)?;
+                for edge in &edges {
+                    leg.enroll_installed_rtp(&self.store, Requested::pair(&native, edge))?;
+                }
+                Ok(())
+            }
             (Initial(leg), Some(Native(native, _))) | (Native(native, _), Some(Initial(leg))) => {
                 leg.enroll_snapshot_route(&self.store, Some(&native))
             }
@@ -144,7 +210,7 @@ impl Runtime {
         if let Ok(entry) = self.media.entry(id) {
             if entry.established_quic.as_ref().is_some_and(|mode| mode.awaiting_credential_routes()) {
                 if let Some(prepared) = super::established_native::NativeQuicCutPlan::prepare(&self.media, entry, &routes)? {
-                    prepared.prepare_credential_routes(&self.media.store)?;
+                    prepared.prepare_credential_routes(&self.media.store, &self.core, session)?;
                     if clock.generation() != observed {
                         return Err(connect_protocol::Error::new("authority-busy", "The selected media routes changed during credential enrollment"));
                     }
@@ -154,7 +220,7 @@ impl Runtime {
         }
         let mut incomplete = None;
         for (target, source) in routes {
-            if let Err(error) = self.media.enroll_selected_route(&target, source.as_ref()) {
+            if let Err(error) = self.media.enroll_selected_route(&self.core, session, &target, source.as_ref()) {
                 tracing::debug!(target:"connect_service::route_enrollment", ?error, receiving = source.is_some(), "Selected media registration refused");
                 let error = match error {
                     StreamControlError::NotReady | StreamControlError::MetadataBusy =>

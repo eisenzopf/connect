@@ -328,6 +328,9 @@ impl Runtime {
                 break;
             }
             if tokio::time::Instant::now() >= next_check {
+                if started.policy.installed_routes().is_ok_and(|routes| routes.needs_refresh()) {
+                    enrollment.invalidate();
+                }
                 self.enroll_selected_media_routes(&session, &id, &enrollment);
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.

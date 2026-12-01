@@ -6,8 +6,11 @@ use crate::connection_control::private_consultation::replacement_lineage;
 mod return_binding;
 
 fn private_scene() -> (Movement, String) {
-    let (f, sources, partner, consultation, _execution, receipt) =
-        consultation_audiences::established_fixture();
+    finish_private_scene(consultation_audiences::established_fixture())
+}
+
+fn finish_private_scene(scene: consultation_audiences::EstablishedFixture) -> (Movement, String) {
+    let (f, sources, partner, consultation, _execution, receipt) = scene;
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
@@ -124,6 +127,112 @@ fn assert_private(m: &Movement, target: &NativeMediaOrigin) {
             .try_native_media_read(outside, Some(target))
             .is_err());
     }
+}
+
+#[test]
+fn installed_private_successor_survives_recording_and_refuses_public_and_retired_sources() {
+    let (private, parent_seal) =
+        consultation_audiences::capture_started_fixture(true, |f, _, _, attempt, read| {
+            f.store
+                .seal_native_private_consultation(attempt, read)
+                .unwrap()
+        });
+    let (m, parent) = finish_private_scene(private);
+    let _watcher = m.f.store.start_media_authorization_watcher().unwrap();
+    let (captured, epochs) = {
+        let read =
+            m.f.store
+                .try_native_replacement_scene_write(&m.origin, &m.sources)
+                .unwrap();
+        let attempt =
+            m.f.store
+                .begin_native_replacement_commit(m.origin.clone(), &read)
+                .unwrap();
+        let target = attempt.activation().origin().clone();
+        let partner = m.sources[1].clone();
+        let format =
+            std::collections::BTreeSet::from([
+                crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+            ]);
+        let route = |target: Arc<NativeMediaOrigin>, source: Option<Arc<NativeMediaOrigin>>| {
+            crate::NativeEstablishedRouteRequest {
+                target,
+                footprint: crate::EstablishedRtpFootprint {
+                    target: format.clone(),
+                    source: source.as_ref().map(|_| format.clone()),
+                },
+                source,
+            }
+        };
+        let selected = || {
+            vec![
+                route(target.clone(), None),
+                route(partner.clone(), None),
+                route(target.clone(), Some(partner.clone())),
+                route(partner.clone(), Some(target.clone())),
+            ]
+        };
+        for forbidden in [&m.sources[0], &m.sources[2]] {
+            let mut invalid = selected();
+            invalid[3] = route(target.clone(), Some(forbidden.clone()));
+            assert!(
+                m.f.store
+                    .stage_native_private_replacement_rtp(
+                        &attempt,
+                        &read,
+                        parent_seal.clone(),
+                        invalid,
+                    )
+                    .is_err()
+            );
+        }
+        let epochs =
+            m.f.store
+                .stage_native_private_replacement_rtp(&attempt, &read, parent_seal, selected())
+                .unwrap()
+                .into_iter()
+                .map(|permit| permit.into_binding(()))
+                .collect::<Vec<_>>();
+        let expected = attempt.expected().unwrap();
+        let mut observed = ready(&read, &expected);
+        observed.private_consultation = Some(parent);
+        (attempt.committed(expected, &observed).unwrap(), epochs)
+    };
+    // The Store cannot grant public packet visibility. Its installed private
+    // route can stay current while history waits for the actual Core result.
+    {
+        let writer = m.f.controlled_conversation_writer(0);
+        let c = m.f.store.connection_with_authority(&writer).unwrap();
+        assert!(m
+            .f
+            .store
+            .try_acquire_authority(&[crate::AuthorityScope::conversation(
+                &m.f.cid,
+                crate::AuthorityMode::Read
+            )
+            .unwrap(),])
+            .is_err());
+        assert!(epochs.iter().all(|route| route.packet_epoch().current()));
+        assert!(c.is_autocommit());
+    }
+    m.f.store
+        .record_native_replacement_committed(&captured)
+        .unwrap();
+    m.f.store
+        .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
+        .unwrap();
+    assert!(epochs.iter().all(|route| route.packet_epoch().current()));
+    let writer = m.f.controlled_conversation_writer(2);
+    let c = m.f.store.connection_with_authority(&writer).unwrap();
+    c.execute(
+        "UPDATE credentials SET revoked=1 WHERE id=?1",
+        [&m.f.keys[2]],
+    )
+    .unwrap();
+    assert!(epochs.iter().all(|route| !route.packet_epoch().current()));
+    assert!(epochs.iter().all(|route| !route.is_terminal()));
+    drop(c);
+    assert!(epochs.iter().all(|route| route.is_terminal()));
 }
 
 #[test]

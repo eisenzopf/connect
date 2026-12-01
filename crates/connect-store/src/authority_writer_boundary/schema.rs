@@ -803,6 +803,10 @@ enum WriterPrograms {
     EstablishedRoutes,
     RecordRetention,
     SessionCeiling,
+    RtpCeiling,
+    SelectedRtp,
+    SelectedSip,
+    PrivateRtp,
     Current,
 }
 
@@ -866,7 +870,13 @@ fn definitions(
                     let mut ordinary = dormant(&table, action, &collisions);
                     if matches!(
                         programs,
-                        WriterPrograms::RecordRetention | WriterPrograms::SessionCeiling | WriterPrograms::Current
+                        WriterPrograms::RecordRetention
+                            | WriterPrograms::SessionCeiling
+                            | WriterPrograms::RtpCeiling
+                            | WriterPrograms::SelectedRtp
+                            | WriterPrograms::SelectedSip
+                            | WriterPrograms::PrivateRtp
+                            | WriterPrograms::Current
                     ) && table == "session_records"
                         && action == "update"
                     {
@@ -982,10 +992,40 @@ fn definitions(
                     action,
                     replacement_victims.as_deref(),
                     match programs {
-                        WriterPrograms::Current => super::route_changes::MediaCeiling::Rtp,
-                        WriterPrograms::SessionCeiling => super::route_changes::MediaCeiling::Session,
+                        WriterPrograms::Current | WriterPrograms::PrivateRtp => {
+                            super::route_changes::MediaCeiling::PrivateRtp
+                        }
+                        WriterPrograms::SelectedRtp | WriterPrograms::SelectedSip => {
+                            super::route_changes::MediaCeiling::SelectedRtp
+                        }
+                        WriterPrograms::RtpCeiling => super::route_changes::MediaCeiling::Rtp,
+                        WriterPrograms::SessionCeiling => {
+                            super::route_changes::MediaCeiling::Session
+                        }
                         _ => super::route_changes::MediaCeiling::Legacy,
                     },
+                ));
+            }
+            if matches!(
+                programs,
+                WriterPrograms::Current | WriterPrograms::SelectedSip
+            ) {
+                body.push_str(&super::sip_route_changes::sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                ));
+            }
+            if programs == WriterPrograms::Current {
+                body.push_str(&super::sip_route_changes::mixed_private_sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                ));
+                body.push_str(&super::sip_route_changes::programme_sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
                 ));
             }
             let sql = format!(
@@ -994,6 +1034,22 @@ fn definitions(
                 action.to_ascii_uppercase()
             );
             definitions.push((name, table.clone(), sql));
+        }
+        if matches!(
+            programs,
+            WriterPrograms::Current
+                | WriterPrograms::PrivateRtp
+                | WriterPrograms::SelectedSip
+                | WriterPrograms::SelectedRtp
+        ) {
+            if let Some(body) = super::route_changes::selected_insert_completion(&table) {
+                let name = format!("connect_writer_{table}_selected_rtp_inserted");
+                let sql = format!(
+                    "CREATE TRIGGER {} AFTER INSERT ON {quoted} BEGIN {body} END",
+                    identifier(&name)?
+                );
+                definitions.push((name, table.clone(), sql));
+            }
         }
         if table == "journal" {
             let name = "connect_writer_journal_append".to_owned();
@@ -1027,9 +1083,22 @@ pub(crate) fn install(connection: &Connection) -> Result<()> {
     validate(connection)
 }
 pub(crate) fn validate(connection: &Connection) -> Result<()> {
-    validate_programs(connection, &definitions(connection, WriterPrograms::Current)?)
+    validate_programs(
+        connection,
+        &definitions(connection, WriterPrograms::Current)?,
+    )
 }
 fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
+    let count: usize = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'connect_writer_*'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if count != programs.len() {
+        return Err(Error::storage());
+    }
     for (name, table, expected) in programs {
         let actual: Option<String> = connection
             .query_row(
@@ -1076,6 +1145,10 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::SelectedSip,
+        WriterPrograms::PrivateRtp,
+        WriterPrograms::SelectedRtp,
+        WriterPrograms::RtpCeiling,
         WriterPrograms::SessionCeiling,
         WriterPrograms::RecordRetention,
         WriterPrograms::EstablishedRoutes,
@@ -1094,18 +1167,26 @@ fn replace_changed(
     previous: &[(String, String, String)],
     current: &[(String, String, String)],
 ) -> Result<()> {
-    if previous.len() != current.len() {
-        return Err(Error::storage());
-    }
-    for ((old_name, old_table, old_sql), (name, table, sql)) in previous.iter().zip(current) {
-        if old_name != name || old_table != table {
-            return Err(Error::storage());
-        }
-        if old_sql != sql {
-            connection
+    let mut previous = previous
+        .iter()
+        .map(|(name, table, sql)| (name, (table, sql)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (name, table, sql) in current {
+        match previous.remove(name) {
+            Some((old_table, _)) if old_table != table => return Err(Error::storage()),
+            Some((_, old_sql)) if old_sql == sql => {}
+            Some(_) => connection
                 .execute_batch(&format!("DROP TRIGGER {}; {sql}", identifier(name)?))
-                .map_err(|_| Error::storage())?;
+                .map_err(|_| Error::storage())?,
+            None => connection
+                .execute_batch(sql)
+                .map_err(|_| Error::storage())?,
         }
+    }
+    for (name, _) in previous {
+        connection
+            .execute_batch(&format!("DROP TRIGGER {}", identifier(name)?))
+            .map_err(|_| Error::storage())?;
     }
     Ok(())
 }

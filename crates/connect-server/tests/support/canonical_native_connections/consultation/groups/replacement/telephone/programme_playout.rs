@@ -125,6 +125,27 @@ pub(super) async fn exercise(
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
         projection_recovery::wait_for_original_expiry(f, db, operation, controller, phone).await;
+        if !revoke {
+            let conversation: String = db.query_row(
+                "SELECT conversation_id FROM operations WHERE record_id=?1",
+                [&record], |row| row.get(0),
+            ).unwrap();
+            let store = f.server.store.clone();
+            let held = tokio::task::spawn_blocking(move || {
+                store.acquire_authority(
+                    &[connect_store::AuthorityScope::conversation(
+                        &conversation, connect_store::AuthorityMode::Write,
+                    ).unwrap()],
+                    &connect_store::AuthorityWait::new(Duration::from_secs(2)),
+                )
+            }).await.unwrap().unwrap();
+            let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+            sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+            assert!(cut.committed());
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            sql.execute_batch("ROLLBACK").unwrap();
+            drop(held);
+        }
         done_tx.send(Instant::now()).unwrap();
         appearance
     };

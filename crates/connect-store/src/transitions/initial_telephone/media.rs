@@ -242,6 +242,64 @@ fn historical_lifetime(
     Ok(())
 }
 impl Store {
+    pub(crate) fn initial_sip_established_facts(
+        &self,
+        c: &Connection,
+        origin: &InitialTelephoneMediaOrigin,
+        peer: Option<&crate::peer_authority::EstablishedSipPeer>,
+    ) -> Result<crate::sip_established::PhoneFacts> {
+        use crate::sip_established::PhoneFacts;
+        let p = self.initial_telephone_projection(c, origin, i64::MAX, ProjectionPurpose::Media)?;
+        let s = origin.source();
+        let exact: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM initial_telephone_answers a
+             JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id
+             JOIN operations o ON o.record_id=i.operation_record_id
+             JOIN connections n ON n.id=o.connection_id
+             JOIN operation_effects e ON e.id=i.effect_id AND e.operation_record_id=o.record_id
+             WHERE a.operation_record_id=?1 AND n.id=?2 AND n.generation=1 AND n.observed_runtime_id=?3
+               AND n.state IN ('ready','active') AND n.readiness_json IS NOT NULL
+               AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL
+               AND e.state='confirmed' AND e.provider='sip-initial' AND e.observation_json=a.observation_json)",
+            params![origin.record_id(), origin.connection_id(), self.runtime_epoch()],
+            |r| r.get(0),
+        ).map_err(|_| Error::storage())?;
+        if !p.connected || !exact || !p.session.media.iter().any(|medium| medium == "audio") {
+            return Err(Error::forbidden());
+        }
+        if let Some(peer) = peer {
+            let id = &peer.view.session.actor.identity_id;
+            if peer.view.session.session.id != s.session_id
+                || peer.view.session.session.conversation_id != s.conversation_id
+                || !peer.actor.permits_recipient(&s.target.identity_id)
+                || !p.endpoint_actor.permits_recipient(id)
+                || !p.route_actor.permits_recipient(id)
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(PhoneFacts {
+            role: p.role,
+            member: p.member,
+            expires_at: p.expires,
+            may_receive: p.endpoint_actor.permits("stream.subscribe"),
+            keys: PhoneFacts::capture_keys(
+                c,
+                origin.record_id(),
+                origin.connection_id(),
+                &s.conversation_id,
+                &s.session_id,
+                &s.target.participant_id,
+                &s.target.identity_id,
+                &s.endpoint_id,
+                &s.device_id,
+                origin.codec(),
+                &[&p.endpoint_actor, &p.route_actor],
+            )?,
+            scopes: current_scopes(c, origin.signal.origin(), false)?,
+        })
+    }
+
     /// Persist an actual captured answer even if its old command authority was
     /// withdrawn after IO. Current own-identity acceptance is a separate result.
     pub fn record_initial_telephone_answer(

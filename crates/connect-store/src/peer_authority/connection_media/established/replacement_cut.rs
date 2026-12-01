@@ -1,22 +1,24 @@
 //! Seal candidate routes at the original physical-cut admission. The later
 //! Ready writer settles history only. Service owns Core's one release boundary.
 use super::*;
+use crate::sip_established::SipCutSeal;
 use std::collections::BTreeMap;
 
 /// One selected physical route involving the exact replacement candidate.
 pub struct NativeEstablishedRouteRequest {
     pub target: Arc<NativeMediaOrigin>,
     pub source: Option<Arc<NativeMediaOrigin>>,
+    pub footprint: EstablishedRtpFootprint,
 }
 
 /// A Store route sealed for Service's private Core cut staging. The binding
 /// must stay private until the Core publication that owns this exact cut.
 pub struct NativeEstablishedReplacementPermit {
-    route: Arc<Route>,
-    target: PeerConnectionProjection,
-    source: Option<PeerConnectionProjection>,
-    expires_at: i64,
-    may_subscribe: bool,
+    pub(super) route: Arc<Route>,
+    pub(super) target: PeerConnectionProjection,
+    pub(super) source: Option<PeerConnectionProjection>,
+    pub(super) expires_at: i64,
+    pub(super) may_subscribe: bool,
 }
 impl NativeEstablishedReplacementPermit {
     pub fn facts(&self) -> NativeEstablishedMediaFacts<'_> {
@@ -44,11 +46,22 @@ type CutRoute = (
     bool,
 );
 
+pub(super) struct ReplacementRoute {
+    pub(super) activation: Arc<NativeReplacementActivation>,
+    pub(super) inherited: Option<InheritedHandoff>,
+}
+
+pub(super) struct InheritedHandoff {
+    predecessor: String,
+    handoff: Arc<handoff_cut::HandoffSeal>,
+}
+
 pub(crate) struct CutRoutes {
     activation: Arc<NativeReplacementActivation>,
     owner: std::sync::Weak<InstallationOwnership>,
     routes: BTreeMap<PairId, CutRoute>,
     deferred: BTreeSet<PairId>,
+    sip: Vec<SipCutSeal>,
 }
 impl CutRoutes {
     pub(crate) fn is_empty(&self) -> bool {
@@ -62,6 +75,7 @@ impl CutRoutes {
         activation: Arc<NativeReplacementActivation>,
         scene: &crate::NativeReplacementSceneRead,
         sources: &[Arc<NativeMediaOrigin>],
+        sip: &[crate::SipCutRequest],
     ) -> Result<Self> {
         let mut routes = BTreeMap::new();
         let mut deferred = BTreeSet::new();
@@ -70,7 +84,31 @@ impl CutRoutes {
             .existing(candidate.runtime_connection_id(), None)
             .ok_or_else(Error::forbidden)?
             .owner;
-        if activation.target().endpoint_transport == EndpointTransport::Quic {
+        let preparation = scene.media().source();
+        let context = preparation.context();
+        let inherited = match preparation.selection().source() {
+            crate::NativeReplacementSourceOrigin::Native(old)
+                if Some(old.connection_id())
+                    == activation.original.request().connection_id.as_deref()
+                    && old.connection_id() == context.source_connection_id
+                    && old.runtime_connection_id() == context.source_runtime_connection_id
+                    && old.generation() == context.source_generation =>
+            {
+                handoff_cut::HandoffSeal::settled(store, c, old, owner)?.map(|handoff| {
+                    InheritedHandoff {
+                        predecessor: old.connection_id().to_owned(),
+                        handoff,
+                    }
+                })
+            }
+            crate::NativeReplacementSourceOrigin::Native(_) => return Err(Error::forbidden()),
+            crate::NativeReplacementSourceOrigin::Telephone(_) => None,
+        };
+        let replacement = Arc::new(ReplacementRoute {
+            activation: activation.clone(),
+            inherited,
+        });
+        if owns_rtp_transport(&activation.target().endpoint_transport) {
             let old = &scene
                 .media()
                 .source()
@@ -89,10 +127,10 @@ impl CutRoutes {
                 let Some(read) = scene.existing(&key.0, key.1.as_deref()) else {
                     continue;
                 };
-                if read.target().endpoint_transport != EndpointTransport::Quic
+                if !owns_rtp_transport(&read.target().endpoint_transport)
                     || read
                         .source()
-                        .is_some_and(|source| source.endpoint_transport != EndpointTransport::Quic)
+                        .is_some_and(|source| !owns_rtp_transport(&source.endpoint_transport))
                     || (source.is_some() && !read.permits_subscriptions())
                 {
                     continue;
@@ -103,7 +141,14 @@ impl CutRoutes {
                     } else {
                         Some(read.target())
                     };
-                    if peer.is_none_or(|view| Rights::capture(view).is_err()) {
+                    if peer.is_none_or(|view| {
+                        if replacement.inherited.is_some() {
+                            Rights::capture(&handoff_cut::HandoffSeal::public_projection(view))
+                                .is_err()
+                        } else {
+                            Rights::capture(view).is_err()
+                        }
+                    }) {
                         continue;
                     }
                 }
@@ -111,6 +156,7 @@ impl CutRoutes {
                     store,
                     c,
                     &activation,
+                    replacement.inherited.as_ref(),
                     target,
                     source.map(Arc::as_ref),
                     owner,
@@ -155,17 +201,49 @@ impl CutRoutes {
                     target: target.as_ref().clone(),
                     source: source.map(|origin| origin.as_ref().clone()),
                     keys,
-                    replacement: Some(activation.clone()),
+                    replacement: Some(replacement.clone()),
+                    private: None,
+                    private_replacement: None,
+                    private_return: None,
+                    handoff: None,
                 });
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
         }
+        let sip = sip
+            .iter()
+            .map(|request| SipCutSeal::capture(store, c, owner, held, activation.clone(), request))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             activation,
             owner: Arc::downgrade(owner),
             routes,
             deferred,
+            sip,
         })
+    }
+
+    pub(crate) fn supports_sip_source(&self, runtime: &str) -> bool {
+        self.sip
+            .iter()
+            .any(|seal| seal.request().phone.runtime_connection_id() == runtime)
+    }
+
+    pub(crate) fn permits_sip_pair(&self, target: &str, source: &str) -> bool {
+        self.sip.iter().any(|seal| seal.permits(target, source))
+    }
+
+    pub(crate) fn stage_sip(
+        &self,
+        store: &Store,
+        activation: &Arc<NativeReplacementActivation>,
+        request: &crate::SipCutRequest,
+    ) -> Result<crate::SipCutPermit> {
+        self.sip
+            .iter()
+            .find(|seal| seal.matches(request, activation))
+            .ok_or_else(Error::forbidden)?
+            .stage(store)
     }
 
     pub(crate) fn stage(
@@ -175,7 +253,7 @@ impl CutRoutes {
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         if !Arc::ptr_eq(&self.activation, activation)
-            || requests.len() > self.routes.len().saturating_add(self.deferred.len())
+            || requests.len() > crate::media_authorization::MAX_PUBLICATIONS
         {
             return Err(Error::forbidden());
         }
@@ -206,10 +284,13 @@ impl CutRoutes {
                             Error::forbidden()
                         }
                     })?;
-                if !pairs.insert(key) || !seal.names(&request.target, request.source.as_deref()) {
+                if !pairs.insert((key, request.footprint.clone()))
+                    || !seal.names(&request.target, request.source.as_deref())
+                {
                     return Err(Error::forbidden());
                 }
-                let route = store.build_established_route(seal.clone(), &owner)?;
+                let route =
+                    store.build_established_route(seal.selected(&request.footprint)?, &owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
                     target: target.clone(),
@@ -226,6 +307,7 @@ pub(super) fn check_route(
     store: &Store,
     c: &Connection,
     activation: &NativeReplacementActivation,
+    inherited: Option<&InheritedHandoff>,
     target: &NativeMediaOrigin,
     source: Option<&NativeMediaOrigin>,
     owner: &Arc<InstallationOwnership>,
@@ -239,17 +321,31 @@ pub(super) fn check_route(
         )
         .map_err(|_| Error::storage())?;
     if materialized {
+        if let Some(inherited) = inherited {
+            return inherited
+                .handoff
+                .checked_route(store, c, target, source, owner);
+        }
         return Capture::checked(store, c, target, source, owner);
     }
     let canonical = |origin: &NativeMediaOrigin| {
         if Arc::ptr_eq(&origin.metadata, &candidate.metadata) {
+            if let Some(inherited) = inherited {
+                inherited.handoff.require_successor_role(c, origin)?;
+            }
             pending_candidate(store, c, activation, owner)
+        } else if let Some(inherited) = inherited {
+            let (view, scopes, expiry, _) = inherited.handoff.physical(store, c, origin, owner)?;
+            Ok((view, scopes, expiry))
         } else {
             ordinary_origin(store, c, origin)?;
             facts_for_with_runtime(store, c, origin, ReadPurpose::Media, Some(owner))
         }
     };
     let (target_view, mut scopes, mut expires_at) = canonical(target)?;
+    if inherited.is_some() && source.is_none() && target_view.presence_role == "observer" {
+        return Err(Error::forbidden());
+    }
     let may_subscribe = subscription_permission(c, target)?;
     let source_view = if let Some(source) = source {
         if !may_subscribe
@@ -259,7 +355,17 @@ pub(super) fn check_route(
             return Err(Error::forbidden());
         }
         let (view, source_scopes, until) = canonical(source)?;
-        require_current_pair(store, c, target, source, &target_view, &view)?;
+        if let Some(inherited) = inherited {
+            inherited.require_pair(store, c, candidate, target, source, owner)?;
+            require_pair_recipient_ceilings(
+                &subscription_actor(c, target)?,
+                &subscription_actor(c, source)?,
+                &target_view,
+                &view,
+            )?;
+        } else {
+            require_current_pair(store, c, target, source, &target_view, &view)?;
+        }
         scopes.extend(source_scopes);
         expires_at = expires_at.min(until);
         Some(view)
@@ -286,7 +392,38 @@ pub(super) fn check_route(
     })
 }
 
-fn pending_candidate(
+impl InheritedHandoff {
+    fn require_pair(
+        &self,
+        store: &Store,
+        c: &Connection,
+        candidate: &NativeMediaOrigin,
+        target: &NativeMediaOrigin,
+        source: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<()> {
+        let (retained, old_pair) = if Arc::ptr_eq(&target.metadata, &candidate.metadata) {
+            (
+                source,
+                (self.predecessor.clone(), source.connection_id().to_owned()),
+            )
+        } else if Arc::ptr_eq(&source.metadata, &candidate.metadata) {
+            (
+                target,
+                (target.connection_id().to_owned(), self.predecessor.clone()),
+            )
+        } else {
+            return Err(Error::forbidden());
+        };
+        let (_, _, _, current) = self.handoff.physical(store, c, retained, owner)?;
+        if !current.pairs.contains(&old_pair) {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn pending_candidate(
     store: &Store,
     c: &Connection,
     activation: &NativeReplacementActivation,
@@ -353,14 +490,15 @@ fn pending_candidate(
          JOIN session_presence_capabilities cap ON cap.session_id=sp.session_id
           AND cap.participant_id=sp.participant_id AND cap.membership_epoch=sp.membership_epoch
          WHERE e.id=?4 AND e.device_id=?5 AND e.identity_id=?6
-          AND e.verification_state='verified' AND e.transport='quic'",
+          AND e.verification_state='verified' AND e.transport=?7",
             params![
                 origin.session_id(),
                 origin.participant_id(),
                 origin.membership_epoch(),
                 origin.endpoint_id,
                 origin.binding.device.id,
-                meta.actor.identity_id
+                meta.actor.identity_id,
+                activation.target().endpoint_transport.as_str()
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )

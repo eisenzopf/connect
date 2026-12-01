@@ -24,6 +24,8 @@ struct Current<'a> {
     bank: &'a FinalResourceBank,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
+    private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
+    public_rtp: crate::canonical_media::NativeQuicCut,
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
@@ -47,6 +49,22 @@ impl Current<'_> {
     }
 }
 impl HandoffFinalCurrent for Current<'_> {
+    fn peer_cut_publication(
+        &self,
+    ) -> rvoip_core::staged_streams::ControlResult<
+        Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
+    > {
+        if self.public_rtp.is_current()
+            && self.private_exit.as_ref().is_none_or(|exit| exit.current())
+            && self.i.read.current()
+            && !self.i.cancel.is_cancelled()
+        {
+            Ok(Some(self.public_rtp.publication()))
+        } else {
+            Err(StreamControlError::Authority)
+        }
+    }
+
     fn is_current(
         &self,
         scope: &ParticipantHandoffScope<'_>,
@@ -235,7 +253,7 @@ impl Runtime {
                 let requirements = prepared
                     .as_ref()
                     .expect("same linear handoff cut")
-                    .try_final_resource_requirements()
+                    .try_final_handoff_packet_requirements()
                     .map_err(|e| {
                         if matches!(
                             e,
@@ -248,6 +266,8 @@ impl Runtime {
                     })?;
                 // Exact outer owners survive all callback and Writer aliases.
                 let entries = self.media.scene_entries(sid.as_str()).map_err(denied)?;
+                let selected_edges = requirements.replacement_rtp_edges.clone();
+                let selected_publishers = requirements.replacement_rtp_publishers.clone();
                 let bank = FinalResourceBank::capture(requirements, |id| {
                     let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
                     Ok(FinalResourceOwner::Canonical {
@@ -341,12 +361,33 @@ impl Runtime {
                     );
                     principals.insert(id.clone(), entry.principal.clone());
                 }
+                let private_exit = self.media.stage_private_handoff_exit(&i).map_err(|error| {
+                    if matches!(error, StreamControlError::MetadataBusy) {
+                        Error::new("authority-busy", "Private handoff exit metadata busy")
+                    } else {
+                        Error::forbidden()
+                    }
+                })?;
+                let release = private_exit
+                    .as_ref()
+                    .map(|exit| exit.publication())
+                    .unwrap_or_default();
+                let public_rtp = self.media.stage_public_handoff_rtp(
+                    entries,
+                    &selected_edges,
+                    &selected_publishers,
+                    &attempt.as_ref().expect("same original attempt").admission(),
+                    &i.read,
+                    release,
+                )?;
                 let current = Current {
                     i: &i,
                     binding,
                     bank,
                     owners,
                     principals,
+                    private_exit,
+                    public_rtp,
                 };
                 let conversation =
                     ConversationId::from_string(i.read.context().conversation_id.clone());

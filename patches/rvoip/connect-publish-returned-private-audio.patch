@@ -1,0 +1,109 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -410,6 +410,25 @@
+         _held: &(dyn Any + Send + Sync),
+     ) -> ControlResult<Option<Box<dyn PrivateAudioPublication>>> {
+         Ok(None)
++    }
++
++    fn needs_private_restore_rtp(
++        &self,
++        _held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<bool> {
++        Ok(false)
++    }
++
++    /// The remapped primary may have no prior public binding to restore.
++    /// These witnesses are the actual restored programme and Ready Ports.
++    fn stage_private_audio_restore(
++        &self,
++        plan: &audience::AudioAudiencePlan,
++        edges: &[SelectedRtpEdge],
++        _publishers: &[SelectedRtpPort],
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<Option<Box<dyn PrivateAudioPublication>>> {
++        self.stage_private_audio_publication(plan, edges, held)
+     }
+ 
+     /// Historical SAME closed-candidate proof plus fresh OLD/source control.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -2444,6 +2444,53 @@
+         Ok(lanes)
+     }
+ 
++    fn selected_restored_audio(
++        &self,
++        plan: &AudioAudiencePlan,
++        targets: &[AudienceTarget],
++    ) -> ControlResult<(Vec<SelectedRtpEdge>, Vec<SelectedRtpPort>)> {
++        let members = super::control_metadata::try_lock(&self.members)?;
++        let mut ingress = BTreeMap::new();
++        let mut publishers = Vec::new();
++        for (id, source) in &*members {
++            let state = source.controller.try_control_state("restored-audio-selected-ingress")?;
++            let descriptor = match source.current_descriptor(&state, true) {
++                Ok(Some(descriptor)) => descriptor,
++                Ok(None) | Err(StreamControlError::NotReady | StreamControlError::Cancelled) => continue,
++                Err(error) => return Err(error),
++            };
++            let port = state.active.get(&descriptor.logical_id).ok_or(StreamControlError::NotReady)?;
++            let port = SelectedRtpPort::new(&source.controller, port).ok_or(StreamControlError::Authority)?;
++            if plan.request.private_connections.contains(id) {
++                publishers.push(port.clone());
++            }
++            ingress.insert(id.clone(), (descriptor.logical_id, port));
++        }
++        let mut edges = Vec::new();
++        for target in targets.iter().filter(|target| target.audio.selects_output()) {
++            let id = &target.controller.connection;
++            let member = members.get(id).ok_or(StreamControlError::Authority)?;
++            let state = target.controller.try_control_state("restored-audio-selected-egress")?;
++            let descriptor = match member.current_descriptor(&state, false) {
++                Ok(Some(descriptor)) => descriptor,
++                Ok(None) | Err(StreamControlError::NotReady | StreamControlError::Cancelled) => continue,
++                Err(error) => return Err(error),
++            };
++            let port = state.active.get(&descriptor.logical_id).ok_or(StreamControlError::NotReady)?;
++            let port = SelectedRtpPort::new(&target.controller, port).ok_or(StreamControlError::Authority)?;
++            for (source, (logical, input)) in &ingress {
++                if source != id
++                    && (plan.request.private_connections.contains(id)
++                        || plan.request.private_connections.contains(source))
++                    && target.audio.prepared_selects_source(&members[source].controller, logical)
++                {
++                    edges.push(SelectedRtpEdge {target: port.clone(), source: input.clone()});
++                }
++            }
++        }
++        Ok((edges, publishers))
++    }
++
+     pub(crate) async fn apply_audio_audience(
+         &self,
+         plan: AudioAudiencePlan,
+@@ -2884,13 +2923,16 @@
+             && plan.replacement.is_none() && plan.handoff.is_none()
+             && plan.request.activate_muted.is_some()
+             && plan.request.private_connections.len() == 2;
+-        let private_publication = if private_start || plan.restore.is_some() {
+-            let selected = if private_start {
+-                self.selected_private_audio(&plan, &targets)?
+-            } else {
+-                Vec::new()
+-            };
++        let private_publication = if private_start {
++            let selected = self.selected_private_audio(&plan, &targets)?;
+             self.policy.stage_private_audio_publication(&plan, &selected, held)?
++        } else if plan.restore.is_some() {
++            if self.policy.needs_private_restore_rtp(held)? {
++                let (selected, publishers) = self.selected_restored_audio(&plan, &targets)?;
++                self.policy.stage_private_audio_restore(&plan, &selected, &publishers, held)?
++            } else {
++                self.policy.stage_private_audio_restore(&plan, &[], &[], held)?
++            }
+         } else {
+             None
+         };
