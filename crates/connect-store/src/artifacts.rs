@@ -1,5 +1,6 @@
 //! Durable artifact metadata, upload publication and logical deletion.
 mod read;
+mod retention;
 pub(crate) use read::get_chunk;
 
 use crate::{conversations::capacity, conversations::insert_artifact_event, now, Actor, Store};
@@ -53,13 +54,14 @@ pub(crate) fn begin(
             "Artifact SHA-256 must be 64 hexadecimal characters",
         ));
     }
-    if expires_at.is_some_and(|value| value <= now()) {
+    let created_at = now();
+    if expires_at.is_some_and(|value| value <= created_at) {
         return Err(invalid("Artifact expiry must be in the future"));
     }
     let reserved: u64 = c
         .query_row(
             "SELECT COALESCE(SUM(expected_size),0) FROM artifacts WHERE state!='deleted' AND (expires_at IS NULL OR expires_at>?1)",
-            [now()],
+            [created_at],
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
@@ -85,8 +87,8 @@ pub(crate) fn begin(
         received: 0,
         sha256: sha256.to_ascii_lowercase(),
         state: "uploading".into(),
-        created_at: now(),
-        expires_at,
+        created_at,
+        expires_at: retention::upload_deadline(store, created_at, expires_at),
     };
     c.execute(
         "INSERT INTO artifacts(id,conversation_id,owner_id,name,media_type,expected_size,expected_sha256,state,created_at,expires_at,audience_mode) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'explicit')",

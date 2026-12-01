@@ -98,6 +98,28 @@ fn footprint_many(table: &Table, rows: &[&str], skip: &str) -> Result<String> {
         format!("SELECT CASE WHEN ({skip}) THEN 1 ELSE {checks} END;")
     })
 }
+/// Payload expiry makes two narrowly scoped changes. The existing revision
+/// trigger completes the second UPDATE after the body has been cleared.
+fn artifact_retention(columns: &BTreeSet<String>) -> Result<String> {
+    let unchanged_except = |excluded: &str| {
+        columns
+            .iter()
+            .filter(|column| column.as_str() != excluded)
+            .map(|column| identifier(column).map(|name| format!("NEW.{name} IS OLD.{name}")))
+            .collect::<Result<Vec<_>>>()
+            .map(|checks| checks.join(" AND "))
+    };
+    let payload = unchanged_except("content")?;
+    let revision = unchanged_except("state_revision")?;
+    let function = super::history_retention::FUNCTION;
+    Ok(format!(
+        "CASE WHEN OLD.expires_at IS NOT NULL AND length(OLD.content)>0 AND NEW.content IS X'' AND {payload}
+            THEN {function}('artifact-payload',OLD.id)
+          WHEN OLD.expires_at IS NOT NULL AND OLD.content IS X'' AND NEW.state_revision=OLD.state_revision+1 AND {revision}
+            THEN {function}('artifact-revision',OLD.id)
+          ELSE 0 END"
+    ))
+}
 fn footprint(table: &Table, row: &str, skip: &str) -> Result<String> {
     footprint_many(table, &[row], skip)
 }
@@ -799,6 +821,9 @@ fn definitions(connection: &Connection) -> Result<Vec<(String, String, String)>>
                     )
                 } else {
                     let mut ordinary = dormant(&table, action, &collisions);
+                    if table == "artifacts" && action == "update" {
+                        ordinary = format!("({ordinary}) OR ({})", artifact_retention(&columns)?);
+                    }
                     if table == "operations" && action == "update" {
                         let unchanged = columns
                             .iter()

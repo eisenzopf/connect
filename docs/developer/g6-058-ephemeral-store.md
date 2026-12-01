@@ -14,3 +14,9 @@ Start the canonical server through `connect serve --config <server.toml>`. On re
 A small non-SQLite marker reserves the configured state pathname. Adjacent authority lock metadata coordinates local ownership. The marker prevents durable initialization from racing another server for the same pathname. The writer, packet observation readers, Session readers, event snapshots, and native data readers open one process-owned SQLite database through the bundled memory VFS. Artifacts are stored in that database and authorized range reads keep their existing limits. Runtime backups, offline administration, SIP, and durable provider dispatch are unavailable in this profile.
 
 The memory VFS can refuse cold readers while an exclusive writer owns SQLite. Bounded control readers and the media authorization watcher handle that contention. Published packet admission remains outside SQLite and retains the same scoped invalidation rules as the durable profile.
+
+## Artifact payload retention
+
+New uploads expire at most one hour after creation in the ephemeral profile. An earlier expiration supplied by the client still applies. Expired uploads and downloads are refused by the same current authorization checks as on the persistent profile.
+
+The runtime sweeps expired upload and finalized payloads in small, indexed batches. It clears the stored bytes while retaining artifact and attachment references. The freed SQLite pages can be reused by future writes in the same process. The sweep holds no identity or conversation write authority, so its physical cleanup does not invalidate admitted media.

@@ -6,6 +6,8 @@ pub use runtime::RuntimeHistoryCursor;
 use rusqlite::{params, types::ValueRef, DatabaseName, TransactionState};
 use std::{collections::BTreeSet, marker::PhantomData};
 
+mod artifact;
+
 pub(super) const FUNCTION: &str = "connect_store_history_retention_v1";
 pub(crate) const MINIMUM_AGE: i64 = 3600;
 pub(crate) const PURGEABLE_TRANSITION: &str = "o.ledger_version=1 AND o.tombstoned=0
@@ -24,6 +26,7 @@ pub(super) struct Batch {
 enum Rows {
     Journal(BTreeSet<i64>),
     Operations(BTreeSet<String>),
+    Artifacts(artifact::Batch),
 }
 
 pub(crate) struct Permit<'a> {
@@ -65,6 +68,9 @@ impl State {
                             ("operation", ValueRef::Text(record), Rows::Operations(rows)) => {
                                 std::str::from_utf8(record).is_ok_and(|value| rows.remove(value))
                             }
+                            (kind, ValueRef::Text(id), Rows::Artifacts(rows)) => {
+                                rows.consume(kind, id)
+                            }
                             _ => false,
                         }
                     })
@@ -78,12 +84,10 @@ impl State {
         self: &Arc<Self>,
         store: &Store,
         c: &Connection,
-        cutoff: i64,
         limit: u32,
     ) -> Result<()> {
         if !Arc::ptr_eq(self, &store.authority_writer_boundary)
             || !store.require_runtime_owner()?.current()
-            || cutoff > crate::now() - MINIMUM_AGE
             || limit == 0
             || limit > MAX_ROWS
             || c.transaction_state(Some(DatabaseName::Main))
@@ -102,7 +106,10 @@ impl State {
         cutoff: i64,
         limit: u32,
     ) -> Result<(Vec<i64>, Permit<'a>)> {
-        self.require_history_transaction(store, c, cutoff, limit)?;
+        self.require_history_transaction(store, c, limit)?;
+        if cutoff > crate::now() - MINIMUM_AGE {
+            return Err(Error::forbidden());
+        }
         // Task origins and replies have live foreign-key dependents. Skip
         // protected events before LIMIT so one old task cannot stall the sweep.
         let rows = c

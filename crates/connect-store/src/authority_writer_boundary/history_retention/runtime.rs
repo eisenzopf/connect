@@ -30,7 +30,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let boundary = &self.authority_writer_boundary;
-        boundary.require_history_transaction(self, &tx, cutoff, limit)?;
+        boundary.require_history_transaction(self, &tx, limit)?;
+        if cutoff > crate::now() - MINIMUM_AGE {
+            return Err(Error::forbidden());
+        }
 
         let (journal_time, sequence) = cursor.journal.unwrap_or((i64::MIN, 0));
         // Apply LIMIT to the age-index scan before checking references. One
