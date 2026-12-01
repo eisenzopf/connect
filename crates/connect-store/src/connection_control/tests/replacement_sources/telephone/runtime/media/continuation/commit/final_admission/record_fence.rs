@@ -212,6 +212,7 @@ fn original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects
                 origin: &sources[1],
                 native_receives: false,
                 telephone_receives: true,
+                native_audio: [crate::EstablishedRtpFormat::new("audio", "PCMU").unwrap()].into(),
             }],
             &wait,
             cut.clone(),

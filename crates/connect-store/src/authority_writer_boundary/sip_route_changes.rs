@@ -161,3 +161,81 @@ pub(super) fn mixed_private_sql(table: &str, action: &str, collisions: Option<&s
     }
     sql
 }
+
+/// Only real changes to this selected successor retire its installed grant.
+/// Original receipt progress and the retired incumbent are independent.
+pub(super) fn programme_sql(table: &str, action: &str, collisions: Option<&str>) -> String {
+    let (key, relevant, changes) = match table {
+        "operations" => (
+            "record_id",
+            "EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id={row}.record_id)",
+            "OLD.record_id IS NOT NEW.record_id OR OLD.tombstoned<NEW.tombstoned
+            OR OLD.cancel_requested<NEW.cancel_requested OR OLD.ledger_version IS NOT NEW.ledger_version
+            OR (OLD.state IN ('preparing','committing','unknown','completed')
+               AND NEW.state NOT IN ('preparing','committing','unknown','completed'))",
+        ),
+        "operation_effects" => (
+            "operation_record_id",
+            "EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.effect_id={row}.id)",
+            "OLD.id IS NOT NEW.id OR OLD.operation_record_id IS NOT NEW.operation_record_id
+            OR OLD.provider IS NOT NEW.provider OR OLD.attempt IS NOT NEW.attempt
+            OR OLD.submission_generation IS NOT NEW.submission_generation
+            OR OLD.provider_ref IS NOT NEW.provider_ref OR OLD.correlation_key IS NOT NEW.correlation_key
+            OR OLD.idempotency_mode IS NOT NEW.idempotency_mode OR OLD.observation_json IS NOT NEW.observation_json
+            OR (OLD.state IN ('submitting','unknown','confirmed')
+               AND NEW.state NOT IN ('submitting','unknown','confirmed'))",
+        ),
+        "native_replacements" => (
+            "operation_record_id",
+            "EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id={row}.operation_record_id)",
+            "OLD.operation_record_id IS NOT NEW.operation_record_id OR OLD.runtime_epoch IS NOT NEW.runtime_epoch
+            OR OLD.reservation_id IS NOT NEW.reservation_id OR OLD.plan_digest IS NOT NEW.plan_digest
+            OR OLD.candidate_connection_id IS NOT NEW.candidate_connection_id
+            OR OLD.candidate_runtime_id IS NOT NEW.candidate_runtime_id OR OLD.generation IS NOT NEW.generation",
+        ),
+        "native_replacement_steps" => (
+            "operation_record_id",
+            "{row}.phase='commit' AND EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id={row}.operation_record_id)",
+            "OLD.operation_record_id IS NOT NEW.operation_record_id OR OLD.phase IS NOT NEW.phase
+            OR OLD.attempt_id IS NOT NEW.attempt_id OR OLD.effect_id IS NOT NEW.effect_id
+            OR OLD.started IS NOT NEW.started
+            OR (OLD.observation_json IS NOT NULL AND OLD.observation_json IS NOT NEW.observation_json)",
+        ),
+        "telephone_replacement_commits" => (
+            "operation_record_id",
+            "1",
+            "OLD.operation_record_id IS NOT NEW.operation_record_id OR OLD.runtime_epoch IS NOT NEW.runtime_epoch
+            OR OLD.attempt_id IS NOT NEW.attempt_id OR OLD.effect_id IS NOT NEW.effect_id
+            OR OLD.descriptor_json IS NOT NEW.descriptor_json
+            OR (OLD.observation_json IS NOT NULL AND OLD.observation_json IS NOT NEW.observation_json)",
+        ),
+        "telephone_connection_lifetimes" => (
+            "operation_record_id",
+            "1",
+            "OLD.operation_record_id IS NOT NEW.operation_record_id OR OLD.connection_id IS NOT NEW.connection_id
+            OR OLD.runtime_epoch IS NOT NEW.runtime_epoch OR OLD.generation IS NOT NEW.generation
+            OR OLD.retired<NEW.retired",
+        ),
+        _ => return String::new(),
+    };
+    let emit = |row: &str, condition: &str| {
+        format!(
+            "SELECT {CHANGE}('sip-programme',{row}.{key},NULL) WHERE ({condition}) AND {};",
+            relevant.replace("{row}", row)
+        )
+    };
+    let mut sql = match action {
+        "update" => [emit("OLD", changes), emit("NEW", changes)].concat(),
+        "delete" => emit("OLD", "1"),
+        "insert" => String::new(),
+        _ => return String::new(),
+    };
+    if let Some(collisions) = collisions {
+        let current = relevant.replace("{row}", "existing");
+        sql.push_str(&format!(
+            "SELECT {CHANGE}('sip-programme',existing.{key},NULL) FROM \"{table}\" existing
+                 WHERE ({collisions}) AND ({current});"
+        ));
+    }
+    sql
+}

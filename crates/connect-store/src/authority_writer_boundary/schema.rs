@@ -1022,6 +1022,11 @@ fn definitions(
                     action,
                     replacement_victims.as_deref(),
                 ));
+                body.push_str(&super::sip_route_changes::programme_sql(
+                    &table,
+                    action,
+                    replacement_victims.as_deref(),
+                ));
             }
             let sql = format!(
                 "CREATE TRIGGER {} BEFORE {} ON {quoted} BEGIN {body} END",

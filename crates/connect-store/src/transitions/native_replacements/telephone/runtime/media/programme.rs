@@ -1,10 +1,16 @@
 //! Dormant programme authority for the exact original SIP successor.
 use super::*;
 use crate::{
-    media_authorization::{Epoch, Handle, Lease, Prepared, SnapshotFacts},
-    AuthorityScope, AuthorityWait, NativeMediaOrigin, PeerConnectionProjection,
+    media_authorization::established::{Key, Route},
+    peer_authority::EstablishedSipPeer,
+    sip_established::PhoneFacts,
+    AuthorityScope, AuthorityWait, EstablishedRtpFormat, InstallationOwnership, NativeMediaOrigin,
+    PeerConnectionProjection,
 };
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 /// Supplied by the trusted runtime that owns the exact Core publication.
 /// This observation must be atomic and must never consult a control worker.
@@ -17,30 +23,79 @@ pub struct TelephoneProgrammePeer<'a> {
     pub origin: &'a Arc<NativeMediaOrigin>,
     pub native_receives: bool,
     pub telephone_receives: bool,
+    pub native_audio: BTreeSet<EstablishedRtpFormat>,
+}
+
+struct PeerRequest {
+    origin: Arc<NativeMediaOrigin>,
+    native_receive: bool,
+    telephone_receive: bool,
+    native_audio: BTreeSet<EstablishedRtpFormat>,
 }
 
 struct PeerProgramme {
-    target: PeerConnectionProjection,
     native_receive: bool,
     telephone_receive: bool,
+    selected: Vec<EstablishedSipPeer>,
 }
 
 struct Facts {
-    owner: Arc<crate::InstallationOwnership>,
     expires: i64,
     may_publish: bool,
+    role: String,
+    member: connect_protocol::membership::MemberView,
     peer: Option<PeerProgramme>,
+    keys: BTreeSet<Key>,
 }
 
-impl SnapshotFacts for Facts {
-    fn current(&self) -> bool {
-        self.owner.current() && crate::now() < self.expires
+impl Facts {
+    fn covers(&self, actual: &Self) -> bool {
+        self.expires <= actual.expires
+            && self.may_publish == actual.may_publish
+            && self.role == actual.role
+            && self.member == actual.member
+            && actual.keys.is_subset(&self.keys)
+            && match (&self.peer, &actual.peer) {
+                (None, None) => true,
+                (Some(old), Some(new)) => {
+                    old.native_receive == new.native_receive
+                        && old.telephone_receive == new.telephone_receive
+                        && old.selected.len() == new.selected.len()
+                        && old
+                            .selected
+                            .iter()
+                            .zip(&new.selected)
+                            .all(|(a, b)| a.covers(b))
+                }
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone)]
+struct Slot {
+    facts: Arc<Facts>,
+    route: Arc<Route>,
+}
+
+impl Slot {
+    fn check(&self) -> Result<()> {
+        if self.route.epoch.current() {
+            Ok(())
+        } else if self.route.epoch.is_terminal() {
+            Err(Error::forbidden())
+        } else {
+            Err(Error::new(
+                "authority-busy",
+                "SIP programme authority is committing a state change",
+            ))
+        }
     }
 }
 
 struct PeerSlot {
     origin: Arc<NativeMediaOrigin>,
-    handle: Handle<Facts>,
+    slot: Slot,
 }
 
 /// Cold exact routes, already authoritatively prepared before the physical cut.
@@ -48,7 +103,7 @@ struct PeerSlot {
 pub struct TelephoneProgrammePreparation {
     attempt: Arc<TelephoneReplacementCommitAttempt>,
     cut: Arc<dyn TelephoneProgrammeCut>,
-    unary: Handle<Facts>,
+    unary: Slot,
     peers: BTreeMap<String, PeerSlot>,
 }
 
@@ -68,8 +123,8 @@ impl TelephoneProgrammePreparation {
     /// A cold check while the original still owns its egress. No lease escapes.
     pub fn ready_for_cut(&self) -> bool {
         !self.cut.committed()
-            && self.unary.admit().is_ok()
-            && self.peers.values().all(|peer| peer.handle.admit().is_ok())
+            && self.unary.check().is_ok()
+            && self.peers.values().all(|peer| peer.slot.check().is_ok())
     }
 
     /// Journal recovery must distinguish an authority refresh from a definitive
@@ -79,25 +134,15 @@ impl TelephoneProgrammePreparation {
             return Err(Error::forbidden());
         }
         let lease = TelephoneProgrammeLease {
-            lease: self.unary.observe()?,
+            slot: self.unary.clone(),
             cut: self.cut.clone(),
         };
         lease.require_control_current()?;
         Ok(lease)
     }
 
-    pub(super) fn preflight_journal_route(&self, store: &Store) -> Result<()> {
-        match self.observe_committed_route() {
-            Ok(_) => Ok(()),
-            Err(error) if error.code == "authority-busy" => {
-                // An unrelated live writer can prevent the registry from caching
-                // a denial. Resolve this original under its own scopes on control.
-                // A healthy read cannot replace an unpublished packet grant.
-                store.read_programme_slot(&self.attempt, None, self.cut.as_ref())?;
-                Err(error)
-            }
-            Err(error) => Err(error),
-        }
+    pub(super) fn preflight_journal_route(&self, _store: &Store) -> Result<()> {
+        self.observe_committed_route().map(|_| ())
     }
 
     /// Admit only the bound generation. A newly registered peer must stage
@@ -106,65 +151,74 @@ impl TelephoneProgrammePreparation {
         if !self.cut.committed() {
             return Err(Error::forbidden());
         }
-        let handle = match peer {
+        let lease = self.staged(peer)?;
+        lease.require_control_current()?;
+        Ok(lease)
+    }
+
+    /// Exact control-time lease for caching the real selected Port owner.
+    /// Its public packet epoch still refuses until the original Core cut.
+    pub fn staged(&self, peer: Option<&Arc<NativeMediaOrigin>>) -> Result<TelephoneProgrammeLease> {
+        let slot = match peer {
             Some(peer) => {
                 &self
                     .peers
                     .get(peer.runtime_connection_id())
                     .filter(|slot| Arc::ptr_eq(&slot.origin, peer))
                     .ok_or_else(Error::forbidden)?
-                    .handle
+                    .slot
             }
             None => &self.unary,
         };
-        let lease = TelephoneProgrammeLease {
-            lease: handle.admit()?,
+        slot.check()?;
+        Ok(TelephoneProgrammeLease {
+            slot: slot.clone(),
             cut: self.cut.clone(),
-        };
-        if !lease.current() {
-            return Err(Error::forbidden());
-        }
-        Ok(lease)
+        })
     }
 }
 
+#[derive(Clone)]
 pub struct TelephoneProgrammeLease {
-    lease: Lease<Facts>,
+    slot: Slot,
     cut: Arc<dyn TelephoneProgrammeCut>,
 }
 
 impl TelephoneProgrammeLease {
     pub fn current(&self) -> bool {
-        self.cut.committed() && self.lease.current()
+        self.cut.committed() && self.slot.route.epoch.current()
     }
 
     pub(super) fn require_control_current(&self) -> Result<()> {
         if !self.cut.committed() {
             return Err(Error::forbidden());
         }
-        if !self.lease.current() {
-            return Err(Error::new("authority-busy", "SIP programme authorization is being refreshed"));
-        }
-        Ok(())
+        self.slot.check()
     }
 
     pub fn expires_at(&self) -> i64 {
-        self.lease.facts().expires
+        self.slot.facts.expires
     }
 
     pub fn may_publish(&self) -> bool {
-        self.current() && self.lease.facts().may_publish
+        self.current() && self.slot.facts.may_publish
     }
 
     pub fn native_target(&self) -> Option<&PeerConnectionProjection> {
-        self.lease.facts().peer.as_ref().map(|peer| &peer.target)
+        self.slot
+            .facts
+            .peer
+            .as_ref()?
+            .selected
+            .first()
+            .map(|peer| &peer.view)
     }
 
     pub fn permits_native_receive(&self) -> bool {
         self.current()
             && self
-                .lease
-                .facts()
+                .slot
+                .facts
                 .peer
                 .as_ref()
                 .is_some_and(|peer| peer.native_receive)
@@ -173,16 +227,27 @@ impl TelephoneProgrammeLease {
     pub fn permits_telephone_receive(&self) -> bool {
         self.current()
             && self
-                .lease
-                .facts()
+                .slot
+                .facts
                 .peer
                 .as_ref()
                 .is_some_and(|peer| peer.telephone_receive)
     }
 
+    /// Captured directions for the control-side selected Port assembly.
+    /// Values still grant no packets before the original Core publication.
+    pub fn staged_permissions(&self) -> (bool, bool, bool) {
+        let peer = self.slot.facts.peer.as_ref();
+        (
+            self.slot.facts.may_publish,
+            peer.is_some_and(|peer| peer.native_receive),
+            peer.is_some_and(|peer| peer.telephone_receive),
+        )
+    }
+
     pub fn packet_epoch(&self) -> TelephoneProgrammeEpoch {
         TelephoneProgrammeEpoch {
-            epoch: self.lease.packet_epoch(),
+            route: self.slot.route.clone(),
             cut: self.cut.clone(),
         }
     }
@@ -190,13 +255,13 @@ impl TelephoneProgrammeLease {
 
 #[derive(Clone)]
 pub struct TelephoneProgrammeEpoch {
-    epoch: Epoch,
+    route: Arc<Route>,
     cut: Arc<dyn TelephoneProgrammeCut>,
 }
 
 impl TelephoneProgrammeEpoch {
     pub fn current(&self) -> bool {
-        self.cut.committed() && self.epoch.current()
+        self.cut.committed() && self.route.epoch.current()
     }
 }
 
@@ -231,7 +296,8 @@ impl Store {
                 return Err(Error::forbidden());
             }
             let id = peer.runtime_connection_id();
-            if (!requested.native_receives && !requested.telephone_receives)
+            if requested.native_audio.is_empty()
+                || (!requested.native_receives && !requested.telephone_receives)
                 || (requested.native_receives && !scene.permits_pair(id, candidate))
                 || (requested.telephone_receives && !scene.permits_pair(candidate, id))
             {
@@ -239,27 +305,33 @@ impl Store {
             }
             directions.insert(
                 id.to_owned(),
-                (
-                    peer.clone(),
-                    requested.native_receives,
-                    requested.telephone_receives,
-                ),
+                PeerRequest {
+                    origin: peer.clone(),
+                    native_receive: requested.native_receives,
+                    telephone_receive: requested.telephone_receives,
+                    native_audio: requested.native_audio.clone(),
+                },
             );
         }
-        drop(scene);
-        drop(c);
-        let unary = self.prepare_programme_slot(attempt, None, cut.clone())?;
+        let owner = self.require_runtime_owner()?;
+        let unary = self.prepare_programme_slot(&c, &owner, &scene, attempt, None, cut.clone())?;
         let peers = directions
             .into_iter()
-            .map(|(id, (origin, native_receive, telephone_receive))| {
-                let handle = self.prepare_programme_slot(
+            .map(|(id, request)| {
+                let origin = request.origin.clone();
+                let slot = self.prepare_programme_slot(
+                    &c,
+                    &owner,
+                    &scene,
                     attempt,
-                    Some((origin.clone(), native_receive, telephone_receive)),
+                    Some(request),
                     cut.clone(),
                 )?;
-                Ok((id, PeerSlot { origin, handle }))
+                Ok((id, PeerSlot { origin, slot }))
             })
             .collect::<Result<_>>()?;
+        drop(scene);
+        drop(c);
         wait.check()?;
         let result = Arc::new(TelephoneProgrammePreparation {
             attempt: attempt.clone(),
@@ -302,42 +374,56 @@ impl Store {
     }
 
     fn prepare_programme_slot(
-        self: &Arc<Self>,
-        attempt: &Arc<TelephoneReplacementCommitAttempt>,
-        peer: Option<(Arc<NativeMediaOrigin>, bool, bool)>,
-        cut: Arc<dyn TelephoneProgrammeCut>,
-    ) -> Result<Handle<Facts>> {
-        let c = self.try_connection()?;
-        let snapshot = attempt.snapshot();
-        let scopes = self.programme_scopes(
-            &c,
-            snapshot,
-            peer.as_ref().map(|(origin, _, _)| origin.as_ref()),
-        )?;
-        drop(c);
-        let store = Arc::downgrade(self);
-        let attempt = Arc::downgrade(attempt);
-        let registry = self.media_authorization_registry();
-        let handle = registry.try_register_with_hints(&scopes, move || {
-            let store = store.upgrade().ok_or_else(Error::forbidden)?;
-            let attempt = attempt.upgrade().ok_or_else(Error::forbidden)?;
-            store.read_programme_slot(&attempt, peer.as_ref(), cut.as_ref())
-        })?;
-        registry.try_prepare_current(&handle)?;
-        Ok(handle)
-    }
-
-    fn programme_scopes(
         &self,
         c: &Connection,
-        snapshot: &TelephoneConnectionSnapshot,
-        peer: Option<&NativeMediaOrigin>,
-    ) -> Result<Vec<AuthorityScope>> {
-        let mut required = lifetime::scopes(c, snapshot)?;
-        if let Some(peer) = peer {
-            required.extend(self.telephone_programme_native_facts(c, peer)?.1);
+        owner: &Arc<InstallationOwnership>,
+        scene: &TelephoneReplacementSceneRead,
+        attempt: &Arc<TelephoneReplacementCommitAttempt>,
+        peer: Option<PeerRequest>,
+        cut: Arc<dyn TelephoneProgrammeCut>,
+    ) -> Result<Slot> {
+        let facts =
+            Arc::new(self.programme_facts(c, owner, attempt, peer.as_ref(), Some(scene))?);
+        let mut required = lifetime::scopes(c, attempt.snapshot())?;
+        for native in facts.peer.iter().flat_map(|peer| &peer.selected) {
+            required.extend(native.scopes.iter().cloned());
         }
-        AuthorityScope::merged(&required)
+        if !scene.current()
+            || !self.authority_covers(scene.media().preparation_interval(), &required)
+        {
+            return Err(Error::forbidden());
+        }
+
+        let expiry =
+            chrono::DateTime::from_timestamp(facts.expires, 0).ok_or_else(Error::forbidden)?;
+        let remaining = (expiry - chrono::Utc::now())
+            .to_std()
+            .map_err(|_| Error::forbidden())?;
+        let until = Instant::now()
+            .checked_add(remaining)
+            .ok_or_else(Error::forbidden)?;
+        let registry = self.media_authorization_registry();
+        let epoch = registry.established_epoch(until, owner.media_retirement_flag())?;
+        let attempt = Arc::downgrade(attempt);
+        let captured = facts.clone();
+        let route = Route::new(epoch, move |store, c, owner| {
+            let attempt = attempt.upgrade().ok_or_else(Error::forbidden)?;
+            if cut.committed() {
+                store.require_committed_programme(c, &attempt)?;
+            } else {
+                // The final Core turn still owns a fresh complete scene.
+                // Commit hooks never reacquire its SQL or file Readers.
+                store.require_unpublished_telephone_commit_attempt(c, &attempt)?;
+            }
+            let current = store.programme_facts(c, owner, &attempt, peer.as_ref(), None)?;
+            if captured.covers(&current) {
+                Ok(())
+            } else {
+                Err(Error::forbidden())
+            }
+        });
+        registry.established.insert(facts.keys.clone(), &route)?;
+        Ok(Slot { facts, route })
     }
 
     fn require_committed_programme(
@@ -394,28 +480,17 @@ impl Store {
         Ok(())
     }
 
-    fn read_programme_slot(
+    fn programme_facts(
         &self,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
         attempt: &TelephoneReplacementCommitAttempt,
-        peer: Option<&(Arc<NativeMediaOrigin>, bool, bool)>,
-        cut: &dyn TelephoneProgrammeCut,
-    ) -> Result<Prepared<Facts>> {
-        let c = self.try_connection()?;
+        request: Option<&PeerRequest>,
+        scene: Option<&TelephoneReplacementSceneRead>,
+    ) -> Result<Facts> {
         let snapshot = attempt.snapshot();
-        let native_origin = peer.map(|(origin, _, _)| origin.as_ref());
-        let held =
-            self.try_acquire_authority(&self.programme_scopes(&c, snapshot, native_origin)?)?;
-        if !self.authority_covers(&held, &self.programme_scopes(&c, snapshot, native_origin)?) {
-            return Err(Error::forbidden());
-        }
-        let scene = if cut.committed() {
-            self.require_committed_programme(&c, attempt)?;
-            None
-        } else {
-            Some(self.current_programme_scene(&c, attempt)?)
-        };
         let route = self.telephone_route_projection(
-            &c,
+            c,
             snapshot,
             i64::MAX,
             lifetime::ProjectionPurpose::Media,
@@ -427,62 +502,68 @@ impl Store {
         let member = &route.member;
         let mut expires = route.expires;
         let may_publish = route.role != "observer";
-        let peer = peer
-            .map(|(origin, native_receive, telephone_receive)| {
-                let (target, _, native_expiry) =
-                    self.telephone_programme_native_facts(&c, origin)?;
+        let (record, _, _) = attempt.attempt_binding();
+        let mut keys = PhoneFacts::capture_keys(
+            c,
+            record,
+            &snapshot.connection_id,
+            &snapshot.conversation_id,
+            &snapshot.session_id,
+            &snapshot.participant_id,
+            &snapshot.identity_id,
+            &snapshot.endpoint_id,
+            &snapshot.device_id,
+            &snapshot.media.codec,
+            &[actor],
+        )?;
+        keys.remove(&Key::new("sip-record", record, None));
+        keys.insert(Key::new("sip-programme", record, None));
+        let peer = request
+            .map(|request| {
+                let origin = &request.origin;
+                let (view, _, _) = self.telephone_programme_native_facts(c, origin)?;
                 self.require_sip_native_pair_context(
-                    &c,
+                    c,
                     &snapshot.connection_id,
                     origin,
-                    target.private_consultation.as_deref(),
+                    view.private_consultation.as_deref(),
                 )?;
-                let native_actor = self.native_media_route_actor(&c, origin)?;
-                if !actor.permits_recipient(&target.session.actor.identity_id)
-                    || !native_actor.permits_recipient(&member.identity_id)
-                {
-                    return Err(Error::forbidden());
+                let mut selected = Vec::with_capacity(request.native_audio.len());
+                for format in &request.native_audio {
+                    let exact = self.established_sip_peer(c, origin, owner, format)?;
+                    if !actor.permits_recipient(&exact.view.session.actor.identity_id)
+                        || !exact.actor.permits_recipient(&member.identity_id)
+                        || (request.native_receive && (!may_publish || !exact.may_subscribe))
+                        || (request.telephone_receive && !actor.permits("stream.subscribe"))
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    keys.extend(exact.keys.iter().cloned());
+                    expires = expires.min(exact.expires_at);
+                    selected.push(exact);
                 }
                 let candidate = &snapshot.runtime_connection_id;
                 let id = origin.runtime_connection_id();
-                if (*native_receive
-                    && (!may_publish
-                        || !native_actor.permits("stream.subscribe")
-                        || scene
-                            .as_ref()
-                            .is_some_and(|scene| !scene.permits_pair(id, candidate))))
-                    || (*telephone_receive
-                        && (!actor.permits("stream.subscribe")
-                            || scene
-                                .as_ref()
-                                .is_some_and(|scene| !scene.permits_pair(candidate, id))))
-                {
+                if scene.is_some_and(|scene| {
+                    (request.native_receive && !scene.permits_pair(id, candidate))
+                        || (request.telephone_receive && !scene.permits_pair(candidate, id))
+                }) {
                     return Err(Error::forbidden());
                 }
-                expires = expires.min(native_expiry);
                 Ok(PeerProgramme {
-                    target,
-                    native_receive: *native_receive,
-                    telephone_receive: *telephone_receive,
+                    native_receive: request.native_receive,
+                    telephone_receive: request.telephone_receive,
+                    selected,
                 })
             })
             .transpose()?;
-        let owner = self.require_runtime_owner()?;
-        let remaining = u64::try_from(expires.saturating_sub(crate::now()))
-            .map(std::time::Duration::from_secs)
-            .map_err(|_| Error::forbidden())?;
-        let until = Instant::now()
-            .checked_add(remaining)
-            .ok_or_else(Error::forbidden)?;
-        Prepared::new(
-            Arc::new(Facts {
-                owner,
-                expires,
-                may_publish,
-                peer,
-            }),
-            held,
-            until,
-        )
+        Ok(Facts {
+            expires,
+            may_publish,
+            role: route.role,
+            member: route.member,
+            peer,
+            keys,
+        })
     }
 }
