@@ -176,7 +176,7 @@ impl CutRoutes {
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         if !Arc::ptr_eq(&self.activation, activation)
-            || requests.len() > self.routes.len().saturating_add(self.deferred.len())
+            || requests.len() > crate::media_authorization::MAX_PUBLICATIONS
         {
             return Err(Error::forbidden());
         }
@@ -207,7 +207,7 @@ impl CutRoutes {
                             Error::forbidden()
                         }
                     })?;
-                if !pairs.insert(key) || !seal.names(&request.target, request.source.as_deref()) {
+                if !pairs.insert((key, request.footprint.clone())) || !seal.names(&request.target, request.source.as_deref()) {
                     return Err(Error::forbidden());
                 }
                 let route = store.build_established_route(seal.selected(&request.footprint)?, &owner)?;

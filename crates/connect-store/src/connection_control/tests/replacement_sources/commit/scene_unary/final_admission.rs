@@ -1260,9 +1260,14 @@ fn staged_native_quic_cut_keeps_exact_successor_through_held_sql_and_ready_commi
             .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), request()])
             .is_err()
     );
+    let mut opus = request();
+    opus.footprint.target.insert(crate::EstablishedRtpFormat::new("audio", "opus").unwrap());
     let mut staged = store
-        .stage_native_quic_replacement_cut(&attempt, &read, vec![request()])
+        .stage_native_quic_replacement_cut(&attempt, &read, vec![request(), opus])
         .unwrap();
+    assert_eq!(staged.len(), 2, "owner and negotiated codec have distinct sealed epochs");
+    let owner_only = staged.remove(0).into_binding(());
+    assert!(owner_only.admit().is_ok());
     assert_eq!(owner.physical_check_count_for_test(), physical_checks);
     let permit = staged.pop().unwrap();
     assert_eq!(permit.facts().target().connection.state, "ready");

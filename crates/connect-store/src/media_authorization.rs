@@ -21,7 +21,7 @@ mod watcher_pause;
 #[cfg(feature = "test-support")]
 pub use watcher_pause::MediaAuthorizationWatcherPause;
 
-const MAX_PUBLICATIONS: usize = 4096;
+pub(crate) const MAX_PUBLICATIONS: usize = 4096;
 const MAX_WRITERS: usize = 1024;
 const MAX_REFRESH_PER_TURN: usize = 8;
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(1);

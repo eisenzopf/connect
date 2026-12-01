@@ -85,7 +85,7 @@ impl EstablishedRtpFormat {
 /// Desired immutable media permissions, derived from actual selected Ports.
 /// A receive route names both negotiated sides, which can differ for decoded
 /// audio that the system encodes again for the receiver.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct EstablishedRtpFootprint {
     pub target: BTreeSet<EstablishedRtpFormat>,
     pub source: Option<BTreeSet<EstablishedRtpFormat>>,
