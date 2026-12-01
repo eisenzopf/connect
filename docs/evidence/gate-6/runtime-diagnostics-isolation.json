@@ -1,0 +1,66 @@
+{
+  "source_sha256": "44db724d6724c454f07c8dcabee0dfaff7fad4c9f30348f29827fc6e85b3efa8",
+  "production_binary_sha256": "22c3b2e70cf0428b7eb2dbe0efde8c42d9c99d14a796392e290735936b641cc2",
+  "production_compile": [
+    "rustc",
+    "--edition=2021",
+    "--test",
+    "--crate-name",
+    "connect_runtime_diagnostics",
+    "crates/connect-server/src/cli/media_diagnostics.rs",
+    "--extern",
+    "tracing=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libtracing-d4e13ad9ccea5d77.rlib",
+    "--extern",
+    "tracing_subscriber=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libtracing_subscriber-0d0cd12282ab656a.rlib",
+    "-L",
+    "dependency=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps",
+    "-o",
+    "/private/tmp/g6058-diagnostics-h6nqqn0i/runtime-diagnostics"
+  ],
+  "positive_command": [
+    "/private/tmp/g6058-diagnostics-h6nqqn0i/runtime-diagnostics",
+    "--nocapture",
+    "--test-threads=1"
+  ],
+  "passed": 2,
+  "positive_exit": 0,
+  "positive_seconds": 1.599,
+  "negative_compile": [
+    "rustc",
+    "--edition=2021",
+    "--test",
+    "--crate-name",
+    "connect_runtime_diagnostics",
+    "/private/tmp/g6058-diagnostics-h6nqqn0i/old-filter.rs",
+    "--extern",
+    "tracing=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libtracing-d4e13ad9ccea5d77.rlib",
+    "--extern",
+    "tracing_subscriber=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/libtracing_subscriber-0d0cd12282ab656a.rlib",
+    "-L",
+    "dependency=/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps",
+    "-o",
+    "/private/tmp/g6058-diagnostics-h6nqqn0i/old-filter"
+  ],
+  "negative_command": [
+    "/private/tmp/g6058-diagnostics-h6nqqn0i/old-filter",
+    "--exact",
+    "tests::diagnostics_on_dedicated_shared_and_unnamed_workers_bypass_a_held_sink",
+    "--nocapture"
+  ],
+  "negative_exit": 101,
+  "negative_expected_failure": "tokio-runtime-worker: Timeout",
+  "negative_source_sha256": "aaae3e7d4619d2ce6c9864c5b8bb307d4fe1ec0e75fe9df51cb49edac2bab09c",
+  "scope": "Production diagnostics module, actual held shared sink and six worker threads; isolated counterfactual restores only previous thread-name routing; not full-server media or matrix",
+  "checked_at": "2026-12-01T21:30:23.428955+00:00",
+  "production_source": "9a3e8fed",
+  "reviewer": "/root/integration_audit",
+  "review": "All CLI tracing uses bounded queue; no synchronous runtime sink fallback. Reporter shutdown still joins after runtime owners stop; no bounded shutdown claim for a permanently blocked sink.",
+  "logs": {
+    "diagnostics-build.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/diagnostics-build.log",
+    "diagnostics-unit.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/diagnostics-unit.log",
+    "diagnostics-negative-build.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/diagnostics-negative-build.log",
+    "diagnostics-negative.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/diagnostics-negative.log",
+    "verified-dependencies.log": "/Volumes/LaCie/Connect-G6-058/buffer-all-runtime-diagnostics/.local/verified-dependencies.log"
+  },
+  "integration_pending": "Compile and actual server media test on the final integrated candidate; this receipt covers the directly compiled production diagnostics module."
+}

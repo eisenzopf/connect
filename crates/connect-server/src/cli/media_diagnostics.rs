@@ -158,6 +158,19 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct SharedSink(Arc<Mutex<HeldSink>>);
+
+    impl Write for SharedSink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.lock().unwrap().flush()
+        }
+    }
+
     #[test]
     fn full_and_oversized_queue_events_do_not_block_and_preserve_retained_lines() {
         let (entered, busy) = sync_channel(1);
@@ -202,15 +215,12 @@ mod tests {
             let (release, waiting) = sync_channel(1);
             let (media_done, observed) = sync_channel(1);
             let bytes = Arc::new(Mutex::new(Vec::new()));
-            let (output, reporter) = buffered(
-                HeldSink {
-                    bytes: bytes.clone(),
-                    entered: Some(entered),
-                    release: waiting,
-                },
-                2,
-            )
-            .unwrap();
+            let sink = SharedSink(Arc::new(Mutex::new(HeldSink {
+                bytes: bytes.clone(),
+                entered: Some(entered),
+                release: waiting,
+            })));
+            let (output, reporter) = buffered(sink.clone(), 2).unwrap();
             let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .without_time()
