@@ -158,6 +158,21 @@ def select_cells(matrix, ids):
     return [by_id[name] for name in ids]
 
 
+def mac_local_cell_ids(matrix):
+    """Select the original Mac loopback cells for prequalification."""
+    selected = [cell for cell in matrix["cells"]
+                if cell["server"] == "macos-arm64" and cell["network"] == "local"]
+    expected = {("G6-058/macos-arm64/local/" + transport + "/" + signing,
+                 transport, signing)
+                for transport in DIMENSIONS["transport"] for signing in DIMENSIONS["signing"]}
+    actual = {(cell["id"], cell["transport"], cell["signing"]) for cell in selected}
+    if len(selected) != len(expected) or actual != expected or any(
+        cell["expected_client_platform"] != "macos-arm64" for cell in selected
+    ):
+        raise ValueError("Original Mac-local cell inventory differs")
+    return [cell["id"] for cell in selected]
+
+
 def record_native_result(matrix, cell, report, report_sha256, exit_code):
     """Bind negative/partial observations; this producer cannot qualify a cell."""
     if cell not in matrix["cells"] or cell["transport"] != "native-quic":

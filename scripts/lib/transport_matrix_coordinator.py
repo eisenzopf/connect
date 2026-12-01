@@ -45,13 +45,21 @@ def write(path, value):
     atomic_json(path, value, reserve=_METADATA_RESERVE)
 
 
-def render(matrix, path):
-    summary = summarize(matrix)
+def render(matrix, path, *, reserve=None):
     esc = lambda value: html.escape(str(value))
     focus = matrix.get("focused_cell")
-    title = "G6-058 focused recovery" if focus else "G6-058 full 32-cell run"
+    mac_local = matrix.get("execution_phase") == "mac-local"
+    cells = matrix["cells"]
+    if mac_local:
+        title = "G6-058 Mac-local prequalification"
+        selected = set(matrix["selected_cells"])
+        cells = [cell for cell in cells if cell["id"] in selected]
+        summary = summarize({"cells": cells})
+    else:
+        title = "G6-058 focused recovery" if focus else "G6-058 full 32-cell run"
+        summary = summarize(matrix)
     rows = []
-    for cell in matrix["cells"]:
+    for cell in cells:
         if focus and cell["id"] != focus:
             continue
         checks = cell.get("check_results", {})
@@ -61,14 +69,17 @@ def render(matrix, path):
                     f'<td><details><summary>{sum(r["status"] == "passed" for r in checks.values())}/{len(cell["required_checks"])} requirements passed</summary><ul>{detail}</ul></details></td></tr>')
     page = f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>{title}</title>'
     page += '<style>body{font:16px system-ui;margin:32px;max-width:1400px;color:#18202b}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:10px;border-bottom:1px solid #ddd}li{margin:8px 0}.passed{color:#146b3a}.failed{color:#b51c28}.blocked{color:#895500}summary{cursor:pointer}code{overflow-wrap:anywhere}</style>'
-    page += f'<h1>{title}</h1><p>Candidate <code>{esc(matrix["source_revision"])}</code>. Owner’s Mac Studio and local Ubuntu ARM VM.</p>'
+    hosts = "Owner’s Mac Studio." if mac_local else "Owner’s Mac Studio and local Ubuntu ARM VM."
+    page += f'<h1>{title}</h1><p>Candidate <code>{esc(matrix["source_revision"])}</code>. {hosts}</p>'
     page += '<p>' + esc(json.dumps(summary["cells"])) + '</p><p>Requirements: ' + esc(json.dumps(summary["checks"])) + '</p>'
-    if focus:
+    if mac_local:
+        page += '<p>Eight original Mac loopback cells use their complete workloads and requirement checks. Full matrix qualification remains a separate run.</p>'
+    elif focus:
         page += '<p>One original workload selected for diagnosis. Full matrix qualification requires its separate 32-cell run.</p>'
     else:
         page += '<p>Blocked means a prerequisite or observation is unavailable. It is not a pass or an executed behavior test. Every full run schedules all 32 cells and evaluates all 432 requirement verdicts.</p>'
     page += '<table><thead><tr><th>Server / network / transport / signing</th><th>Cell</th><th>Requirements</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
-    atomic_bytes(path, page.encode(), reserve=_METADATA_RESERVE)
+    atomic_bytes(path, page.encode(), reserve=reserve if mac_local else _METADATA_RESERVE)
 
 
 

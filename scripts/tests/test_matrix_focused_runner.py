@@ -30,6 +30,93 @@ MAC_CHROME_WSS = "G6-058/macos-arm64/local/chrome-wss-webrtc/ES256"
 MAC_FIREFOX_WSS = "G6-058/macos-arm64/local/firefox-wss-webrtc/ES256"
 
 
+class MacLocalRunner(unittest.TestCase):
+    def test_refuses_guest_host_and_worker_options_before_creating_output(self):
+        driver = script("run-gate6-transport-matrix")
+        refused = [
+            ("Linux", "aarch64", "run", []),
+            ("Darwin", "x86_64", "run", []),
+            ("Darwin", "arm64", "probe", []),
+            ("Darwin", "arm64", "worker", ["--expected-revision", "a" * 40]),
+            ("Darwin", "arm64", "run", ["--browser-image", "sha256:" + "b" * 64]),
+            ("Darwin", "arm64", "run", ["--focused-cell", MAC_REMOTE]),
+            ("Darwin", "arm64", "run", ["--stage", "quality"]),
+        ]
+        for system, machine, phase, options in refused:
+            with self.subTest(system=system, machine=machine, phase=phase, options=options), \
+                    tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "new-output"
+                with patch.dict(os.environ, {}, clear=True), \
+                        patch.object(driver.platform, "system", return_value=system), \
+                        patch.object(driver.platform, "machine", return_value=machine), \
+                        patch.object(coordinator, "run") as run, \
+                        patch.object(sys, "argv", ["matrix", "--phase", phase, "--mac-local-only",
+                                                  "--output", str(output), *options]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        driver.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(output.exists())
+                run.assert_not_called()
+
+    def test_selects_original_eight_full_local_cells_without_shared_coordinator(self):
+        driver = script("run-gate6-transport-matrix")
+        revision = "a" * 40
+        matrix = driver.inventory(ROOT, revision)
+        expected = ["G6-058/macos-arm64/local/" + transport + "/" + signing
+                    for transport in ("native-quic", "chrome-webtransport",
+                                      "chrome-wss-webrtc", "firefox-wss-webrtc")
+                    for signing in ("EdDSA", "ES256")]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / ".local" / "mac-local"
+            with patch.dict(os.environ, {}, clear=True), \
+                    patch.object(driver, "ROOT", root), patch.object(driver.os, "chdir"), \
+                    patch.object(driver, "inventory", return_value=matrix), \
+                    patch.object(driver.platform, "system", return_value="Darwin"), \
+                    patch.object(driver.platform, "machine", return_value="arm64"), \
+                    patch.object(driver, "probe", return_value=dict(server="macos-arm64", execution_blockers=[])), \
+                    patch.object(driver.subprocess, "check_output", side_effect=[revision, ""]), \
+                    patch.object(driver.subprocess, "run") as prepare, \
+                    patch.object(driver, "execute_selected") as execute, \
+                    patch.object(coordinator, "run") as run, \
+                    patch.object(sys, "argv", ["matrix", "--phase", "run", "--mac-local-only",
+                                               "--output", str(output)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(driver.main(), 1)
+            run.assert_not_called()
+            execute.assert_called_once()
+            selected = execute.call_args.args[1]
+            self.assertCountEqual(selected, expected)
+            self.assertEqual(prepare.call_count, 2)
+            result = json.loads((output / "matrix.json").read_text())
+            self.assertFalse(result["matrix_qualified"])
+            self.assertEqual(result["selected_cells"], selected)
+            self.assertEqual(len(result["cells"]), 32)
+            chosen = driver.select_cells(result, selected)
+            self.assertEqual(sum(len(cell["required_checks"]) for cell in chosen), 108)
+            self.assertEqual({cell["execution"]["stage"] for cell in chosen}, {"quality", "media"})
+            for cell in result["cells"]:
+                self.assertEqual(cell["status"], "not-run")
+            preflight = json.loads((output / "mac-local-preflight.json").read_text())
+            self.assertEqual(preflight["required_cells"], 8)
+            self.assertEqual(preflight["selected_cells"], selected)
+            html = (output / "status.html").read_text()
+            self.assertEqual(html.count("<tr><td>"), 8)
+            self.assertIn("Mac-local prequalification", html)
+            self.assertNotIn("remote-profile-fixture", html)
+            self.assertNotIn("ubuntu24-arm64", html)
+
+    def test_rejects_mac_local_row_bound_to_unsupported_client(self):
+        driver = script("run-gate6-transport-matrix")
+        matrix = driver.inventory(ROOT, "a" * 40)
+        selected = driver.mac_local_cell_ids(matrix)
+        cell = driver.select_cells(matrix, [selected[0]])[0]
+        cell["expected_client_platform"] = "ubuntu24-arm64"
+        with self.assertRaisesRegex(ValueError, "Original Mac-local cell inventory"):
+            driver.mac_local_cell_ids(matrix)
+
+
 class FocusedRunner(unittest.TestCase):
     def test_cli_refuses_implicit_multiple_and_unapproved_cases(self):
         launch = script("run-g6-058-focused")

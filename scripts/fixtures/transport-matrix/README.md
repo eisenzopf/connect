@@ -10,6 +10,21 @@ The owned systemd/netns lane requires
 `CONNECT_GATE6_OWNED_LINUX_VM=connect-gate6`, a native ARM Ubuntu24.04 guest and
 an ordinary user. No named host, provider or model account is enabled by it.
 
+## Mac-local prequalification
+
+Run the eight original Mac Studio loopback cells serially from a clean,
+committed candidate. This mode uses the same three-cycle producers, capture
+requirements, evidence archive and cell verdicts as the complete matrix.
+
+```sh
+python3 scripts/run-gate6-transport-matrix.py --phase run --mac-local-only \
+  --output .local/g6-058-mac-local
+```
+
+The output contains a live `status.html` and preserves all 32 cell descriptors in
+`matrix.json`. The 24 unselected cells remain pending. The receiver and server
+run on the Mac Studio without starting the ARM guest. Full matrix qualification
+requires its separately authorized two-host run.
 
 ## Non-A/V execution
 

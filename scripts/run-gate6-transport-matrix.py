@@ -26,7 +26,7 @@ from lib.matrix_storage import (MetadataReserve, StorageAdmissionError, atomic_j
                                 preflight, request_host, ComponentStorageFailure)
 
 _METADATA_RESERVE = None
-from lib.transport_matrix_execution import configure_execution, full_run_preflight, merge_hosts, record_browser_result, record_native_result, select_cells
+from lib.transport_matrix_execution import configure_execution, full_run_preflight, mac_local_cell_ids, merge_hosts, record_browser_result, record_native_result, select_cells
 from lib.transport_matrix_verdict import evaluate_cell, blocked, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +39,9 @@ def is_mac_local_native(cell):
 def save(path, value):
     try:
         atomic_json(path, value, reserve=_METADATA_RESERVE)
+        if path.name == "matrix.json" and value.get("execution_phase") == "mac-local":
+            from lib.transport_matrix_coordinator import render
+            render(value, path.with_name("status.html"), reserve=_METADATA_RESERVE)
     except OSError:
         metadata_failure(dict(path_name=path.name, value=value))
 
@@ -311,6 +314,8 @@ def main():
     parser.add_argument("--phase", choices=("probe", "run", "worker", "merge"), required=True)
     parser.add_argument("--output", type=Path, required=True, help="New private directory under .local")
     parser.add_argument("--host-report", type=Path, action="append", default=[])
+    parser.add_argument("--mac-local-only", action="store_true",
+                        help="Prequalify only the eight original Mac loopback cells")
     parser.add_argument("--chrome", type=Path)
     parser.add_argument("--firefox", type=Path)
     parser.add_argument("--stage", choices=("full", "media", "admission", "programme", "quality", "non-av"), default="full",
@@ -330,10 +335,14 @@ def main():
     if args.host_report and args.phase != "merge":
         parser.error("Host reports belong to merge")
     if args.phase in {"run", "worker"} and args.stage != "full":
-        parser.error("Every G6-058 run must execute the full 32-cell workload; partial stages are probe-only")
+        parser.error("G6-058 runs require complete workloads; partial stages are probe-only")
+    if args.mac_local_only and (args.phase != "run" or args.browser_image or args.focused_cell
+                                or args.expected_revision or
+                                (platform.system(), platform.machine()) != ("Darwin", "arm64")):
+        parser.error("Mac-local prequalification requires the Mac Studio and no guest or worker options")
     if args.mac_local_scratch_parent and (args.phase not in {"run", "worker"} or platform.system() != "Darwin"):
         parser.error("Alternate native scratch requires the Mac coordinator or its Mac worker")
-    if args.phase == "run":
+    if args.phase == "run" and not args.mac_local_only:
         from lib.transport_matrix_coordinator import run
         return run(ROOT, args)
     if args.phase == "worker" and not args.expected_revision:
@@ -363,6 +372,9 @@ def main():
     matrix = inventory(ROOT, revision)
     selected_ids = [focused_cell] if focused_cell else [cell["id"] for cell in matrix["cells"]]
     matrix["execution_phase"] = args.phase
+    if args.mac_local_only:
+        selected_ids = mac_local_cell_ids(matrix)
+        matrix.update(execution_phase="mac-local", selected_cells=selected_ids)
     if focused_cell is not None:
         matrix["focused_cell"] = focused_cell
     if args.phase == "merge":
@@ -382,7 +394,14 @@ def main():
     if focused_cell is not None:
         wiring_preflight.update(format="connect/g6-058-focused-run-preflight/1", selected_cells=selected_ids,
                                 scope="Wiring only. A focused producer cannot qualify the full matrix.")
-    save(output / ("focused-preflight.json" if focused_cell else "full-run-preflight.json"), wiring_preflight)
+    preflight_name = "focused-preflight.json" if focused_cell else "full-run-preflight.json"
+    if args.mac_local_only:
+        missing = [item for item in wiring_preflight["missing"] if item["cell_id"] in selected_ids]
+        wiring_preflight.update(format="connect/g6-058-mac-local-preflight/1",
+                                required_cells=len(selected_ids), selected_cells=selected_ids,
+                                all_workloads_connected=not missing, missing=missing)
+        preflight_name = "mac-local-preflight.json"
+    save(output / preflight_name, wiring_preflight)
     selected = select_cells(matrix, selected_ids)
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], text=True).strip():
         raise ValueError("Commit the candidate before execution")
