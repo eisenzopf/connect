@@ -17,15 +17,43 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
-        store.connection().unwrap().execute_batch("INSERT INTO identities(id,alias,capabilities) VALUES('id_a','a','[]'),('id_b','b','[]');
-        INSERT INTO conversations(id) VALUES('conv_one');
-        INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES('conv_one','id_a','part_a','participant'),('conv_one','id_b','part_b','participant');
-        INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('sess_one','conv_one','id_a','id_b','accepted','[\"audio\"]',100,100);").unwrap();
+        let a = store.create_identity("a").unwrap().id;
+        let b = store.create_identity("b").unwrap().id;
         let scope = RecordScope {
             tenant_id: "tnt_default".into(),
             conversation_id: "conv_one".into(),
             session_id: "sess_one".into(),
         };
+        {
+            let writer = store
+                .acquire_authority(
+                    &[
+                        AuthorityScope::identity(&a, AuthorityMode::Write).unwrap(),
+                        AuthorityScope::identity(&b, AuthorityMode::Write).unwrap(),
+                        AuthorityScope::conversation(&scope.conversation_id, AuthorityMode::Write)
+                            .unwrap(),
+                    ],
+                    &AuthorityWait::new(Duration::from_secs(2)),
+                )
+                .unwrap();
+            let mut connection = store.connection_with_authority(&writer).unwrap();
+            let tx = connection.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO conversations(id) VALUES(?1)",
+                [&scope.conversation_id],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO participants(conversation_id,identity_id,participant_id,role)
+                VALUES(?1,?2,'part_a','participant'),(?1,?3,'part_b','participant')",
+                params![scope.conversation_id, a, b],
+            )
+            .unwrap();
+            tx.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at)
+                VALUES(?1,?2,?3,?4,'accepted','[\"audio\"]',100,100)",
+                params![scope.session_id, scope.conversation_id, a, b]).unwrap();
+            tx.commit().unwrap();
+        }
         let uuid = uuid::Uuid::new_v4().to_string();
         let bytes=RecordBytes{uuid:uuid.clone(),body:serde_json::to_vec(&json!({"uuid":uuid,"subject":"original"})).unwrap(),manifest:serde_json::to_vec(&json!({"sources":[{"id":"document","target":{"kind":"document"},"state":"available","metadata_retention":{"kind":"until","until":"1970-01-01T00:03:20Z"},"content_retention":{"kind":"until-deleted"}}]})).unwrap()};
         let handle = store.put_record(&scope, bytes).unwrap();
@@ -65,11 +93,27 @@ fn terminal_policy_freezes_before_materialization_and_survives_configuration_cha
         ..Default::default()
     };
     f.store.configure_record_retention(&policy).unwrap();
-    f.store
-        .connection()
-        .unwrap()
-        .execute("UPDATE sessions SET state='ended' WHERE id='sess_one'", [])
-        .unwrap();
+    {
+        let writer = f
+            .store
+            .stable_authority(&AuthorityWait::new(Duration::from_secs(2)), || {
+                let connection = f.store.connection()?;
+                crate::authority_admission::conversation_scopes(
+                    &connection,
+                    &f.scope.conversation_id,
+                    AuthorityMode::Write,
+                )
+            })
+            .unwrap();
+        f.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET state='ended' WHERE id=?1",
+                [&f.scope.session_id],
+            )
+            .unwrap();
+    }
     f.store
         .configure_record_retention(&Policy::default())
         .unwrap();

@@ -739,7 +739,15 @@ fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailabl
 fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_worker_mutates_bytes()
 {
     let f = Fixture::new(false);
-    let c = f.store.connection().unwrap();
+    let source = f.query().conversation_id;
+    let writer = f
+        .store
+        .acquire_authority(
+            &[AuthorityScope::conversation(&source, AuthorityMode::Write).unwrap()],
+            &AuthorityWait::new(Duration::from_secs(2)),
+        )
+        .unwrap();
+    let c = f.store.connection_with_authority(&writer).unwrap();
     let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
     let original: Vec<u8> = c
         .query_row(
@@ -750,7 +758,7 @@ fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_wo
         .unwrap();
     for change in 0..3 {
         let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
-        let until = crate::now() + if change == 0 { 30 } else { -1 };
+        let until = crate::now() + if change == 1 { -1 } else { 30 };
         manifest["sources"][0]["metadata_retention"] =
             json!({"kind":"until","until":chrono::DateTime::from_timestamp(until,0).unwrap()});
         if change == 2 {
