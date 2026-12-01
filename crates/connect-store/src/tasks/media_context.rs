@@ -153,16 +153,25 @@ impl Store {
         subject: &str,
         session_id: &str,
     ) -> Result<VapiSessionContext> {
-        let mut c = self.connection()?;
+        let native = subject.starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX);
+        let held = self.runtime_conversation_authority(|c| {
+            let session = if native {
+                Self::native_session_authority(c, subject, session_id)?.session
+            } else {
+                let actor = crate::identity::actor_from_connection(c, subject)?;
+                actor.require("context_view")?;
+                crate::sessions::authorize_binding(c, &actor, session_id)?
+            };
+            Ok(vec![session.conversation_id])
+        })?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         crate::connection_control::private_consultation::require_connection_context(
             &tx, session_id,
         )?;
-        let (session, json, watermark, owner) = if subject
-            .starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX)
-        {
+        let (session, json, watermark, owner) = if native {
             let mut authority = Self::native_session_authority(&tx, subject, session_id)?;
             authority.actor = super::context_actor(
                 &tx,
@@ -260,13 +269,18 @@ impl Store {
         if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
             return Err(Error::forbidden());
         }
+        self.require_runtime_conversations(
+            &tx,
+            &held,
+            std::slice::from_ref(&session.conversation_id),
+        )?;
         let delivery_id = uuid::Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id)
              VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",
             params![delivery_id, session.conversation_id, session.id, watermark, json, crate::now(),owner],
         ).map_err(|_| Error::storage())?;
-        if subject.starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX) {
+        if native {
             Self::native_session_authority(&tx, subject, session_id)?;
         } else {
             crate::identity::actor_from_connection(&tx, subject)?;
