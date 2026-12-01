@@ -360,14 +360,14 @@ impl Store {
         reservation: &SipConsultationReservation,
     ) -> Result<()> {
         reservation.owner(self)?;
-        let _held = self.acquire_authority(
+        let writer = self.acquire_authority(
             &[AuthorityScope::conversation(
                 &reservation.origin.request.conversation_id,
                 AuthorityMode::Write,
             )?],
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
         )?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&writer)?;
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
