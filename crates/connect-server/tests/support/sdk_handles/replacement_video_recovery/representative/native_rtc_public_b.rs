@@ -968,7 +968,8 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
             assert_eq!(clients[0].conversation_by_id(conversation.id().clone()).session_by_id(sessions[1].id().clone()).refresh(fresh_until(cutoff)).await.unwrap().id,sessions[1].id().clone());
         }
-        if hold_first_completion {
+        let revocation_started_ms = if hold_first_completion {
+            let started = wall_millis();
             let store = f.server.store.clone();
             let admin = f.admin.clone();
             let key = target.credential.clone();
@@ -985,8 +986,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     panic!("actual successor credential revocation exceeded the original cutoff: {error}");
                 }
             }
-        }
-        publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED}));
+            Some(started)
+        } else { None };
+        publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED,"revocation_started_ms":revocation_started_ms}));
         if hold_first_completion {
             let revoked = read_browser_file(&directory,"exact-revocation",runner.as_mut().unwrap(),cutoff).await;
             assert_eq!(revoked["target"],candidate);

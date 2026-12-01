@@ -49,7 +49,7 @@ try{
   const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
   assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name)));
   assert.equal(value.operation_id,spec.operationId);assert.ok(remainingMs>0&&remainingMs<=8000);
-  await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);
+  await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);return ack;
  });
  await page.exposeFunction('mixedFirstCompletionHeld',async remainingMs=>{
   assert.equal(engine,'firefox');assert.equal(spec.holdFirstCompletion,true);assert.ok(remainingMs>0&&remainingMs<=8000);
@@ -82,7 +82,7 @@ try{
   let moveUntil=0,delayedReady=null;
   const isolation={}, negotiations=[];
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
-  let markEarlyRender,assertPrivatePreview;
+  let markEarlyRender,assertPrivatePreview,physicalClosure,revocationVerified=false;
   const earlyRenderArmed=spec.holdFirstCompletion?new Promise(resolve=>{markEarlyRender=resolve;}):null;
   function selectPublicRelease(release,phase,source,target){
    check(release?.operation_id===spec.operationId&&release.operation_record_id===phase.operation_record_id&&release.target_connection_id===target&&release.source_cut_id===phase.source_cut_id,'signed final release belongs to current move');
@@ -128,7 +128,16 @@ try{
      rtcEvidence('remote-description-applied');return applied;
     }catch(error){rtcEvidence('remote-description-'+String(error?.name??'error').slice(0,40));throw error;}
   };
-  BrowserRtcConnection.beginReplacement=function(...args){check(!arming,'same synchronous original constructor');arming=args[1].connectionId;try{return begin.apply(this,args);}finally{arming=null;}};
+  BrowserRtcConnection.beginReplacement=function(...args){
+   check(!arming,'same synchronous original constructor');arming=args[1].connectionId;
+   try{
+    const begun=begin.apply(this,args);
+    if(spec.holdFirstCompletion)begun.owner.onClose(error=>{
+     physicalClosure={connectionId:args[1].connectionId,at:performance.timeOrigin+performance.now(),error};
+    });
+    return begun;
+   }finally{arming=null;}
+  };
   HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){const element=this;return nativeFrame.call(element,function(now,metadata){try{const tracks=element.srcObject instanceof MediaStream?element.srcObject.getVideoTracks():[];if(tracks.length===1){const track=tracks[0],found=peer?.getTransceivers().filter(t=>t.receiver.track===track)??[];check(found.length===1,'actual original receiver per decoded element');let old=decoded.get(track);if(!old){old={element,track,transceiver:found[0],count:0};decoded.set(track,old);}check(old.element===element&&old.transceiver===found[0],'same original decoder element');old.count++;old.displayedRtp=metadata.rtpTimestamp;callbacks++;}}catch(e){failures.push(String(e.message));}return callback.call(element,now,metadata);});};
   CanvasRenderingContext2D.prototype.drawImage=function(source,...args){if(this.canvas===publicCanvas){try{check(warmed&&source===warmed.element&&warmed.transceiver.receiver.track===warmed.track,'SAME warmed B native element is publicly adopted');if(publicRelease){
        const timestamp=warmed.displayedRtp;
@@ -363,15 +372,17 @@ try{
    check(client.transport.physicalEpoch===originalEpoch,'SAME original target control socket remains current');
    await client.conversations.byId(input.conversation_id).refresh(opts());
    const report={signed_receiver_video_release:latest.receiver_video_release,...(publicRelease?{receiver_release:{source_cut_id:publicRelease.source_cut_id,original_frame:publicRelease.original_frame,floor:publicRelease.floor,first_displayed_rtp:firstDisplayedRtp,last_displayed_rtp:lastDisplayedRtp}}:{}),...(spec.holdHandoffBoundaries?{isolation}:{}),operation_id:spec.operationId,target:prepared.connection.id,source:input.source,activated:latest.webrtc_public_video_phase,same_warmed_element:true,native_mid:warmed.transceiver.mid,decoded_callbacks:callbacks,public_draws:publicDraws,video_frames:videoFrames,changing_video_frames:changingVideo,audio_samples:audioSamples,audio_identity_hz:spec.expectedAudioHz,audio_source_identity_profile:'connect/decoded-tone-recognition/2',audio_sample_measurement:pcmLedger.report(),audio_min_explained_energy_fraction:minAudioExplainedEnergy,video_identity_luma:spec.expectedVideoLuma};
-   await globalThis.mixedCheckpoint('public-rendered',report,opts().timeoutMs);
+   const renderedAck=await globalThis.mixedCheckpoint('public-rendered',report,opts().timeoutMs);
    if(spec.holdFirstCompletion){
-    while(!(capture.closed&&renderer.diagnostics.closed&&peer.connectionState==='closed')){remaining();await pause();}
+    while(!(physicalClosure&&capture.closed&&renderer.diagnostics.closed&&peer.connectionState==='closed')){remaining();await pause();}
+    check(Number.isFinite(renderedAck.revocation_started_ms)&&physicalClosure.connectionId===prepared.connection.id&&physicalClosure.at>=renderedAck.revocation_started_ms,'same actual Firefox physical closure follows the exact credential revocation');
     const before={draws:publicDraws,frames:videoFrames,samples:audioSamples};
     await globalThis.mixedCheckpoint('exact-revocation',{
      operation_id:spec.operationId,record_id:publicRelease.operation_record_id,target:prepared.connection.id,
      rtc_state:peer.connectionState,capture_closed:capture.closed,renderer_closed:renderer.diagnostics.closed,
     },opts().timeoutMs);
     check(publicDraws===before.draws&&videoFrames===before.frames&&audioSamples===before.samples,'revoked physical owner emits no public output while disjoint Session advances');
+    revocationVerified=true;
    }
    if(spec.returnEndpoint) {
     // The current Firefox connection signs its own return command. The Rust
@@ -410,7 +421,20 @@ try{
    if(timer)clearInterval(timer);
    try{capture?.close();}catch(e){failures.push(String(e.message));}
    try{renderer?.close();}catch(e){failures.push(String(e.message));}
-   if(renderer){try{await renderer.retirement;await renderer.finished;}catch(e){failures.push(String(e.message));}}
+   if(renderer){
+    try{await renderer.retirement;}catch(error){failures.push(String(error.message));}
+    try{await renderer.finished;}catch(error){
+     const causal=physicalClosure?.error;
+     const cause=causal?.kind??causal?.code;
+     // The exact observed physical owner can surface its credential/transport
+     // closure on finished. Unrelated media or cleanup errors still fail.
+     const credentialClosure=(cause==='refused'&&[401,403].includes(causal?.problem?.code))||['authentication','unauthorized','forbidden'].includes(cause);
+     const expected=revocationVerified&&((credentialClosure&&error.kind==='authentication')||
+      (cause==='cancelled'&&error.kind==='cancelled')||
+      (['transport','transport-uncertain','closed'].includes(cause)&&error.kind==='transport-uncertain'));
+     if(!expected)failures.push(String(error.message));
+    }
+   }
    if(observer){try{await observer.close();}catch(e){failures.push(String(e.message));}}
    await retainPcm('closed');
    if(oscillator){try{oscillator.stop();oscillator.disconnect();}catch(e){failures.push(String(e.message));}}
