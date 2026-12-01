@@ -6,7 +6,7 @@ use rvoip_core::{
     ids::ParticipantId,
     participant_transitions::{ParticipantChange, ParticipantMutation},
     staged_streams::{MediaActivation, MediaOwner, StreamController},
-    stream_lifecycle::ReadyMediaBinding,
+    stream_lifecycle::{Medium, ReadyMediaBinding},
 };
 use std::collections::BTreeSet;
 
@@ -391,7 +391,13 @@ impl Runtime {
         }
         // All newly acquired readers disappear here, before idle monitoring.
         drop(invocation);
-        if !handoff_preparation {
+        let has_rtp = ready.bindings.iter().any(|binding| {
+            matches!(
+                binding.negotiated.requested.medium,
+                Medium::Audio | Medium::Video | Medium::Screen
+            )
+        });
+        if !handoff_preparation && has_rtp {
             // The original SDP and Core admission already ran. A busy
             // metadata read may only retry the installed RTP publication.
             tokio::select! { biased;
