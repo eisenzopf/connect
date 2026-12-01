@@ -17,6 +17,9 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Self::from_store(dir, store)
+    }
+    fn from_store(dir: tempfile::TempDir, store: Store) -> Self {
         let a = store.create_identity("a").unwrap().id;
         let b = store.create_identity("b").unwrap().id;
         let scope = RecordScope {
@@ -65,6 +68,27 @@ impl Fixture {
             handle,
         }
     }
+    fn end_session(&self) {
+        let writer = self
+            .store
+            .stable_authority(&AuthorityWait::new(Duration::from_secs(2)), || {
+                let connection = self.store.connection()?;
+                crate::authority_admission::conversation_scopes(
+                    &connection,
+                    &self.scope.conversation_id,
+                    AuthorityMode::Write,
+                )
+            })
+            .unwrap();
+        self.store
+            .connection_with_authority(&writer)
+            .unwrap()
+            .execute(
+                "UPDATE sessions SET state='ended' WHERE id=?1",
+                [&self.scope.session_id],
+            )
+            .unwrap();
+    }
     fn prepare(&self) -> String {
         self.store
             .prepare_record_retention(&self.uuid, 200, |_, _, _, _| Ok(Some(Decision::Delete)))
@@ -93,27 +117,7 @@ fn terminal_policy_freezes_before_materialization_and_survives_configuration_cha
         ..Default::default()
     };
     f.store.configure_record_retention(&policy).unwrap();
-    {
-        let writer = f
-            .store
-            .stable_authority(&AuthorityWait::new(Duration::from_secs(2)), || {
-                let connection = f.store.connection()?;
-                crate::authority_admission::conversation_scopes(
-                    &connection,
-                    &f.scope.conversation_id,
-                    AuthorityMode::Write,
-                )
-            })
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE sessions SET state='ended' WHERE id=?1",
-                [&f.scope.session_id],
-            )
-            .unwrap();
-    }
+    f.end_session();
     f.store
         .configure_record_retention(&Policy::default())
         .unwrap();
@@ -142,6 +146,59 @@ fn terminal_policy_freezes_before_materialization_and_survives_configuration_cha
     invalid.metadata = Lifetime::After { seconds: 0 };
     assert!(f.store.configure_record_retention(&invalid).is_err());
 }
+#[test]
+fn ephemeral_record_retention_caps_default_and_configured_terminal_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ephemeral-state");
+    let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+    let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    let configured: String = store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT policy_json FROM record_retention_settings WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let default: Policy = serde_json::from_str(&configured).unwrap();
+    for lifetime in [
+        default.metadata,
+        default.transcript,
+        default.recorded_media,
+        default.provider_reference,
+    ] {
+        assert_eq!(lifetime, Lifetime::After { seconds: 3600 });
+    }
+
+    let f = Fixture::from_store(dir, store);
+    f.store
+        .configure_record_retention(&Policy {
+            name: "mixed-lifetimes".into(),
+            metadata: Lifetime::After { seconds: 60 },
+            transcript: Lifetime::After { seconds: 7200 },
+            ..Default::default()
+        })
+        .unwrap();
+    f.end_session();
+    f.store
+        .configure_record_retention(&Policy::default())
+        .unwrap();
+    let uuid = f.store.pending_record_intents(1).unwrap().pop().unwrap();
+    let original = super::super::outcomes::intent(&f.store.connection().unwrap(), &uuid)
+        .unwrap()
+        .unwrap()
+        .retention;
+    assert_eq!(original.metadata, Lifetime::After { seconds: 60 });
+    for lifetime in [
+        original.transcript,
+        original.recorded_media,
+        original.provider_reference,
+    ] {
+        assert_eq!(lifetime, Lifetime::After { seconds: 3600 });
+    }
+}
+
 #[test]
 fn original_decision_cutoff_and_id_recover_after_restart_without_reselection_or_duplicate_journal()
 {

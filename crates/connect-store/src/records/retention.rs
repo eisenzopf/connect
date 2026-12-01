@@ -91,6 +91,40 @@ fn owner(c: &Connection, uuid: &str) -> Result<RecordScope> {
     )
     .map_err(|_| Error::storage())
 }
+pub(crate) fn write_policy(
+    c: &Connection,
+    policy: &connect_protocol::record_retention::Policy,
+    ephemeral: bool,
+) -> Result<()> {
+    use connect_protocol::record_retention::Lifetime;
+
+    policy.validate()?;
+    let mut effective = policy.clone();
+    if ephemeral {
+        let maximum = crate::authority_writer_boundary::history_retention::MINIMUM_AGE as u32;
+        let mut capped = false;
+        for lifetime in [
+            &mut effective.metadata,
+            &mut effective.transcript,
+            &mut effective.recorded_media,
+            &mut effective.provider_reference,
+        ] {
+            if lifetime.seconds().is_none_or(|seconds| seconds > maximum) {
+                *lifetime = Lifetime::After { seconds: maximum };
+                capped = true;
+            }
+        }
+        if capped {
+            effective.name = "connect-ephemeral-bounded-v1".into();
+        }
+    }
+    c.execute(
+        "UPDATE record_retention_settings SET policy_json=?1 WHERE singleton=1",
+        [serde_json::to_string(&effective).map_err(|_| Error::storage())?],
+    )
+    .map_err(|_| Error::storage())?;
+    Ok(())
+}
 impl Store {
     /// Trusted protected installation configuration, never a client capability.
     /// This only selects policy for future terminal transactions.
@@ -98,14 +132,8 @@ impl Store {
         &self,
         policy: &connect_protocol::record_retention::Policy,
     ) -> Result<()> {
-        policy.validate()?;
         let c = self.connection()?;
-        c.execute(
-            "UPDATE record_retention_settings SET policy_json=?1 WHERE singleton=1",
-            [serde_json::to_string(policy).map_err(|_| Error::storage())?],
-        )
-        .map_err(|_| Error::storage())?;
-        Ok(())
+        write_policy(&c, policy, self.is_ephemeral())
     }
     /// Pending decisions take priority over new due work. At most 32 records.
     pub fn pending_record_retention(&self, limit: usize, cutoff: i64) -> Result<Vec<String>> {

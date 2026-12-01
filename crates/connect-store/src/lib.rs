@@ -755,6 +755,9 @@ impl Store {
             "../migrations/135_runtime_history_retention.sql"
         ))
         .map_err(|_| Error::storage())?;
+        if database.is_memory() {
+            records::retention::write_policy(&tx, &Default::default(), true)?;
+        }
         authority_writer_boundary::schema::install(&tx)?;
         tx.commit().map_err(|_| Error::storage())?;
         let store =
