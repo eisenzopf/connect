@@ -211,7 +211,14 @@ async fn canonical_ephemeral_state_is_lost_after_abrupt_process_exit() {
         .unwrap()
         .local_addr()
         .unwrap();
-    canonical_init::initialize(&config_directory, false, address).unwrap();
+    canonical_init::initialize_signed(
+        &config_directory,
+        false,
+        address,
+        None,
+        SigningAlgorithm::ES256,
+    )
+    .unwrap();
     let config_path = config_directory.join("server.toml");
     let mut config = CanonicalServerConfig::load(&config_path).unwrap();
     config.database = config_directory.join("memory.sqlite3");
