@@ -503,3 +503,19 @@ pub(crate) mod roles;
 
 #[cfg(test)]
 mod writer_boundary;
+
+#[cfg(test)]
+fn record_fixture_writer<'a>(
+    store: &'a Store,
+    conversation: &str,
+    new_identities: &[&str],
+) -> crate::installation_ownership::ConnectionGuard<'a> {
+    let mut scopes = crate::authority_admission::conversation_scopes(
+        &store.connection().unwrap(),
+        conversation,
+        AuthorityMode::Write,
+    ).unwrap();
+    scopes.extend(new_identities.iter().map(|id| AuthorityScope::identity(id, AuthorityMode::Write).unwrap()));
+    let proof = store.acquire_authority(&scopes, &AuthorityWait::new(Duration::from_secs(2))).unwrap();
+    store.connection_with_authority(&proof).unwrap()
+}
