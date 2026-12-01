@@ -70,9 +70,14 @@ impl Fixture {
         store: &'a Store,
         scopes: &[AuthorityScope],
     ) -> crate::installation_ownership::ConnectionGuard<'a> {
+        // Synthetic setup creates cold scope files, independently of the
+        // production startup operation and its unchanged admission deadline.
+        let began = std::time::Instant::now();
         let guard = store
-            .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+            .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(10)))
+            .unwrap_or_else(|error| {
+                panic!("fixture writer for {} scopes after {:?}: {error}", scopes.len(), began.elapsed())
+            });
         store.connection_with_authority(&guard).unwrap()
     }
     fn change(&self, rows: Range<usize>) -> crate::installation_ownership::ConnectionGuard<'_> {
