@@ -318,6 +318,14 @@ pub(in super::super) async fn paused(
         decoded_readiness::verify_received_fixture_pixels(&outbound).await;
         decoded_readiness::verify_received_fixture_pixels(&inbound).await;
         *original_video_sequence = original_video_sequence.wrapping_add(29);
+        // The genuine VP8 decoder returns once its requested frame is complete;
+        // the exercised sender can still have later fragments queued. Keep the
+        // exact negotiated video handles through this AV-to-audio fixture
+        // boundary instead of handing those packets to an audio-only probe.
+        // This drain earns no decode or continuity credit and rejects unknown
+        // handles, just like the explicit-video continuation case above.
+        av::drain_exercised_video(&mut retained[0], retained_receiver).await;
+        av::drain_exercised_video(&mut rest[1], replacement_receiver).await;
         unpublished(f, candidate, &current.record_id);
         sql.execute_batch("ROLLBACK").unwrap();
         drop(held);
