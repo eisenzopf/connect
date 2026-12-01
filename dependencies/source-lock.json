@@ -3652,7 +3652,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-isolate-directional-crypto-and-route-ownership.patch",
-      "sha256": "021d0ff503380255367b2abf8e1cc909d4046d1b50aa82fe08e29824aff1a5e7",
+      "sha256": "8530d31276dc99a0728bf206430a392e9f1fe24c9d2fe1ac2a3f3576d17c1dcf",
       "source": "G6-058 RA04 atomic directional crypto and exact negotiated tuple publication, state-preserving joint rollback, nonwaiting final media admission, and pre-crypto route ownership for symmetric RTP and queued authenticated RTCP."
     },
     {

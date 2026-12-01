@@ -1254,6 +1254,15 @@ diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/
      use super::*;
      use crate::packet::RtpHeader;
      use bytes::Bytes;
+@@ -2351,7 +2218,7 @@
+             .expect("rtcp event");
+ 
+         match event {
+-            RtpEvent::RtcpReceived { data, source } => {
++            RtpEvent::RtcpReceived { data, source, .. } => {
+                 assert_eq!(data, packet);
+                 assert_eq!(source, sender.local_addr().unwrap());
+             }
 @@ -2574,16 +2441,14 @@
              .await
              .expect_err("a rejected replacement must retire older rollback authority");
@@ -1285,6 +1294,7 @@ diff --git a/crates/media/rtp-core/src/transport/udp.rs b/crates/media/rtp-core/
  
      #[tokio::test]
 diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media/rtp-core/src/transport/udp_ownership.rs
+new file mode 100644
 --- /dev/null
 +++ b/crates/media/rtp-core/src/transport/udp_ownership.rs
 @@ -0,0 +1,613 @@
@@ -1902,6 +1912,7 @@ diff --git a/crates/media/rtp-core/src/transport/udp_ownership.rs b/crates/media
 +    }
 +}
 diff --git a/crates/media/rtp-core/src/transport/udp_ownership_tests.rs b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
+new file mode 100644
 --- /dev/null
 +++ b/crates/media/rtp-core/src/transport/udp_ownership_tests.rs
 @@ -0,0 +1,708 @@
