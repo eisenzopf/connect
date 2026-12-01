@@ -30,3 +30,15 @@ Suggested Store shape uses a typed `NativeRtpFormat` and `NativeEstablishedRtpFo
 - Run the focused signed Native integration fixture locally after the current baseline proof. Keep WebRTC, WebTransport, SIP, and the full transport matrix outside this change.
 
 The selected-format work requires a coordinated Core and Service change. Keeping only a narrower Store comparison would still suspend routes on unrelated commit-hook keys. Deriving destination audio from the publisher codec would grant the wrong output after transcoding.
+
+## Implementation and verification
+
+- Store indexes installed RTP authority by the exact enabled medium and normalized codec. The Trigger checks the actual UPSERT UPDATE branch and confirms a collision only when SQLite inserts a replacement. Converting the trigger definitions recognizes the preceding RTP ceiling schema before opening a runtime owner.
+- Core supplies the actual publisher ingress and receiver output Port with its transport, stream and connection generations, and negotiated format. Service uses that witness both to construct the grant and to match the packet. The same version of the Port must be selected at the Core boundary.
+- Ordinary preparation stages new and retained directed pairs before draining the old Port. A mixed audio receiver keeps its own output format. A direct route requires a compatible receiver for the new codec before Core can retire its old compatible Port.
+- The managed cut stages separate selected codec permissions under the original Started scene Read and publishes them with Core's existing shared release. Historical receipt settlement has its own exact owner marker. A receive-only endpoint can own a settled replacement without gaining publisher permission.
+- QUIC, WebRTC, and WebTransport use the same Store footprint and Core Port check after their own signed and transport-specific admission. SIP and its mixed routes use the separately implemented SIP authority and require separate evidence.
+
+The focused Store test on `ba0581a4` verified selected Opus ingress and PCMU egress across unused PCMA UPDATE and UPSERT, an ignored multirow insert, rollback, and selected PCMU removal during held SQL and signaling. A real replacement row also fenced the selected route with recursive DELETE triggers disabled. The same Store build lineage passed 27 writer boundary tests and two retention tests. Both reconnect tests that originally failed passed after their fixture settled prior participant departures in `662c8dcd`.
+
+The private dependency preparation succeeded for the Native and browser candidates. The initial integrated checks exposed a lease wrapper dereference error and a borrowed control lease across an asynchronous retry. The source includes both fixes. The combined local build, decoded transcoding and staging regressions, held-signaling RTCP checks, and signed transport fixtures still require run evidence.
