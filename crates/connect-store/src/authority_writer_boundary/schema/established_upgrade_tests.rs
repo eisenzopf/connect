@@ -80,3 +80,131 @@ fn incomplete_writer_programs_do_not_get_repaired_as_predecessor() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[test]
+fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, program) in [
+        ("selected", WriterPrograms::SelectedRtp),
+        ("sip", WriterPrograms::SelectedSip),
+        ("private", WriterPrograms::PrivateRtp),
+    ] {
+        let path = dir.path().join(format!("{name}.sqlite3"));
+        let store = Store::initialize(&path, Limits::default()).unwrap();
+        let identity = store.create_identity(name).unwrap();
+        drop(store);
+        let c = Connection::open(&path).unwrap();
+        let current = definitions(&c, WriterPrograms::Current).unwrap();
+        let predecessor = definitions(&c, program).unwrap();
+        replace_changed(&c, &current, &predecessor).unwrap();
+        assert!(validate(&c).is_err());
+        validate_programs(&c, &predecessor).unwrap();
+        drop(c);
+
+        let store = Store::open(&path, Limits::default()).unwrap();
+        let c = store.connection().unwrap();
+        validate_programs(&c, &current).unwrap();
+        let actual: String = c
+            .query_row(
+                "SELECT alias FROM identities WHERE id=?1",
+                [&identity.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(actual, name);
+    }
+}
+
+#[test]
+fn mixed_or_unknown_writer_sql_is_refused_without_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    let current = definitions(&c, WriterPrograms::Current).unwrap();
+    let sip = definitions(&c, WriterPrograms::SelectedSip).unwrap();
+    let selected = definitions(&c, WriterPrograms::SelectedRtp).unwrap();
+    let private = definitions(&c, WriterPrograms::PrivateRtp).unwrap();
+    replace_changed(&c, &current, &sip).unwrap();
+
+    let altered = "connect_writer_native_private_lifetimes_update";
+    let private_sql = private.iter().find(|(name, _, _)| name == altered).unwrap();
+    let baseline_sql = sip.iter().find(|(name, _, _)| name == altered).unwrap();
+    assert_ne!(baseline_sql.2, private_sql.2);
+    c.execute_batch(&format!(
+        "DROP TRIGGER {}; {}",
+        identifier(altered).unwrap(),
+        private_sql.2
+    ))
+    .unwrap();
+    assert!(Store::open(&path, Limits::default()).is_err());
+    validate_programs(&c, &current).unwrap_err();
+    validate_programs(&c, &selected).unwrap_err();
+    validate_programs(&c, &sip).unwrap_err();
+    let actual: String = c
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name=?1",
+            [altered],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(actual, private_sql.2);
+
+    c.execute_batch(&format!(
+        "DROP TRIGGER {}; {}",
+        identifier(altered).unwrap(),
+        baseline_sql.2
+    ))
+    .unwrap();
+    validate_programs(&c, &sip).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER connect_writer_unknown AFTER INSERT ON journal BEGIN SELECT 1; END",
+    )
+    .unwrap();
+    assert!(Store::open(&path, Limits::default()).is_err());
+    let extra_count: usize = c
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name='connect_writer_unknown'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(extra_count, 1);
+}
+
+#[test]
+fn combined_program_upgrade_rolls_back_earlier_replacements_when_later_ddl_fails() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollback.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    let current = definitions(&c, WriterPrograms::Current).unwrap();
+    let previous = definitions(&c, WriterPrograms::SelectedRtp).unwrap();
+    replace_changed(&c, &current, &previous).unwrap();
+    let successful_ddl = Arc::new(AtomicUsize::new(0));
+    let observed = successful_ddl.clone();
+    c.authorizer(Some(move |request: AuthContext<'_>| match request.action {
+        AuthAction::CreateTrigger { trigger_name, .. } => {
+            // By this point the same transaction has replaced earlier trigger
+            // programs. Refuse the real next CREATE, then inspect persisted SQL.
+            if trigger_name == "connect_writer_native_private_lifetimes_update" {
+                Authorization::Deny
+            } else {
+                observed.fetch_add(1, Ordering::Relaxed);
+                Authorization::Allow
+            }
+        }
+        _ => Authorization::Allow,
+    }));
+    let owner = InstallationOwnership::acquire(&path).unwrap();
+    assert!(validate_or_upgrade(&c, || Ok(owner.clone())).is_err());
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+    assert!(successful_ddl.load(Ordering::Relaxed) > 0);
+    validate_programs(&c, &previous).unwrap();
+    assert!(validate_programs(&c, &current).is_err());
+    validate_or_upgrade(&c, || Ok(owner.clone())).unwrap();
+    validate_programs(&c, &current).unwrap();
+}
