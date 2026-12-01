@@ -108,3 +108,35 @@
      }
      /// Exact metadata-only bank requested by the private final audience turn.
      /// This neither checks nor confers permission or a physical resource grant.
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -527,6 +527,17 @@
+                 Ok(facts)=>break facts,Err(ParticipantControlError::Media(StreamControlError::MetadataBusy))=>{assert!(tokio::time::Instant::now()<command.until);tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_millis(1)).min(command.until)).await;},Err(error)=>panic!("actual Handoff capture refused: {error:?}"),
+             }};
+             let mut prepared=room.orch.prepare_staged_managed_cut(facts).await.unwrap();
++            let selected=prepared.try_final_handoff_packet_requirements().unwrap();
++            let pairs=selected.replacement_rtp_edges.iter().map(|edge|(edge.target.connection.clone(),edge.source.connection.clone())).collect::<BTreeSet<_>>();
++            let mut expected=BTreeSet::from([(retained.clone(),admitted.clone()),(admitted.clone(),retained.clone())]);
++            if disposition==OldHandoffDisposition::Observer { expected.extend([(old.clone(),retained.clone()),(old.clone(),admitted.clone())]); }
++            assert_eq!(pairs,expected,"actual prepared public handoff ports must match its directed plan");
++            let publishers=selected.replacement_rtp_publishers.iter().map(|port|port.connection.clone()).collect::<BTreeSet<_>>();
++            assert_eq!(publishers,BTreeSet::from([retained.clone(),admitted.clone()]),"outgoing observer never retains publisher authority");
++            for edge in &selected.replacement_rtp_edges {
++                assert!(edge.target.matches(edge.target.transport,&edge.target.binding));
++                assert!(edge.source.matches(edge.source.transport,&edge.source.binding));
++            }
+             let witness=HandoffCurrent::capture(&room,&command);let cancel=CancellationToken::new();
+             let role=command.authority(&ParticipantHandoffScope {conversation:&room.conversation,session:&room.session,principal:&outgoing.principal,plan:&plan}).unwrap();
+             let hold=hold_model(&room);
+@@ -550,6 +561,11 @@
+             room.orch.finish_managed_cut_publication(post).await.unwrap();
+             assert_eq!(room.orch.session_of(&old),if disposition==OldHandoffDisposition::Leave {None}else{Some(room.session.clone())});
+             assert_eq!(room.orch.session_of(&admitted),Some(room.session.clone()));
++            room.nodes.get_mut(&admitted).unwrap().publish(4310).unwrap();
++            room.nodes.get_mut(&retained).unwrap().hear(4310).await;
++            room.nodes.get_mut(&retained).unwrap().publish(6110).unwrap();
++            room.nodes.get_mut(&admitted).unwrap().hear(6110).await;
++            if disposition==OldHandoffDisposition::Observer { room.nodes.get_mut(&old).unwrap().hear(6110).await; }
+         }).await;
+         let clean=room.close_originals().await.into_iter().all(|value|value);
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);

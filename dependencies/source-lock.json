@@ -3669,7 +3669,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-stage-public-handoff-rtp.patch",
-      "sha256": "a8f951095a841dcccb68fd19561cffc57499a963897f8602be23a8a0b5f13e7f",
+      "sha256": "eeaf0cccef959e4a47480b37e8abdb5248c0d3f9df3720e693ba9ab1114e107c",
       "source": "G6-058 capture actual selected handoff RTP ports before the single Core publication, so public successors carry installed authority independent of receipt writers."
     }
   ]
