@@ -144,3 +144,71 @@ fn installed_handoff_observer_never_becomes_a_source_and_exact_codec_is_required
         .stage_native_handoff_rtp_cut(&admission, &cut, vec![wrong])
         .is_err());
 }
+
+#[test]
+fn settled_handoff_installs_new_selected_rtp_for_exact_current_directions() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let receipt = handoff_roles::capture(&f, &sources, &origin, OutgoingDisposition::Observe);
+    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+
+    let mut bindings = Vec::new();
+    for (receiver, publisher) in [(1, 2), (2, 1), (0, 1)] {
+        let route = request(&sources, receiver, Some(publisher));
+        let read = f
+            .store
+            .try_native_media_read_for_selected_rtp(&route.target, route.source.as_deref())
+            .unwrap();
+        let temporary_cutoff = read.expires_at();
+        let installed = f
+            .store
+            .try_install_native_selected_rtp_with_read(
+                &route.target,
+                route.source.as_deref(),
+                &read,
+                &route.footprint,
+                |facts| {
+                    assert!(facts.expires_at() > temporary_cutoff + 10);
+                    assert_eq!(
+                        facts.target().runtime_connection_id,
+                        route.target.runtime_connection_id()
+                    );
+                    assert_eq!(facts.target().presence_role == "observer", receiver == 0);
+                    assert!(!facts.target().handoff_preparation);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        bindings.push(installed);
+    }
+    for (receiver, publisher) in [(1, Some(0)), (0, None)] {
+        let route = request(&sources, receiver, publisher);
+        assert!(f
+            .store
+            .try_install_native_selected_rtp(
+                &route.target,
+                route.source.as_deref(),
+                &route.footprint,
+                |_| Ok(()),
+            )
+            .is_err());
+    }
+    let writer = f.controlled_conversation_writer(0);
+    let mut c = f.store.connection_with_authority(&writer).unwrap();
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(bindings.iter().all(|route| route.packet_epoch().current()));
+    tx.commit().unwrap();
+    drop(c);
+    drop(writer);
+
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    assert!(!bindings[0].packet_epoch().current());
+    assert!(!bindings[1].packet_epoch().current());
+    assert!(
+        bindings[2].packet_epoch().current(),
+        "revoking an endpoint must preserve a separately selected directed pair"
+    );
+}

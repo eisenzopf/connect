@@ -79,6 +79,7 @@ impl Policy {
                 staged: AtomicBool::new(true),
             }),
             routes: Vec::new(),
+            sip: Vec::new(),
         };
         for (((target_id, source_id, _), selection), permit) in grouped.into_iter().zip(permits) {
             let target_entry = entries

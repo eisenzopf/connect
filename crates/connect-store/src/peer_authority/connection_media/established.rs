@@ -346,7 +346,7 @@ pub(super) struct Seal {
     target: NativeMediaOrigin,
     source: Option<NativeMediaOrigin>,
     keys: BTreeSet<Key>,
-    replacement: Option<Arc<NativeReplacementActivation>>,
+    replacement: Option<Arc<replacement_cut::ReplacementRoute>>,
     private: Option<Arc<NativePrivateConsultationSeal>>,
     private_replacement: Option<Arc<private_replacement::PrivateReplacement>>,
     private_return: Option<Arc<private_return::PrivateReturn>>,
@@ -360,15 +360,26 @@ impl Seal {
         source: Option<&NativeMediaOrigin>,
         read: &NativeMediaRead,
     ) -> Result<Arc<Self>> {
+        let handoff = handoff_cut::HandoffSeal::settled(store, c, target, &read.owner)?;
         let CheckedFacts {
             captured,
             scopes,
             keys,
             ..
-        } = Capture::checked(store, c, target, source, &read.owner)?;
+        } = match &handoff {
+            Some(handoff) => handoff.checked_route(store, c, target, source, &read.owner)?,
+            None => Capture::checked(store, c, target, source, &read.owner)?,
+        };
+        let held_rights = |view: &PeerConnectionProjection| {
+            if handoff.is_some() {
+                Rights::capture(&handoff_cut::HandoffSeal::public_projection(view))
+            } else {
+                Rights::capture(view)
+            }
+        };
         if !store.authority_covers(read.interval(), &scopes)
-            || captured.target != Rights::capture(read.target())?
-            || captured.source != read.source().map(Rights::capture).transpose()?
+            || captured.target != held_rights(read.target())?
+            || captured.source != read.source().map(held_rights).transpose()?
             || captured.expires_at < read.expires_at()
         {
             return Err(Error::forbidden());
@@ -382,7 +393,7 @@ impl Seal {
             private: None,
             private_replacement: None,
             private_return: None,
-            handoff: None,
+            handoff,
         }))
     }
     fn selected(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Self>> {
@@ -450,11 +461,12 @@ impl Seal {
             captured: current,
             keys: current_keys,
             ..
-        } = if let Some(activation) = &self.replacement {
+        } = if let Some(replacement) = &self.replacement {
             replacement_cut::check_route(
                 store,
                 c,
-                activation,
+                &replacement.activation,
+                replacement.inherited.as_ref(),
                 &self.target,
                 self.source.as_ref(),
                 owner,
@@ -600,9 +612,20 @@ impl Store {
             return Err(Error::forbidden());
         }
         let expires_at = seal.captured.expires_at;
+        let public_target;
+        let public_source;
+        let (target, source) = if seal.handoff.is_some() {
+            public_target = handoff_cut::HandoffSeal::public_projection(read.target());
+            public_source = read
+                .source()
+                .map(handoff_cut::HandoffSeal::public_projection);
+            (&public_target, public_source.as_ref())
+        } else {
+            (read.target(), read.source())
+        };
         let payload = install(&NativeEstablishedMediaFacts {
-            target: read.target(),
-            source: read.source(),
+            target,
+            source,
             expires_at,
             may_subscribe: read.may_subscribe,
         })?;

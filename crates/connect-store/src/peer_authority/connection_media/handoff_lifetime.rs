@@ -1,5 +1,6 @@
 //! Current audio authority after an attributed native handoff, never an old
 //! execution grant. Private provenance remains retained for every other use.
+mod lineage;
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,14 @@ pub(super) fn current_except(
     origin: &NativeMediaOrigin,
     own_unpublished: Option<&str>,
 ) -> Result<Option<Current>> {
-    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=c.prepare_cached("SELECT n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,o.result_json FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND o.state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id')=?2 AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![store.runtime_epoch(),origin.connection_id(),own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))).optional().map_err(|_|Error::storage())?;
+    let ancestors = serde_json::to_string(&lineage::predecessors(
+        store,
+        c,
+        origin.connection_id(),
+        origin.generation(),
+    )?)
+    .map_err(|_| Error::storage())?;
+    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=c.prepare_cached("SELECT n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,o.result_json FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND o.state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1").and_then(|mut statement| statement.query_row(params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))).optional().map_err(|_|Error::storage())?;
     let Some((record, request, plan, selected, observed, operation, result)) = saved else {
         return Ok(None);
     };
@@ -109,9 +117,6 @@ pub(super) fn validate_physical(
         .iter()
         .map(|v| v.as_str().ok_or_else(Error::storage))
         .collect::<Result<BTreeSet<_>>>()?;
-    if !group.contains(origin.runtime_connection_id()) {
-        return Err(Error::forbidden());
-    }
     if !settled {
         let unchanged:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND topology_revision=?2 AND state IN ('accepted','ready','active'))",params![request.session_id,request.expected_revision],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !unchanged {
@@ -129,18 +134,25 @@ pub(super) fn validate_physical(
         crate::now() + 5
     };
     let mut bindings = BTreeMap::new();
+    let mut slots = Vec::new();
     for slot in selected.as_array().ok_or_else(Error::storage)? {
         let runtime = slot["runtime_connection_id"]
             .as_str()
             .ok_or_else(Error::storage)?;
         if group.contains(runtime) {
+            let current = if settled {
+                lineage::latest_slot(store, c, slot.clone())?
+            } else {
+                slot.clone()
+            };
             bindings.insert(
                 runtime.to_owned(),
-                slot["connection_id"]
+                current["connection_id"]
                     .as_str()
                     .ok_or_else(Error::storage)?
                     .to_owned(),
             );
+            slots.push((slot, current));
         }
     }
     let mut role_override = None;
@@ -149,13 +161,15 @@ pub(super) fn validate_physical(
         .payload_extensions
         .get("consultation_record_id")
         .and_then(|v| v.as_str());
-    for slot in selected.as_array().ok_or_else(Error::storage)? {
+    for (original, slot) in slots {
+        if slot["connection_id"] != origin.connection_id()
+            || slot["runtime_connection_id"] != origin.runtime_connection_id()
+        {
+            continue;
+        }
         let runtime = slot["runtime_connection_id"]
             .as_str()
             .ok_or_else(Error::storage)?;
-        if !group.contains(runtime) || slot["connection_id"] != origin.connection_id() {
-            continue;
-        }
         found = true;
         let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?;
         let pid = slot["participant_id"].as_str().ok_or_else(Error::storage)?;
@@ -177,11 +191,12 @@ pub(super) fn validate_physical(
         actor.require("connection.offer")?;
         if pid == *target_participant {
             actor.require("session.handoff")?;
-            if request
-                .payload_extensions
-                .get("policy_ref")
-                .and_then(|v| v.as_str())
-                != Some(offer.as_str())
+            if slot["connection_id"] == original["connection_id"]
+                && request
+                    .payload_extensions
+                    .get("policy_ref")
+                    .and_then(|v| v.as_str())
+                    != Some(offer.as_str())
             {
                 return Err(Error::forbidden());
             }
@@ -208,7 +223,7 @@ pub(super) fn validate_physical(
                 .ok_or_else(Error::storage)?,
         );
         scopes.push(AuthorityScope::identity(&identity, AuthorityMode::Read)?);
-        if id == origin.connection_id() && returns::describe(origin) != *slot {
+        if id == origin.connection_id() && returns::describe(origin) != slot {
             return Err(Error::forbidden());
         }
         let _ = presence;

@@ -61,7 +61,8 @@ impl Store {
         activation: Option<&NativeReplacementActivation>,
     ) -> Result<EstablishedSipPeer> {
         let (view, scopes, expires_at, may_subscribe) = if let Some(activation) = activation {
-            let checked = replacement_cut::check_route(self, c, activation, origin, None, owner)?;
+            let checked =
+                replacement_cut::check_route(self, c, activation, None, origin, None, owner)?;
             (
                 checked.target,
                 checked.scopes,

@@ -17,6 +17,58 @@ pub(crate) struct HandoffSeal {
 }
 
 impl HandoffSeal {
+    pub(super) fn settled(
+        store: &Store,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<Option<Arc<Self>>> {
+        let Some(current) = handoff_lifetime::current(store, c, origin)? else {
+            return Ok(None);
+        };
+        let saved: Option<(String, String, String, String, String, String, String)> = c
+            .query_row(
+                "SELECT n.attempt_id,n.effect_id,n.plan_digest,n.plan_json,n.selection_json,
+                        o.operation_id,o.intent_json
+                 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id
+                 JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+                 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1
+                   AND n.applied_json IS NOT NULL AND o.state='completed' AND o.result_json IS NOT NULL
+                   AND e.provider='native-handoff' AND e.state='confirmed'
+                   AND e.correlation_key=o.record_id AND e.idempotency_mode='none'
+                   AND e.attempt=1 AND e.submission_generation=1",
+                params![current.record, store.runtime_epoch()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?;
+        let (attempt, effect, digest, plan_json, selection_json, operation, request) =
+            saved.ok_or_else(Error::forbidden)?;
+        let mut request: serde_json::Value =
+            serde_json::from_str(&request).map_err(|_| Error::storage())?;
+        request["operation_id"] = serde_json::json!(operation);
+        Ok(Some(Arc::new(Self {
+            owner: Arc::downgrade(owner),
+            record: current.record,
+            attempt,
+            effect,
+            digest,
+            plan: serde_json::from_str(&plan_json).map_err(|_| Error::storage())?,
+            selection: serde_json::from_str(&selection_json).map_err(|_| Error::storage())?,
+            plan_json,
+            selection_json,
+            request: serde_json::from_value(request).map_err(|_| Error::storage())?,
+        })))
+    }
+
+    pub(super) fn public_projection(view: &PeerConnectionProjection) -> PeerConnectionProjection {
+        let mut public = view.clone();
+        public.private_consultation = None;
+        public.handoff_preparation = false;
+        public.publication_suspended = false;
+        public
+    }
+
     pub(crate) fn capture(
         store: &Store,
         record: &str,
@@ -41,7 +93,7 @@ impl HandoffSeal {
         })
     }
 
-    fn physical(
+    pub(super) fn physical(
         &self,
         store: &Store,
         c: &Connection,
@@ -98,15 +150,13 @@ impl HandoffSeal {
             settled.ok_or_else(Error::forbidden)?,
             true,
         )?;
-        let (mut view, mut scopes, expiry) = returns::handoff_facts(store, c, origin)?;
+        let (view, mut scopes, expiry) = returns::handoff_facts(store, c, origin)?;
+        let mut view = Self::public_projection(&view);
         // The exact typed cut, not a fresh generic admission, replaces this
         // operation's preparation/private audience with its selected public one.
         if let Some(role) = &life.role {
             view.presence_role.clone_from(role);
         }
-        view.private_consultation = None;
-        view.handoff_preparation = false;
-        view.publication_suspended = false;
         scopes.extend(life.scopes.iter().cloned());
         Ok((view, scopes, expiry.min(life.expires_at), life))
     }

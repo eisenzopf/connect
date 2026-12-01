@@ -1406,3 +1406,159 @@ fn exact_published_native_replacement_settles_after_original_reservation_expiry(
         .unwrap();
     assert!(route.admit().is_ok());
 }
+
+#[test]
+fn replacement_after_settled_handoff_carries_only_exact_predecessor_directions() {
+    use connect_protocol::transitions::OutgoingDisposition;
+    let disposition = OutgoingDisposition::Observe;
+    let (f, handoff_sources, handoff) = handoff_reads::fixture(disposition, [2, 1, 0], true);
+    let receipt = handoff_roles::capture(&f, &handoff_sources, &handoff, disposition);
+    f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+
+    let sources = vec![
+        handoff_sources[2].clone(), // the promoted publisher being replaced
+        handoff_sources[1].clone(), // the exact retained publisher and recipient
+        handoff_sources[0].clone(), // the previous observer may only receive
+    ];
+    let endpoint = endpoint(&f, vec!["audio".into()], "replacement");
+    let key = key(&f);
+    let revision = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT topology_revision FROM sessions WHERE id='session'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let command = TransitionCommand {
+        operation_id: "device-after-public-handoff".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(sources[0].connection_id().into()),
+        expected_revision: revision,
+        intent: TransitionIntent::Replace {
+            endpoint_id: Some(endpoint),
+            candidate_connid: None,
+            retained_connid: sources[1].connection_id().into(),
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    f.store
+        .admit_transition_command(&key, command.clone())
+        .unwrap();
+    let origin = f
+        .store
+        .native_replacement_origin(&key, command.clone())
+        .unwrap();
+    let prepared = super::super::super::allocation::prepared_target_for_scene(
+        &["session.handoff", "stream.subscribe"],
+        (f, key, command, origin, sources),
+    );
+    let m = fixture_prepared(true, prepared);
+    let store = &m.f.store;
+    let _watch = store.start_media_authorization_watcher().unwrap();
+    let original = store
+        .try_install_native_established_media(&m.sources[1], Some(&m.sources[0]), |_| {
+            Ok("incumbent")
+        })
+        .unwrap();
+    let unaffected = store
+        .try_install_native_established_media(&m.sources[2], Some(&m.sources[1]), |_| {
+            Ok("retained-to-observer")
+        })
+        .unwrap();
+    let preparation = prepare(&m);
+    let attempt = begin(&m, &preparation);
+    let candidate = attempt.activation().origin().clone();
+    let read = store
+        .try_native_replacement_commit_attempt_physical_cut(
+            &attempt.admission(),
+            &m.sources,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(2)),
+        )
+        .unwrap();
+    let request = |target: Arc<NativeMediaOrigin>, source: Arc<NativeMediaOrigin>| {
+        let audio =
+            std::collections::BTreeSet::from([
+                crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+            ]);
+        crate::NativeEstablishedRouteRequest {
+            target,
+            source: Some(source),
+            footprint: crate::EstablishedRtpFootprint {
+                target: audio.clone(),
+                source: Some(audio),
+            },
+        }
+    };
+    assert!(
+        store
+            .stage_native_quic_replacement_cut(
+                &attempt,
+                &read,
+                vec![request(candidate.clone(), m.sources[2].clone())],
+            )
+            .is_err(),
+        "the outgoing observer was never an authorized publisher"
+    );
+    let selected = store
+        .stage_native_quic_replacement_cut(
+            &attempt,
+            &read,
+            vec![
+                request(candidate.clone(), m.sources[1].clone()),
+                request(m.sources[1].clone(), candidate.clone()),
+                request(m.sources[2].clone(), candidate.clone()),
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|permit| {
+            assert!(permit.facts().expires_at() > read.expires_at());
+            permit.into_binding(())
+        })
+        .collect::<Vec<_>>();
+    let expected = attempt.expected().unwrap();
+    let observed = ready(&read, &expected);
+    let captured = attempt.committed(expected, &observed).unwrap();
+    drop(read);
+    assert_eq!(*original.admit().unwrap(), "incumbent");
+    store
+        .record_native_replacement_committed(&captured)
+        .unwrap();
+    store
+        .project_native_replacement_committed(&captured, &MetadataOnlyInstalled)
+        .unwrap();
+    assert!(!original.packet_epoch().current());
+    assert!(selected.iter().all(|route| route.packet_epoch().current()));
+
+    let direction = request(m.sources[1].clone(), candidate.clone());
+    let reinstalled = store
+        .try_install_native_selected_rtp(
+            &direction.target,
+            direction.source.as_deref(),
+            &direction.footprint,
+            |_| Ok(()),
+        )
+        .unwrap();
+    let wrong = request(candidate.clone(), m.sources[2].clone());
+    assert!(store
+        .try_install_native_selected_rtp(
+            &wrong.target,
+            wrong.source.as_deref(),
+            &wrong.footprint,
+            |_| Ok(()),
+        )
+        .is_err());
+
+    let admin = store.revalidate(&m.f.admin).unwrap();
+    store
+        .revoke(&admin, m.target_request.credentials.last().unwrap())
+        .unwrap();
+    assert!(!reinstalled.packet_epoch().current());
+    assert!(selected.iter().all(|route| !route.packet_epoch().current()));
+    assert_eq!(*unaffected.admit().unwrap(), "retained-to-observer");
+}

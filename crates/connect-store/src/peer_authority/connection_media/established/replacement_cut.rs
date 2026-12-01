@@ -46,6 +46,16 @@ type CutRoute = (
     bool,
 );
 
+pub(super) struct ReplacementRoute {
+    pub(super) activation: Arc<NativeReplacementActivation>,
+    pub(super) inherited: Option<InheritedHandoff>,
+}
+
+pub(super) struct InheritedHandoff {
+    predecessor: String,
+    handoff: Arc<handoff_cut::HandoffSeal>,
+}
+
 pub(crate) struct CutRoutes {
     activation: Arc<NativeReplacementActivation>,
     owner: std::sync::Weak<InstallationOwnership>,
@@ -74,6 +84,30 @@ impl CutRoutes {
             .existing(candidate.runtime_connection_id(), None)
             .ok_or_else(Error::forbidden)?
             .owner;
+        let preparation = scene.media().source();
+        let context = preparation.context();
+        let inherited = match preparation.selection().source() {
+            crate::NativeReplacementSourceOrigin::Native(old)
+                if Some(old.connection_id())
+                    == activation.original.request().connection_id.as_deref()
+                    && old.connection_id() == context.source_connection_id
+                    && old.runtime_connection_id() == context.source_runtime_connection_id
+                    && old.generation() == context.source_generation =>
+            {
+                handoff_cut::HandoffSeal::settled(store, c, old, owner)?.map(|handoff| {
+                    InheritedHandoff {
+                        predecessor: old.connection_id().to_owned(),
+                        handoff,
+                    }
+                })
+            }
+            crate::NativeReplacementSourceOrigin::Native(_) => return Err(Error::forbidden()),
+            crate::NativeReplacementSourceOrigin::Telephone(_) => None,
+        };
+        let replacement = Arc::new(ReplacementRoute {
+            activation: activation.clone(),
+            inherited,
+        });
         if owns_rtp_transport(&activation.target().endpoint_transport) {
             let old = &scene
                 .media()
@@ -107,7 +141,14 @@ impl CutRoutes {
                     } else {
                         Some(read.target())
                     };
-                    if peer.is_none_or(|view| Rights::capture(view).is_err()) {
+                    if peer.is_none_or(|view| {
+                        if replacement.inherited.is_some() {
+                            Rights::capture(&handoff_cut::HandoffSeal::public_projection(view))
+                                .is_err()
+                        } else {
+                            Rights::capture(view).is_err()
+                        }
+                    }) {
                         continue;
                     }
                 }
@@ -115,6 +156,7 @@ impl CutRoutes {
                     store,
                     c,
                     &activation,
+                    replacement.inherited.as_ref(),
                     target,
                     source.map(Arc::as_ref),
                     owner,
@@ -159,7 +201,7 @@ impl CutRoutes {
                     target: target.as_ref().clone(),
                     source: source.map(|origin| origin.as_ref().clone()),
                     keys,
-                    replacement: Some(activation.clone()),
+                    replacement: Some(replacement.clone()),
                     private: None,
                     private_replacement: None,
                     private_return: None,
@@ -168,9 +210,10 @@ impl CutRoutes {
                 routes.insert(key, (seal, view, source_view, may_subscribe));
             }
         }
-        let sip = sip.iter().map(|request| {
-            SipCutSeal::capture(store, c, owner, held, activation.clone(), request)
-        }).collect::<Result<Vec<_>>>()?;
+        let sip = sip
+            .iter()
+            .map(|request| SipCutSeal::capture(store, c, owner, held, activation.clone(), request))
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             activation,
             owner: Arc::downgrade(owner),
@@ -181,7 +224,9 @@ impl CutRoutes {
     }
 
     pub(crate) fn supports_sip_source(&self, runtime: &str) -> bool {
-        self.sip.iter().any(|seal| seal.request().phone.runtime_connection_id() == runtime)
+        self.sip
+            .iter()
+            .any(|seal| seal.request().phone.runtime_connection_id() == runtime)
     }
 
     pub(crate) fn permits_sip_pair(&self, target: &str, source: &str) -> bool {
@@ -194,7 +239,9 @@ impl CutRoutes {
         activation: &Arc<NativeReplacementActivation>,
         request: &crate::SipCutRequest,
     ) -> Result<crate::SipCutPermit> {
-        self.sip.iter().find(|seal| seal.matches(request, activation))
+        self.sip
+            .iter()
+            .find(|seal| seal.matches(request, activation))
             .ok_or_else(Error::forbidden)?
             .stage(store)
     }
@@ -260,6 +307,7 @@ pub(super) fn check_route(
     store: &Store,
     c: &Connection,
     activation: &NativeReplacementActivation,
+    inherited: Option<&InheritedHandoff>,
     target: &NativeMediaOrigin,
     source: Option<&NativeMediaOrigin>,
     owner: &Arc<InstallationOwnership>,
@@ -273,17 +321,28 @@ pub(super) fn check_route(
         )
         .map_err(|_| Error::storage())?;
     if materialized {
+        if let Some(inherited) = inherited {
+            return inherited
+                .handoff
+                .checked_route(store, c, target, source, owner);
+        }
         return Capture::checked(store, c, target, source, owner);
     }
     let canonical = |origin: &NativeMediaOrigin| {
         if Arc::ptr_eq(&origin.metadata, &candidate.metadata) {
             pending_candidate(store, c, activation, owner)
+        } else if let Some(inherited) = inherited {
+            let (view, scopes, expiry, _) = inherited.handoff.physical(store, c, origin, owner)?;
+            Ok((view, scopes, expiry))
         } else {
             ordinary_origin(store, c, origin)?;
             facts_for_with_runtime(store, c, origin, ReadPurpose::Media, Some(owner))
         }
     };
     let (target_view, mut scopes, mut expires_at) = canonical(target)?;
+    if inherited.is_some() && source.is_none() && target_view.presence_role == "observer" {
+        return Err(Error::forbidden());
+    }
     let may_subscribe = subscription_permission(c, target)?;
     let source_view = if let Some(source) = source {
         if !may_subscribe
@@ -293,7 +352,17 @@ pub(super) fn check_route(
             return Err(Error::forbidden());
         }
         let (view, source_scopes, until) = canonical(source)?;
-        require_current_pair(store, c, target, source, &target_view, &view)?;
+        if let Some(inherited) = inherited {
+            inherited.require_pair(store, c, candidate, target, source, owner)?;
+            require_pair_recipient_ceilings(
+                &subscription_actor(c, target)?,
+                &subscription_actor(c, source)?,
+                &target_view,
+                &view,
+            )?;
+        } else {
+            require_current_pair(store, c, target, source, &target_view, &view)?;
+        }
         scopes.extend(source_scopes);
         expires_at = expires_at.min(until);
         Some(view)
@@ -318,6 +387,37 @@ pub(super) fn check_route(
         keys,
         may_subscribe,
     })
+}
+
+impl InheritedHandoff {
+    fn require_pair(
+        &self,
+        store: &Store,
+        c: &Connection,
+        candidate: &NativeMediaOrigin,
+        target: &NativeMediaOrigin,
+        source: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<()> {
+        let (retained, old_pair) = if Arc::ptr_eq(&target.metadata, &candidate.metadata) {
+            (
+                source,
+                (self.predecessor.clone(), source.connection_id().to_owned()),
+            )
+        } else if Arc::ptr_eq(&source.metadata, &candidate.metadata) {
+            (
+                target,
+                (target.connection_id().to_owned(), self.predecessor.clone()),
+            )
+        } else {
+            return Err(Error::forbidden());
+        };
+        let (_, _, _, current) = self.handoff.physical(store, c, retained, owner)?;
+        if !current.pairs.contains(&old_pair) {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn pending_candidate(
