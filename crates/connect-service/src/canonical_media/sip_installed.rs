@@ -3,7 +3,7 @@ use super::*;
 use connect_store::{EstablishedRtpFormat, SipEstablishedMedia, SipEstablishedPacketEpoch};
 use rvoip_core::{
     orchestrator::participant_control::PeerCutPublication,
-    relationships::{BindingState, ConnectionBinding, Membership},
+    relationships::Membership,
     staged_streams::{PacketEpoch, SelectedRtpEdge, SelectedRtpPort},
     stream_lifecycle::{MediaFormat, ReadyMediaBinding},
     Transport,
@@ -33,8 +33,6 @@ struct Lease {
 }
 struct Epoch {
     authority: SipEstablishedPacketEpoch,
-    target: ConnectionBinding,
-    source: Option<ConnectionBinding>,
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
     stop: CancellationToken,
@@ -44,11 +42,6 @@ struct Epoch {
 impl Epoch {
     fn ready(&self) -> bool {
         !self.stop.is_cancelled()
-            && self.target.state() == BindingState::Active
-            && self
-                .source
-                .as_ref()
-                .is_none_or(|source| source.state() == BindingState::Active)
             && !self.target_port.is_retired()
             && self
                 .source_port
@@ -239,7 +232,7 @@ impl<'a> Requested<'a> {
         read: Option<PeerFacts<'_>>,
     ) -> connect_protocol::Result<Sides> {
         let sip_port = if self.direction == Direction::OutOfSip {
-            request
+            self
                 .source
                 .ok_or_else(connect_protocol::Error::forbidden)?
         } else {
@@ -266,7 +259,7 @@ impl<'a> Requested<'a> {
                     (self.target, true)
                 } else {
                     (
-                        request
+                        self
                             .source
                             .ok_or_else(connect_protocol::Error::forbidden)?,
                         false,
@@ -444,11 +437,6 @@ impl PacketRoutes {
             expires,
             epoch: Arc::new(Epoch {
                 authority: permit.packet_epoch(),
-                target: sides.target.connection.clone(),
-                source: sides
-                    .source
-                    .as_ref()
-                    .map(|source| source.connection.clone()),
                 target_port: request.target.clone(),
                 source_port: request.source.cloned(),
                 stop,
