@@ -289,6 +289,7 @@ def main():
     parser.add_argument("--rtc-audio-facts", action="store_true",
                         help="Opt in to bounded private WSS audio diagnostics; quality criteria are unchanged")
     parser.add_argument("--expected-revision", help="Coordinator binding for an internal full-host worker")
+    parser.add_argument("--focused-cell", action="append", help="Coordinator-only focused recovery worker selection")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") or os.environ.get("CI"):
         parser.error("This runner is for the owner's local ARM resources")
@@ -301,6 +302,18 @@ def main():
         return run(ROOT, args)
     if args.phase == "worker" and not args.expected_revision:
         parser.error("Workers require the full-run coordinator's exact candidate")
+    focused_cell = None
+    if args.focused_cell is not None:
+        from lib.transport_matrix_coordinator import FOCUSED_RECOVERY_CELLS
+        if (args.phase != "worker" or len(args.focused_cell) != 1
+                or args.focused_cell[0] not in FOCUSED_RECOVERY_CELLS
+                or not all(os.environ.get(key) for key in
+                           ("CONNECT_MATRIX_STORAGE_CONTROL", "CONNECT_MATRIX_STORAGE_TOKEN"))):
+            parser.error("One coordinator-owned focused recovery workload required")
+        focused_cell = args.focused_cell[0]
+        profiles = {("Darwin", "arm64"): "macos-arm64", ("Linux", "aarch64"): "ubuntu24-arm64"}
+        if FOCUSED_RECOVERY_CELLS[focused_cell] != profiles.get((platform.system(), platform.machine())):
+            parser.error("Focused workload assigned to the other original host")
     output = args.output.resolve()
     if not output.is_relative_to((ROOT / ".local").resolve()):
         parser.error("Results must stay under ignored .local")
@@ -312,8 +325,10 @@ def main():
     if args.expected_revision and revision != args.expected_revision:
         raise ValueError("Worker candidate differs from coordinator")
     matrix = inventory(ROOT, revision)
-    selected_ids = [cell["id"] for cell in matrix["cells"]]
+    selected_ids = [focused_cell] if focused_cell else [cell["id"] for cell in matrix["cells"]]
     matrix["execution_phase"] = args.phase
+    if focused_cell is not None:
+        matrix["focused_cell"] = focused_cell
     if args.phase == "merge":
         if not args.host_report:
             parser.error("Supply current reports from local hosts")
@@ -328,7 +343,10 @@ def main():
                               qualified_cells=0, tests_executed=False)))
         return 0
     wiring_preflight = full_run_preflight(matrix)
-    save(output / "full-run-preflight.json", wiring_preflight)
+    if focused_cell is not None:
+        wiring_preflight.update(format="connect/g6-058-focused-run-preflight/1", selected_cells=selected_ids,
+                                scope="Wiring only. A focused producer cannot qualify the full matrix.")
+    save(output / ("focused-preflight.json" if focused_cell else "full-run-preflight.json"), wiring_preflight)
     selected = select_cells(matrix, selected_ids)
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], text=True).strip():
         raise ValueError("Commit the candidate before execution")
