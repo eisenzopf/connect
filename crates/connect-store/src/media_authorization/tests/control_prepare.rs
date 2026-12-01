@@ -162,3 +162,92 @@ fn expired_or_cancelled_owner_cannot_be_prepared() {
     assert!(cancelled.admit().is_err());
     drop((expired, cancelled));
 }
+
+#[test]
+fn fresh_ordinary_publication_crosses_the_original_pending_cutoff_without_renewal() {
+    let f = Fixture::new();
+    f.registry.availability.enable().unwrap();
+    let cutoff = Instant::now() + Duration::from_millis(150);
+    let pending = f.register(cutoff);
+    f.registry.try_prepare_current(&pending).unwrap();
+    let original = pending.admit().unwrap();
+    let stamp = original.stamp();
+    let epoch = original.packet_epoch();
+    f.registry.try_stop_refresh(&pending).unwrap();
+    assert!(pending.admit_original(stamp).unwrap().current());
+
+    let ordinary = f.register(Instant::now() + Duration::from_secs(10));
+    assert!(ordinary.waiting_for_first_publication());
+    // A cold successor does not close the original already-fenced route.
+    assert!(ordinary.admit().is_err());
+    assert!(original.current() && epoch.current());
+    f.registry.try_prepare_current(&ordinary).unwrap();
+    assert!(!ordinary.waiting_for_first_publication());
+    let published = ordinary.admit().unwrap();
+    assert!(original.current() && published.current());
+    assert!(ordinary.admit_original(stamp).is_err());
+
+    until(|| Instant::now() >= cutoff);
+    assert!(!original.current() && !epoch.current());
+    assert!(pending.admit_original(stamp).is_err());
+    assert!(f.registry.try_prepare_current(&pending).is_err());
+    assert!(!pending.slot.still_registered());
+    assert!(published.current() && ordinary.admit().unwrap().current());
+}
+
+#[test]
+fn uncommitted_candidate_expires_without_publishing_ordinary_authority() {
+    let f = Fixture::new();
+    f.registry.availability.enable().unwrap();
+    let cutoff = Instant::now() + Duration::from_millis(100);
+    let pending = f.register(cutoff);
+    f.registry.try_prepare_current(&pending).unwrap();
+    let original = pending.admit().unwrap();
+    let stamp = original.stamp();
+    let ordinary = f
+        .registry
+        .register_with_hints(&[], || -> Result<Prepared<Facts>> {
+            // Normal replacement permission requires the durable committed facts.
+            Err(Error::forbidden())
+        })
+        .unwrap();
+    assert_eq!(
+        f.registry.try_prepare_current(&ordinary).unwrap_err().code,
+        "forbidden"
+    );
+    assert!(!ordinary.waiting_for_first_publication());
+    until(|| Instant::now() >= cutoff);
+    assert!(!original.current());
+    assert!(pending.admit_original(stamp).is_err());
+    assert!(f.registry.try_prepare_current(&pending).is_err());
+    assert!(ordinary.admit().is_err());
+}
+
+#[test]
+fn frozen_publication_still_obeys_the_exact_original_writer() {
+    let f = Fixture::new();
+    f.registry.availability.enable().unwrap();
+    let pending = f.register(Instant::now() + Duration::from_secs(10));
+    f.registry.try_prepare_current(&pending).unwrap();
+    let existing_io = pending.admit().unwrap();
+    let original = existing_io.packet_epoch();
+    let stamp = existing_io.stamp();
+    f.registry.try_stop_refresh(&pending).unwrap();
+    let receiver =
+        AuthorityScope::identity("distinct-current-receiver", AuthorityMode::Read).unwrap();
+    let ordinary = f.register_for(&receiver, Instant::now() + Duration::from_secs(10));
+    f.registry.try_prepare_current(&ordinary).unwrap();
+    let current = ordinary.admit().unwrap().packet_epoch();
+    // The writer drains physical IO, while the original epoch is immediately
+    // withdrawn and the independently fenced publication remains current.
+    let writer = AuthorityScope::identity("snapshot-owner", AuthorityMode::Write).unwrap();
+    assert_eq!(
+        f.manager.try_acquire(&[writer]).err().unwrap().code,
+        "authority-busy"
+    );
+    assert!(!original.current() && !existing_io.current());
+    assert!(pending.admit_original(stamp).is_err());
+    assert!(current.current() && ordinary.admit().unwrap().current());
+    drop(existing_io);
+    assert!(f.registry.try_prepare_current(&pending).is_err());
+}

@@ -322,6 +322,7 @@ struct Slot<T: SnapshotFacts> {
     id: u64,
     handles: AtomicUsize,
     generation: AtomicU64,
+    refresh_enabled: AtomicBool,
     publication: ArcSwapOption<Generation<T>>,
     refusal: ArcSwapOption<Refusal>,
     scope_hint: ArcSwapOption<Vec<AuthorityScope>>,
@@ -361,6 +362,9 @@ impl<T: SnapshotFacts> Handle<T> {
     }
     pub(crate) fn admit_original(&self, stamp: Stamp) -> Result<Lease<T>> {
         self.admit_at(Some(stamp))
+    }
+    pub(crate) fn waiting_for_first_publication(&self) -> bool {
+        self.slot.generation.load(Ordering::Acquire) == 0 && self.slot.refusal.load().is_none()
     }
     /// Lifetime observers need a definitive original refusal, not a fabricated
     /// retirement on refresh contention. This returns no new IO capability.
@@ -416,12 +420,17 @@ trait ErasedSlot: Send + Sync {
     fn revoke_refusal(&self);
     fn revoke_for(&self, scopes: &[AuthorityScope], reason: &'static str);
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>>;
+    fn still_registered(&self) -> bool;
     fn refresh_if_missing(&self, registry: &Registry);
     // Off-media scheduling metadata only. The caller owns registry.control;
     // this never admits media, acquires SQL/files or retains a positive grant.
     fn refresh_ready(&self, state: &Control) -> bool;
 }
 impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
+    fn still_registered(&self) -> bool {
+        self.refresh_enabled.load(Ordering::Acquire) || self.publication.load().is_some()
+    }
+
     fn revoke(&self, reason: &'static str, scope: Option<&'static str>) {
         let refused = self.refusal.swap(None);
         if let Some(refused) = &refused {
@@ -486,10 +495,11 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         self.scope_hint.load_full()
     }
     fn refresh_ready(&self, state: &Control) -> bool {
-        if self
-            .activation
-            .as_ref()
-            .is_some_and(|armed| !armed.load(Ordering::Acquire))
+        if !self.refresh_enabled.load(Ordering::Acquire)
+            || self
+                .activation
+                .as_ref()
+                .is_some_and(|armed| !armed.load(Ordering::Acquire))
         {
             return false;
         }
@@ -516,10 +526,11 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             || attempt.transient && Instant::now() >= attempt.retry_at
     }
     fn refresh_if_missing(&self, registry: &Registry) {
-        if self
-            .activation
-            .as_ref()
-            .is_some_and(|armed| !armed.load(Ordering::Acquire))
+        if !self.refresh_enabled.load(Ordering::Acquire)
+            || self
+                .activation
+                .as_ref()
+                .is_some_and(|armed| !armed.load(Ordering::Acquire))
         {
             return;
         }
@@ -584,7 +595,9 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                 }
                 if !transient {
                     if let Ok(state) = registry.control.lock() {
-                        if self.handles.load(Ordering::Acquire) > 0
+                        if self.refresh_enabled.load(Ordering::Acquire)
+                            && self.handles.load(Ordering::Acquire) > 0
+                            && self.publication.load().is_none()
                             && state.sequence == sequence
                             && state.writers.is_empty()
                             && !state.external_busy()
@@ -606,16 +619,16 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         let Ok(state) = registry.control.lock() else {
             return;
         };
-        if self.handles.load(Ordering::Acquire) == 0
+        if !self.refresh_enabled.load(Ordering::Acquire)
+            || self.handles.load(Ordering::Acquire) == 0
+            || self.publication.load().is_some()
             || state.blocks(&prepared.scopes)
             || !registry.availability.current()
         {
             return;
         }
-        let Ok(previous) = self
-            .generation
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1))
-        else {
+        let previous = self.generation.load(Ordering::Acquire);
+        let Some(number) = previous.checked_add(1) else {
             return;
         };
         if let Ok(mut attempt) = self.attempt.lock() {
@@ -631,7 +644,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             first_revocation: Arc::new(std::sync::OnceLock::new()),
         };
         let next = Arc::new(Generation {
-            number: previous + 1,
+            number,
             prepared,
             epoch,
         });
@@ -648,6 +661,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             None
         };
         self.publication.store(Some(next));
+        self.generation.store(number, Ordering::Release);
         drop(state);
         let reason = if previous == 0 {
             "initial"
@@ -656,7 +670,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         };
         trace_snapshot::<T>(
             self.id,
-            previous + 1,
+            number,
             "publish",
             reason,
             None,
@@ -879,6 +893,7 @@ impl Registry {
             id,
             handles: AtomicUsize::new(1),
             generation: AtomicU64::new(0),
+            refresh_enabled: AtomicBool::new(true),
             publication: ArcSwapOption::empty(),
             refusal: ArcSwapOption::empty(),
             scope_hint: ArcSwapOption::new((!hints.is_empty()).then(|| Arc::new(hints))),
@@ -930,6 +945,24 @@ impl Registry {
         }
         handle.slot.refresh_if_missing(self);
         drop(handle.observe()?);
+        Ok(())
+    }
+
+    /// Retain the already-published, originally fenced proof during a
+    /// committed route's ordinary enrollment. Stop refilling the old slot
+    /// without withdrawing its valid packets or changing its original expiry.
+    pub(crate) fn try_stop_refresh<T: SnapshotFacts>(&self, handle: &Handle<T>) -> Result<()> {
+        if !Arc::ptr_eq(&self.availability, &handle.slot.availability) {
+            return Err(Error::forbidden());
+        }
+        let state = self.control.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => busy(),
+            std::sync::TryLockError::Poisoned(_) => Error::storage(),
+        })?;
+        self.availability.check()?;
+        handle.slot.refresh_enabled.store(false, Ordering::Release);
+        drop(state);
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -1027,12 +1060,17 @@ impl Registry {
                     let worker_pause = registry.take_worker_pause_for_test();
                     let slots = match registry.control.lock() {
                         Ok(mut state) => {
-                            state.slots.retain(|s| s.strong_count() > 0);
-                            state
-                                .slots
-                                .iter()
-                                .filter_map(Weak::upgrade)
-                                .collect::<Vec<_>>()
+                            let mut slots = Vec::with_capacity(state.slots.len());
+                            state.slots.retain(|weak| {
+                                let Some(slot) =
+                                    weak.upgrade().filter(|slot| slot.still_registered())
+                                else {
+                                    return false;
+                                };
+                                slots.push(slot);
+                                true
+                            });
+                            slots
                         }
                         Err(_) => {
                             registry.availability.stop();

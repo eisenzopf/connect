@@ -195,6 +195,7 @@ pub(super) struct RouteSnapshot {
     target_phase: Option<PhaseBinding>,
     source_phase: Option<PhaseBinding>,
     snapshot: NativeMediaSnapshot,
+    previous: Option<NativeMediaSnapshot>,
     #[cfg(feature = "test-support")]
     from_dormant_registration_for_test: bool,
 }
@@ -563,6 +564,7 @@ impl Connection {
             target_phase,
             source_phase,
             snapshot,
+            previous: None,
             #[cfg(feature = "test-support")]
             from_dormant_registration_for_test: dormant,
         })
@@ -714,13 +716,8 @@ impl Connection {
         }
         // Inspect capacity without pruning: any subsequent authority-busy is
         // definite no effect, including no withdrawal of an existing epoch.
-        let alias =
-            committed_ordinary_alias(&routes, route, source, self).map(|(old_key, registered)| {
-                let mut ordinary = registered.clone();
-                ordinary.target_phase = None;
-                ordinary.source_phase = None;
-                (old_key, ordinary)
-            });
+        let alias = committed_ordinary_alias(&routes, route, source, self)
+            .map(|(old_key, registered)| (old_key, registered.snapshot.clone()));
         if alias.is_none()
             && routes.values().filter(|route| route.live()).count() >= MAX_ROUTE_SNAPSHOTS
         {
@@ -729,18 +726,22 @@ impl Connection {
                 "Media authorization route capacity exceeded",
             ));
         }
-        let (replaced_phase_key, registered) = match alias {
-            Some((old_key, ordinary)) => (Some(old_key), ordinary),
-            None => (
-                None,
-                self.build_route_snapshot(
-                    store,
-                    source,
-                    target_phase.clone(),
-                    source_phase.clone(),
-                    false,
-                )?,
-            ),
+        let mut registered = self.build_route_snapshot(
+            store,
+            source,
+            target_phase.clone(),
+            source_phase.clone(),
+            false,
+        )?;
+        let replaced_phase_key = if let Some((old_key, previous)) = alias {
+            // The copied pending proof is commonly still current, but retains
+            // the short preparation cutoff. Start a separate ordinary factory
+            // while the old proof remains independently usable and revocable.
+            store.try_stop_native_media_snapshot_refresh(&previous)?;
+            registered.previous = Some(previous);
+            Some(old_key)
+        } else {
+            None
         };
         // No fallible operation follows publication. Only after successful
         // enrollment may old dead/ordinary phase handles be withdrawn.
@@ -753,7 +754,7 @@ impl Connection {
                     old_source_phase=registered.source_phase.is_some(),
                     new_target_phase=target_phase.is_some(), new_source_phase=source_phase.is_some(),
                     unary=registered.source.is_none(),
-                    same_handle_ordinary_alias=replaced_phase_key == Some(*old_key),
+                    retained_for_ordinary_cut=replaced_phase_key == Some(*old_key),
                     "Retired phase snapshot handle withdrawn at route registration");
             }
             live
@@ -896,14 +897,22 @@ impl Connection {
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        // An alias still admits against the original Store publication. It is
-        // subject to the same revocation, expiry and original-source checks.
+        let original = original.map(|read| {
+            (
+                read,
+                source.map_or(self.origin.as_ref(), |source| source.origin.as_ref()),
+            )
+        });
+        if let Some(previous) = &published.previous {
+            return published
+                .snapshot
+                .admit_after_replacement(previous, original);
+        }
+        // Before ordinary registration, the exact committed alias still
+        // observes the original proof, including its immutable cutoff.
         let read = published.snapshot.admit()?;
         match original {
-            Some(original) => read.bound_to_original_source(
-                original,
-                source.map_or(self.origin.as_ref(), |source| source.origin.as_ref()),
-            ),
+            Some((original, source)) => read.bound_to_original_source(original, source),
             None => Ok(read),
         }
     }

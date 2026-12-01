@@ -182,10 +182,26 @@ impl NativeMediaRead {
     /// Bind this published pair to the exact original source admission. All
     /// comparisons are immutable facts/atomic currentness; no SQL or OS calls.
     pub fn bound_to_original_source(
-        mut self,
+        self,
         original: &NativeMediaRead,
         source: &NativeMediaOrigin,
     ) -> Result<Self> {
+        self.bound_to_original_source_with(original, source, None)
+    }
+    fn bound_to_original_source_with(
+        mut self,
+        original: &NativeMediaRead,
+        source: &NativeMediaOrigin,
+        previous: Option<&NativeMediaSnapshot>,
+    ) -> Result<Self> {
+        if !self._scopes.covers_original_interval(&original._scopes) {
+            // A queued source can retain a broader interval than new source
+            // packets. Use only the same earlier, independently current pair.
+            self = previous.ok_or_else(Error::forbidden)?.admit()?;
+            if !self._scopes.covers_original_interval(&original._scopes) {
+                return Err(Error::forbidden());
+            }
+        }
         let view = &original.target;
         // Retained source publication is unary; recipient delivery selects a
         // source projection. Both must name this same original source exactly.
@@ -197,7 +213,6 @@ impl NativeMediaRead {
                 .owner
                 .upgrade()
                 .is_some_and(|owner| Arc::ptr_eq(&owner, &self.owner))
-            || !self._scopes.covers_original_interval(&original._scopes)
             || original._source_live.is_some()
             || view.runtime_connection_id != source.runtime_connection_id
             || view.connection.connection_id != source.intent.connection_id
@@ -308,6 +323,30 @@ impl NativeMediaSnapshot {
     pub fn admit_original(&self, stamp: NativeMediaSnapshotStamp) -> Result<NativeMediaRead> {
         self.materialize(self.handle.admit_original(stamp.0)?)
     }
+    /// Read the fresh ordinary publication, or the exact retained proof during
+    /// enrollment. A queued source can keep its original scoped custody if the
+    /// ordinary reader has a narrower footprint. Neither old proof is renewed.
+    pub fn admit_after_replacement(
+        &self,
+        previous: &Self,
+        original: Option<(&NativeMediaRead, &NativeMediaOrigin)>,
+    ) -> Result<NativeMediaRead> {
+        let (read, fallback) = match self.admit() {
+            Ok(read) => (read, Some(previous)),
+            Err(error)
+                if error.code == "authority-busy"
+                    && self.handle.waiting_for_first_publication() =>
+            {
+                (previous.admit()?, None)
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some((source, origin)) = original {
+            read.bound_to_original_source_with(source, origin, fallback)
+        } else {
+            Ok(read)
+        }
+    }
     fn materialize(
         &self,
         lease: crate::media_authorization::Lease<NativeMediaRead>,
@@ -403,6 +442,16 @@ impl Store {
     pub fn try_prepare_native_media_snapshot(&self, snapshot: &NativeMediaSnapshot) -> Result<()> {
         self.media_authorization_registry()
             .try_prepare_current(&snapshot.handle)
+    }
+
+    /// Control-only half of a make-before-break publication. A fresh ordinary
+    /// registration owns every future admission once it has published.
+    pub fn try_stop_native_media_snapshot_refresh(
+        &self,
+        original: &NativeMediaSnapshot,
+    ) -> Result<()> {
+        self.media_authorization_registry()
+            .try_stop_refresh(&original.handle)
     }
 
     fn register_native_media_snapshot_hints(

@@ -772,6 +772,7 @@ fn committed_successor_projection_requires_exact_durable_capture_and_current_pub
     };
     let pending = read().unwrap();
     assert!(pending.current());
+    let original_cutoff = pending.expires_at();
     assert_eq!(
         pending.source().unwrap().runtime_connection_id,
         activation.origin().runtime_connection_id()
@@ -813,6 +814,10 @@ fn committed_successor_projection_requires_exact_durable_capture_and_current_pub
         .unwrap();
     let ordinary = read().unwrap();
     assert!(ordinary.current());
+    assert!(
+        ordinary.expires_at() > original_cutoff,
+        "fresh established facts must not inherit the old provisional deadline"
+    );
     assert_eq!(
         ordinary.source().unwrap().runtime_connection_id,
         activation.origin().runtime_connection_id()
@@ -842,6 +847,133 @@ fn committed_successor_projection_requires_exact_durable_capture_and_current_pub
             .is_err(),
         "a committed receipt cannot conceal current root cancellation"
     );
+}
+
+#[test]
+fn committed_receive_publication_keeps_the_original_proof_until_fresh_ordinary_facts() {
+    let m = fixture_scoped(true, &["stream.subscribe"]);
+    let capture = Arc::new(capture(&m));
+    record_same_capture(&m.f.store, &capture, || true).unwrap();
+    let projection =
+        m.f.store
+            .try_native_committed_successor_projection(capture.clone())
+            .unwrap();
+    let store = Arc::new(m.f.store);
+    let retained = m.sources[1].clone();
+    let successor = capture.activation().origin().clone();
+    let weak = Arc::downgrade(&store);
+    let target = retained.clone();
+    let packet_source = successor.clone();
+    let pair_projection = projection.clone();
+    let pending = store
+        .register_native_media_snapshot_for(&retained, Some(&successor), move || {
+            weak.upgrade()
+                .ok_or_else(Error::forbidden)?
+                .try_native_replacement_projection_media_read(
+                    &target,
+                    None,
+                    Some((
+                        &packet_source,
+                        Some(crate::NativeReplacementPacketProjection::Committed(
+                            &pair_projection,
+                        )),
+                    )),
+                    None,
+                )
+        })
+        .unwrap();
+    let weak = Arc::downgrade(&store);
+    let packet_source = successor.clone();
+    let pending_source = store
+        .register_native_media_snapshot_for(&successor, None, move || {
+            weak.upgrade()
+                .ok_or_else(Error::forbidden)?
+                .try_native_replacement_projection_media_read(
+                    &packet_source,
+                    Some(crate::NativeReplacementPacketProjection::Committed(
+                        &projection,
+                    )),
+                    None,
+                    None,
+                )
+        })
+        .unwrap();
+    let _watcher = store.start_media_authorization_watcher().unwrap();
+    let original = admit(&pending);
+    let original_source = admit(&pending_source);
+    let original_stamp = original.snapshot_stamp().unwrap();
+    let original_cutoff = original.expires_at();
+    assert!(
+        store
+            .try_native_media_read(&retained, Some(&successor))
+            .is_err(),
+        "a preparing replacement must not authorize the same pair through ordinary facts"
+    );
+    store
+        .project_native_replacement_committed(&capture, &MetadataOnlyInstalled)
+        .unwrap();
+    // The former route handoff reused this same healthy publication and its
+    // original cutoff, even after durable ordinary authority was available.
+    store.try_prepare_native_media_snapshot(&pending).unwrap();
+    let reused = pending.admit().unwrap();
+    assert_eq!(reused.expires_at(), original_cutoff);
+    assert!(reused.snapshot_stamp() == Some(original_stamp));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match store.try_stop_native_media_snapshot_refresh(&pending) {
+            Ok(()) => break,
+            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("original receive retirement refused: {error:?}"),
+        }
+    }
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = ready.clone();
+    let weak = Arc::downgrade(&store);
+    let target = retained.clone();
+    let packet_source = successor.clone();
+    let established = store
+        .register_native_media_snapshot_for(&retained, Some(&successor), move || {
+            if !gate.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(Error::new(
+                    "authority-busy",
+                    "controlled ordinary factory hold",
+                ));
+            }
+            weak.upgrade()
+                .ok_or_else(Error::forbidden)?
+                .try_native_media_read(&target, Some(&packet_source))
+        })
+        .unwrap();
+    let before = established
+        .admit_after_replacement(&pending, Some((&original_source, &successor)))
+        .unwrap();
+    assert!(before.current() && original.current());
+    assert!(before.snapshot_stamp() == Some(original_stamp));
+    ready.store(true, std::sync::atomic::Ordering::Release);
+    drop(admit(&established));
+    let after = established.admit_after_replacement(&pending, None).unwrap();
+    assert!(after.current() && original.current());
+    assert!(after.snapshot_stamp() != Some(original_stamp));
+    assert!(after.expires_at() > original_cutoff);
+    assert!(established
+        .admit_after_replacement(&pending, Some((&original_source, &successor)))
+        .unwrap()
+        .current());
+    assert!(established.admit_original(original_stamp).is_err());
+    {
+        let _clock = crate::test_clock::Clock::at(original_cutoff);
+        assert!(!original.current());
+        assert!(pending.admit_original(original_stamp).is_err());
+        assert!(established
+            .admit_after_replacement(&pending, Some((&original_source, &successor)))
+            .is_err());
+        assert!(established
+            .admit_after_replacement(&pending, None)
+            .unwrap()
+            .current());
+    }
 }
 
 #[test]
