@@ -157,6 +157,15 @@ impl Epoch {
     fn is_revoked(&self) -> bool {
         self.state.load(Ordering::Acquire) == RETIRED_EPOCH
     }
+    pub(crate) fn is_terminal(&self) -> bool {
+        self.is_revoked()
+            || Instant::now() >= self.until
+            || self.availability.stopped()
+            || self
+                .owner_retired
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
     pub(crate) fn suspend(&self) -> bool {
         self.state
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {

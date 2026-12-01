@@ -99,8 +99,13 @@ fn established_route_rollback_preserves_current_rights_and_committed_revoke_fenc
             !packet.current(),
             "affected epoch must stop before SQL proof is released"
         );
+        assert!(
+            !route.is_terminal(),
+            "reconcile the committed rights before permanent cleanup"
+        );
     }
     assert!(route.admit().is_err());
+    assert!(route.is_terminal());
 }
 
 #[test]

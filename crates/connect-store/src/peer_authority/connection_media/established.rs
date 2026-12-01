@@ -22,6 +22,10 @@ impl<T> NativeEstablishedMedia<T> {
             Err(Error::forbidden())
         }
     }
+    /// Distinguish definitive stop from an exact write awaiting reconciliation.
+    pub fn is_terminal(&self) -> bool {
+        self.route.epoch.is_terminal()
+    }
     pub fn packet_epoch(&self) -> NativeMediaSnapshotEpoch {
         NativeMediaSnapshotEpoch {
             route: self.route.epoch.clone(),
