@@ -248,6 +248,7 @@ mod tests {
         let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
         let store = Store::initialize_ephemeral(&path, Default::default(), &owner).unwrap();
         let identity = store.create_identity("artifact-owner").unwrap();
+        let recipient = store.create_identity("artifact-recipient").unwrap();
         let credential = store
             .issue(
                 &identity.id,
@@ -260,13 +261,20 @@ mod tests {
                 &credential.id,
                 &Operation::Create {
                     request_id: "artifact-room".into(),
-                    request: CreateRequest::persistent(vec![]),
+                    request: CreateRequest::persistent(vec![recipient.id.clone()]),
                 },
             )
             .unwrap()
         else {
             panic!("expected conversation")
         };
+        let recipients = store.membership_snapshot(&credential.id, &room.id).unwrap();
+        let participant = recipients
+            .participants
+            .into_iter()
+            .find(|member| member.identity_id == recipient.id)
+            .unwrap()
+            .participant_id;
         let bytes = [0, 3, 17, 255, 0, 2];
         let Outcome::Artifact(artifact) = store
             .execute(
@@ -278,7 +286,7 @@ mod tests {
                     media_type: "application/octet-stream".into(),
                     size: bytes.len() as u64,
                     sha256: hex::encode(Sha256::digest(bytes)),
-                    to: MessageAudience::all(),
+                    to: MessageAudience::Participants(vec![participant]),
                     expires_at: None,
                 },
             )
@@ -361,14 +369,6 @@ mod tests {
         let owner = Store::acquire_ephemeral_ownership(&database).unwrap();
         let store =
             Arc::new(Store::initialize_ephemeral(&database, Default::default(), &owner).unwrap());
-        store
-            .connection()
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE fixture_route(revision INTEGER);
-             INSERT INTO fixture_route VALUES(1);",
-            )
-            .unwrap();
         let _observer_scope = store.packet_connections.scope().unwrap();
         let watcher = store.start_media_authorization_watcher().unwrap();
         let scope =
@@ -386,7 +386,7 @@ mod tests {
                     let observation = store.packet_connections.observe()?;
                     let reader = store.packet_connections.connection(&observation, None)?;
                     let revision = reader
-                        .query_row("SELECT revision FROM fixture_route", [], |r| r.get(0))
+                        .query_row("SELECT COUNT(*) FROM installation", [], |r| r.get(0))
                         .map_err(|_| Error::storage())?;
                     refreshes.fetch_add(1, Ordering::Relaxed);
                     Prepared::new(
@@ -410,9 +410,7 @@ mod tests {
         };
         let mut writer = store.connection().unwrap();
         let tx = writer
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute("UPDATE fixture_route SET revision=2", [])
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
             .unwrap();
         {
             let observation = store.packet_connections.observe().unwrap();
@@ -421,7 +419,7 @@ mod tests {
                 .connection(&observation, None)
                 .unwrap();
             let refusal = reader
-                .query_row("SELECT revision FROM fixture_route", [], |r| {
+                .query_row("SELECT COUNT(*) FROM installation", [], |r| {
                     r.get::<_, u64>(0)
                 })
                 .unwrap_err();
@@ -444,7 +442,7 @@ mod tests {
             .connection(&observation, None)
             .unwrap();
         let recovered: u64 = reader
-            .query_row("SELECT revision FROM fixture_route", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM installation", [], |r| r.get(0))
             .unwrap();
         assert_eq!(recovered, 1);
         drop(reader);
