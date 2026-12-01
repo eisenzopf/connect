@@ -104,26 +104,29 @@ impl Policy {
                     ))
                 })
                 .transpose()?;
-            let ports = selection
-                .ports(false)
-                .into_iter()
-                .map(|port| port.binding.transport_id.clone())
-                .collect::<BTreeSet<_>>();
             let payload = target.prepare(target_entry, source, &permit.facts(), selection)?;
-            let route = target.bind(
+            let routes = target.bind_selected(
                 permit.into_binding(payload),
                 source.map(|(_, state)| state),
                 Some(cut.visibility.clone()),
             )?;
-            cut.routes.push(StagedRoute {
-                target: Arc::downgrade(target_entry),
-                source: source_id.clone(),
-                ports: ports.clone(),
-                route: route.clone(),
-            });
-            for port in ports {
-                if !target.publish_selected(source_id.as_ref(), &port, &route)? {
-                    return Err(connect_protocol::Error::forbidden());
+            for route in routes {
+                let ports = route
+                    .selection
+                    .ports(false)
+                    .into_iter()
+                    .map(|port| port.binding.transport_id.clone())
+                    .collect::<BTreeSet<_>>();
+                cut.routes.push(StagedRoute {
+                    target: Arc::downgrade(target_entry),
+                    source: source_id.clone(),
+                    ports: ports.clone(),
+                    route: route.clone(),
+                });
+                for port in ports {
+                    if !target.publish_selected(source_id.as_ref(), &port, &route)? {
+                        return Err(connect_protocol::Error::forbidden());
+                    }
                 }
             }
             // Prepared/private entries become ordinary only on this release.

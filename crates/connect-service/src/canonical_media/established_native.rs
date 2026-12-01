@@ -2,6 +2,8 @@
 //! owner and source projection once. Packets only load the published route.
 use super::*;
 mod handoff;
+mod successor_fence;
+use successor_fence::SuccessorFence;
 pub(super) mod private_rtp;
 use arc_swap::ArcSwapOption;
 use connect_protocol::provisioning::EndpointTransport;
@@ -27,7 +29,7 @@ pub(super) struct NativeQuicBindings {
 }
 
 struct InstalledRoute {
-    authority: NativeEstablishedMedia<PacketBinding>,
+    authority: Arc<NativeEstablishedMedia<PacketBinding>>,
     lease: Arc<Lease>,
     selection: Arc<RtpRouteSelection>,
 }
@@ -170,7 +172,7 @@ impl Drop for StagedOrdinaryRtp {
         }
         if let Some(state) = &self.target.established_quic {
             for (source, port, route) in &self.inserted {
-                route.authority.retire();
+                route.lease.epoch.successor.retire();
                 state.discard_selected(source.as_ref(), port, route);
             }
         }
@@ -223,7 +225,7 @@ impl Drop for NativeQuicCut {
         if !self.visibility.publication.is_published() {
             self.visibility.staged.store(false, Ordering::Release);
             for staged in &self.routes {
-                staged.route.authority.retire();
+                staged.route.lease.epoch.successor.retire();
                 if let Some(entry) = staged.target.upgrade() {
                     if let Some(binding) = &entry.established_quic {
                         if staged.ports.is_empty() {
@@ -414,31 +416,34 @@ impl NativeQuicCutPlan {
                         .ok_or_else(connect_protocol::Error::forbidden)
                 })
                 .transpose()?;
-            let ports = selection
-                .ports(false)
-                .into_iter()
-                .map(|port| port.binding.transport_id.clone())
-                .collect::<BTreeSet<_>>();
             let payload = target.prepare(&pair.target, source, &permit.facts(), selection)?;
-            let route = target.bind(
+            let routes = target.bind_selected(
                 permit.into_binding(payload),
                 source.map(|(_, state)| state),
                 Some(cut.visibility.clone()),
             )?;
             let source = source
                 .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
-            cut.routes.push(StagedRoute {
-                target: Arc::downgrade(&pair.target),
-                source: source.clone(),
-                ports: ports.clone(),
-                route: route.clone(),
-            });
-            if ports.is_empty() {
-                target.publish_cut_owner(route)?;
-            } else {
-                for port in ports {
-                    if !target.publish_selected(source.as_ref(), &port, &route)? {
-                        return Err(connect_protocol::Error::forbidden());
+            for route in routes {
+                let ports = route
+                    .selection
+                    .ports(false)
+                    .into_iter()
+                    .map(|port| port.binding.transport_id.clone())
+                    .collect::<BTreeSet<_>>();
+                cut.routes.push(StagedRoute {
+                    target: Arc::downgrade(&pair.target),
+                    source: source.clone(),
+                    ports: ports.clone(),
+                    route: route.clone(),
+                });
+                if ports.is_empty() {
+                    target.publish_cut_owner(route)?;
+                } else {
+                    for port in ports {
+                        if !target.publish_selected(source.as_ref(), &port, &route)? {
+                            return Err(connect_protocol::Error::forbidden());
+                        }
                     }
                 }
             }
@@ -553,7 +558,7 @@ impl Routes {
             ports.retain(|_, routes| {
                 routes.retain(|route| {
                     if route.selection.is_retired() {
-                        route.authority.retire();
+                        route.lease.epoch.successor.retire();
                     }
                     !route.authority.is_terminal() && route.lease.epoch.live()
                 });
@@ -603,6 +608,7 @@ struct Epoch {
     source: Option<Arc<AtomicBool>>,
     cut: Option<Arc<CutVisibility>>,
     restore: Option<Arc<ArcSwapOption<private_rtp::Exit>>>,
+    successor: SuccessorFence,
 }
 
 impl PacketEpoch for Epoch {
@@ -613,7 +619,8 @@ impl PacketEpoch for Epoch {
 
 impl Epoch {
     fn live(&self) -> bool {
-        self.target.load(Ordering::Acquire)
+        self.successor.current()
+            && self.target.load(Ordering::Acquire)
             && self
                 .source
                 .as_ref()
@@ -761,8 +768,12 @@ fn physical_owner(
 
 impl NativeQuicBindings {
     pub(super) fn for_view(view: &PeerConnectionProjection, ordinary: bool) -> Option<Self> {
-        supports_installed_transport(&view.endpoint_transport)
-            .then(|| Self::new(ordinary && view.private_consultation.is_none() && !view.handoff_preparation, false))
+        supports_installed_transport(&view.endpoint_transport).then(|| {
+            Self::new(
+                ordinary && view.private_consultation.is_none() && !view.handoff_preparation,
+                false,
+            )
+        })
     }
 
     fn new(ordinary: bool, credential_successor: bool) -> Self {
@@ -822,7 +833,7 @@ impl NativeQuicBindings {
         self.alive.store(false, Ordering::Release);
         if let Ok(routes) = self.routes.snapshot() {
             if let Some(route) = routes.cut_owner.as_ref() {
-                route.authority.retire();
+                route.lease.epoch.successor.retire();
             }
         }
     }
@@ -885,8 +896,11 @@ impl NativeQuicBindings {
         let port = target_port.binding.transport_id.clone();
         let key = source
             .map(|(source, _)| ConnectionId::from_string(source.origin.runtime_connection_id()));
-        let already =
-            |route: &Route| !route.authority.is_terminal() && route.selection.same_port(&selection);
+        let already = |route: &Route| {
+            route.lease.epoch.live()
+                && !route.authority.is_terminal()
+                && route.selection.same_port(&selection)
+        };
         let dirs = self
             .routes
             .snapshot()
@@ -935,10 +949,26 @@ impl NativeQuicBindings {
             return Err(connect_protocol::Error::forbidden());
         }
         dirs.prune_selected();
-        if dirs.selected(key, port).iter().any(|prior| {
+        let incumbents = dirs.selected(key, port).iter().filter(|prior| {
             !prior.authority.is_terminal() && prior.selection.same_port(&route.selection)
-        }) {
-            return Ok(false);
+        });
+        for prior in incumbents {
+            // A retained physical Port can acquire a new audience at a Core
+            // cut. Its old queued grants must share that cut boundary too.
+            // Ordinary repeated installation remains idempotent.
+            let Some(cut) = route.lease.epoch.cut.as_ref() else {
+                return Ok(false);
+            };
+            if prior
+                .lease
+                .epoch
+                .cut
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, cut))
+            {
+                return Ok(false);
+            }
+            prior.lease.epoch.successor.stage(cut)?;
         }
         if dirs.selected_receive.len() >= super::native_snapshots::MAX_ROUTE_SNAPSHOTS
             && key.is_some_and(|key| !dirs.selected_receive.contains_key(key))
@@ -1011,27 +1041,59 @@ impl NativeQuicBindings {
         source: Option<&NativeQuicBindings>,
         cut: Option<Arc<CutVisibility>>,
     ) -> connect_protocol::Result<Route> {
+        let mut routes = self.bind_selected(authority, source, cut)?;
+        if routes.len() != 1 {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        Ok(routes.pop().expect("one selected physical Port"))
+    }
+
+    fn bind_selected(
+        &self,
+        authority: NativeEstablishedMedia<PacketBinding>,
+        source: Option<&NativeQuicBindings>,
+        cut: Option<Arc<CutVisibility>>,
+    ) -> connect_protocol::Result<Vec<Route>> {
         let expires_at = chrono::DateTime::from_timestamp(authority.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
-        let epoch = Arc::new(Epoch {
-            store: authority.packet_epoch(),
-            target: self.alive.clone(),
-            source: source.map(|source| source.alive.clone()),
-            cut,
-            restore: None,
-        });
         let packet = authority.admit()?;
-        let lease = Arc::new(Lease {
-            owner: packet.owner.clone(),
-            epoch,
-            expires_at,
-        });
-        let selection = packet.selection.clone();
-        Ok(Arc::new(InstalledRoute {
-            authority,
-            lease,
-            selection,
-        }))
+        let owner = packet.owner.clone();
+        let selections = match packet.selection.as_ref() {
+            RtpRouteSelection::Publish(ports) if ports.is_empty() => {
+                vec![RtpRouteSelection::Publish(Vec::new())]
+            }
+            RtpRouteSelection::Publish(ports) => ports
+                .iter()
+                .map(|p| RtpRouteSelection::Publish(vec![p.clone()]))
+                .collect(),
+            RtpRouteSelection::Receive(edges) => edges
+                .iter()
+                .map(|e| RtpRouteSelection::Receive(vec![e.clone()]))
+                .collect(),
+        };
+        let authority = Arc::new(authority);
+        Ok(selections
+            .into_iter()
+            .map(|selection| {
+                let epoch = Arc::new(Epoch {
+                    store: authority.packet_epoch(),
+                    target: self.alive.clone(),
+                    source: source.map(|source| source.alive.clone()),
+                    cut: cut.clone(),
+                    restore: None,
+                    successor: SuccessorFence::default(),
+                });
+                Arc::new(InstalledRoute {
+                    authority: authority.clone(),
+                    lease: Arc::new(Lease {
+                        owner: owner.clone(),
+                        epoch,
+                        expires_at,
+                    }),
+                    selection: Arc::new(selection),
+                })
+            })
+            .collect())
     }
 
     fn admit(
@@ -1049,7 +1111,9 @@ impl NativeQuicBindings {
                 continue;
             }
             if let Ok(packet) = route.authority.admit() {
-                if packet.matches(transport, binding, source) {
+                if route.selection.matches(transport, binding, source)
+                    && packet.matches(transport, binding, source)
+                {
                     return Ok(route.lease.clone());
                 }
             }

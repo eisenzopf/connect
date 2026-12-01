@@ -1152,11 +1152,12 @@ fn private_route(
             source: None,
             cut: Some(cut.clone()),
             restore: Some(restoration.clone()),
+            successor: SuccessorFence::default(),
         }),
         expires_at,
     });
     Ok(Arc::new(InstalledRoute {
-        authority,
+        authority: Arc::new(authority),
         lease,
         selection,
     }))
