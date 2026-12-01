@@ -3660,6 +3660,12 @@
       "path": "patches/rvoip/connect-publish-joint-sip-secure-peer.patch",
       "sha256": "abe0d165ea2135ac212e90d431488a5ef2411e7344741cfbd99a22c02e7c03e8",
       "source": "G6-058 use one actual SIP SDES peer and directional SRTP route publication and joint rollback. Preserve queued RTCP transport ownership into the session."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-verify-sip-rtcp-queue-ownership.patch",
+      "sha256": "7f09370176a649ef5da00c3c43744babe3bcb255347c3bb817b0f1de1dbfd50c",
+      "source": "G6-058 verify genuine authenticated SRTCP ownership through queued transport and RTP Session reports, including a legal joint rollback restoring fresh delivery while the original report stays retired. Preserve RTCP example consumers."
     }
   ]
 }
