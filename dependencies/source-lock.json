@@ -3632,6 +3632,12 @@
       "path": "patches/rvoip/connect-native-reuse-installed-packet-lease.patch",
       "sha256": "1319d3e1a971af70fed8687c97906414a0f9b175abf64e3067ccd3092e3cc310",
       "source": "G6-058 share one installed immutable packet lease per admitted route while preserving the original queued epoch. Typed Data and control keep their separate current custody."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-borrow-installed-packet-lease-target.patch",
+      "sha256": "17335ac22f031cb6f3e14f3a63d9fff3a7b47f367a37e02bbff46a1357c5aad4",
+      "source": "Borrow the authority behind the installed PacketLease wrapper through Deref, without changing ownership or allocating a per-packet lease."
     }
   ]
 }

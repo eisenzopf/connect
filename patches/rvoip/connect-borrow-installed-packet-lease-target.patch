@@ -1,0 +1,11 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -1546,7 +1546,7 @@
+ }
+ impl AsRef<dyn MediaAuthorityLease> for PacketLease {
+     fn as_ref(&self) -> &(dyn MediaAuthorityLease + 'static) {
+-        self
++        &**self
+     }
+ }
+ 
