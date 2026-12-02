@@ -1,0 +1,205 @@
+{
+  "format": "connect/g6058-integrated-design-verification/1",
+  "updated_at": "2026-12-02T03:53:56.898218+00:00",
+  "source": "508c4330775cc17ed435e84939376df78d75ee5e",
+  "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
+  "qualification": "Targeted Mac system checks; not a matrix run",
+  "attempted": 44,
+  "passed": 28,
+  "assertion_failed": 15,
+  "outer_timeout": 1,
+  "historical_matrix_unchanged": {
+    "source": "98753311",
+    "passed": 6,
+    "failed": 5,
+    "blocked": 21
+  },
+  "readiness": "Not ready for matrix; confirmed fixture corrections and unresolved product paths must pass causal and integrated verification.",
+  "receipts": [
+    {
+      "path": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/gate-6/system-general-508c-receipt.json",
+      "sha256": "29bb3125b02dad44344a236d325aad54263c9dc47144f69fe9de82de071d47b1"
+    },
+    {
+      "path": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/firefox-held-first-live-nc25gqg8/summary.json",
+      "sha256": "4cd7e0efc4f535fa07feb594f4296607001b51a0d438f5f873adc32bbe4024fa"
+    },
+    {
+      "path": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/enrollment-system-jzub9imq/summary.json",
+      "sha256": "b6c794f01e3d421600f2dece9d275dd594e4df75a7d45f0b98b4fcdc7e467090"
+    },
+    {
+      "path": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/cli-system-uet4tpxk/summary.json",
+      "sha256": "cf4a8f20e35c416df6645ffb4bf4834de526dd655e665fbeb7d379cf36f197fe"
+    }
+  ],
+  "patterns": [
+    {
+      "id": "RA-F01",
+      "title": "Installed-route isolation fixture",
+      "classification": "fixture",
+      "owner": "/root/ephemeral_store",
+      "coordinator": "/root",
+      "state": "reviewed; focused runtime pending",
+      "observed_cause_or_limit": "The test hook still required the old temporary snapshot that the installed route intentionally no longer creates.",
+      "change": "8bd18a42",
+      "required_proof": "Hold the real installed route writers, matching signaling writer and SQL; require fresh decoded A/V. A wrong physical media handle must refuse before entering the hold.",
+      "original_cases": [
+        "canonical_native_connections::joint_packet_isolation::production_selected_audio_video_cross_all_three_held_control_boundaries"
+      ]
+    },
+    {
+      "id": "RA-F02",
+      "title": "Private route cleanup join",
+      "classification": "fixture",
+      "owner": "/root/mac_fixture_readiness",
+      "coordinator": "/root",
+      "state": "reviewed; focused runtime pending",
+      "observed_cause_or_limit": "Media revocation and disjoint delivery passed. The assertion treated zero physical slots as a join of asynchronous private-route cleanup.",
+      "change": "529cff01",
+      "required_proof": "Join the original bounded server workers, retain the Service owner, then require zero private endpoints. Retain exact revoked-route silence and disjoint audio assertions.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route"
+      ]
+    },
+    {
+      "id": "RA-F03",
+      "title": "Handoff effect becomes Unknown",
+      "classification": "unresolved product/control transition",
+      "owner": "/root/ephemeral_store",
+      "coordinator": "/root",
+      "state": "cause not yet established; not fixed",
+      "observed_cause_or_limit": "Several original handoff attempts become Unknown before completion. Observe and Leave can both fail; scope alone is not a demonstrated cause.",
+      "change": "3b69ed06 (diagnostics only)",
+      "required_proof": "Expose exact original Core refusal/boundary after guard release, fix the demonstrated transition, then prove old-route continuity, usable successor, affected-only revoke and original-operation recovery. Restore the defective boundary as a counter-test.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::handoff::production_native_private_handoff_commits_roles_and_retains_remote_audio",
+        "canonical_native_connections::consultation::groups::preparation::chain::production_repeated_prepared_handoff_retains_remote_and_quarantines_previous_observer",
+        "canonical_native_connections::consultation::groups::sdk_movements::production_public_rust_sdk_handoff_scopes_and_dispositions_keep_actual_remote_audio",
+        "canonical_native_connections::consultation::groups::credential_refresh::production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
+      ]
+    },
+    {
+      "id": "RA-F04",
+      "title": "Old SIP programme audio gap",
+      "classification": "unresolved media timing",
+      "owner": "/root/mac_fixture_readiness",
+      "coordinator": "/root",
+      "state": "cause not yet established; not fixed",
+      "observed_cause_or_limit": "The old route exceeds the existing 220 ms gap bound before planned revocation. Successor markers arrive in both directions. Source timing was not retained for the old gap.",
+      "change": "8c982cbf (diagnostics only)",
+      "required_proof": "Correlate bounded original RTP sequence/timestamp and submission timing with receiver gap; fix the responsible source/pump boundary, then require original and successor quality under the same limits.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::replacement::telephone::programme_playout::revoked_staged_sip_programme_stops_both_markers_while_original_writer_remains_held"
+      ]
+    },
+    {
+      "id": "RA-F05",
+      "title": "SIP/native candidate activation and hidden callback wait",
+      "classification": "unresolved activation plus fixture",
+      "owner": "/root",
+      "coordinator": "/root",
+      "state": "callback correction reviewed; activation cause not fixed",
+      "observed_cause_or_limit": "The original operation failed within one second with native-target-stopped after activation; the fixture then waited without a bound for a callback that could no longer arrive. The outer test timed out at 240 s.",
+      "change": "e8c8a309 + d70be97d (bounded evidence only)",
+      "required_proof": "Use the original operation cutoff for callback waits and retain its terminal code. Diagnose activation under existing control debug; fix actual failure and prove fresh SIP/native duplex while Ready SQL is held.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::native_cut::production_native_device_cut_preserves_unchanged_sip_duplex_before_ready_receipt"
+      ]
+    },
+    {
+      "id": "RA-F06",
+      "title": "DTMF-only scope edit loses Native-to-SIP audio",
+      "classification": "reproduced media/control failure; cause open",
+      "owner": "/root/mac_fixture_readiness",
+      "coordinator": "/root",
+      "state": "investigating; not fixed",
+      "observed_cause_or_limit": "Removing only dtmf.receive preserves audio rights. SIP-to-Native audio continues, but Native-to-SIP marked audio fails. This is an observed failure, not yet a proven authority invalidation cause.",
+      "change": "exact route diagnostic in preparation",
+      "required_proof": "Compare actual unary Native and directed SIP grants across the edit, then require DTMF refusal with both audio directions continuous; a separate real audio withdrawal must stop only the affected direction. Add a causal counter-test for the proven code defect.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::private_candidate::production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa"
+      ]
+    },
+    {
+      "id": "RA-F07",
+      "title": "Mixed SIP credential refresh never reaches checkpoint",
+      "classification": "unresolved control transition",
+      "owner": "/root/integration_audit",
+      "coordinator": "/root",
+      "state": "original failure evidence improved; production cause open",
+      "observed_cause_or_limit": "Three cases fail before the intended Begin/Core checkpoint. The fixture previously panicked on checkpoint timeout before reporting the original signed exchange result.",
+      "change": "e41ea081 (diagnostics only)",
+      "required_proof": "Retain both original signed result and exact durable stage; identify and fix the failed boundary. Verify unchanged duplex under SQL, real subscription loss, and pre-effect Busy preserving the original operation/media.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_preserves_decoded_duplex_under_sql",
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_revokes_only_native_subscription",
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_begin_busy_keeps_the_original_media"
+      ]
+    },
+    {
+      "id": "RA-F08",
+      "title": "SIP programme enrollment checkpoint key",
+      "classification": "fixture",
+      "owner": "/root/integration_audit",
+      "coordinator": "/root",
+      "state": "source cause established; runtime pending",
+      "observed_cause_or_limit": "Fixture uses logical operation_id but the actual hook is keyed by the accepted durable operation record. The checkpoint cannot match.",
+      "change": "fix in preparation",
+      "required_proof": "Arm the checkpoint with the exact accepted record, retain logical ID for operation status/recovery. Still require pre-Begin refusal and post-enrollment actual credential refresh/duplex.",
+      "original_cases": [
+        "canonical_native_connections::consultation::groups::replacement::telephone::credential_programme::production_moved_sip_programme_refuses_credential_before_begin_then_refreshes_after_enrollment"
+      ]
+    },
+    {
+      "id": "RA-F09",
+      "title": "Pinned green VP8 expectation",
+      "classification": "fixture",
+      "owner": "/root/ephemeral_store",
+      "coordinator": "/root",
+      "state": "reviewed; color control and live retest pending",
+      "observed_cause_or_limit": "Fresh green VP8 decoded after real PLI with writer and SQL held; checker expected green >200 although the pinned image decodes around RGB(0,128,1).",
+      "change": "9b2c934b",
+      "required_proof": "Compare the pinned reference with tight codec tolerance; prove old red/blue frames cannot pass. Run the actual held-writer fresh-keyframe and later exact-revocation checks unchanged.",
+      "original_cases": [
+        "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::established::signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held"
+      ]
+    },
+    {
+      "id": "RA-F10",
+      "title": "Mixed WebTransport/Native subscription completion",
+      "classification": "fixture",
+      "owner": "/root/integration_audit",
+      "coordinator": "/root",
+      "state": "reviewed; focused runtime pending",
+      "observed_cause_or_limit": "Fixture expected the first operation.updated to be completed; legitimate preparing must settle via the original callback and read-only status.",
+      "change": "d1a63d13",
+      "required_proof": "Send the mutation once, answer its original offer and track the same record/revision within the existing cutoff. Unknown/failed/cancelled or missing completion must still fail. Then prove decoded duplex under held signaling.",
+      "original_cases": [
+        "canonical_webtransport_mixed::actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held"
+      ]
+    },
+    {
+      "id": "RA-F11",
+      "title": "Firefox private/public playback circular wait",
+      "classification": "fixture",
+      "owner": "/root/ephemeral_store",
+      "coordinator": "/root",
+      "state": "independently reviewed; actual browser retest pending",
+      "observed_cause_or_limit": "The early global play hook delayed private muted readiness until public A/V. Public A/V required private readiness, creating a cycle with ICE already connected.",
+      "change": "de9eb568",
+      "required_proof": "Hold only the exact public audio graph after private readiness. Require actual decoded video and audible output while completion is held, plus exact revocation. Restore the old hook in a paired causal test to reproduce the original cycle.",
+      "original_cases": [
+        "dedicated installed Firefox held-first-completion proof"
+      ]
+    }
+  ],
+  "closure_rule": [
+    "Identify observed stall and exact cause; do not infer cause from counts.",
+    "Record production versus fixture correction and independent reviewer.",
+    "Trace wiring through Core/Store, Service/server, public SDK and actual transport fixture.",
+    "Require a regression/counter-test that exposes the faulty behavior, then restored positive evidence.",
+    "Retain unchanged authorization-loss, media-quality, timeout and original-operation requirements.",
+    "Component results do not close matrix cells. Full32 requires owner permission."
+  ]
+}
