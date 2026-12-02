@@ -194,6 +194,28 @@ class VerificationChecks(unittest.TestCase):
         self.data['verification']['gate_impact'][0]['acceptance_items'][0]['requirement_ids'] = []
         self.assert_rejected('Unmapped acceptance item')
 
+    def test_all_task_execution_cards_required(self):
+        self.data['delivery_loop']['task_execution'].pop()
+        self.assert_rejected('Missing/duplicate task execution card')
+
+    def test_task_dependency_cycles_rejected(self):
+        self.data['tasks'][0]['depends_on'] = ['COS-02']
+        self.assert_rejected('Task dependency cycle')
+
+    def test_task_milestone_requires_concrete_outputs(self):
+        self.data['delivery_loop']['task_execution'][0]['deliverables'] = []
+        self.assert_rejected('Missing execution exit/proof')
+
+    def test_delivery_stage_cannot_disappear(self):
+        self.data['delivery_loop']['stages'].pop()
+        self.assert_rejected('Incomplete delivery stages')
+
+    def test_wrong_causal_sequence_rejected(self):
+        packet = {field: None for field in self.data['delivery_loop']['work_packet_fields']}
+        packet.update(id='TEST-PACKET', task_id='COS-05', requirement_ids=['CO-R040'], stage='challenge', owner='author', reviewer='reviewer', attempts=[{'id':str(i), 'outcome':outcome, 'source_identity':'fixture', 'evidence_reference':'fixture'} for i,outcome in enumerate(['pass','unexpected-failure','pass'])], causal_experiments=[{'attempt_ids':['0','1','2'],'perturbation_reference':'fixture'}])
+        self.data['delivery_loop']['work_packets'] = [packet]
+        self.assert_rejected('Invalid positive/negative/restored-positive sequence')
+
     def test_render_is_deterministic_and_keeps_all_requirements(self):
         result = checker.render(self.data)
         self.assertEqual(result, checker.render(copy.deepcopy(self.data)))

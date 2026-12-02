@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 8,
+  "revision": 9,
   "status": "recommended-contract-directions-approved-specifications-pending",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "62634d681da521ed3ea8f42d0638a7e2102236bf89b72fdb0aee1f0d5a0686bf",
+  "html_sha256": "4d3829060776f0624e4f481ca09d40f29963aeff8d077605ae72504f3f547597",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -835,6 +835,10 @@
     {
       "path": "diagrams/connect-voip3-objects.svg",
       "sha256": "cab4b4b1c773f1ce849d13ff2ad0ed7d1461c291a13815643cf98c69cdb00c59"
+    },
+    {
+      "path": "connect-orchestration-delivery-loop.html",
+      "sha256": "023c889fee058ed9f2129181ca1bf804a2c421fe2df8c79ff7fc3366294b3b53"
     }
   ],
   "contract_coverage_design": {
@@ -5869,5 +5873,489 @@
       ],
       "note": "Local matrix success does not establish carrier deployment readiness."
     }
+  },
+  "delivery_loop": {
+    "format": "connect/orchestration-delivery-loop/1",
+    "document": "connect-orchestration-delivery-loop.html",
+    "status": "designed-not-executing",
+    "stages": [
+      {
+        "id": "specify",
+        "title": "Freeze the contract slice",
+        "exit": "Reviewed exact obligation, profile, production path and oracle"
+      },
+      {
+        "id": "reproduce",
+        "title": "Expose the intended fault",
+        "exit": "Meaningful failing assertion tied to the actual boundary"
+      },
+      {
+        "id": "implement",
+        "title": "Fix the owning component",
+        "exit": "Reviewed component proof on exact inputs"
+      },
+      {
+        "id": "wire",
+        "title": "Integrate normal entries",
+        "exit": "Public server/SDK path reaches the fixed implementation"
+      },
+      {
+        "id": "challenge",
+        "title": "Positive/counterexample/restored-positive",
+        "exit": "Complete controlled experiment and predefined cohort"
+      },
+      {
+        "id": "review",
+        "title": "Independent review",
+        "exit": "Accepted evidence tied to exact attempts and inputs"
+      },
+      {
+        "id": "qualify",
+        "title": "Broader qualification",
+        "exit": "Affected regression closure and separately authorized matrix"
+      }
+    ],
+    "policy": {
+      "runtime_lane": "local-mac-serial-after-authorization",
+      "matrix_permission": "separate-explicit-owner-approval",
+      "attempt_history": "append-only; failed/blocked/skipped attempts remain visible",
+      "cohort": "Freeze profiles, schedules, repetition count, observation windows and unchanged assertions before run",
+      "component_vs_integrated": "Dependencies consume declared component/contract milestones; requirements need their own normal-entry evidence",
+      "counterfactual": "Immutable injection or isolated derived build, never mutate shared source; record exact perturbation and positive-negative-restored-positive attempts",
+      "automation_limit": "Loop specification and structural tracking only. Full attempt ingestion, causal-build verification and runtime runner remain COS-02/08/09 work."
+    },
+    "task_execution": [
+      {
+        "task_id": "COS-01",
+        "stage": "not-started",
+        "owner": "/root",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [],
+        "exit_milestone": "contract-reviewed",
+        "deliverables": [
+          "Exact VC-D03 readiness/release schema and native evidence table",
+          "Exact VC-D04 publication receipt/outbox/deadline/recovery schema",
+          "Exact VC-D08 attachment/history/retrieval/SDK profile and U6-REQ-0152/0154 resolution",
+          "Clause-to-ingress/owner/effect/observer inventory and independent oracle per supported profile",
+          "Reviewed 93-item gate impact and original-test porting map"
+        ],
+        "verification_method": "Validate schemas/vectors and reject contradictory ownership or unclassified mandatory clauses; independent contract and scope review.",
+        "requirement_ids": [
+          "CO-R001",
+          "CO-R011",
+          "CO-R020",
+          "CO-R045",
+          "CO-R051",
+          "CO-R052",
+          "CO-R054",
+          "CO-R055",
+          "CO-R056",
+          "CO-R060",
+          "CO-R061"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-02",
+        "stage": "not-started",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root/ephemeral_store",
+        "depends_on": [
+          "COS-01"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Versioned typed chart definitions and pure reducer/compiler",
+          "Closed event/guard/effect/outcome catalogs and deterministic exploration",
+          "Generated views and independent production-entry inventory checks"
+        ],
+        "verification_method": "Reject unknown/ambiguous/missing transitions and orphan entry points; check disjoint progress and finite outcome partitions against a separate model.",
+        "requirement_ids": [
+          "CO-R001",
+          "CO-R002",
+          "CO-R032",
+          "CO-R056",
+          "CO-R058"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-03",
+        "stage": "not-started",
+        "owner": "/root/ephemeral_store",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [
+          "COS-02"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Short per-Conversation decision owner",
+          "Bounded asynchronous effect custody with original IDs/deadlines",
+          "Separate journal, bulk transfer, diagnostic and media execution paths"
+        ],
+        "verification_method": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
+        "requirement_ids": [
+          "CO-R004",
+          "CO-R018",
+          "CO-R022",
+          "CO-R024",
+          "CO-R025",
+          "CO-R033",
+          "CO-R034",
+          "CO-R035",
+          "CO-R036",
+          "CO-R046",
+          "CO-R057"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-04",
+        "stage": "not-started",
+        "owner": "/root/ephemeral_store",
+        "reviewer": "/root/mac_fixture_readiness",
+        "depends_on": [
+          "COS-01",
+          "COS-03"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Exact state-change dependency fences",
+          "Current-authority comparison at physical publication",
+          "Removal of media-path signaling/SQL admission waits"
+        ],
+        "verification_method": "Exercise both revoke/publish orders, unchanged DTMF-only scope and revoked media scope; unrelated routes survive and exact withdrawn route stops.",
+        "requirement_ids": [
+          "CO-R008",
+          "CO-R016",
+          "CO-R019",
+          "CO-R025",
+          "CO-R026",
+          "CO-R029",
+          "CO-R042",
+          "CO-R044",
+          "CO-R053",
+          "CO-R057"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-05",
+        "stage": "not-started",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root/mac_fixture_readiness",
+        "depends_on": [
+          "COS-02",
+          "COS-03",
+          "COS-04",
+          "COS-07A"
+        ],
+        "exit_milestone": "slice-verified",
+        "deliverables": [
+          "One ordinary signed Native handoff through new control owner",
+          "Real source/receiver proof, overlap and independent terminal settlement",
+          "Initial integrated causal experiment and reviewed source identities"
+        ],
+        "verification_method": "Delay readiness, hold settlement, lose publication notification and inject early retirement; verify correct continuity, recovery, revocation and joined cleanup.",
+        "requirement_ids": [
+          "CO-R040",
+          "CO-R041",
+          "CO-R043",
+          "CO-R047"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-06",
+        "stage": "not-started",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root/ephemeral_store",
+        "depends_on": [
+          "COS-05"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Remaining lifecycle charts and normal-entry bindings",
+          "Replacement, consultation, return, roles, membership, Message/Artifact and End effects",
+          "Removed competing decisions in migrated scope; necessary revoke/end wired"
+        ],
+        "verification_method": "Exercise scoped outcomes and collisions, private audiences, uncertainty and cancellation at each boundary; demonstrate no parallel legacy authority.",
+        "requirement_ids": [
+          "CO-R005",
+          "CO-R006",
+          "CO-R007",
+          "CO-R008",
+          "CO-R009",
+          "CO-R010",
+          "CO-R012",
+          "CO-R013",
+          "CO-R014",
+          "CO-R015",
+          "CO-R016",
+          "CO-R017",
+          "CO-R018",
+          "CO-R019",
+          "CO-R021",
+          "CO-R023",
+          "CO-R031",
+          "CO-R032",
+          "CO-R033",
+          "CO-R035",
+          "CO-R037",
+          "CO-R047",
+          "CO-R060"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-07",
+        "stage": "not-started",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [
+          "COS-07A",
+          "COS-07B"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Reviewed COS-07A and COS-07B integration",
+          "One versioned capability/readiness/publication/retirement contract per supported adapter"
+        ],
+        "verification_method": "Check adapter parity and honest evidence differences; do not substitute Core component results for full SDK/server behavior.",
+        "requirement_ids": [
+          "CO-R003",
+          "CO-R009",
+          "CO-R010",
+          "CO-R013",
+          "CO-R014",
+          "CO-R022",
+          "CO-R025",
+          "CO-R027",
+          "CO-R028",
+          "CO-R029",
+          "CO-R030",
+          "CO-R036",
+          "CO-R039",
+          "CO-R040",
+          "CO-R041",
+          "CO-R042",
+          "CO-R043",
+          "CO-R044",
+          "CO-R045",
+          "CO-R055",
+          "CO-R061"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-08",
+        "stage": "not-started",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/ephemeral_store",
+        "depends_on": [
+          "COS-05",
+          "COS-06",
+          "COS-07"
+        ],
+        "exit_milestone": "integration-ready",
+        "deliverables": [
+          "Server HTTP/UCTP and Rust/TypeScript/Python SDK bindings",
+          "Current fixtures/examples plus matching schemas/OpenAPI",
+          "Actual server/helper/patch identity and physical notification/replay path"
+        ],
+        "verification_method": "Run ordinary clients to actual observers without test-only routing; hold terminal SQL and drop release while checking public output and old-route overlap.",
+        "requirement_ids": [
+          "CO-R003",
+          "CO-R011",
+          "CO-R015",
+          "CO-R017",
+          "CO-R020",
+          "CO-R023",
+          "CO-R028",
+          "CO-R031",
+          "CO-R038",
+          "CO-R039",
+          "CO-R041",
+          "CO-R044",
+          "CO-R045",
+          "CO-R046",
+          "CO-R048",
+          "CO-R049",
+          "CO-R050",
+          "CO-R051",
+          "CO-R052",
+          "CO-R053",
+          "CO-R057",
+          "CO-R058",
+          "CO-R061"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-09",
+        "stage": "not-started",
+        "owner": "/root",
+        "reviewer": "/root/mac_fixture_readiness",
+        "depends_on": [
+          "COS-04",
+          "COS-05",
+          "COS-06",
+          "COS-07",
+          "COS-08"
+        ],
+        "exit_milestone": "integrated-verified",
+        "deliverables": [
+          "Causal and restored-positive experiment for each RA-F01\u201312 failure",
+          "Requirement/profile test cohorts, all attempts and affected gate regressions",
+          "Independent reviewer receipts and open-gap list"
+        ],
+        "verification_method": "Every required positive and intended counterexample has attributed normal-entry evidence; repeat timing-sensitive cohorts as predeclared, preserve failures, enforce existing limits.",
+        "requirement_ids": [
+          "CO-R038",
+          "CO-R059",
+          "CO-R062"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-10",
+        "stage": "not-started",
+        "owner": "/root",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [
+          "COS-09"
+        ],
+        "exit_milestone": "readiness-reviewed",
+        "deliverables": [
+          "Removed duplicate authorities and temporary fallback policies",
+          "Exact final candidate/source/dependency/browser fingerprints",
+          "Gate impact closure and owner-facing matrix readiness report"
+        ],
+        "verification_method": "Verify all required milestones/evidence and inventory; check resource/environment readiness, disclose supported-profile/carrier gaps, retain separate matrix permission.",
+        "requirement_ids": [
+          "CO-R037",
+          "CO-R059",
+          "CO-R063"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-07A",
+        "stage": "not-started",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [
+          "COS-01",
+          "COS-03"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "Minimum Core/Native generation-aware readiness/publication",
+          "Atomic authorized old receive-only drain and bounded cutoff",
+          "Original physical witness and joined worker retirement"
+        ],
+        "verification_method": "Show old route under delayed candidate, exact one-time cut, duplicate/stale refusal and both authority race orders.",
+        "requirement_ids": [
+          "CO-R003",
+          "CO-R009",
+          "CO-R010",
+          "CO-R013",
+          "CO-R014",
+          "CO-R022",
+          "CO-R025",
+          "CO-R027",
+          "CO-R028",
+          "CO-R029",
+          "CO-R030",
+          "CO-R036",
+          "CO-R039",
+          "CO-R040",
+          "CO-R041",
+          "CO-R042",
+          "CO-R043",
+          "CO-R044",
+          "CO-R045",
+          "CO-R055",
+          "CO-R061"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      },
+      {
+        "task_id": "COS-07B",
+        "stage": "not-started",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/integration_audit",
+        "depends_on": [
+          "COS-05",
+          "COS-07A"
+        ],
+        "exit_milestone": "component-ready",
+        "deliverables": [
+          "SIP/WebRTC/QUIC/WT/fallback capability and evidence implementations",
+          "Media/repair paths without signaling registry dependencies",
+          "Registered upstream patches and native protocol/clock tests"
+        ],
+        "verification_method": "Fresh decoded output and actual repair under held native owners; preserve SDP/directions/PT/SRTP/ICE/clock rules and explicit unsupported cases.",
+        "requirement_ids": [
+          "CO-R003",
+          "CO-R009",
+          "CO-R010",
+          "CO-R013",
+          "CO-R014",
+          "CO-R022",
+          "CO-R025",
+          "CO-R027",
+          "CO-R028",
+          "CO-R029",
+          "CO-R030",
+          "CO-R036",
+          "CO-R039",
+          "CO-R040",
+          "CO-R041",
+          "CO-R042",
+          "CO-R043",
+          "CO-R044",
+          "CO-R045",
+          "CO-R055",
+          "CO-R061"
+        ],
+        "milestone_evidence": [],
+        "review": null
+      }
+    ],
+    "work_packets": [],
+    "work_packet_fields": [
+      "id",
+      "task_id",
+      "requirement_ids",
+      "failure_ids",
+      "stage",
+      "owner",
+      "reviewer",
+      "source_baseline",
+      "contract_refs",
+      "profile",
+      "cause_hypothesis",
+      "production_path",
+      "scope_files",
+      "oracle",
+      "test_plan",
+      "dependency_review",
+      "attempts",
+      "causal_experiments",
+      "review",
+      "next_action"
+    ]
   }
 }

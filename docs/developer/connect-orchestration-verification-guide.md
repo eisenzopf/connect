@@ -67,6 +67,17 @@ implementation, integrated evidence, contract decisions and independent reviews
 are pending. Even a future successful readiness check does not authorize a
 matrix run, waive gate criteria or establish carrier qualification.
 
+## Delivery loop
+
+Use the [implementation, test and verification loop](connect-orchestration-delivery-loop.html)
+for entry checks, causal experiments, integrated cohorts, independent review and
+failure handling. The existing ledger owns `delivery_loop.task_execution` and
+`delivery_loop.work_packets`. Component milestones are separate from requirement
+verification; task dependencies must not wait for downstream integration evidence
+that cannot exist until those dependencies are implemented. Detailed task outputs
+and verification methods are in the generated dashboard. No packet is started by
+this documentation change.
+
 ## Advancement rules
 
 1. **Specified:** behavior, positive and counterexample expectations, boundary,
@@ -84,9 +95,15 @@ matrix run, waive gate criteria or establish carrier qualification.
    timeout cannot satisfy the causal negative. Component results remain supporting
    evidence in their existing task records and do not close requirements.
 
-A causal negative temporarily restores the specific faulty boundary or injects
-its equivalent under a declared fixture. Record the patch/injection digest in
-the evidence inputs, then restore the fix. Do not ship the counterexample.
+A causal negative uses a declared immutable fault injection or restores the
+specific boundary in an isolated derived build, never the shared working tree. Record the patch/injection digest in
+the evidence inputs, then restore the fix. Do not ship the counterexample. Pair it with a positive and restored-positive
+attempt, preserving all three identities and the exact perturbation. The current
+checker compares evidence inputs to the working candidate; a separately built
+counterfactual must not be laundered into that schema by replacing its hashes.
+COS-09 must implement and test explicit baseline/derived-build validation before
+those derived-build receipts can close a requirement. An immutable runtime
+injection can share the baseline inputs while recording its actual configuration.
 Do not weaken acceptance thresholds to make the positive pass.
 
 ## Evidence format
