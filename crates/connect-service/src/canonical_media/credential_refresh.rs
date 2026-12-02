@@ -300,3 +300,38 @@ impl Policy {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Sample(AtomicBool);
+
+    impl PacketEpoch for Sample {
+        fn current(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn repeated_private_credential_changes_keep_each_original_dependency_fence() {
+        let fences = CredentialFences::default();
+        let primary = Arc::new(Sample(AtomicBool::new(true)));
+        let remote = Arc::new(Sample(AtomicBool::new(true)));
+        fences.fence_dependency("primary", primary.clone()).unwrap();
+        fences.fence_dependency("retained", remote.clone()).unwrap();
+        fences
+            .fence_dependency("candidate", Arc::new(Sample(AtomicBool::new(true))))
+            .unwrap();
+        fences
+            .fence_dependency("primary", Arc::new(Sample(AtomicBool::new(false))))
+            .unwrap();
+        assert!(fences.current());
+        assert!(fences
+            .fence_dependency("foreign", Arc::new(Sample(AtomicBool::new(true))))
+            .is_err());
+        remote.0.store(false, Ordering::Release);
+        assert!(!fences.current());
+    }
+}
