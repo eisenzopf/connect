@@ -1,8 +1,8 @@
 {
   "format": "connect/g6-058-agent-work-tracker/1",
-  "updated_at": "2026-12-02T01:49:29.324879+00:00",
-  "revision": 182,
-  "status": "Credential transition follow-up integrated after independent source review; Store direct2pass/1fixture setup failure corrected; regression275 assertions/11incomplete at wrapper cutoff. Combined42system checks pending. No new matrix.",
+  "updated_at": "2026-12-02T02:03:51.666408+00:00",
+  "revision": 183,
+  "status": "Store finalscope289/290passed,4directcredentialchecks pass; allgroupsjoined. Remaining strictclockfixtureand2Servicecompilefixes integrated. Finalcomponent/systemqualificationpending.",
   "coordinator_agent": "/root",
   "mobile_document": {
     "url": "https://docs.google.com/document/d/1LZa9wSCYccAsfX4iX5g819QgxoeG3BaJF4y3rhNfK4Y/edit",
@@ -14274,12 +14274,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-02T01:49:29.324879+00:00",
+    "updated_at": "2026-12-02T02:03:51.666408+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
-    "status": "Credential transition follow-up integrated after independent source review; Store direct2pass/1fixture setup failure corrected; regression275 assertions/11incomplete at wrapper cutoff. Combined42system checks pending. No new matrix.",
+    "status": "Store finalscope289/290passed,4directcredentialchecks pass; allgroupsjoined. Remaining strictclockfixtureand2Servicecompilefixes integrated. Finalcomponent/systemqualificationpending.",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "ea66957b7d565baf57960ec526142de8f81edaa1",
+    "current_source": "a4f8a88ac471fb763b848e0a5aa5504125e0ae5e",
     "tasks": [
       {
         "id": "RA-01",
@@ -14387,7 +14387,7 @@
     "credential_transition": {
       "implemented": "8d97a7ac",
       "fixture_module_wiring": "9bddeb72",
-      "state": "independent-source-reviewed-runtime-pending",
+      "state": "Store-direct-verified-Service-system-pending",
       "owners": {
         "ordinary_and_store": "/root/ephemeral_store",
         "private": "/root/mac_fixture_readiness",
@@ -14411,6 +14411,7 @@
       "additional_followup_review": "docs/evidence/gate-6/credential-transition-review.json"
     },
     "published_video_components": "docs/evidence/gate-6/published-video-rust-components.json",
-    "packet_authority_audit": "docs/evidence/gate-6/installed-packet-authority-audit.json"
+    "packet_authority_audit": "docs/evidence/gate-6/installed-packet-authority-audit.json",
+    "store_credential_regressions": "docs/evidence/gate-6/store-credential-regressions.json"
   }
 }
