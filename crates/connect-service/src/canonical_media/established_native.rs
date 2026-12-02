@@ -1335,12 +1335,15 @@ impl Policy {
             MediaPurpose::Receive { source } => Some(source),
             MediaPurpose::Control => return None,
         };
-        let entries = match self.entries.snapshot().map_err(denied) {
-            Ok(entries) => entries,
-            Err(error) => return Some(Err(error)),
-        };
         let pending = match self.credential_rtp.snapshot().map_err(denied) {
             Ok(pending) => pending,
+            Err(error) => return Some(Err(error)),
+        };
+        // The pending publication is removed only after new entries are
+        // visible. Sampling it first cannot combine old entries with a
+        // completed rotation's now-empty publication map.
+        let entries = match self.entries.snapshot().map_err(denied) {
+            Ok(entries) => entries,
             Err(error) => return Some(Err(error)),
         };
         let provisional;
