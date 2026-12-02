@@ -80,6 +80,56 @@ fn admission(
 }
 
 #[test]
+fn credential_admission_cancels_while_the_original_primary_sql_owner_is_held() {
+    let (f, request, original, _) = setup();
+    let store = &f.store;
+    let wait = AuthorityWait::new(Duration::from_secs(2));
+    let (contended, contention) = std::sync::mpsc::channel();
+    let (finished, result) = std::sync::mpsc::channel();
+
+    std::thread::scope(|scope| {
+        let mut primary = store.connection().unwrap();
+        let transaction = primary
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let admission_wait = wait.clone();
+        let worker = scope.spawn(move || {
+            let admitted = crate::authority_admission::with_primary_sql_wait_probe(
+                move || contended.send(()).unwrap(),
+                || {
+                    store.admit_native_credential_refresh(
+                        &request,
+                        std::slice::from_ref(&original),
+                        &admission_wait,
+                    )
+                },
+            );
+            finished.send(admitted.map(|_| ())).unwrap();
+        });
+
+        let saw_contention = contention.recv_timeout(Duration::from_secs(1));
+        wait.cancel();
+        let refusal = result.recv_timeout(Duration::from_secs(1));
+        let primary_busy = store.try_connection().err().map(|error| error.code);
+
+        // Join before asserting so an unbounded acquisition cannot hang the
+        // regression process when the packet-independent wait is broken.
+        transaction.rollback().unwrap();
+        drop(primary);
+        worker.join().unwrap();
+        saw_contention.expect("original admission reached the held primary SQL connection");
+        assert_eq!(primary_busy.as_deref(), Some("authority-busy"));
+        assert_eq!(
+            refusal
+                .expect("admission must exit before the original SQL transaction is released")
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+    });
+}
+
+#[test]
 fn installed_rtp_credential_publication_survives_its_exact_applied_sql_interval() {
     let (f, request, original, next) = setup();
     let store = &f.store;

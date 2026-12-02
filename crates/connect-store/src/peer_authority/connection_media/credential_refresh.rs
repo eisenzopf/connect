@@ -291,14 +291,12 @@ impl Store {
         let mut originals = origins.to_vec();
         originals.sort_by(|a, b| a.offer_record_id().cmp(b.offer_record_id()));
         let held = self.stable_authority(wait, || {
-            let c = self.connection()?;
-            wait.check()?;
+            let c = self.try_connection_with_wait(wait)?;
             derive(self, &c, binding, &originals).map(|(_, _, scopes, _, _)| {
                 scopes.iter().map(AuthorityScope::write_scope).collect()
             })
         })?;
-        let c = self.connection()?;
-        wait.check()?;
+        let c = self.try_connection_with_wait(wait)?;
         let (metadata, key, scopes, expires_at, views) = derive(self, &c, binding, &originals)?;
         let scopes = scopes
             .iter()
