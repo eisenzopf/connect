@@ -109,11 +109,9 @@ async fn native_artifact_bytes_resume_and_reads_apply_current_scope_and_deletion
         ),
         "forbidden"
     );
+    let mut control = native_tasks::control::control(&f.h.server, &f.h.owner_config).await;
     let other =
-        f.h.owner
-            .create("other", vec![f.h.peer_id.clone()])
-            .await
-            .unwrap();
+        native_tasks::control::create(&mut control, "other", vec![f.h.peer_id.clone()]).await;
     let before = connect_store::Store::inspect_snapshot(f.h.server.store.path()).unwrap();
     let deletion = grants::wrapped(
         &f.task.id,

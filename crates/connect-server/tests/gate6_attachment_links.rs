@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)]
 #[path = "support/agent_mcp_fixture.rs"]
 mod agent;
+#[path = "support/artifact_control.rs"]
+mod artifact_control;
 #[path = "support/agent_mcp_client.rs"]
 mod mcp;
 use connect_client::{ArtifactUpload, ConnectClient};
@@ -16,14 +18,14 @@ async fn issued_links_upload_once_and_download_only_for_current_message_and_file
     let peer = f.issue_as_operator(&f.peer, Scope::collaboration(vec!["*".into()]));
     let foreign = f.issue_as_operator(&f.foreign, Scope::collaboration(vec!["*".into()]));
     let mut native = ConnectClient::open(config.clone()).await.unwrap();
-    let cid = native
-        .create(
-            "link-room",
-            vec![peer.identity_id.clone(), foreign.identity_id.clone()],
-        )
-        .await
-        .unwrap()
-        .id;
+    let mut control = artifact_control::control(&f.server, &config).await;
+    let cid = artifact_control::create(
+        &mut control,
+        "link-room",
+        vec![peer.identity_id.clone(), foreign.identity_id.clone()],
+    )
+    .await
+    .id;
     let participant = native
         .capabilities("connect:agent@local", Some(&cid))
         .await
@@ -172,7 +174,10 @@ async fn issued_links_upload_once_and_download_only_for_current_message_and_file
         content_type: artifact.media_type.clone(),
         size_bytes: artifact.size,
     });
-    let message = native.send_message("send-file", &cid, draft).await.unwrap();
+    let message = control
+        .send_message("send-file", &cid, "attachment-message", draft)
+        .await
+        .unwrap();
     let mut recipient = ConnectClient::open(peer.clone()).await.unwrap();
     let link = recipient
         .artifact_download_link(&cid, &artifact.id, &message.message_id, 60)

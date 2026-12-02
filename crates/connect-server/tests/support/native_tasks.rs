@@ -1,5 +1,7 @@
 //! Public-client task fixture. Store access is limited to trusted credential setup.
 #![allow(clippy::unwrap_used, dead_code)]
+#[path = "artifact_control.rs"]
+pub(crate) mod control;
 use connect_client::{tasks::*, ClientConfig, ConnectClient};
 use connect_server::{cli::init, config::ServerConfig, runtime::RunningServer};
 use connect_store::Scope;
@@ -47,13 +49,16 @@ impl Harness {
         owner_config.credential = credential.token;
         peer_config.endpoint = server.address;
         let peer_id = peer_config.identity_id.clone();
-        let mut owner = ConnectClient::open(owner_config.clone()).await.unwrap();
+        let owner = ConnectClient::open(owner_config.clone()).await.unwrap();
         let peer = ConnectClient::open(peer_config).await.unwrap();
-        let cid = owner
-            .create("native-task-conversation", vec![peer_id.clone()])
-            .await
-            .unwrap()
-            .id;
+        let mut control = control::control(&server, &owner_config).await;
+        let cid = control::create(
+            &mut control,
+            "native-task-conversation",
+            vec![peer_id.clone()],
+        )
+        .await
+        .id;
         Self {
             _temp: temp,
             server,
