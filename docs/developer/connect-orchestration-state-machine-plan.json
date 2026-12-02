@@ -1,7 +1,7 @@
 {
   "format": "connect/orchestration-design-plan/1",
   "revision": 12,
-  "status": "cos-02-in-progress",
+  "status": "cos-02-component-verification",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "69a5712e715bee2228f655ff0a7264d19003efac2067764320c4dab7d716551f",
@@ -9,7 +9,7 @@
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
   "implementation_authorized": true,
-  "new_product_tests_run": false,
+  "new_product_tests_run": true,
   "matrix_authorized": false,
   "constraints": [
     "COS-02 reducer, compiler, review artifacts and focused local component tests. The full G6-058 matrix requires separate owner approval.",
@@ -7663,10 +7663,204 @@
         "oracle": "Match reference state, refusal and effect list for each exact input in model-traces.json. Reject missing/duplicate guards, ambiguous branches and duplicate semantic writers.",
         "test_plan": "Implement Rust reducer parity against every reference trace. Include stale/duplicate/wrong generation, missing tracks and malformed schemas. Normal server entry integration follows COS-05 and COS-08.",
         "dependency_review": "COS-01 contract review complete; consumes immutable model/schema and source identities.",
-        "attempts": [],
+        "attempts": [
+          {
+            "id": "COS02-parity-01",
+            "outcome": "pass",
+            "source_identity": "2ad9acd8bd49d641a04dd7650ef48338cb88ecc1",
+            "evidence_reference": "docs/developer/cos-02-progress.md",
+            "command": "cargo test --offline -p connect-orchestration --test reviewed_scenarios",
+            "observed": "All 16 named Rust scenario tests passed, covering 102 ordered decisions."
+          }
+        ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Port reference grammar to typed Rust and run the shared trace corpus through the reducer."
+        "next_action": "Port reference grammar to typed Rust and run the shared trace corpus through the reducer.",
+        "scenario_run": {
+          "profile": "Mac Studio · macOS arm64 · rustc 1.97.1",
+          "source_identity": "2ad9acd8bd49d641a04dd7650ef48338cb88ecc1",
+          "model_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+          "corpus_sha256": "b4553061b5efb0a7bbac1b742643145d22d755b2accb11d3e950cdb795f1cd28",
+          "command": "cargo test --offline -p connect-orchestration --test reviewed_scenarios",
+          "scenarios": [
+            {
+              "id": "M01",
+              "title": "One switch while terminal journal settlement is held; receipt precedes presentation",
+              "test": "m01_receipt_precedes_presentation",
+              "outcome": "pass",
+              "steps": 16,
+              "accepted": 10,
+              "guard_refusals": 5,
+              "out_of_state": 1,
+              "effects": 8
+            },
+            {
+              "id": "M02",
+              "title": "Revocation before actual publish aborts private candidate",
+              "test": "m02_revocation_before_publish",
+              "outcome": "pass",
+              "steps": 7,
+              "accepted": 5,
+              "guard_refusals": 1,
+              "out_of_state": 1,
+              "effects": 6
+            },
+            {
+              "id": "M03",
+              "title": "Resolve an uncertain cut using the original witness; withdrawal blocks notification",
+              "test": "m03_uncertain_cut_and_target_withdrawal",
+              "outcome": "pass",
+              "steps": 14,
+              "accepted": 11,
+              "guard_refusals": 2,
+              "out_of_state": 1,
+              "effects": 10
+            },
+            {
+              "id": "M04",
+              "title": "Outbox saturation and definite preparation refusal keep original route",
+              "test": "m04_saturation_and_definite_refusal",
+              "outcome": "pass",
+              "steps": 4,
+              "accepted": 3,
+              "guard_refusals": 1,
+              "out_of_state": 0,
+              "effects": 4
+            },
+            {
+              "id": "M05",
+              "title": "Artifact deletion races a valid but stale digest result",
+              "test": "m05_artifact_deletion_and_stale_digest",
+              "outcome": "pass",
+              "steps": 4,
+              "accepted": 2,
+              "guard_refusals": 0,
+              "out_of_state": 2,
+              "effects": 4
+            },
+            {
+              "id": "M06",
+              "title": "Typed message and separately authorized receipt",
+              "test": "m06_message_and_receipt_authorization",
+              "outcome": "pass",
+              "steps": 8,
+              "accepted": 4,
+              "guard_refusals": 3,
+              "out_of_state": 1,
+              "effects": 3
+            },
+            {
+              "id": "M07",
+              "title": "End a Connection without ending its Session",
+              "test": "m07_connection_end_preserves_session",
+              "outcome": "pass",
+              "steps": 3,
+              "accepted": 2,
+              "guard_refusals": 1,
+              "out_of_state": 0,
+              "effects": 2
+            },
+            {
+              "id": "M08",
+              "title": "Unknown provider/native effect never resubmits on cancel",
+              "test": "m08_cancel_after_possible_submission",
+              "outcome": "pass",
+              "steps": 4,
+              "accepted": 3,
+              "guard_refusals": 0,
+              "out_of_state": 1,
+              "effects": 2
+            },
+            {
+              "id": "M09",
+              "title": "Codec renegotiation preserves existing program on definite refusal",
+              "test": "m09_codec_renegotiation_refusal",
+              "outcome": "pass",
+              "steps": 2,
+              "accepted": 2,
+              "guard_refusals": 0,
+              "out_of_state": 0,
+              "effects": 1
+            },
+            {
+              "id": "M10",
+              "title": "Initial start requires a usable public connection for every accepted participant",
+              "test": "m10_public_connection_readiness",
+              "outcome": "pass",
+              "steps": 4,
+              "accepted": 2,
+              "guard_refusals": 1,
+              "out_of_state": 1,
+              "effects": 1
+            },
+            {
+              "id": "M11",
+              "title": "Rollback of an exact membership change preserves the previous authorized generation",
+              "test": "m11_exact_membership_rollback",
+              "outcome": "pass",
+              "steps": 5,
+              "accepted": 4,
+              "guard_refusals": 0,
+              "out_of_state": 1,
+              "effects": 4
+            },
+            {
+              "id": "M12",
+              "title": "Provider response loss reconciles original dispatch without repeating delivery",
+              "test": "m12_provider_response_loss",
+              "outcome": "pass",
+              "steps": 6,
+              "accepted": 4,
+              "guard_refusals": 0,
+              "out_of_state": 2,
+              "effects": 3
+            },
+            {
+              "id": "M13",
+              "title": "A delayed journal grant released after withdrawal can never activate the new route",
+              "test": "m13_late_reservation_after_withdrawal",
+              "outcome": "pass",
+              "steps": 4,
+              "accepted": 3,
+              "guard_refusals": 0,
+              "out_of_state": 1,
+              "effects": 4
+            },
+            {
+              "id": "M14",
+              "title": "Reject a notification timer delivered as the predecessor drain deadline",
+              "test": "m14_distinct_notice_and_drain_timers",
+              "outcome": "pass",
+              "steps": 9,
+              "accepted": 8,
+              "guard_refusals": 1,
+              "out_of_state": 0,
+              "effects": 7
+            },
+            {
+              "id": "M15",
+              "title": "Saturated ordinary capacity preserves exact membership revocation",
+              "test": "m15_revocation_during_saturation",
+              "outcome": "pass",
+              "steps": 2,
+              "accepted": 2,
+              "guard_refusals": 0,
+              "out_of_state": 0,
+              "effects": 2
+            },
+            {
+              "id": "M16",
+              "title": "Invitation and history-share scope survive independently of Session media and receipt facts",
+              "test": "m16_invitation_history_and_preferences",
+              "outcome": "pass",
+              "steps": 10,
+              "accepted": 9,
+              "guard_refusals": 1,
+              "out_of_state": 0,
+              "effects": 5
+            }
+          ]
+        }
       }
     ],
     "work_packet_fields": [
@@ -7714,5 +7908,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-02 reducer, compiler, review artifacts and focused local component tests. The full G6-058 matrix requires separate owner approval.",
-  "implementation_status": "COS-02 implementation in progress. Local Rust scenario results pending."
+  "implementation_status": "All 16 reviewed scenarios passed against the Rust reducer on the Mac Studio. Each of the 102 decisions matched the expected outcome, state and ordered effects."
 }
