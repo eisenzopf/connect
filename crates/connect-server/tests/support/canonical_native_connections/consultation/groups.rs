@@ -1127,7 +1127,7 @@ async fn end_disjoint_private_fixture(f: Fixture, mut peers: Vec<Peer>, cid: Str
         .unwrap();
     wait_slots(&f, 0).await;
     #[cfg(feature = "test-support")]
-    assert_eq!(installed_private_endpoints(&f), 0);
+    let service = f.server.service.clone();
     for p in peers {
         let result = p.client.shutdown().await;
         if p.live {
@@ -1135,6 +1135,12 @@ async fn end_disjoint_private_fixture(f: Fixture, mut peers: Vec<Peer>, cid: Str
         }
     }
     f.server.shutdown().await.unwrap();
+    // Session.End and slot retirement can precede the original custodian's
+    // durable cleanup and private alias removal. This checks completed teardown:
+    // server shutdown joins that exact work. Retain the same Service so registry
+    // destruction cannot satisfy the zero-owner check.
+    #[cfg(feature = "test-support")]
+    assert_eq!(service.private_audio_endpoints_for_test().unwrap(), 0);
 }
 
 #[path = "groups/handoff.rs"]
