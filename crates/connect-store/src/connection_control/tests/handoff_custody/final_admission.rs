@@ -94,3 +94,59 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
         }
     }
 }
+
+#[test]
+fn handoff_begin_marks_only_first_dml_and_preserves_original_unknown() {
+    use std::{cell::Cell, time::Duration};
+
+    let disposition = OutgoingDisposition::Observe;
+    let (f, sources, origin) = fixture(disposition.clone());
+    let lease = prepare(&f, &sources, &origin, disposition);
+    let store = &f.store;
+    let before = Store::inspect_snapshot(store.path()).unwrap();
+    let entered = Cell::new(0);
+    let issue = || {
+        entered.set(entered.get() + 1);
+        Ok(())
+    };
+
+    let read = store.native_handoff_attempt_read(&lease).unwrap();
+    let until = read.expires_at();
+    let wait = crate::AuthorityWait::new(Duration::from_secs(2));
+    let cancel = wait.clone();
+    let held_sql = store.connection().unwrap();
+    let refused = crate::authority_admission::with_primary_sql_wait_probe(
+        move || cancel.cancel(),
+        || store.try_begin_native_handoff_with_dispatch(&lease, read, until, &wait, issue),
+    );
+    assert_eq!(refused.err().unwrap().code, "cancelled");
+    assert_eq!(entered.get(), 0, "waiting for SQL cannot issue Begin");
+    drop(held_sql);
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
+
+    let read = store.native_handoff_attempt_read(&lease).unwrap();
+    let wait = crate::AuthorityWait::new(Duration::from_secs(2));
+    let closed = store.try_begin_native_handoff_with_dispatch(&lease, read, until, &wait, || {
+        Err(connect_protocol::Error::forbidden())
+    });
+    assert_eq!(closed.err().unwrap().code, "forbidden");
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), before);
+
+    let read = store.native_handoff_attempt_read(&lease).unwrap();
+    let (attempt, writer) = store
+        .try_begin_native_handoff_with_dispatch(&lease, read, until, &wait, issue)
+        .unwrap()
+        .unwrap();
+    assert_eq!(entered.get(), 1);
+    assert_eq!(attempt.attempt_binding(), lease.attempt_binding());
+    drop(writer);
+    store.native_handoff_uncertain(attempt).unwrap();
+    let recorded = status(&f, &origin);
+    assert_eq!(recorded.record_id, lease.attempt_binding().0);
+    assert_eq!(recorded.state, OperationState::Unknown);
+    assert_eq!(recorded.effects.len(), 1);
+    assert_eq!(recorded.effects[0].id, lease.attempt_binding().2);
+    assert_eq!(recorded.effects[0].state, EffectState::Unknown);
+    assert_eq!(recorded.effects[0].attempt, 1);
+    assert!(store.try_native_handoff_read(&origin, &sources).is_err());
+}

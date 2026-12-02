@@ -380,9 +380,17 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     drop(try_role_turn(&role_projection)?);
-                    post.begin_issued();
+                    let dispatch = post.begin_dispatch();
+                    let begin_cancel = cancel.clone();
                     let result = store_call(move || {
-                        store.try_begin_native_handoff_with_wait(&lease, read, until_epoch, &wait)
+                        store.try_begin_native_handoff_with_dispatch(
+                            &lease, read, until_epoch, &wait, || {
+                                if begin_cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                                    return Err(Error::forbidden());
+                                }
+                                dispatch.issue()
+                            },
+                        )
                     })
                     .await?;
                     post.begin_returned_definite();

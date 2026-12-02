@@ -694,7 +694,7 @@ impl Store {
         lease: NativeHandoffLease,
         read: NativeHandoffRead,
     ) -> Result<(NativeHandoffAttempt, NativeHandoffRead)> {
-        self.begin_native_handoff_in(lease, read, None)?
+        self.begin_native_handoff_in(lease, read, None, || Ok(()))?
             .ok_or_else(|| Error::new("authority-busy", "Handoff begin admission is busy"))
     }
     /// Bound read-only preparation to the original once-chosen publication
@@ -715,22 +715,37 @@ impl Store {
     pub fn try_begin_native_handoff_with_wait(
         &self,
         lease: &NativeHandoffLease,
+        read: NativeHandoffRead,
+        original_until: i64,
+        wait: &crate::AuthorityWait,
+    ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
+        self.try_begin_native_handoff_with_dispatch(lease, read, original_until, wait, || Ok(()))
+    }
+
+    /// Mark possible submission at the original attempt's first DML. Queueing,
+    /// SQL acquisition and validating the complete cut are still pre-submission.
+    /// The marker must complete synchronously without I/O or acquiring any lock.
+    pub fn try_begin_native_handoff_with_dispatch(
+        &self,
+        lease: &NativeHandoffLease,
         mut read: NativeHandoffRead,
         original_until: i64,
         wait: &crate::AuthorityWait,
+        issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         read.limit(original_until)?;
         let wait = wait.bounded(std::time::Duration::from_secs(
             (read.expires_at() - crate::now()).max(0) as u64,
         ));
         wait.check()?;
-        self.begin_native_handoff_in(lease.preparation_copy(), read, Some(&wait))
+        self.begin_native_handoff_in(lease.preparation_copy(), read, Some(&wait), issue_begin)
     }
     fn begin_native_handoff_in(
         &self,
         lease: NativeHandoffLease,
         mut read: NativeHandoffRead,
         control_wait: Option<&crate::AuthorityWait>,
+        issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         read.limit(lease.expires_at)?;
         if !read.current()
@@ -801,6 +816,7 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
+        issue_begin()?;
         let changed = tx
             .execute(
                 "UPDATE native_handoffs SET started=1 WHERE operation_record_id=?1 AND started=0",
