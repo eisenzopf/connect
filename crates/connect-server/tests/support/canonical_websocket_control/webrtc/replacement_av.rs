@@ -1174,7 +1174,7 @@ async fn full_replacement_case(
             green.as_ref().unwrap(),
             "private-target-post-boundary-green",
             &directory,
-            1,
+            private_marker::MarkerColor::Green,
             original_target_until,
         )
         .await;

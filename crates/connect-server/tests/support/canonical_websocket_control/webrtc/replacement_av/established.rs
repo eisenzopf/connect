@@ -114,7 +114,7 @@ pub(super) async fn verify(
             red,
             "held-writer-first-vp8",
             directory,
-            0,
+            private_marker::MarkerColor::Red,
             until,
         )
         .await;
@@ -123,7 +123,7 @@ pub(super) async fn verify(
             blue,
             "held-writer-second-vp8",
             directory,
-            2,
+            private_marker::MarkerColor::Blue,
             until,
         )
         .await;
@@ -147,7 +147,7 @@ pub(super) async fn verify(
                 &green,
                 "held-writer-and-sql-feedback-green",
                 directory,
-                1,
+                private_marker::MarkerColor::Green,
                 until,
             )
             .await;

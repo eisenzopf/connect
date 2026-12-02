@@ -238,12 +238,31 @@ pub(super) async fn audio(
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub(super) enum MarkerColor {
+    Red,
+    Green,
+    Blue,
+}
+
+impl MarkerColor {
+    fn matches(self, [red, green, blue]: [u64; 3]) -> bool {
+        match self {
+            Self::Red => red > 200 && green < 40 && blue < 40,
+            // The pinned green.vp8 is dim green. Its independent RGB24
+            // decode is [0, 128, 1], with room for small conversion rounding.
+            Self::Green => red <= 4 && green.abs_diff(128) <= 4 && blue.abs_diff(1) <= 4,
+            Self::Blue => blue > 200 && red < 40 && green < 40,
+        }
+    }
+}
+
 pub(super) async fn picture(
     rx: &mut mpsc::Receiver<MediaFrame>,
     expected: &[u8],
     label: &str,
     dir: &Path,
-    channel: usize,
+    color: MarkerColor,
     cutoff: tokio::time::Instant,
 ) {
     let frame = loop {
@@ -259,7 +278,7 @@ pub(super) async fn picture(
             break frame;
         }
     };
-    decode(frame, expected, label, dir, channel, cutoff).await;
+    decode(frame, expected, label, dir, color, cutoff).await;
 }
 pub(super) async fn picture_once(
     rx: &mut mpsc::Receiver<MediaFrame>,
@@ -288,14 +307,19 @@ pub(super) async fn picture_once_before(
     assert_eq!(packet.header.timestamp, frame.timestamp_rtp);
     assert_eq!(packet.payload[0], 0x10);
     assert_eq!(&packet.payload[1..], expected);
-    decode(frame, expected, label, dir, if red { 0 } else { 2 }, cutoff).await;
+    let color = if red {
+        MarkerColor::Red
+    } else {
+        MarkerColor::Blue
+    };
+    decode(frame, expected, label, dir, color, cutoff).await;
 }
 async fn decode(
     frame: MediaFrame,
     expected: &[u8],
     label: &str,
     dir: &Path,
-    channel: usize,
+    color: MarkerColor,
     cutoff: tokio::time::Instant,
 ) {
     let packet = rvoip_rtp_core::packet::RtpPacket::parse(&frame.payload).unwrap();
@@ -361,8 +385,8 @@ async fn decode(
             / 4096
     });
     assert!(
-        mean[channel] > 200 && (0..3).filter(|i| *i != channel).all(|i| mean[i] < 40),
-        "actual marker pixels: {mean:?}"
+        color.matches(mean),
+        "expected {color:?} fixture {label}, actual marker pixels: {mean:?}"
     );
 }
 pub(super) async fn originals(
@@ -387,8 +411,38 @@ pub(super) async fn originals(
         opus::tone(&mut b.audio, 440.0, false),
     )
     .await;
-    picture(&mut a.video, blue, "bounded-original-blue", dir, 2, cutoff).await;
-    picture(&mut b.video, red, "bounded-retained-red", dir, 0, cutoff).await;
+    picture(
+        &mut a.video,
+        blue,
+        "bounded-original-blue",
+        dir,
+        MarkerColor::Blue,
+        cutoff,
+    )
+    .await;
+    picture(
+        &mut b.video,
+        red,
+        "bounded-retained-red",
+        dir,
+        MarkerColor::Red,
+        cutoff,
+    )
+    .await;
+}
+
+#[test]
+fn pinned_vp8_marker_colors_distinguish_decoded_green_from_old_frames() {
+    let colors = [MarkerColor::Red, MarkerColor::Green, MarkerColor::Blue];
+    let reference = [[254, 0, 0], [0, 128, 1], [0, 0, 255]];
+    for (color_index, color) in colors.into_iter().enumerate() {
+        for (reference_index, mean) in reference.into_iter().enumerate() {
+            assert_eq!(color.matches(mean), color_index == reference_index);
+        }
+    }
+    assert!(!MarkerColor::Green.matches([0, 0, 0]));
+    assert!(!MarkerColor::Green.matches([0, 255, 0]));
+    assert!(!MarkerColor::Green.matches([40, 128, 1]));
 }
 
 #[tokio::test]
