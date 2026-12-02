@@ -131,11 +131,16 @@ pub(super) async fn run(
     let (release, released) = std::sync::mpsc::channel();
     let task = tokio::task::spawn_blocking(move || {
         let route_ids = [ids[0].as_str(), ids[1].as_str()];
-        // Wait for the normal control workers to publish both real handles
-        // before pausing them. This read creates no descriptor and sends no RTP.
+        // Verify the signed A/V pair through Core's selection and the installed
+        // packet epochs before pausing the writers. This sends no RTP.
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            match service.with_native_registration_writers_for_test(route_ids, || ()) {
+            match service.with_native_registration_writers_for_test(
+                route_ids,
+                sends,
+                receives,
+                || (),
+            ) {
                 Ok(()) => break,
                 Err(e) if e.code == "authority-busy" && std::time::Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -143,6 +148,16 @@ pub(super) async fn run(
                 Err(e) => panic!("exact signed routes failed initial publication: {e}"),
             }
         }
+        assert_ne!(sends[0], sends[1]);
+        let mut wrong_hold_entered = false;
+        let wrong_route = service.with_native_registration_writers_for_test(
+            route_ids,
+            [sends[1], sends[1]],
+            receives,
+            || wrong_hold_entered = true,
+        );
+        assert_eq!(wrong_route.unwrap_err().code, "forbidden");
+        assert!(!wrong_hold_entered);
         let watcher = worker_store
             .pause_media_authorization_watcher_for_test()
             .unwrap();
@@ -168,7 +183,7 @@ pub(super) async fn run(
             .try_acquire_authority(&[sign_write, route_write])
             .is_err());
         service
-            .with_native_registration_writers_for_test(route_ids, || {
+            .with_native_registration_writers_for_test(route_ids, sends, receives, || {
                 worker_store
                     .with_projection_sql_held_for_test(|| {
                         assert!(watcher.is_paused());

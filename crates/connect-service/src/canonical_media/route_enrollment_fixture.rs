@@ -506,40 +506,6 @@ mod tests {
 }
 
 impl Policy {
-    pub(crate) fn with_native_registration_writers_for_test<T>(
-        &self,
-        ids: [&ConnectionId; 2],
-        hold: impl FnOnce() -> T,
-    ) -> connect_protocol::Result<T> {
-        let [publisher, recipient] = ids;
-        if publisher == recipient {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        let source = self
-            .entry(publisher)
-            .map_err(|_| connect_protocol::Error::forbidden())?;
-        let target = self
-            .entry(recipient)
-            .map_err(|_| connect_protocol::Error::forbidden())?;
-        // Verify the real original route before excluding writers. These reads
-        // end here and cannot supply custody to the following network packets.
-        drop(source.snapshot_read_for(None, None, None, None)?);
-        drop(target.snapshot_read_for(Some(&source), None, None, None)?);
-        let (first, second) = if publisher < recipient {
-            (&source, &target)
-        } else {
-            (&target, &source)
-        };
-        let _first = first
-            .snapshots
-            .lock()
-            .map_err(|_| connect_protocol::Error::storage())?;
-        let _second = second
-            .snapshots
-            .lock()
-            .map_err(|_| connect_protocol::Error::storage())?;
-        Ok(hold())
-    }
     pub(crate) fn initial_sip_watcher_turns_for_test(&self, id: &ConnectionId) -> connect_protocol::Result<u64> {
         let leg = self.initial_target(id).map_err(|_| connect_protocol::Error::forbidden())?
             .ok_or_else(connect_protocol::Error::forbidden)?;

@@ -749,18 +749,24 @@ impl Service {
             .media
             .arm_held_registry_probe_for_test(&format!("start-dispatch:{operation}"))
     }
+    /// Hold both installed-route writers after verifying the original signed A/V pair.
     #[cfg(feature = "test-support")]
     pub fn with_native_registration_writers_for_test<T>(
         &self,
         ids: [&str; 2],
+        sends: [u16; 2],
+        receives: [u16; 2],
         hold: impl FnOnce() -> T,
     ) -> Result<T> {
         let [a, b] = ids.map(rvoip_core::ids::ConnectionId::from_string);
-        self.canonical_runtime
-            .get()
-            .ok_or_else(Error::forbidden)?
-            .media
-            .with_native_registration_writers_for_test([&a, &b], hold)
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        runtime.media.with_native_registration_writers_for_test(
+            &runtime.core,
+            [&a, &b],
+            sends,
+            receives,
+            hold,
+        )
     }
     #[cfg(feature = "test-support")]
     pub fn initial_sip_watcher_turns_for_test(&self, id: &str) -> Result<u64> {

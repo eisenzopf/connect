@@ -3,6 +3,8 @@
 use super::*;
 pub(crate) mod credential_rtp;
 mod handoff;
+#[cfg(feature = "test-support")]
+mod registration_fixture;
 mod successor_fence;
 use successor_fence::SuccessorFence;
 pub(super) mod private_rtp;
