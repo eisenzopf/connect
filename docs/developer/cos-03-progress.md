@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · COS-03 is in progress.** The Mac Studio reproduced contention in two additional Store reads while a signed client held the original handoff status open. The corrected reads returned the original and its context in 1.65 ms and 1.42 ms. All 53 linked Store checks passed. The linked Service suite passed 36 checks, including two disjoint handoffs sharing a Conversation. The final four-case signed native audio fixture is pending.
+**December 2, 2026 · COS-03 is in progress.** The Mac Studio reproduced contention in two additional Store reads while a signed client held the original handoff status open. The corrected reads returned the original and its context in 1.65 ms and 1.42 ms. All 53 linked Store checks passed. The linked Service suite passed 36 checks, including two disjoint handoffs sharing a Conversation. In the four-case native fixture on `c488fa41`, both Session cases passed, Conversation/Observe stalled, and Conversation/Leave did not start. A trace localized the stall to Store SQL reacquisition during planning. Local verification of that fix remains open.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -63,6 +63,14 @@ A focused reproduction held the source code, live audio and original fixture sce
 
 The previous 33-check Store run includes the two status and four preflight checks and also exercised signed peer-operation scopes and native return recovery. Tests that read the public operation record checked its original ID, effect count and expiry. The scheduling cutoff does not change the stored operation expiry.
 
+### SQL contention during planning
+
+After the status-reader and supervisor fixes on `c488fa41`, both Session-scoped cases completed and decoded the expected audio. Conversation/Observe still stopped with its original record Accepted and zero effects. Conversation/Leave did not start. The controller submits the handoff over canonical HTTP. The fixture then reads the same operation directly through Store every 20 ms while the native peers continue sending audio. The signed Get tests above exercise a separate supported entry.
+
+In the traced Conversation/Observe case, 506 of 531 initial scene-read refusals over 15.01 seconds fell inside the status reader's primary SQL scope lookup. The planner read the scene to determine required authority, released SQL to acquire the scope grant, then tried to reacquire SQL to validate the scene. The status reader had taken the available connection. A failed reacquisition discarded the expensive first read and restarted the sequence. The longest recorded SQL hold in the interval lasted 12.10 ms. The one successful second capture encountered the same contention on the subsequent scene refresh.
+
+The repair under test gives both control-plane reads a bounded opportunity to regain SQL under the original deadline. It must preserve the original grant, revision and expiry, keep admitted media independent of SQL, and finish with the fixture's immediate polling. COS-T09 resource and pressure qualification remains open. The complete local trace has SHA-256 `80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29`. [Mac Studio trace](../../../cos-02-reducer/.local/cos-03/scene-read-sql-custody.log)
+
 ## Current verification on the Mac Studio
 
 | Entry | Result | Scope |
@@ -70,6 +78,6 @@ The previous 33-check Store run includes the two status and four preflight check
 | Store control regressions | 53 of 53 passed on `3f5c06eb` in 89.49 seconds | Includes the 3 new native metadata tests, current and stale signed Get, original preflight, custody and peer-operation controls. In this run the original and context reads completed in 1.67 ms and 1.43 ms under the held reader. |
 | Linked Connect Service | 36 of 36 passed on `c488fa41` | Includes two Service installations, two held-handoff scenarios, a stalled Store read with the Session role still available, and three supervisor tests. The subsequent read-grant change is confined to Store. |
 | Server file APIs | Four of four passed on the previous linked libraries | Two Gate 4 resume, authorization and deletion cases, one Gate 6 single-use attachment link and one signed UCTP/2 named Task upload with same-ID replay and byte read. |
-| Signed native handoffs | Updated four-case fixture pending | Exercise Session and Conversation scope with Observe and Leave on immediate status polling. Verify decoded post-cut audio, original receipt, one effect and cleanup. |
+| Native handoffs | 2 completed, 1 failed, 1 unstarted on `c488fa41`. Verification of the SQL repair is pending. | Exercise Session and Conversation scope with Observe and Leave on immediate status polling. Verify decoded post-cut audio, original receipt, one effect and cleanup. |
 
 Product commit `c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7` contains the status-reader and preflight-supervision fixes. Commit `3f5c06ebe516d15f1bed4006926931bad403dd89` adds the native origin and context fix. The tracker lists an output digest for each Store and supervisor challenge result. These are focused COS-03 checks. G6-058 remains paused.

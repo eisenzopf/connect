@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 16,
+  "revision": 17,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "d39b409ab0e4d5d06a361dd52dbf487acc219f864b6ca315f56e4d532dcd1063",
+  "html_sha256": "2aff08f99c337a7d446b5aa48edb7a9305e6090b5d93ade8a478839b1efa037c",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8048,7 +8048,7 @@
           "docs/developer/orchestration-readiness/model.yaml"
         ],
         "profile": "local Mac Studio scoped service controls",
-        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. In the signed handoff, fresh status Get requested a writer, the preflight worker exited on transient refusal, and the origin and context metadata lookups separately requested broad writers under a signed reader.",
+        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. In the signed handoff, fresh status Get requested a writer, the preflight worker exited on transient refusal, and the origin and context metadata lookups separately requested broad writers under a signed reader. The cold scene planner then lost its second primary SQL capture to the original status reader, restarting the entire two-phase read and repeatedly colliding.",
         "production_path": "Store signed and legacy status Get, Store native handoff origin and context reads, Service preflight supervisor, scoped effect ownership and role projection, Core route publication and Store settlement.",
         "scope_files": [
           "crates/connect-service",
@@ -8056,7 +8056,7 @@
           "crates/connect-orchestration",
           "crates/connect-server/tests"
         ],
-        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow native planning, both original metadata reads and an independent SQL writer. Wrong or revoked credentials, altered commands, cancellation and expiry must still refuse metadata. Retry verified preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt.",
+        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow native planning, both original metadata reads and an independent SQL writer. Wrong or revoked credentials, altered commands, cancellation and expiry must still refuse metadata. Retry verified preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt. Both initial and refreshed native scene reads must complete with the ordinary immediate status poll under the original deadline.",
         "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
         "attempts": [
@@ -8429,6 +8429,22 @@
             "source_identity": "product 3f5c06ebe516d15f1bed4006926931bad403dd89, local macOS arm64 Cargo-linked Store tests",
             "observed": "53 of 53 passed in 89.49s, including three new native metadata checks, signed Get, preflight, native custody and peer-operation boundaries. Same-guard original/context reads took 1.67/1.43 ms.",
             "output_sha256": "06ee712b1a88995b2ce1674e6c7ea369699adaf3098d2ef753dd48e7bfd9346b"
+          },
+          {
+            "id": "COS03-preflight-observe-second-sql",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product c488fa41, local macOS arm64 linked canonical native fixture with immediate status polling",
+            "observed": "Both Session cases completed and decoded. Conversation/Observe remained Accepted, revision 0, zero effects. The initial scene read returned Current state is busy 522 times. Conversation/Leave did not start.",
+            "output_sha256": "02c0c3b17268ee0e45876e7d1ceee037ab4fc72308512a9ee8cafe55fff4c5ad"
+          },
+          {
+            "id": "COS03-scene-read-sql-custody",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product c488fa41, local macOS arm64 linked canonical native fixture with immediate status polling",
+            "observed": "Conversation/Observe had 531 immediate primary SQL refusals in 15.01s. 506 overlapped the status scope derivation on the primary Store connection. 507 first captures preceded only one successful second capture, followed by a refused scene refresh. Longest observed custody in this interval was 12.10ms.",
+            "output_sha256": "80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29"
           }
         ],
         "causal_experiments": [
@@ -8506,7 +8522,7 @@
           }
         ],
         "review": null,
-        "next_action": "Await the four signed Session and Conversation Observe/Leave cases under immediate status polling, then independently review the current native result before updating COS-03."
+        "next_action": "Verify bounded primary SQL reacquisition in both scene reads, then verify all four unchanged Session/Conversation Observe/Leave cases and review the exact result. COS-T09 and the full matrix keep their separate qualification."
       }
     ],
     "work_packet_fields": [
@@ -8554,5 +8570,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. The Mac Studio passed 53/53 Store checks on the scoped native metadata change, 36/36 linked Service controls and four linked file API cases. The final four-case signed native fixture remains pending."
+  "implementation_status": "COS-03 in progress. 53/53 Store, 36/36 Service and four file API cases passed; native fixture on c488fa41 finished 2 cases, failed Conversation/Observe and did not start Conversation/Leave. 506/531 initial planning refusals coincided with the status reader holding the Store's primary SQL connection. Verification of the scoped repair remains open."
 }
