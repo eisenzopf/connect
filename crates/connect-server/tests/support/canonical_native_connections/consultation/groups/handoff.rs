@@ -789,40 +789,42 @@ async fn handoff_case_with_control(
         };
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
-    let control = async {
-        let mcp_probe = if recovery_probe.is_some() {
-            recovery_probe
-        } else if let Some(settings) = host {
-            Some(crate::canonical_agent_rehearsal::submit(&f, &command, settings).await)
-        } else if mcp {
-            Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &key.token).await)
-        } else {
-            None
-        };
-        let sdk_probe = if sdk_algorithm.is_some() && !mcp {
-            Some(super::sdk_movements::handoff(&f, &command, &key.token, &group).await)
-        } else if !mcp {
-            controller.transition(command.clone()).await.unwrap();
-            None
-        } else {
-            None
-        };
-        let record = wait_state(&f, &key.id, &command.operation_id, true).await;
-        (sdk_probe, mcp_probe, record)
-    };
     let (sdk_probe, mcp_probe, record) = if let Some(record) = held_record {
         (None, None, record)
-    } else if initial_activation {
-        // This separate contract intentionally proves historical observed flow
-        // without sending another packet before public activation.
-        control.await
     } else {
-        with_live_media(
-            &mut peers,
-            (disposition == OutgoingDisposition::Leave).then_some(PA),
-            control,
-        )
-        .await
+        let control = async {
+            let mcp_probe = if recovery_probe.is_some() {
+                recovery_probe
+            } else if let Some(settings) = host {
+                Some(crate::canonical_agent_rehearsal::submit(&f, &command, settings).await)
+            } else if mcp {
+                Some(crate::canonical_mcp::TransitionProbe::submit(&f, &command, &key.token).await)
+            } else {
+                None
+            };
+            let sdk_probe = if sdk_algorithm.is_some() && !mcp {
+                Some(super::sdk_movements::handoff(&f, &command, &key.token, &group).await)
+            } else if !mcp {
+                controller.transition(command.clone()).await.unwrap();
+                None
+            } else {
+                None
+            };
+            let record = wait_state(&f, &key.id, &command.operation_id, true).await;
+            (sdk_probe, mcp_probe, record)
+        };
+        if initial_activation {
+            // This separate contract intentionally proves historical observed flow
+            // without sending another packet before public activation.
+            control.await
+        } else {
+            with_live_media(
+                &mut peers,
+                (disposition == OutgoingDisposition::Leave).then_some(PA),
+                control,
+            )
+            .await
+        }
     };
     let wire = controller
         .operation_get(
