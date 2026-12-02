@@ -667,6 +667,7 @@ async fn full_replacement_case(
         let result = established::verify(
             &f,
             &cid,
+            &peers,
             &mut a,
             &mut b,
             &established_markers,

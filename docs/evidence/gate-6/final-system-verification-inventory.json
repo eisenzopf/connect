@@ -97,6 +97,8 @@
         "consultation::groups::replacement::managed_final_metadata_busy_releases_actual_store_writer_and_keeps_original_media_until_same_cut",
         "consultation::groups::replacement::managed_final_metadata_busy_original_publication_expiry_never_becomes_not_submitted_or_replayed",
         "consultation::groups::replacement::activation::private_continuation::production_paused_private_replacement_refusal_never_falls_back_to_public_media",
+        "consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
+        "consultation::groups::replacement::activation::private_continuation::publication_retirement::production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners",
         "consultation::groups::production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently",
         "consultation::groups::production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route",
         "consultation::groups::handoff::production_native_private_handoff_commits_roles_and_retains_remote_audio",
@@ -105,7 +107,7 @@
         "crash_recovery::production_sigkill_native_answer_before_confirmation_never_becomes_ready_eddsa",
         "negotiation::production_native_preflight_refusal_retires_dormant_slot_and_replays_exact_failure"
       ],
-      "evidence": "Keep incumbent media until selected successor is live. Preserve private audience and exact physical endpoint custody across cut, delayed receipt, Return and repeated handoff. Require original operation identity and one physical effect through recovery. Attribute expiry, revoke and refused offers separately from unsuccessful observation."
+      "evidence": "Keep incumbent media until selected successor is live. Preserve private audience and exact physical endpoint custody across cut, delayed receipt, Return and repeated handoff. Require original operation identity and one physical effect through recovery. Revoke each exact private dependency after the physical move and before Ready, preserve the single stopped receipt and show original owners retire while an independent signed peer still works. Attribute expiry, revoke and refused offers separately from unsuccessful observation."
     },
     {
       "plan_items": [
@@ -124,7 +126,7 @@
         "canonical_websocket_control::webrtc::subscriptions::av::configured_signed_av_picture_requests_follow_current_selection_eddsa",
         "canonical_webtransport_mixed::actual_signed_webtransport_and_native_decode_new_duplex_audio_while_matching_writer_is_held"
       ],
-      "evidence": "Real signed protocol and transport peers, exact selected port and decoded owner transition under authority contention. The WebRTC peer is Rust. Installed Chrome and Firefox still require real browser evidence."
+      "evidence": "Real signed protocol and transport peers, exact selected port and decoded owner transition under authority contention. The Rust WebRTC receiver sends actual RTCP while a matching Writer and primary SQL are held. Require a fresh independently decoded keyframe from the same bound source before either owner is released, then refuse feedback after exact credential revocation. Installed Chrome and Firefox still require real browser evidence."
     },
     {
       "plan_items": [

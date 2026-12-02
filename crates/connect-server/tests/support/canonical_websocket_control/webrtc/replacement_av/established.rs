@@ -4,9 +4,70 @@ use tokio::time::Instant;
 
 pub(super) const CASE: &str = "established-matching-writer";
 
+#[cfg(feature = "test-support")]
+async fn with_held_primary_sql(
+    f: &Fixture,
+    conversation: &str,
+    until: Instant,
+    observe: impl std::future::Future<Output = ()>,
+) {
+    use connect_store::{AuthorityMode, AuthorityScope};
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    let store = f.server.store.clone();
+    let primary = store.clone();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, retained) = std::sync::mpsc::channel::<()>();
+    let owner = tokio::task::spawn_blocking(move || {
+        primary.with_exclusive_sql_held_for_test(|| {
+            if entered.send(()).is_ok() {
+                let _ = retained.recv_timeout(until.saturating_duration_since(Instant::now()));
+            }
+        })
+    });
+    let result = AssertUnwindSafe(async {
+        tokio::time::timeout_at(until, waiting)
+            .await
+            .expect("original primary SQL hold entered before the media deadline")
+            .unwrap();
+        let matching = AuthorityScope::conversation(conversation, AuthorityMode::Read).unwrap();
+        let require_both_held = || {
+            assert!(
+                !owner.is_finished(),
+                "original SQL holder exited before decode"
+            );
+            assert_eq!(
+                store.try_primary_sql_read_for_test().unwrap_err().code,
+                "authority-busy",
+                "real primary SQL remains held"
+            );
+            assert_eq!(
+                store
+                    .try_acquire_authority(std::slice::from_ref(&matching))
+                    .unwrap_err()
+                    .code,
+                "authority-busy",
+                "matching conversation Writer remains held"
+            );
+        };
+        require_both_held();
+        observe.await;
+        require_both_held();
+    })
+    .catch_unwind()
+    .await;
+    drop(release);
+    owner.await.unwrap().unwrap();
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}
+
 pub(super) async fn verify(
     f: &Fixture,
     conversation: &str,
+    peers: &[Arc<RvoipPeerConnection>],
     a: &mut Received,
     b: &mut Received,
     markers: &[private_marker::Marker],
@@ -18,7 +79,20 @@ pub(super) async fn verify(
     let [first, second] = markers else {
         panic!("exact two retained RTC publishers");
     };
-    with_matching_media_writer(f, conversation, until, async {
+    let [source, receiver] = peers else {
+        panic!("exact two signed RTC peers");
+    };
+    #[cfg(feature = "test-support")]
+    let (green, revoked) = {
+        let fixtures = directory.parent().expect("verified fixture directory");
+        let green = std::fs::read(fixtures.join("green.vp8")).unwrap();
+        assert!(!green.is_empty() && green.len() < 1200 && green[0] & 1 == 0);
+        assert_ne!(green.as_slice(), red);
+        assert_ne!(green.as_slice(), blue);
+        let revoked = f.server.store.authenticate(&f.client.credential).unwrap();
+        (green, revoked.credential_id)
+    };
+    let decoded = async {
         // Change both actual publishers after the writer enters. Backlogged
         // output or prior decoded samples cannot supply either new marker.
         first.select(660.0, blue);
@@ -53,8 +127,71 @@ pub(super) async fn verify(
             until,
         )
         .await;
-    })
-    .await
+        #[cfg(feature = "test-support")]
+        {
+            // This sends a negotiated SRTCP PLI over the actual receiver and
+            // drains bounded startup hints before waiting for the exact source.
+            let feedback = private_marker::until_phase(
+                Some(until),
+                "held-writer-and-sql-picture-request",
+                picture_request(receiver, source),
+            )
+            .await;
+            assert_eq!(feedback, (true, false), "exact selected feedback source");
+            // Only the observed feedback releases this new keyframe. Publish
+            // through the original RTP owner and decode before either control
+            // holder is released.
+            first.select(660.0, &green);
+            private_marker::picture(
+                &mut b.video,
+                &green,
+                "held-writer-and-sql-feedback-green",
+                directory,
+                1,
+                until,
+            )
+            .await;
+        }
+    };
+
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = (source, receiver);
+        with_matching_media_writer(f, conversation, until, decoded).await
+    }
+    #[cfg(feature = "test-support")]
+    {
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let result = with_matching_media_writer(
+            f,
+            conversation,
+            until,
+            with_held_primary_sql(f, conversation, until, decoded),
+        )
+        .await;
+        result?;
+        AssertUnwindSafe(async {
+            let store = f.server.store.clone();
+            let admin = store.revalidate(&f.admin).unwrap();
+            tokio::task::spawn_blocking(move || store.revoke(&admin, &revoked))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(f.server.store.authenticate(&f.client.credential).is_err());
+            assert!(receiver.is_connected(), "unrevoked RTC receiver remains live");
+            let stopped = tokio::time::timeout(
+                Duration::from_secs(2),
+                picture_request(receiver, source),
+            )
+            .await
+            .expect("retained receiver's original RTCP request cutoff");
+            assert_eq!(stopped, (false, false), "revoked exact source accepted RTCP");
+            eprintln!("G6_SIGNED_RTC_FEEDBACK held_sql=true held_writer=true exact_source=true fresh_decoded_keyframe=true revoked_source_refused=true");
+        })
+        .catch_unwind()
+        .await
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
