@@ -1,0 +1,196 @@
+"""Counter-tests of the documentation ledger checker; no product code is executed."""
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('verification', REPO / 'scripts/check-orchestration-verification.py')
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+
+
+class VerificationChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = json.loads((REPO / checker.LEDGER).read_text())
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temp.name)
+        paths = {'dependencies/source-lock.json'}
+        folder = Path(checker.LEDGER).parent
+        paths.add(str(folder / cls.base['html']))
+        paths.update(str(folder / a['path']) for a in cls.base['design_artifacts'])
+        paths.update(c for r in cls.base['verification']['requirements'] for c in r['contract_refs'])
+        paths.update(g['contract'] for g in cls.base['verification']['gate_impact'])
+        paths.update(g['acceptance_source'] for g in cls.base['verification']['gate_impact'])
+        for name in paths:
+            p = cls.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / name, p)
+        for path, content in {
+            'fixtures/owner.rs': 'fn orchestrate_normal_entry() {}',
+            'fixtures/positive.rs': 'fn normal_entry_positive() { assert_media_progress(); }',
+            'fixtures/negative.rs': 'fn held_control_negative() { assert_media_progress(); }',
+            'fixtures/model.yaml': 'model: test-only-stand-in',
+            'fixtures/evidence.json': '{"scope":"checker fixture, not runtime evidence"}',
+        }.items():
+            p = cls.root / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.data = copy.deepcopy(self.base)
+
+    def errors(self):
+        return checker.validate(self.root, self.data)
+
+    def assert_rejected(self, text):
+        self.assertTrue(any(text in error for error in self.errors()), self.errors())
+
+    def seed_verified_fixture(self):
+        # Synthetic metadata exists only to test validator acceptance/rejection.
+        # It is never written to the repository ledger.
+        r = self.data['verification']['requirements'][0]
+        r['status'] = 'verified'
+        r['production_bindings'] = [{'path': 'fixtures/owner.rs', 'symbol': 'orchestrate_normal_entry', 'boundary': 'test fixture', 'entry_point': 'normal_entry'}]
+        for t, path, selector in zip(r['test_cases'], ['fixtures/positive.rs', 'fixtures/negative.rs'], ['normal_entry_positive', 'held_control_negative']):
+            t['binding'] = {'path': path, 'selector': selector, 'command': 'fixture only; never executed', 'assertion_id': 'assert_media_progress'}
+        inputs = checker.fingerprints(self.root, self.data, r)
+        model_inputs = {'fixtures/model.yaml': checker.digest(self.root / 'fixtures/model.yaml')}
+        inputs.update(model_inputs)
+        records = []
+        for t in r['test_cases']:
+            records.append({'id': t['id']+'-E', 'requirement_id': r['id'], 'case_id': t['id'], 'level': 'integrated-normal-entry', 'outcome': 'pass' if t['kind']=='positive' else 'expected-failure', 'source_commit': 'a'*40, 'model_digest': hashlib.sha256(json.dumps(model_inputs, sort_keys=True).encode()).hexdigest(), 'model_paths': list(model_inputs), 'binary_identity': 'checker-fixture-only', 'dependency_digest': inputs['dependencies/source-lock.json'], 'profile': 'checker-fixture', 'executed_at': '2026-12-02T00:00:00Z', 'summary_path': 'fixtures/evidence.json', 'summary_sha256': checker.digest(self.root/'fixtures/evidence.json'), 'input_sha256': dict(inputs), 'observed_assertion': 'assert_media_progress'})
+        self.data['verification']['evidence_records'] = records
+        r['evidence'] = [e['id'] for e in records]
+        r['review'] = {'reviewer': r['reviewer'], 'decision': 'accepted', 'reviewed_at': '2026-12-02T00:00:00Z', 'evidence_ids': r['evidence'][:]}
+        return r, records
+
+    def test_initial_specification_is_valid_but_unverified(self):
+        self.assertEqual(self.errors(), [])
+        self.assertTrue(all(r['status']=='specified' for r in self.data['verification']['requirements']))
+        self.assertEqual(self.data['verification']['evidence_records'], [])
+
+    def test_complete_synthetic_provenance_is_structurally_accepted(self):
+        self.seed_verified_fixture()
+        self.assertEqual(self.errors(), [])
+
+    def test_duplicate_requirement_rejected(self):
+        self.data['verification']['requirements'].append(copy.deepcopy(self.data['verification']['requirements'][0]))
+        self.assert_rejected('Duplicate requirement')
+
+    def test_unmapped_section_rejected(self):
+        self.data['verification']['section_coverage'].pop()
+        self.assert_rejected('Unmapped or removed design section')
+
+    def test_changed_design_mapping_rejected(self):
+        self.data['verification']['section_coverage'][0]['sha256'] = '0'*64
+        self.assert_rejected('Design section changed')
+
+    def test_unknown_task_rejected(self):
+        self.data['verification']['requirements'][0]['tasks'] = ['COS-999']
+        self.assert_rejected('unknown task')
+
+    def test_missing_counterexample_rejected(self):
+        self.data['verification']['requirements'][0]['test_cases'].pop()
+        self.assert_rejected('Positive and counterexample required')
+
+    def test_false_verified_without_bindings_rejected(self):
+        self.data['verification']['requirements'][0]['status'] = 'verified'
+        self.assert_rejected('no production binding')
+        self.assert_rejected('unbound tests')
+        self.assert_rejected('Missing case evidence')
+
+    def test_missing_actual_selector_rejected(self):
+        r, _ = self.seed_verified_fixture()
+        r['test_cases'][0]['binding']['selector'] = 'nonexistent_test'
+        self.assert_rejected('Missing executable selector')
+
+    def test_unrelated_failure_cannot_satisfy_counterexample(self):
+        _, records = self.seed_verified_fixture()
+        records[1]['observed_assertion'] = 'startup_failed'
+        self.assert_rejected('Wrong causal assertion')
+
+    def test_component_pass_cannot_close_requirement(self):
+        _, records = self.seed_verified_fixture()
+        records[0]['level'] = 'unit'
+        self.assert_rejected('Component evidence cannot close')
+
+    def test_stale_input_rejected(self):
+        _, records = self.seed_verified_fixture()
+        records[0]['input_sha256']['fixtures/owner.rs'] = '0'*64
+        self.assert_rejected('Stale relevant evidence inputs')
+
+    def test_stale_model_digest_rejected(self):
+        _, records = self.seed_verified_fixture()
+        records[0]['model_digest'] = '0'*64
+        self.assert_rejected('Stale aggregate model digest')
+
+    def test_changed_summary_rejected(self):
+        _, records = self.seed_verified_fixture()
+        records[0]['summary_sha256'] = '0'*64
+        self.assert_rejected('Evidence summary changed')
+
+    def test_self_review_rejected(self):
+        r, _ = self.seed_verified_fixture()
+        r['review']['reviewer'] = r['owner']
+        self.assert_rejected('Missing independent acceptance')
+
+    def test_approval_without_exact_evidence_rejected(self):
+        r, _ = self.seed_verified_fixture()
+        r['review']['evidence_ids'] = []
+        self.assert_rejected('Review not tied to exact evidence')
+
+    def test_open_contract_decision_cannot_be_verified(self):
+        r, _ = self.seed_verified_fixture()
+        r['decision_dependency'] = 'VC-D03'
+        self.assert_rejected('Open contract decision')
+
+    def test_orphan_evidence_rejected(self):
+        r, _ = self.seed_verified_fixture()
+        r['evidence'] = []
+        self.assert_rejected('Orphan evidence record')
+
+    def test_missing_failure_mapping_rejected(self):
+        del self.data['failure_task_map']['RA-F12']
+        self.assert_rejected('Missing historical failure pattern')
+
+    def test_missing_gate_impact_rejected(self):
+        self.data['verification']['gate_impact'].pop()
+        self.assert_rejected('Gate impact must cover 1–6')
+
+    def test_false_gate_completion_rejected(self):
+        self.data['verification']['gate_impact'][0]['assessment_status'] = 'complete'
+        self.assert_rejected('Gate impact needs exact acceptance IDs and review')
+
+    def test_missing_gate_acceptance_rejected(self):
+        self.data['verification']['gate_impact'][0]['acceptance_items'].pop()
+        self.assert_rejected('Gate acceptance items incomplete')
+
+    def test_unmapped_gate_acceptance_rejected(self):
+        self.data['verification']['gate_impact'][0]['acceptance_items'][0]['requirement_ids'] = []
+        self.assert_rejected('Unmapped acceptance item')
+
+    def test_render_is_deterministic_and_keeps_all_requirements(self):
+        result = checker.render(self.data)
+        self.assertEqual(result, checker.render(copy.deepcopy(self.data)))
+        for r in self.data['verification']['requirements']:
+            self.assertIn('id="'+r['id']+'"', result)
+        self.assertIn('0 verified', result)
+        self.assertIn('not executed tests or matrix passes', result)
+
+    def test_evidence_path_cannot_escape_repository(self):
+        with self.assertRaises(ValueError):
+            checker.safe_file(self.root, '../outside.json')
+
+
+if __name__ == '__main__':
+    unittest.main()

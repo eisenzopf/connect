@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="1714" viewBox="0 0 640 1714" role="img" aria-labelledby="title desc" style="max-width:100%;height:auto">
+  <title id="title">Handoff: prepare, publish, then retire</title>
+  <desc id="desc">Proposed conceptual handoff sequence, not runtime enum names. The old receiver keeps playing while an independently prepared candidate receives only an authorized private copy. Usable PCM and a decoded keyframe, when required, prove private readiness, not selected public output. One atomic boundary compares current authority, exact generations and the original effect-entry deadline and publishes the Core owner. Revoke first prevents publication; publication first is followed by withdrawal of affected routes on revocation. At that same cut, old public sending is fenced, the successor is selected and an exact old receive-only drain starts. This drain already exists during delayed or lost release delivery. Proposed adapter-specific evidence of the current physical publication permits receiver selection; actual PCM and pixels are separate observations. The current reserved WebRTC connection.ready.receiver_video_release is a receive-only video cue, not an audio grant or proof of SIP or native endpoint playback. Journal settlement runs in parallel and cannot gate playout. Fixed drain expiry is the earlier of publication plus maximum drain duration and grant expiry; takeover, revocation or stop may end the drain earlier. It cannot renew or extend the original effect-entry cutoff. Uncertain publication is reconciled with its original owner and effect, never blindly rolled back.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#526277"/></marker>
+    <style>
+      text{font-family:Arial,Helvetica,sans-serif;fill:#17263a}
+      .title{font-size:29px;font-weight:700}.sub{font-size:19px;fill:#46566b}
+      .head{font-size:22px;font-weight:700}.body{font-size:20px}.small{font-size:18px}
+      .card{fill:#fff;stroke:#c9d2df;stroke-width:1.5}
+      .link{fill:none;stroke:#526277;stroke-width:2;marker-end:url(#arrow)}
+      .tag{font-size:17px;font-weight:700;letter-spacing:.7px}
+    </style>
+  </defs>
+  <rect width="640" height="1714" rx="18" fill="#f6f8fb"/>
+  <text x="24" y="43" class="title">Handoff: prepare, publish, retire</text>
+  <text x="24" y="74" class="sub">Proposed contract · conceptual states, not runtime enums</text>
+
+  <rect x="24" y="104" width="592" height="112" rx="12" class="card"/>
+  <text x="42" y="134" class="head">1  Accept the original operation</text>
+  <text x="42" y="166" class="body">Bind scope, authority, revisions and effect identity.</text>
+  <text x="42" y="194" class="body">Keep the original effect-entry cutoff fixed.</text>
+  <path d="M 320 216 L 320 233 L 164 233 L 164 248" class="link"/>
+  <path d="M 320 233 L 476 233 L 476 248" class="link"/>
+
+  <rect x="24" y="254" width="280" height="144" rx="12" fill="#eaf5ef" stroke="#7aa892" stroke-width="1.5"/>
+  <text x="42" y="286" class="head">Old receiver</text>
+  <text x="42" y="320" class="body">Keeps selected playback</text>
+  <text x="42" y="348" class="body">through preparation</text>
+  <text x="42" y="376" class="body">and private readiness.</text>
+  <rect x="336" y="254" width="280" height="144" rx="12" fill="#edf3fc" stroke="#8ba5cb" stroke-width="1.5"/>
+  <text x="354" y="286" class="head">2  Prepare candidate</text>
+  <text x="354" y="320" class="body">Transport + codecs.</text>
+  <text x="354" y="348" class="body">Authorized private copy</text>
+  <text x="354" y="376" class="body">of selected programme.</text>
+  <path d="M 476 398 L 476 422" class="link"/>
+
+  <rect x="24" y="430" width="592" height="124" rx="12" fill="#edf3fc" stroke="#8ba5cb" stroke-width="1.5"/>
+  <text x="42" y="462" class="head">3  Observe exact candidate readiness</text>
+  <text x="42" y="495" class="body">Usable PCM + decoded keyframe for required tracks.</text>
+  <text x="42" y="525" class="body">Private decoder proof ≠ selected public output.</text>
+  <path d="M 320 554 L 320 578" class="link"/>
+
+  <rect x="24" y="586" width="592" height="214" rx="12" fill="#f1edf8" stroke="#ab93c9" stroke-width="1.5"/>
+  <text x="42" y="618" class="head">4 + 5  Atomic compare + Core publication</text>
+  <text x="42" y="650" class="body">Exact scene, grants, generations and entry cutoff.</text>
+  <text x="42" y="680" class="body">Revoke first → refuse publication.</text>
+  <text x="42" y="710" class="body">Cut first → later revoke withdraws affected routes.</text>
+  <text x="42" y="740" class="body">Fence old sender; select new owner; start old drain.</text>
+  <text x="42" y="770" class="body">Retain exact physical witness and delivery custody.</text>
+  <path d="M 320 800 L 320 822 L 164 822 L 164 844" class="link"/>
+  <path d="M 320 822 L 476 822 L 476 844" class="link"/>
+  <path d="M 164 822 L 12 822 L 12 1282 L 24 1282" class="link"/>
+
+  <rect x="24" y="852" width="280" height="326" rx="12" fill="#eaf5ef" stroke="#7aa892" stroke-width="1.5"/>
+  <text x="42" y="883" class="tag">AT THE PHYSICAL CUT</text>
+  <text x="42" y="916" class="head">Old receive-only drain</text>
+  <text x="42" y="948" class="body">Starts with publication.</text>
+  <text x="42" y="976" class="small">Only permitted old edges.</text>
+  <text x="42" y="1004" class="small">Plays during delayed or</text>
+  <text x="42" y="1032" class="small">lost release delivery.</text>
+  <text x="42" y="1060" class="small">Expiry = min(cut + max</text>
+  <text x="42" y="1088" class="small">drain time, grant expiry).</text>
+  <text x="42" y="1116" class="small">Takeover / revoke / stop</text>
+  <text x="42" y="1144" class="small">ends drain; join owners.</text>
+  <text x="42" y="1166" class="small">No-ack expiry is explicit.</text>
+
+  <rect x="336" y="852" width="280" height="326" rx="12" fill="#edf3fc" stroke="#8ba5cb" stroke-width="1.5"/>
+  <text x="354" y="883" class="tag">POST-CUT RECEIVER</text>
+  <text x="354" y="916" class="head">6  Adapter witness</text>
+  <text x="354" y="948" class="body">Verify exact current</text>
+  <text x="354" y="976" class="body">publication evidence.</text>
+  <text x="354" y="1004" class="body">Select new public output.</text>
+  <line x1="354" y1="1024" x2="598" y2="1024" stroke="#8ba5cb"/>
+  <text x="354" y="1050" class="small">Observe separately:</text>
+  <text x="354" y="1078" class="body">actual PCM / pixels.</text>
+  <text x="354" y="1106" class="small">No signal alone proves</text>
+  <text x="354" y="1134" class="small">endpoint presentation.</text>
+  <text x="354" y="1162" class="small">Never wait for final SQL.</text>
+  <text x="42" y="1208" class="small">Drain expiry ≠ original effect-entry cutoff; no renewal.</text>
+
+  <rect x="24" y="1230" width="592" height="112" rx="12" class="card"/>
+  <text x="42" y="1262" class="head">In parallel: settle the original journal effect</text>
+  <text x="42" y="1294" class="body">Record physical witness once; never gate playout.</text>
+  <text x="42" y="1322" class="small">Receiver selection and drain continue while terminal SQL waits.</text>
+
+  <rect x="24" y="1364" width="592" height="136" rx="12" fill="#fff5e6" stroke="#c8a46b" stroke-width="1.5"/>
+  <text x="42" y="1396" class="head">Current cue ≠ a universal media grant</text>
+  <text x="42" y="1428" class="body">Reserved WebRTC receiver_video_release:</text>
+  <text x="42" y="1456" class="small">receive-only video. It grants no audio and proves no</text>
+  <text x="42" y="1480" class="small">SIP/native endpoint playback. Other adapters differ.</text>
+
+  <rect x="24" y="1522" width="592" height="168" rx="12" fill="#fff5e6" stroke="#c8a46b" stroke-width="1.5"/>
+  <text x="42" y="1554" class="head">Unknown never triggers blind rollback</text>
+  <text x="42" y="1586" class="body">Pre-cut failure: keep only an authorized incumbent.</text>
+  <text x="42" y="1616" class="body">Possible cut: reconcile original effect + physical owner.</text>
+  <text x="42" y="1646" class="small">Cross-device takeover can have bounded audible overlap.</text>
+  <text x="42" y="1674" class="small">Persistent Observe is separate from this temporary drain.</text>
+</svg>

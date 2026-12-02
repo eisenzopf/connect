@@ -1,0 +1,456 @@
+{
+  "format": "connect/orchestration-source-receipts/1",
+  "audited_product_commit": "725b8a5ea266bdc562a82aa018902c515758689c",
+  "documentation_base_commit": "d2297bd9622e2c2bbbfd6c10fa40d3a0e424ee76",
+  "scope": "Source identities captured from the audited worktree; not proof that this documentation branch contains or qualifies those implementations. Prepared upstream inputs require the recorded source lock and patches. No raw private logs included.",
+  "sources": [
+    {
+      "id": "SRC-001",
+      "reviewed_path": "scripts/check-gate6-contracts.py",
+      "sha256": "a570f2b3cb145ac47140dc49507498cbe8c1f6b77a08e4a092525ae1f9b0f354",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-002",
+      "reviewed_path": ".deps/rvoip/crates/sip/rvoip-sip/tests/state_machine_wiring_manifest.rs",
+      "sha256": "3ff6dd865135ea240ddb17abefb44e9c2b68cf0a03e9f7ca0f51da009bc1921a",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-003",
+      "reviewed_path": "crates/connect-store/src/conversation_control.rs",
+      "sha256": "c49a03e3c8783e022166b328d7103c771377b14d7017d64aac63872f953b389d",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-004",
+      "reviewed_path": "crates/connect-protocol/src/provisioning.rs",
+      "sha256": "60114420e0ae7fe3e52bb77d011194cec681e87f151ebd7d9f59c36d87e33ab8",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-005",
+      "reviewed_path": "crates/connect-store/src/messages.rs",
+      "sha256": "1ac20b068ed3faf296480b4c5526305649ccc475ad2805aa9ee979f211fdea93",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-006",
+      "reviewed_path": "crates/connect-store/src/transitions/native_streams/data.rs",
+      "sha256": "da6ff9301fe7b3c9738f15dbf80025f00e19ad7752115ce59343a51ad221dc91",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-007",
+      "reviewed_path": "crates/connect-store/src/providers.rs",
+      "sha256": "b405f6849b70fb299cb9366232f5367cd570671ef3b5671d82eef68c9285efee",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-008",
+      "reviewed_path": "crates/connect-store/src/session_lifecycle.rs",
+      "sha256": "1f408743159248169c12bc8b52e377f0aa08019d523ae4154275b4f2354a26ee",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-009",
+      "reviewed_path": "crates/connect-store/src/session_reconnect.rs",
+      "sha256": "7b67c812ad4120ed48fd08aab254157cdcecf88834eeff0c9998df6e8b1747f9",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-010",
+      "reviewed_path": "crates/connect-store/src/session_control.rs",
+      "sha256": "66119be59da7a66b98b57fea78851a298780e0fa0dbd6f998ec83e8dd33babba",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-011",
+      "reviewed_path": "crates/connect-store/migrations/019_gate6.sql",
+      "sha256": "3a7f560f9cd62a6436efc0e4f075bc50a1139c14b8288006b2c6f60d32b6cc82",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-012",
+      "reviewed_path": "crates/connect-protocol/src/replacement_video.rs",
+      "sha256": "9d1d37109a8da2b5c70842b8d09059e5ca66d9dba08aa36565ac9e159aa5726f",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-013",
+      "reviewed_path": "crates/connect-store/src/connection_control/tests/handoff_roles.rs",
+      "sha256": "6dab98a924c7e6deffe9d9f86caa5ca6c603c8958de3c3a23954890a38c10bc9",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-014",
+      "reviewed_path": "crates/connect-store/src/transitions/native_handoffs.rs",
+      "sha256": "4360e7c194303a830d926cd83c136434d1844ffefae58d993fb18f595e09a47d",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-015",
+      "reviewed_path": "crates/connect-store/src/membership/mutations.rs",
+      "sha256": "d6620bb2f4712d1bb22bdadf5d095d6c9d38eb4c5c70eb76ee322c984c04bd3b",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-016",
+      "reviewed_path": "contracts/webrtc-public-video.md",
+      "sha256": "7a7c5610943c35c3f5f604f47e93e0f2155b4009cc7d11e2411ab8f42a63c402",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-017",
+      "reviewed_path": "crates/connect-protocol/src/replacement_receiver_video_release.rs",
+      "sha256": "3974e05a3b2ce2605ee09d7d19675d7e3bc8e0ce169a190a451643304af63b54",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-018",
+      "reviewed_path": "crates/connect-client/src/sdk/conversations.rs",
+      "sha256": "04068777d5b4e80dafb80bf21a3e654f4bad7f5f2cd3d16734860b9a3246c39a",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-019",
+      "reviewed_path": "crates/connect-client/src/sdk/sessions.rs",
+      "sha256": "7f5022cc0a00d17e37ff1b53bbfd61c37dc25f51c53647d34e17358b1b0a6079",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-020",
+      "reviewed_path": "crates/connect-client/src/sdk/movements.rs",
+      "sha256": "729e562e376bd3c4c912f828822a32d4bf5dde337d2650624e51722de958fa8c",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-021",
+      "reviewed_path": "sdk/typescript/src/browser_sdk.ts",
+      "sha256": "149b72e14cd6ef9036ad1ac0c2f0cfcbd2abd8e74518ea1433008e7aa2498cc9",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-022",
+      "reviewed_path": "sdk/typescript/src/node_sessions.ts",
+      "sha256": "614129532e89d4c7c827f5e691c9ad5adc6cc2dccc1dd73a9a587c76acfd0c75",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-023",
+      "reviewed_path": "sdk/python/connect_sdk/sdk_sessions.py",
+      "sha256": "510a2ab8396227604b45af745b9c13c082148bdbc0cc71e7379d7fd9056c7c23",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-024",
+      "reviewed_path": "sdk/python/connect_sdk/sdk_connections.py",
+      "sha256": "51062e4faacb5264964a668a40b034d9dbb8dadb9def9135b6407a0e78b7fe29",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-025",
+      "reviewed_path": "examples/rust-sdk-journey/src/media.rs",
+      "sha256": "e0d15ca6de887cd44ca56321b77216b718d0a6f6837d958f1e37a896c69ac0b0",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-026",
+      "reviewed_path": "examples/parley-on-connect/README.md",
+      "sha256": "83b3a256c737cbc57009328a974527777aba38ba06520da2971639dd8b70b9c8",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-027",
+      "reviewed_path": "examples/parley-on-connect/scenario.mjs",
+      "sha256": "fc8c1427d4ab35d9adb4c7b56d5f92d987e2c4582691fcb34732031040baf1a2",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-028",
+      "reviewed_path": "examples/parley-on-connect/worker/README.md",
+      "sha256": "cb52604e1db327c961f3d09b1d33441f0750bafcc07fb6277e413b82f6169c14",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-029",
+      "reviewed_path": "crates/connect-protocol/src/messages.rs",
+      "sha256": "bcd8a68ef8d6d60e9798688730c7466074d55b01270928523b847f5b7362dba3",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-030",
+      "reviewed_path": "crates/connect-client/src/canonical/calls.rs",
+      "sha256": "3ddcf1d6f6105da09bad41e6b27f903168f32b48d4625977893af492de009755",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-031",
+      "reviewed_path": "crates/connect-service/src/messages.rs",
+      "sha256": "9bb020772c9e90b46b99f32d8564214a4cc983a50e5ef21b64502f00ccc41c22",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-032",
+      "reviewed_path": "crates/connect-store/src/artifacts.rs",
+      "sha256": "5aa4ce2552383e12cf677c76864293761ef101a600d60597d0d359211be49a62",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-033",
+      "reviewed_path": "crates/connect-store/src/artifact_links.rs",
+      "sha256": "ccab3d55edbf11e99c431237f295b78f265c9ba9a3cf3900f55e481672bd0f07",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-034",
+      "reviewed_path": "crates/connect-store/src/artifacts/retention.rs",
+      "sha256": "5102ca078bf49dadccb917213491c669046b6a1a8354d1292e6301c91d60dd39",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-035",
+      "reviewed_path": "crates/connect-server/src/transports/artifact_http.rs",
+      "sha256": "e542d22e45a459635f0fa90e26428e8043c82abb3eb40241263cbc4d499c4bc6",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-036",
+      "reviewed_path": "docs/developer/g6-058-ephemeral-store.md",
+      "sha256": "1391bc300a075767fdb20f9ab760fd7f3dfbef8e263b668f3d62cf689514ae30",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-037",
+      "reviewed_path": "docs/developer/g6-058-architecture-assessment.html",
+      "sha256": "ef775de4024633bf43c2728df2010577cb22d4bbc40b9ea33192563a0f53babb",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-038",
+      "reviewed_path": "docs/developer/connect-media-handoff-rewire.html",
+      "sha256": "32a5089b3d2e29b226f5aa32a75301a00e3f4828696f298a79d99e51ad87e37a",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-039",
+      "reviewed_path": "docs/developer/g6-058-media-plane-isolation-plan.html",
+      "sha256": "31952479886230c63ca09f7965c28e75f3d6610a75c0c4df7fee7252dd5b8f1c",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-040",
+      "reviewed_path": "crates/connect-protocol/src/transitions.rs",
+      "sha256": "66c3f48a65ff5ae847c7a90a0e4b77f4effb724f3781d294a549baf079d17dbd",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-041",
+      "reviewed_path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+      "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-042",
+      "reviewed_path": "crates/connect-service/src/canonical_runtime.rs",
+      "sha256": "8487b17627fc154fe8d4e59b14c349cc548999700bd78a7182d0356eb43325e4",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-043",
+      "reviewed_path": "crates/connect-service/src/canonical_handoff/managed_final.rs",
+      "sha256": "b248e5500f6f27e96fde949684f013df80ae91c4d7458126be91efc54f632b98",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-044",
+      "reviewed_path": "crates/connect-store/src/authority_writer_boundary/route_changes.rs",
+      "sha256": "26c20782515091cacf6e579ceefef51e95a1fdb4f0c65362e77c0feb5faf3cf4",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-045",
+      "reviewed_path": "crates/connect-store/src/media_authorization/established.rs",
+      "sha256": "baef75f3b62133ade73afd5b4b175d7cace088d77cf06ad5a3e27ea206dfd75f",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-046",
+      "reviewed_path": ".deps/rvoip/crates/webrtc/rvoip-webrtc/src/canonical/media.rs",
+      "sha256": "eca0149ff233b7506099ba1f254d5124a19b7d64e8ab0998f9f9c601ca761a1f",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-047",
+      "reviewed_path": ".deps/rvoip/crates/webrtc/rvoip-webrtc/src/media/core_video.rs",
+      "sha256": "661a1b7bdcc05d2e161e8e65d1a23138de6ef1bc1ed686f534125bd7220d089d",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-048",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core-traits/src/peer_switch.rs",
+      "sha256": "1039452cf5066b1e5394a45ef7386f08ee2d0894d3b841a19d7c2042d3a6dc50",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-049",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs",
+      "sha256": "e1a3b573fd4f255c18aa13f63057dcccb9ee7e6128a87c15693c646795738025",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-050",
+      "reviewed_path": "crates/connect-store/src/transitions/effects.rs",
+      "sha256": "3271503d0cc5889bb784300f16c7d8d17b6a50d56d068d8e9acd72ed49d0b3a4",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-051",
+      "reviewed_path": "crates/connect-service/src/canonical_handoff.rs",
+      "sha256": "406589a3a381721e2057c5be70d629a11617274f23f4edbf1050082796746f44",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-052",
+      "reviewed_path": "sdk/typescript/src/browser_webrtc_replacement.ts",
+      "sha256": "b6522e8bfebcb9cdb6701363e5c0c15fbeb0005fbad99351677d56ace7a6a7cd",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-053",
+      "reviewed_path": "sdk/typescript/src/browser_sdk_webrtc.ts",
+      "sha256": "ff5e5406372ede38656105931f81b9c261ec5575bdb3acf7149ef280be5257ed",
+      "kind": "audit-source",
+      "available_in_documentation_pr": true
+    },
+    {
+      "id": "SRC-054",
+      "reviewed_path": ".deps/rvoip/crates/sip/rvoip-sip/state_tables/default.yaml",
+      "sha256": "415c88166499e28702ee02e36aa1813b9f83bce0abc36526fde480824fc5ee1a",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-055",
+      "reviewed_path": ".deps/rvoip/crates/sip/rvoip-sip/src/state_table/yaml_loader.rs",
+      "sha256": "72a625a9ac65ecd55ec57476353ad5a60a9b030d83523612432fd0bcbf372cfa",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-056",
+      "reviewed_path": ".deps/rvoip/crates/sip/rvoip-sip/docs/state-machine-wiring.md",
+      "sha256": "30b49d831ba7369662486870aeda552627f4f3686de0376f5d5a12d7b1ba8886",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-057",
+      "reviewed_path": ".deps/rvoip/crates/sip/rvoip-sip/src/state_machine/executor.rs",
+      "sha256": "edc80f4fb0795e4f314ce1c9a428aea018d2e01fd24b72100443540c6869aa1a",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-058",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs",
+      "sha256": "6670151fb2e335d49c1bdfc3179cfbbeb0e521f53898c251e164c9c04ee643c6",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-059",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs",
+      "sha256": "9a9f79d3a2ac37e1337a2cd0076340c27d0c359ecc2c96246514b5bcaa12f8a5",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-060",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/audience.rs",
+      "sha256": "f4733e213c61aaa6ec6222ebd28fc8362c994073d057b3bd1b8507de27f08ed7",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-061",
+      "reviewed_path": ".deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/old_video_freeze.rs",
+      "sha256": "6542b97ff0358ee6c383d424d201ce3f3fd6782e4014f88b9fd212b599ff94f2",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-062",
+      "reviewed_path": "crates/connect-service/src/canonical_replacement/public_video/pipeline.rs",
+      "sha256": "24203a18dba3b5330fb72e3b7480afbad45bd2c72dd0b09f78a0eaeb4c8828e1",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-063",
+      "reviewed_path": "sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts",
+      "sha256": "8dada5e6733fd89b8c64e7182f5dc33065e4e6f618b16dd02612f719d3f9d99f",
+      "kind": "audit-source",
+      "available_in_documentation_pr": false
+    },
+    {
+      "id": "SRC-064",
+      "reviewed_path": ".deps/rvoip/docs/voip-3-conversation-model.md",
+      "sha256": "6ed185de10721e9a339ae14e0267920296bea7f002c34f2767129d16c4a4bb4b",
+      "kind": "prepared-upstream",
+      "available_in_documentation_pr": false
+    }
+  ]
+}
