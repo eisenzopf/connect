@@ -1,5 +1,6 @@
 //! Actual signed SIP-source subscription under leaf binding metadata contention.
 use super::*;
+#[path = "subscriptions/credential_refresh.rs"]
 pub(super) mod credential_refresh;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

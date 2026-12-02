@@ -170,9 +170,9 @@ pub(in super::super) async fn exercise(
                 observe(
                     phone,
                     &mut packets,
-                    native.handle,
-                    &mut native.sequence,
-                    native.clock,
+                    *handle,
+                    sequence,
+                    *clock,
                     remove_subscription,
                 )
                 .await;
@@ -265,10 +265,9 @@ async fn observe(
         let mut tick = time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut count = 0;
-        let marker: bytes::Bytes = (0..160)
+        let marker = (0..160)
             .map(|index| if index % 32 < 16 { 0x80 } else { 0x00 })
-            .collect::<Vec<_>>()
-            .into();
+            .collect::<Vec<_>>();
         loop {
             tokio::select! {
                 biased;
@@ -280,7 +279,7 @@ async fn observe(
                         stream_local_id: handle,
                         seq: *sequence,
                         rtp: RtpMediaPayload {
-                            payload: marker.clone(),
+                            payload: marker.clone().into(),
                             payload_type: 0,
                             sequence_number: *sequence as u16,
                             timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
