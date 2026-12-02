@@ -2515,6 +2515,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "apodize",
+ "arc-swap",
  "async-trait",
  "biquad",
  "bytes",
