@@ -9,6 +9,8 @@
 | Scenario runner and independent reference comparison | Scenario agent | All 102 decisions matched. Six additional scheduling tests passed. |
 | Local tests, review and evidence | Coordinator | 35 Rust tests passed on the restored source. Six static inventory counterexamples also passed. |
 
+[Follow COS-03 progress](cos-03-progress.md).
+
 ## Working documents
 
 - [Implementation plan and task assignments](connect-orchestration-state-machine-plan.html#COS-02)
