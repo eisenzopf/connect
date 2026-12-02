@@ -81,6 +81,7 @@ try{
   const decoded=new Map(),failures=[];let active=false,audioSamples=0,videoFrames=0,lastVideo=0,lastAudio=0,changingVideo=0,previousTexture,minAudioExplainedEnergy=Infinity;
   let moveUntil=0,delayedReady=null;
   const isolation={}, negotiations=[];
+  const audioPlayback={private_passthrough:0,public_held:0};
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
   let markEarlyRender,assertPrivatePreview,physicalClosure,revocationVerified=false;
   const earlyRenderArmed=spec.holdFirstCompletion?new Promise(resolve=>{markEarlyRender=resolve;}):null;
@@ -203,7 +204,7 @@ try{
      state:kind(read(snapshot,'state')),revision:Number.isSafeInteger(revision)?revision:null,
      problem:problem(read(snapshot,'problem')),phase:kind(read(phase,'phase'))}};
   }
-  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,audio_playback:audioPlayback,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    const a=spec.actor,algorithm=a.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
    const key=await crypto.subtle.importKey('jwk',a.signing.jwk,algorithm,false,['sign']),trust=await crypto.subtle.importKey('jwk',a.server.jwk,a.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
@@ -297,6 +298,7 @@ try{
    }
    assertPrivatePreview=()=>{
     check(warmed?.count>0&&warmed.track.readyState==='live','actual original private B decoder before public Ready');
+    check(!outputTap&&audioPlayback.public_held===0,'private readiness never waits on the public audio play hold');
     destinationAudio();
     const audiblePreview=outputTap&&outputTap.gain.gain.value>0&&lastDestinationMeasurement.rms>.03;
     check(!publicRelease&&publicDraws===0&&audioSamples===0&&!audiblePreview,'warmed private preview must never reach public video or the audible destination');
@@ -311,15 +313,28 @@ try{
     const connected=connectAudio.call(this,source,gain,destination);
     if(this.input.connectionId===prepared.connection.id){
      check(!outputTap&&destination===gain.context.destination&&source.context===gain.context,'same public audio destination');
+     const tracks=source.mediaStream.getAudioTracks();
+     check(tracks.length===1&&peer.getReceivers().some(receiver=>receiver.track===tracks[0]),'exact original RTC audio receiver in the public graph');
      const analyser=gain.context.createAnalyser();analyser.fftSize=2048;
-     gain.connect(analyser);outputTap={gain,analyser,samples:new Float32Array(analyser.fftSize)};
+     gain.connect(analyser);outputTap={track:tracks[0],gain,analyser,samples:new Float32Array(analyser.fftSize)};
     }
     return connected;
    };
    if(proveAudibleDestination)HTMLMediaElement.prototype.play=function(...args){
     const playing=originalPlay.apply(this,args);
     if(this.tagName!=='AUDIO'||holdingRender)return playing;
+    const tracks=this.srcObject instanceof MediaStream?this.srcObject.getAudioTracks():[];
+    // The SDK's muted readiness sink also plays this track. Its play promise
+    // must settle before private Ready can produce the signed public cut.
+    // Delay only the playout attached to the actual public destination.
+    if(!outputTap){
+     if(tracks.length===1&&peer.getReceivers().some(receiver=>receiver.track===tracks[0]))
+      audioPlayback.private_passthrough++;
+     return playing;
+    }
+    if(tracks.length!==1||tracks[0]!==outputTap.track)return playing;
     holdingRender=true;
+    audioPlayback.public_held++;
     return playing.then(async()=>{
      const start={frames:videoFrames,audio:pcmLedger.availableSamples(prepared.connection.id)};
      // Playback already started. Hold its actual promise notification to the
@@ -343,6 +358,7 @@ try{
     markEarlyRender?.();
     renderer=await rendering;
     if(spec.holdFirstCompletion){
+     check(audioPlayback.public_held===1&&isolation.renderer,'actual public audio play hold completed exactly once');
      const held=await globalThis.mixedFirstCompletionHeld(opts().timeoutMs);
      check(held.target===prepared.connection.id&&held.record_id===publicRelease?.operation_record_id,'same real Store exclusion receipt');
      const before={frames:videoFrames,samples:audioSamples};
