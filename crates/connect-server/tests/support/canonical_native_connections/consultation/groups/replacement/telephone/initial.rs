@@ -605,6 +605,34 @@ async fn initial_selected_signal_case(
         return;
     }
     #[cfg(feature = "test-support")]
+    if matches!(signal, Some("mixed-credential-refresh" | "mixed-credential-reduced")) {
+        use futures_util::FutureExt;
+        use std::panic::AssertUnwindSafe;
+        let result = AssertUnwindSafe(subscriptions::credential_refresh::exercise(
+            &f,
+            &peer,
+            &mut native[0],
+            &room.id,
+            signal == Some("mixed-credential-reduced"),
+        ))
+        .catch_unwind()
+        .await;
+        let [native] = native;
+        let (client, server) = tokio::join!(native.client.shutdown(), f.server.shutdown());
+        let mut peer = peer;
+        peer.task.abort();
+        let sip = (&mut peer.task).await;
+        if let Err(problem) = result {
+            eprintln!("mixed credential fixture shutdown: client={client:?}, server={server:?}, sip={sip:?}");
+            std::panic::resume_unwind(problem);
+        }
+        client.unwrap();
+        server.unwrap();
+        assert!(sip.unwrap_err().is_cancelled());
+        assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
+        return;
+    }
+    #[cfg(feature = "test-support")]
     let held_writer_observation = if signal == Some("matching-store-writer") {
         subscriptions::scoped_writer_case(&f, &room.id, &peer, &mut native[0]).await
     } else {

@@ -1,5 +1,6 @@
 //! Actual signed SIP-source subscription under leaf binding metadata contention.
 use super::*;
+pub(super) mod credential_refresh;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_initial_sip_and_native_duplex_while_route_registration_is_held() {
