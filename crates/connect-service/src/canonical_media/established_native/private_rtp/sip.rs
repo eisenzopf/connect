@@ -78,6 +78,7 @@ struct Selected {
     request: SipPrivateRequest,
 }
 
+#[derive(Clone)]
 pub(super) struct Route {
     selected: Arc<Selected>,
     pub(super) packet: Arc<Installed>,

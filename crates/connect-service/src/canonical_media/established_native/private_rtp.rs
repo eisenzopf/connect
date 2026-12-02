@@ -67,10 +67,10 @@ impl Member {
         transport: Transport,
     ) -> ControlResult<()> {
         match &self.physical {
-            Physical::Signed(connection) => policy.scope(
-                scope,
-                &connection.upgrade().ok_or(StreamControlError::Authority)?,
-            ),
+            Physical::Signed(connection) => {
+                let connection = connection.upgrade().ok_or(StreamControlError::Authority)?;
+                policy.scope(scope, connection.as_ref())
+            }
             Physical::InitialSip(leg) if transport == Transport::Sip && leg.strong_count() > 0 => {
                 Ok(())
             }
@@ -84,6 +84,7 @@ impl Member {
     }
 }
 
+#[derive(Clone)]
 enum PrivateRoute {
     Signed(Route),
     Sip(sip::Route),

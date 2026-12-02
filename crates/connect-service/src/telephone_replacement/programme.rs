@@ -97,10 +97,10 @@ pub(super) fn selected_peers(
             let mut native_audio = BTreeSet::new();
             for edge in selected_ports {
                 let port = match (&edge.target.connection, &edge.source.connection) {
-                    (target, source) if target == &peer && source == candidate && native => {
+                    (target, source) if target == peer && source == candidate && native => {
                         &edge.target
                     }
-                    (target, source) if target == candidate && source == &peer && telephone => {
+                    (target, source) if target == candidate && source == peer && telephone => {
                         &edge.source
                     }
                     _ => continue,
