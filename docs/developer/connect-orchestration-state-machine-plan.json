@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 14,
+  "revision": 15,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "92c263c92d2519cdcf60bf4794b3ac6bc7bb5a965b359189013bc4c4e822b6ed",
+  "html_sha256": "ba5daf697d8da62720fb3d815f36b8ef5dbc6dbc1fb50010a1afb785e669b99c",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8046,15 +8046,15 @@
           "docs/developer/orchestration-readiness/model.yaml"
         ],
         "profile": "local Mac Studio scoped service controls",
-        "cause_hypothesis": "A process-wide role projection mutex can serialize independent native Session work. An awaited effect must also release its Conversation decision turn.",
-        "production_path": "Connect Service control owners, Store original operation custody and native session role projection.",
+        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. The signed handoff exposed two more causes: a fresh status Get obtained writer authority and a pre-effect worker exited after a transient refusal.",
+        "production_path": "Signed and legacy handoff status Get in Store, native handoff queue and preflight supervisor in Connect Service, scoped effect ownership and role projection, original Core publication and Store settlement.",
         "scope_files": [
           "crates/connect-service",
           "crates/connect-store",
           "crates/connect-orchestration",
           "crates/connect-server/tests"
         ],
-        "oracle": "Keep an entered effect held while a second handoff completes in a disjoint Session of the same Conversation. Conflicting work must retain its original identity and capacity.",
+        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow scene planning and an independent SQL writer. Retry verified original preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt.",
         "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
         "attempts": [
@@ -8347,6 +8347,54 @@
             "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
             "observed": "Signed UCTP/2 Conversation and named Task file begin, append, finish, same-ID replay and byte read passed.",
             "output_sha256": "bf45ebba719b87ba211f35ee5e349d10354ac9159bdd7dd5dfe2f52fa3617b56"
+          },
+          {
+            "id": "COS03-immediate-observer-control",
+            "outcome": "unexpected-failure",
+            "source_identity": "pre-fix product libraries through b753308a, isolated original Conversation Observe case",
+            "observed": "Immediate status polling reproduced Accepted revision 0 and zero effects after 21.77 seconds. The paired delayed first read completed and decoded.",
+            "output_sha256": "040e1bfa9510f58dca7c3a79f25d8749a9205c8694ea4ed831d945b207dc5281",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-status-read-staleness",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "Both tests passed. A held fresh Get allowed native planning and an independent SQL writer. An expiry crossing required recovery under fresh writer authority.",
+            "output_sha256": "ab4143ea4f287f2cf1ae856d332103368e07596abe9fcb239e778a9fd5cc823d",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-status-preflight-control-cohort",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "33 of 33 Store scope, status, recovery and preflight checks passed, including two status-reader and four no-effect disposition tests.",
+            "output_sha256": "206f96672d04d26ec1f9bccacc926eb8738b209bab19ba7b06826a0f005a698c",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-positive",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "3/3 supervisor checks passed on exact production source.",
+            "output_sha256": "fa5fcba69b46d7dfd54d0b516ea0edc293603b29a9c34775aa6f1e691269d226",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-negative",
+            "outcome": "intended-failure",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64 with isolated one-shot Prepare mutation",
+            "observed": "A one-shot Prepare exit broke the verified-original retry and reconciliation assertions. Two tests failed, one passed.",
+            "output_sha256": "1108f1a7710ef2785cdac38ddf7c3698b083b63a425e69fbf16683401deb7f3f",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-restored",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "Restored production behavior passed all three supervisor checks.",
+            "output_sha256": "a2d327be7264288b65e26523763af800cb5c569ab65b3231b520cd88ee8a74f7",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
           }
         ],
         "causal_experiments": [
@@ -8412,10 +8460,19 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
             "change": "FAILED"
+          },
+          {
+            "attempt_ids": [
+              "COS03-preflight-worker-positive",
+              "COS03-preflight-worker-negative",
+              "COS03-preflight-worker-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "change": "Return the original error immediately when Prepare is temporarily refused, removing the authenticated same-original recovery check and retry."
           }
         ],
         "review": null,
-        "next_action": "Verify the accepted-handoff status read, original preflight recovery and all four live native role/disposition cases under immediate polling."
+        "next_action": "Await the updated 36-check linked Service run and the four signed Session/Conversation Observe/Leave cases with immediate status polling, then review the exact outputs before changing COS-03 status."
       }
     ],
     "work_packet_fields": [
@@ -8463,5 +8520,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "33 linked Service tests and 37 Store regressions passed locally. Two live Session handoffs completed with decoded audio. The Conversation/Observe handoff stopped before its first effect while clients polled its status. Correction and integrated retest are in progress."
+  "implementation_status": "COS-03 in progress. The corrected Store passed 33/33 control regressions, including two status reads and four preflight checks. The prior linked Service suite passed 33/33 and four file API tests passed. The updated linked Service 36 and unchanged four-case signed native handoff fixture remain pending."
 }

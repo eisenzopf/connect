@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · Owner isolation, file transfer and original-receipt recovery passed locally. Signed native verification is in progress.** The audited server shared one native role-projection mutex across Sessions. The implementation scopes that coordination to the Core Session, gives each Conversation bounded control turns, and moves work that can wait onto bounded executors.
+**December 2, 2026 · COS-03 is in progress.** The Mac Studio passed all 33 Store regression checks for the status-reader and handoff-worker fixes. A previous linked Service run passed 33 checks, including two handoffs sharing a Conversation. The updated 36-check linked Service suite and the four-case signed native audio fixture are pending verification on the corrected code.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -51,8 +51,24 @@ The artifact worker streams hashes through 32 KiB windows and performs file work
 
 ## Live Conversation handoff investigation
 
-The signed native fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave in that order. The first two completed with decoded audio. In the third case, the worker returned `authority-busy` and stopped. The journal still showed `Accepted`, revision 0, with zero effects. The fourth case never started. The independent owner tests above pass for both scopes.
+The fixture runs four signed handoffs in order. On the pre-fix libraries, Session/Observe and Session/Leave completed and the peers decoded the expected audio. Conversation/Observe stalled on two runs. The journal showed `Accepted`, revision 0 and zero effects after the worker returned `authority-busy`. Conversation/Leave had no result on those runs.
 
-In an isolated diagnostic copy, delaying only the first status read by one second let the exact Conversation/Observe handoff complete and decode. Media continued throughout. The original test keeps immediate polling. We are correcting status-read admission and the handling of transient refusal before the first effect, and will verify the unchanged polling fixture.
+A focused reproduction held the source code, live audio and original fixture scenario constant. Immediate polling reproduced the stall in 21.77 seconds. Delaying just the first status request by one second let the Conversation/Observe handoff complete with decoded audio in 24.89 seconds. The committed fixture retains immediate polling.
 
-Four local server/file regressions passed using the existing production libraries. Two historical Gate 4 cases and one Gate 6 attachment case required current HTTP Conversation and Message setup. A separate signed UCTP/2 case exercised named Task upload, original-operation replay and byte reads.
+| Cause | Fix in the native server path | Local evidence |
+| --- | --- | --- |
+| A fresh handoff's status read acquired identity and Conversation write authority and opened an immediate SQLite transaction. The caller polled every 20 ms while the cold planner needed those resources. | Both signed and legacy Get now use read authority and a deferred snapshot for a fresh, unclaimed Accepted handoff with zero effects. If expiry crosses during observation, recovery must acquire a fresh writer. | Two Store tests held the real status grant, admitted the planner, verified an independent SQL writer could proceed, and forced expiry between admission and the read. Both passed. |
+| The worker exited on transient preflight contention and could leave the original Accepted with no result or effect. | The supervisor retries read-only work within one 30-second scheduling deadline. A failed Prepare can re-enter only after an authenticated read confirms the same record is still Accepted, uncancelled and has zero effects. A scheduling timeout records `preflight-timeout` only on an exact, currently authorized, unclaimed original with no effect. Existing publication and settlement custody handles a possibly submitted effect. | Four Store preflight tests passed, including the client-visible timeout and protection of prepared, begun and uncertain originals. Three supervisor tests passed. Restoring the old one-shot Prepare behavior failed two checks. Restoring the fix passed all three again. |
+
+The 33-check Store run includes those six checks and also exercised signed peer-operation scopes and native return recovery. Tests that read the public operation record checked its original ID, effect count and expiry. The scheduling cutoff does not change the stored operation expiry.
+
+## Current verification on the Mac Studio
+
+| Entry | Result | Scope |
+| --- | --- | --- |
+| Store control regressions | 33 of 33 passed | Includes the two status-read and four preflight checks above. |
+| Linked Connect Service | Previous suite passed 33 of 33. Updated 36-check suite pending. | Previous suite included two Service installations, two held-handoff scenarios and a stalled Store read while the Session role remained available. |
+| Server file APIs | Four of four passed on the previous linked libraries | Two Gate 4 resume, authorization and deletion cases, one Gate 6 single-use attachment link and one signed UCTP/2 named Task upload with same-ID replay and byte read. |
+| Signed native handoffs | Updated four-case fixture pending | Exercise Session and Conversation scope with Observe and Leave on immediate status polling. Verify decoded post-cut audio, original receipt, one effect and cleanup. |
+
+Product commit `c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7` contains both fixes. The tracker lists an output digest for each Store and supervisor challenge result. These are focused COS-03 checks. G6-058 remains paused.
