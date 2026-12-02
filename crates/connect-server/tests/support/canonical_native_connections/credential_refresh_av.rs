@@ -251,7 +251,7 @@ impl Route {
         if absent {
             if captured.audible_samples != 0 || captured.frames != 0 {
                 return Err(format!(
-                    "revoked route emitted original media: {}/{}",
+                    "denied route emitted original media: {}/{}",
                     captured.audible_samples, captured.frames
                 ));
             }
@@ -371,6 +371,7 @@ async fn fresh(
     other_local: &mut Route,
     other_remote: &mut Route,
     marker: Marker,
+    deny_local_subscription: bool,
 ) {
     let bounds = [
         remote.next_video_timestamp(),
@@ -379,7 +380,7 @@ async fn fresh(
         other_local.next_video_timestamp(),
     ];
     let result = tokio::join!(
-        local.observe(marker, bounds[0], false),
+        local.observe(marker, bounds[0], deny_local_subscription),
         remote.observe(marker, bounds[1], false),
         other_local.observe(marker, bounds[2], false),
         other_remote.observe(marker, bounds[3], false),
@@ -392,8 +393,19 @@ async fn fresh(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_credential_rotation_keeps_exact_duplex_av_under_original_writer_and_sql()
 {
+    run(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_native_credential_rotation_reduces_only_the_current_subscription_right() {
+    run(true).await;
+}
+
+async fn run(remove_subscription: bool) {
     let f = Fixture::with_native_stream_scope("ES256", 12).await;
-    let result = AssertUnwindSafe(exercise(&f)).catch_unwind().await;
+    let result = AssertUnwindSafe(exercise(&f, remove_subscription))
+        .catch_unwind()
+        .await;
     let cleanup = f.server.shutdown().await;
     if let Err(failure) = result {
         eprintln!("credential refresh fixture shutdown {cleanup:?}");
@@ -402,13 +414,25 @@ async fn production_native_credential_rotation_keeps_exact_duplex_av_under_origi
     cleanup.unwrap();
 }
 
-async fn exercise(f: &Fixture) {
+async fn exercise(f: &Fixture, remove_subscription: bool) {
     let config = f.client.clone();
     let store = f.server.store.clone();
     let old = store.authenticate(&config.credential).unwrap();
+    assert!(old.permits("stream.subscribe"));
+    let mut scope = old.scope.clone();
+    if remove_subscription {
+        scope.operations.retain(|name| name != "stream.subscribe");
+    }
     let next = store
-        .issue(&old.identity_id, old.scope.clone(), old.expires_at)
+        .issue(&old.identity_id, scope, old.expires_at)
         .unwrap();
+    assert_eq!(
+        store
+            .authenticate(&next.token)
+            .unwrap()
+            .permits("stream.subscribe"),
+        !remove_subscription
+    );
     dtmf::bind_fixture_successor(f, &config, &next.id, "refresh-av-bind-successor");
     ready_endpoint(f).await;
     let av = || vec!["audio".into(), "video".into()];
@@ -445,6 +469,7 @@ async fn exercise(f: &Fixture) {
             audio: 0xbd,
             phase: 1,
         },
+        false,
     )
     .await;
     let reader = open_receipt_reader(f);
@@ -499,6 +524,12 @@ async fn exercise(f: &Fixture) {
                 store.try_primary_sql_read_for_test().is_err(),
                 "actual Store SQL is held"
             );
+            let publisher = || {
+                f.server.service.canonical_native_publisher_credential_epochs_for_test(CHANGING)
+                    .unwrap()
+            };
+            assert_eq!(publisher(), (false, true),
+                "actual Core media selection retired the old publisher and admitted the prepared successor");
             let pending = rotation(&reader);
             assert_eq!(
                 (
@@ -528,6 +559,7 @@ async fn exercise(f: &Fixture) {
                     audio: 0xb0,
                     phase: 2,
                 },
+                remove_subscription,
             )
             .await;
             assert!(
@@ -546,6 +578,7 @@ async fn exercise(f: &Fixture) {
                 "authority-busy",
                 "the original conversation Writer remained held throughout both decoders"
             );
+            assert_eq!(publisher(), (false, true), "fresh decoded media requires the exact successor epoch");
             assert_eq!(
                 rotation(&reader),
                 pending,
