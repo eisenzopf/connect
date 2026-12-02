@@ -32,7 +32,10 @@ async fn production_signed_initial_sip_and_native_decode_fresh_duplex_while_stor
 
 #[cfg(feature = "test-support")]
 pub(super) async fn scoped_writer_case(
-    f: &Fixture, cid: &str, peer: &PeerSip, native: &mut Peer,
+    f: &Fixture,
+    cid: &str,
+    peer: &PeerSip,
+    native: &mut Peer,
 ) -> std::thread::Result<()> {
     use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
     use futures_util::FutureExt;

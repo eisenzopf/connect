@@ -813,6 +813,7 @@ async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoin
     disjoint_private_consultations(true, false).await;
 }
 
+#[path = "groups/credential_refresh.rs"]
 mod credential_refresh;
 
 async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {

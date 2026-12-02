@@ -1,14 +1,14 @@
 //! Actual signed public Session invite, configured initial agent and UDP SIP answer.
 use super::*;
-#[cfg(feature = "test-support")]
-#[path = "initial/native_cut.rs"]
-mod native_cut;
 #[path = "initial/activation.rs"]
 mod activation;
 #[path = "initial/dtmf.rs"]
 mod dtmf;
 #[path = "initial/gateways.rs"]
 mod gateways;
+#[cfg(feature = "test-support")]
+#[path = "initial/native_cut.rs"]
+mod native_cut;
 #[path = "initial/private_candidate.rs"]
 mod private_candidate;
 #[path = "initial/received.rs"]
@@ -605,7 +605,12 @@ async fn initial_selected_signal_case(
         return;
     }
     #[cfg(feature = "test-support")]
-    if matches!(signal, Some("mixed-credential-refresh" | "mixed-credential-reduced" | "mixed-credential-begin-busy")) {
+    if matches!(
+        signal,
+        Some(
+            "mixed-credential-refresh" | "mixed-credential-reduced" | "mixed-credential-begin-busy"
+        )
+    ) {
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
         let result = AssertUnwindSafe(async {
@@ -613,11 +618,17 @@ async fn initial_selected_signal_case(
                 subscriptions::credential_refresh::begin_busy(&f, &peer, &mut native[0]).await;
             } else {
                 subscriptions::credential_refresh::exercise(
-                    &f, &peer, &mut native[0], &room.id,
+                    &f,
+                    &peer,
+                    &mut native[0],
+                    &room.id,
                     signal == Some("mixed-credential-reduced"),
-                ).await;
+                )
+                .await;
             }
-        }).catch_unwind().await;
+        })
+        .catch_unwind()
+        .await;
         let [native] = native;
         let (client, server) = tokio::join!(native.client.shutdown(), f.server.shutdown());
         let mut peer = peer;
