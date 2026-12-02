@@ -279,7 +279,8 @@ fn handoff_custody_unknown_submission_remains_reserved_without_another_attempt()
     let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
     let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
     let attempt = begin(&f, lease);
-    f.store.native_handoff_uncertain(attempt).unwrap();
+    f.store.record_native_handoff_uncertain(&attempt).unwrap();
+    f.store.record_native_handoff_uncertain(&attempt).unwrap();
     let record = status(&f, &origin);
     assert_eq!(record.state, OperationState::Unknown);
     assert_eq!(record.effects[0].state, EffectState::Unknown);

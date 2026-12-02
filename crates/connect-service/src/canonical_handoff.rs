@@ -298,6 +298,9 @@ impl Runtime {
         command: TransitionCommand,
         record: String,
     ) -> Result<()> {
+        if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {
+            return self.settle_uncertain_handoff(capacity, attempt).await;
+        }
         let saved = self
             .handoffs
             .lock()
@@ -410,19 +413,10 @@ impl Runtime {
         }).await?;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::Uncertain { attempt, error } => {
-                let store = self.media.store.clone();
                 let attempt = Arc::new(attempt);
-                let bound_attempt = attempt.clone();
-                result_capacity.settle(bound_attempt.attempt_binding(), retry_metadata(&self.stop, || {
-                    let store = store.clone();
-                    let attempt = attempt.clone();
-                    store_call(move || store.record_native_handoff_uncertain(&attempt))
-                })).await?;
+                result_capacity.remember_unknown(attempt.clone())?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
-                return Err(Error::new(
-                    "reconciliation-required",
-                    "Native handoff attempt is uncertain",
-                ));
+                return self.settle_uncertain_handoff(result_capacity, attempt).await;
             }
             managed_final::Outcome::Published {
                 attempt,
@@ -480,6 +474,19 @@ impl Runtime {
         }
         Ok(())
     }
+    async fn settle_uncertain_handoff(
+        &self,
+        capacity: crate::orchestration_owner::effects::HandoffReceipt,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> Result<()> {
+        capacity.settle(attempt.attempt_binding(), retry_metadata(&self.stop, || {
+            let store = self.media.store.clone();
+            let attempt = attempt.clone();
+            store_call(move || store.record_native_handoff_uncertain(&attempt))
+        })).await?;
+        Err(Error::new("reconciliation-required", "Native handoff attempt is uncertain"))
+    }
+
     async fn settle_handoff(
         &self,
         receipt: Arc<connect_store::NativeHandoffApplied>,

@@ -255,6 +255,10 @@ impl ControlOwners {
         }
         Err(OwnerError::Capacity)
     }
+    pub(crate) fn uncertain_handoff(&self, record: &str) -> Option<(effects::HandoffReceipt, Arc<connect_store::NativeHandoffAttempt>)> {
+        self.effects.uncertain_handoff(record)
+    }
+
     pub fn try_reserve_handoff(
         &self,
         tenant: &str,

@@ -7,13 +7,13 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        atomic::{AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
 };
 use tokio::{
-    sync::{watch, Notify, OwnedSemaphorePermit, Semaphore},
-    time::{sleep_until, Instant},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, watch},
+    time::{Instant, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -190,10 +190,25 @@ impl EffectExecutor {
                 .lock()
                 .expect("native receipt registry poisoned"),
         );
-        for (original, _) in pending.values() {
+        for result in pending.values() {
+            let original = &result.original;
             tracing::error!(target: "connect_service::canonical_runtime_drain", record = %original.record_id(), attempt = %original.attempt_id(), effect = %original.effect_id(), "Retired native handoff result missed durable settlement");
         }
         pending.is_empty()
+    }
+
+    pub(super) fn uncertain_handoff(
+        &self,
+        record: &str,
+    ) -> Option<(HandoffReceipt, Arc<connect_store::NativeHandoffAttempt>)> {
+        let (original, attempt) = self.native_receipts.unknown(record)?;
+        Some((
+            HandoffReceipt {
+                original,
+                receipts: self.native_receipts.clone(),
+            },
+            attempt,
+        ))
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -301,8 +316,68 @@ impl EffectPermit {
     }
 }
 
-#[derive(Debug, Default)]
-struct NativeReceipts(Mutex<HashMap<String, (OriginalEffect, Arc<EffectPermit>)>>);
+#[derive(Debug)]
+struct PendingNative<T> {
+    original: OriginalEffect,
+    _capacity: Arc<EffectPermit>,
+    unknown: Option<Arc<T>>,
+}
+
+#[derive(Debug)]
+struct NativeReceipts<T = connect_store::NativeHandoffAttempt>(
+    Mutex<HashMap<String, PendingNative<T>>>,
+);
+
+impl<T> Default for NativeReceipts<T> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<T> NativeReceipts<T> {
+    fn reserve(
+        &self,
+        original: OriginalEffect,
+        capacity: Arc<EffectPermit>,
+    ) -> connect_protocol::Result<()> {
+        use std::collections::hash_map::Entry;
+        let mut pending = self.0.lock().expect("native receipt registry poisoned");
+        match pending.entry(original.record_id().to_owned()) {
+            Entry::Occupied(_) => Err(connect_protocol::Error::new(
+                "reconciliation-required",
+                "Existing native handoff result still owns this original",
+            )),
+            Entry::Vacant(slot) => {
+                slot.insert(PendingNative {
+                    original,
+                    _capacity: capacity,
+                    unknown: None,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn remember_unknown(
+        &self,
+        original: &OriginalEffect,
+        attempt: Arc<T>,
+    ) -> connect_protocol::Result<()> {
+        let mut pending = self.0.lock().expect("native receipt registry poisoned");
+        let result = pending
+            .get_mut(original.record_id())
+            .filter(|r| &r.original == original)
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        result.unknown.get_or_insert(attempt);
+        Ok(())
+    }
+
+    fn unknown(&self, record: &str) -> Option<(OriginalEffect, Arc<T>)> {
+        let pending = self.0.lock().expect("native receipt registry poisoned");
+        let result = pending.get(record)?;
+        Some((result.original.clone(), result.unknown.clone()?))
+    }
+}
 
 /// Durable-result custody survives a dropped waiter and never dispatches a cut.
 #[derive(Clone, Debug)]
@@ -317,6 +392,16 @@ impl HandoffReceipt {
         OriginalEffect::new(binding.0, binding.2, binding.1)
     }
 
+    pub(crate) fn remember_unknown(
+        &self,
+        attempt: Arc<connect_store::NativeHandoffAttempt>,
+    ) -> connect_protocol::Result<()> {
+        if Self::original(attempt.attempt_binding()) != self.original {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        self.receipts.remember_unknown(&self.original, attempt)
+    }
+
     fn release(&self) {
         let mut receipts = self
             .receipts
@@ -325,7 +410,7 @@ impl HandoffReceipt {
             .expect("native receipt registry poisoned");
         if receipts
             .get(self.original.record_id())
-            .is_some_and(|(owner, _)| owner == &self.original)
+            .is_some_and(|r| r.original == self.original)
         {
             receipts.remove(self.original.record_id());
         }
@@ -380,25 +465,8 @@ impl HandoffPermit {
             original,
             receipts: self.receipts.clone(),
         };
-        {
-            use std::collections::hash_map::Entry;
-            let mut pending = self
-                .receipts
-                .0
-                .lock()
-                .expect("native receipt registry poisoned");
-            match pending.entry(self.record_id.clone()) {
-                Entry::Occupied(_) => {
-                    return Err(connect_protocol::Error::new(
-                        "reconciliation-required",
-                        "Existing native handoff result still owns this original",
-                    ))
-                }
-                Entry::Vacant(slot) => {
-                    slot.insert((receipt.original.clone(), self.capacity.clone()));
-                }
-            }
-        }
+        self.receipts
+            .reserve(receipt.original.clone(), self.capacity.clone())?;
         match invoke.await {
             Ok(outcome) => Ok((outcome, receipt)),
             Err(error) => {
@@ -745,6 +813,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retained_unknown_is_recoverable_without_reserving_or_invoking_again() {
+        let executor = EffectExecutor::new(1, 0, 0);
+        let records = NativeReceipts::default();
+        records
+            .reserve(identity(), Arc::new(executor.try_reserve(CUT).unwrap()))
+            .unwrap();
+        let witness = Arc::new("original Store attempt");
+        let foreign = OriginalEffect::new("record-1", "effect-7", "foreign");
+        assert!(records.remember_unknown(&foreign, witness.clone()).is_err());
+        assert!(records.unknown("record-1").is_none());
+        records
+            .remember_unknown(&identity(), witness.clone())
+            .unwrap();
+        drop(witness);
+        let (original, first) = records.unknown("record-1").unwrap();
+        assert_eq!(original, identity());
+        assert!(records.unknown("other-record").is_none());
+        assert!(executor.try_reserve(CUT).is_err());
+        let (_, retry) = records.unknown("record-1").unwrap();
+        assert!(Arc::ptr_eq(&first, &retry));
+    }
+
     #[tokio::test]
     async fn abandoned_native_waiter_keeps_receipt_and_detached_worker_has_its_own_lifetime() {
         let executor = EffectExecutor::new(1, 0, 0);
@@ -899,9 +990,11 @@ mod tests {
             no_entry.completion().await.outcome.kind(),
             EffectOutcomeKind::NotApplied
         );
-        assert!(executor
-            .try_reserve_restrictive(Effect::AuthorityFenceSession)
-            .is_err());
+        assert!(
+            executor
+                .try_reserve_restrictive(Effect::AuthorityFenceSession)
+                .is_err()
+        );
         release.send(()).unwrap();
         assert!(executor.drain_until(deadline()).await);
         assert_eq!(
@@ -964,13 +1057,17 @@ mod tests {
             ticket.completion().await.outcome,
             EffectOutcome::Applied("fenced".into())
         );
-        assert!(executor
-            .try_reserve_restrictive(Effect::AuthorityFenceSession)
-            .is_err());
+        assert!(
+            executor
+                .try_reserve_restrictive(Effect::AuthorityFenceSession)
+                .is_err()
+        );
         drop((ordinary, bulk, cleanup, bulk_cleanup, ticket));
-        assert!(executor
-            .try_reserve_restrictive(Effect::AuthorityFenceSession)
-            .is_ok());
+        assert!(
+            executor
+                .try_reserve_restrictive(Effect::AuthorityFenceSession)
+                .is_ok()
+        );
     }
 
     #[tokio::test]
