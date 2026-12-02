@@ -1,0 +1,95 @@
+"""Runner policy and inert subprocess custody, without any live media."""
+
+import importlib.util
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import sys
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+spec = importlib.util.spec_from_file_location('final_components', SCRIPTS / 'verify-gate6-final-system-components.py')
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class FinalComponentRunnerTests(unittest.TestCase):
+    def test_inventory_keeps_exact_component_targets_and_excludes_other_lanes(self):
+        groups = [{'target': target, 'cases': [target + '_case']} for target in runner.TARGETS]
+        groups += [{'target': runner.TARGETS[0], 'cases': [runner.FIREFOX]},
+                   {'target': 'gate6_enrollment', 'cases': ['browser_case']},
+                   {'target': 'ephemeral_canonical', 'cases': ['cli_case']}]
+        included, excluded = runner.scheduled_cases({'serial_system_checks': groups})
+        self.assertEqual(list(included), list(runner.TARGETS))
+        self.assertEqual(sum(map(len, included.values())), 3)
+        self.assertEqual([row['case'] for row in excluded], [runner.FIREFOX, 'browser_case', 'cli_case'])
+
+    def test_exact_selection_records_ignored_and_refuses_ambiguous_suffix(self):
+        items = {'first::nested::run', 'second::nested::run', 'third::runner', 'third::run_only'}
+        with patch.object(runner, 'list_cases', side_effect=[items, {'third::run_only'}]):
+            self.assertEqual(runner.resolve_cases('binary', 'root', ['run_only']), [('third::run_only', True)])
+        with patch.object(runner, 'list_cases', side_effect=[items, set()]):
+            with self.assertRaisesRegex(ValueError, 'one exact libtest name'):
+                runner.resolve_cases('binary', 'root', ['nested::run'])
+        with patch.object(runner, 'list_cases', side_effect=[items, set()]):
+            with self.assertRaisesRegex(ValueError, 'one exact libtest name'):
+                runner.resolve_cases('binary', 'root', ['runn'])
+
+    def test_seal_requires_the_archived_digest_and_a_distinct_private_copy(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            archive = root / 'archive'
+            archive.write_bytes(b'complete exact binary')
+            record = {'path': str(archive), 'sha256': runner.digest(archive)}
+            sealed = runner.seal_binary(record, 'target', root)
+            self.assertNotEqual(archive, sealed)
+            self.assertEqual(sealed.read_bytes(), archive.read_bytes())
+            self.assertEqual(sealed.stat().st_mode & 0o777, 0o500)
+            archive.write_bytes(b'drift')
+            with self.assertRaisesRegex(ValueError, 'compiler receipt digest'):
+                runner.seal_binary(record, 'changed', root)
+
+    @staticmethod
+    def fake_test(directory, name, body):
+        file = directory / name
+        file.write_text(f'#!{sys.executable}\n' + body)
+        file.chmod(0o500)
+        return file
+
+    def test_pass_requires_group_join_and_archives_exact_log(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            fake = self.fake_test(root, 'libtest', '''import os, subprocess, sys
+assert os.environ['RUST_MIN_STACK'] == '8388608'
+assert sys.argv[1:] == ['--exact', '--test-threads=1', '--nocapture', 'proof::case', '--ignored']
+subprocess.run([sys.executable, '-c', 'pass'], check=True)
+print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out')
+''')
+            identity = {'source': 'test-source', 'binary_sha256': runner.digest(fake)}
+            result = runner.run_case(fake, identity, 'proof::case', True,
+                                     root / 'archive', root / 'scratch', 10, os.environ, root)
+            self.assertTrue(result['passed'], (result, (root / 'archive/test.log').read_text()))
+            self.assertTrue(result['outer_group_drained'])
+            self.assertEqual(result['source'], identity['source'])
+            self.assertEqual(result['archive_log_sha256'], runner.digest(root / 'archive/test.log'))
+
+    def test_timeout_signals_only_original_owner_and_reaps_its_inherited_worker(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            fake = self.fake_test(root, 'libtest', '''import subprocess
+subprocess.run(['/bin/sleep', '30'], check=True)
+''')
+            identity = {'source': 'test-source', 'binary_sha256': runner.digest(fake)}
+            result = runner.run_case(fake, identity, 'proof::case', False,
+                                     root / 'archive', root / 'scratch', 1, os.environ, root)
+            self.assertFalse(result['passed'])
+            self.assertTrue(result['timed_out'])
+            self.assertTrue(result['custody']['original_supervisor_joined'])
+            self.assertTrue(result['outer_group_drained'])
+            self.assertTrue(result['custody']['forced'])
+
+
+if __name__ == '__main__':
+    unittest.main()
