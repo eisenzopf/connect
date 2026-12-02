@@ -22,6 +22,11 @@ async fn production_initial_sip_native_credential_cut_revokes_only_native_subscr
     run("mixed-credential-reduced").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_initial_sip_native_credential_begin_busy_keeps_the_original_media() {
+    run("mixed-credential-begin-busy").await;
+}
+
 async fn run(signal: &str) {
     initial_selected_signal_case(
         false,
@@ -47,24 +52,11 @@ fn receipt(sql: &rusqlite::Connection, previous: &str, next: &str) -> Receipt {
     ).unwrap()
 }
 
-pub(in super::super) async fn exercise(
+fn issue_successor(
     f: &Fixture,
-    phone: &PeerSip,
-    native: &mut Peer,
-    conversation: &str,
     remove_subscription: bool,
-) {
-    let sql = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let phone_id: String = sql.query_row(
-        "SELECT runtime_connection_id FROM initial_telephone_operations WHERE parent_kind='invitation'",
-        [],
-        |r| r.get(0),
-    ).unwrap();
-    let store = f.server.store.clone();
+) -> (connect_store::Actor, connect_store::IssuedCredential) {
+    let store = &f.server.store;
     let old = store.authenticate(&f.client.credential).unwrap();
     let mut scope = old.scope.clone();
     assert!(old.permits("stream.subscribe"));
@@ -89,6 +81,28 @@ pub(in super::super) async fn exercise(
         &next.id,
         "initial-sip-credential-refresh",
     );
+    (old, next)
+}
+
+pub(in super::super) async fn exercise(
+    f: &Fixture,
+    phone: &PeerSip,
+    native: &mut Peer,
+    conversation: &str,
+    remove_subscription: bool,
+) {
+    let sql = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let phone_id: String = sql.query_row(
+        "SELECT runtime_connection_id FROM initial_telephone_operations WHERE parent_kind='invitation'",
+        [],
+        |r| r.get(0),
+    ).unwrap();
+    let store = f.server.store.clone();
+    let (old, next) = issue_successor(f, remove_subscription);
     let Peer {
         client,
         handle,
@@ -236,6 +250,92 @@ pub(in super::super) async fn exercise(
         .unwrap(),
         1
     );
+}
+
+pub(in super::super) async fn begin_busy(f: &Fixture, phone: &PeerSip, native: &mut Peer) {
+    let sql = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let phone_id: String = sql.query_row(
+        "SELECT runtime_connection_id FROM initial_telephone_operations WHERE parent_kind='invitation'",
+        [], |r| r.get(0),
+    ).unwrap();
+    let store = f.server.store.clone();
+    let (old, next) = issue_successor(f, false);
+    let pause = f
+        .server
+        .service
+        .pause_canonical_native_credential_refresh_begin_for_test("initial-native")
+        .unwrap();
+    let Peer {
+        client,
+        handle,
+        sequence,
+        clock,
+        ..
+    } = native;
+    let mut packets = client.claim_native_datagrams().unwrap();
+    let (returned, reply_seen) = tokio::sync::oneshot::channel();
+    let exchange = async {
+        let result = client.refresh_credential(next.token.clone()).await;
+        let refused = matches!(result, Err(ClientError::Application(ref problem)) if problem.code == "storage-unavailable");
+        let _ = returned.send(refused);
+        result
+    };
+    let witness = async {
+        let proof = AssertUnwindSafe(async {
+            time::timeout(Duration::from_secs(3), pause.entered()).await.unwrap();
+            assert_eq!(f.server.service.canonical_sip_credential_epochs_for_test("initial-native", &phone_id).unwrap(),
+                [(true, false), (true, false)], "private staging cannot activate SIP routes");
+            let (locked, locked_rx) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let holding_store = store.clone();
+            let holder = tokio::task::spawn_blocking(move || {
+                holding_store.with_exclusive_sql_held_for_test(|| {
+                    locked.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(4)).unwrap();
+                }).unwrap();
+            });
+            let captured = AssertUnwindSafe(async {
+                time::timeout(Duration::from_secs(1), locked_rx).await.unwrap().unwrap();
+                let expected = receipt(&sql, &old.credential_id, &next.id);
+                assert_eq!((&*expected.1, expected.2, expected.3), ("prepared", false, None));
+                pause.release();
+                assert!(time::timeout(Duration::from_secs(1), reply_seen).await.unwrap().unwrap(),
+                    "normal signed refresh reported a definite refusal without retiring the original peer");
+                observe(phone, &mut packets, *handle, sequence, *clock, false).await;
+                assert!(store.try_primary_sql_read_for_test().is_err());
+                assert_eq!(receipt(&sql, &old.credential_id, &next.id), expected);
+                expected
+            }).catch_unwind().await;
+            let _ = release.send(());
+            if captured.is_err() { pause.release(); }
+            let joined = holder.await;
+            let expected = captured.unwrap_or_else(|failure| panic::resume_unwind(failure));
+            joined.unwrap();
+            expected
+        }).catch_unwind().await;
+        pause.release();
+        proof
+    };
+    let (refused, proof) = tokio::join!(exchange, witness);
+    let mut expected = proof.unwrap_or_else(|failure| panic::resume_unwind(failure));
+    assert!(matches!(refused, Err(ClientError::Application(e)) if e.code == "storage-unavailable"));
+    expected.1 = "refused".into();
+    time::timeout(Duration::from_secs(2), async {
+        while receipt(&sql, &old.credential_id, &next.id) != expected {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let keepalive = client.keepalive().await.unwrap();
+    let ack = client.receive_control().await.unwrap();
+    assert_eq!(ack.kind(), "ack");
+    assert_eq!(ack.original()["in_reply_to"], keepalive);
+    assert_eq!(phone.unique(), 1);
 }
 
 async fn observe(

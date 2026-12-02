@@ -605,18 +605,19 @@ async fn initial_selected_signal_case(
         return;
     }
     #[cfg(feature = "test-support")]
-    if matches!(signal, Some("mixed-credential-refresh" | "mixed-credential-reduced")) {
+    if matches!(signal, Some("mixed-credential-refresh" | "mixed-credential-reduced" | "mixed-credential-begin-busy")) {
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
-        let result = AssertUnwindSafe(subscriptions::credential_refresh::exercise(
-            &f,
-            &peer,
-            &mut native[0],
-            &room.id,
-            signal == Some("mixed-credential-reduced"),
-        ))
-        .catch_unwind()
-        .await;
+        let result = AssertUnwindSafe(async {
+            if signal == Some("mixed-credential-begin-busy") {
+                subscriptions::credential_refresh::begin_busy(&f, &peer, &mut native[0]).await;
+            } else {
+                subscriptions::credential_refresh::exercise(
+                    &f, &peer, &mut native[0], &room.id,
+                    signal == Some("mixed-credential-reduced"),
+                ).await;
+            }
+        }).catch_unwind().await;
         let [native] = native;
         let (client, server) = tokio::join!(native.client.shutdown(), f.server.shutdown());
         let mut peer = peer;
