@@ -8183,6 +8183,105 @@
             "command": "cargo test --locked --offline -p connect-orchestration",
             "observed": "35 Rust tests across four suites, including all 16 chart scenarios",
             "output_sha256": "21f6a7f9f6de08bcaee222dacbcc9d969c6545fd8efc6d584337b6572d6fc73b"
+          },
+          {
+            "id": "COS03-completion-final-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "29 passed; 0 failed",
+            "output_sha256": "fd23385f439db125b48609318aa9360f91949c4913e4faedfa1bb1e40cc3d02e"
+          },
+          {
+            "id": "COS03-completion-final-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "owner mutation sha256 77f432fae1c8da4ebfb9b2658f2ff9a43f1914161b428388c9fa5113701b9ddf",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "B did not finish with A's publication held",
+            "output_sha256": "29fecf8a0057f6abef13b7264722bdb991909030ef88e70238a18a8d827d129c"
+          },
+          {
+            "id": "COS03-completion-final-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "29 passed; 0 failed",
+            "output_sha256": "fd23385f439db125b48609318aa9360f91949c4913e4faedfa1bb1e40cc3d02e"
+          },
+          {
+            "id": "COS03-early-release-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-early-release-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "isolated early-release perturbation of native receipt custody",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "pending Store receipt released the execution budget",
+            "output_sha256": "501cd5d4b9b8ff2b88e2d41b9d21a0794c467e4c721cf0938e0cc573b98f81a0"
+          },
+          {
+            "id": "COS03-early-release-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-forget-unknown-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-forget-unknown-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "isolated forget-unknown perturbation of native receipt custody",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "FAILED",
+            "output_sha256": "113f997f885faf2e3d1d76f85de649731f02f9f8f1630b7a0a3cad7ba7f20780"
+          },
+          {
+            "id": "COS03-forget-unknown-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-Store-37",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "d0707cb5 component sources",
+            "command": "cargo test --locked --offline -p connect-store --lib -- artifact handoff_custody final_post --test-threads=1",
+            "observed": "37 passed; 0 failed",
+            "output_sha256": "e8013b0b9f7fb6b574d0abd0c199225c95c7695518033762873e0ba07e9d77c5"
+          },
+          {
+            "id": "COS03-Store-uncertain-replay",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "cargo test --locked --offline -p connect-store --lib handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
+            "observed": "Repeating uncertain settlement preserved one original attempt.",
+            "output_sha256": "b56f64ff5d0136a7e40f118b690c4d3af29678c250e688e4556abab58de6e04c"
           }
         ],
         "causal_experiments": [
@@ -8221,6 +8320,33 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
             "change": "Give each new Service a fresh set of process capacity counters."
+          },
+          {
+            "attempt_ids": [
+              "COS03-completion-final-positive",
+              "COS03-completion-final-negative",
+              "COS03-completion-final-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "B did not finish with A's publication held"
+          },
+          {
+            "attempt_ids": [
+              "COS03-early-release-positive",
+              "COS03-early-release-negative",
+              "COS03-early-release-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "pending Store receipt released the execution budget"
+          },
+          {
+            "attempt_ids": [
+              "COS03-forget-unknown-positive",
+              "COS03-forget-unknown-negative",
+              "COS03-forget-unknown-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "FAILED"
           }
         ],
         "review": null,
@@ -8272,5 +8398,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 owner isolation passed 26 focused tests. Reintroducing the Conversation lock or installation-local quotas reproduced their failures. Store passed 18 artifact and 17 native custody regressions. Signed native handoff verification is pending."
+  "implementation_status": "COS-03 has 29 focused owner and effect passes, five causal controls and 37 Store regression passes. Original uncertainty replay is idempotent. Linked Service and signed native verification are pending."
 }
