@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 pub(crate) struct CredentialFences {
     target: OnceLock<Arc<dyn PacketEpoch>>,
     source: OnceLock<Arc<dyn PacketEpoch>>,
+    private_dependencies: [OnceLock<(String, Arc<dyn PacketEpoch>)>; 3],
 }
 
 impl CredentialFences {
@@ -23,6 +24,30 @@ impl CredentialFences {
         [&self.target, &self.source]
             .into_iter()
             .all(|side| side.get().is_none_or(|epoch| epoch.current()))
+            && self
+                .private_dependencies
+                .iter()
+                .all(|slot| slot.get().is_none_or(|(_, epoch)| epoch.current()))
+    }
+
+    pub(crate) fn fence_dependency(
+        &self,
+        id: &str,
+        epoch: Arc<dyn PacketEpoch>,
+    ) -> ControlResult<()> {
+        let mut candidate = (id.to_owned(), epoch);
+        for slot in &self.private_dependencies {
+            if slot.get().is_none() {
+                match slot.set(candidate) {
+                    Ok(()) => return Ok(()),
+                    Err(rejected) => candidate = rejected,
+                }
+            }
+            if slot.get().is_some_and(|(original, _)| original == id) {
+                return Ok(());
+            }
+        }
+        Err(StreamControlError::Authority)
     }
 }
 
