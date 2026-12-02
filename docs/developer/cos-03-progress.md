@@ -43,6 +43,7 @@ A physical worker and an outstanding receipt have different lifetimes. Both stay
 | Receipt and physical worker lifetimes | All 13 executor tests passed. Releasing capacity at physical return allowed an extra admission. Dropping the uncertain attempt broke journal-only replay. Each mutation failed its intended test. |
 | File and native-custody cohort | All 37 Store cases passed. They include a child process killed with an open upload, recovery after reopening the installation, cancellation before the first database mutation, and retry with the original route Writer. |
 | Original uncertain attempt | The integrated Store test acknowledged the same uncertainty twice and counted one effect attempt. |
+| Linked Connect Service | All 33 tests passed, including two real Service installations, both held-handoff scenarios and the native planning/role-boundary check. |
 | Signed native audio | The normal server fixture and decoded-audio probes are still pending. |
 
 The artifact worker streams hashes through 32 KiB windows and performs file work outside the Store command writer. Authorized append and publication still serialize at SQLite. The local tests establish behavior under the injected stalls. Carrier throughput and the Gate 6 matrix have separate qualification.

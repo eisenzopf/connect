@@ -8282,6 +8282,15 @@
             "command": "cargo test --locked --offline -p connect-store --lib handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
             "observed": "Repeating uncertain settlement preserved one original attempt.",
             "output_sha256": "b56f64ff5d0136a7e40f118b690c4d3af29678c250e688e4556abab58de6e04c"
+          },
+          {
+            "id": "COS03-linked-service",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "cargo test --locked --offline -p connect-service --lib -- orchestration_owner canonical_runtime::role_scopes service_installations_share_tenant_capacity pending_store_read_leaves_role_free --test-threads=1",
+            "observed": "33 local linked Service tests passed, including both stalled-handoff tests and separate Service installations.",
+            "output_sha256": "5798e200b38a7468e5b53ef7d87fbfb523fa53fadea99c94e8c0ce7a4f6e9214"
           }
         ],
         "causal_experiments": [
@@ -8398,5 +8407,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 has 29 focused owner and effect passes, five causal controls and 37 Store regression passes. Original uncertainty replay is idempotent. Linked Service and signed native verification are pending."
+  "implementation_status": "COS-03 passed 33 linked Service tests locally. While one handoff remained held, another completed in the same Conversation and in a separate Conversation. All 37 Store regressions passed. The signed native server fixture is pending."
 }
