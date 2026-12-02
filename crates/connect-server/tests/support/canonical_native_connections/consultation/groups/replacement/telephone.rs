@@ -879,15 +879,16 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         }
     } else {
         #[cfg(feature = "test-support")]
-        if matches!(stop, Stop::CredentialProgramme) {
+        let setup = if matches!(stop, Stop::CredentialProgramme) {
             let (running, host, source) = codecs::setup_with_host_and_source(|f| configure(f).0).await;
             retained_config = Some(source);
             (running, host)
         } else {
             codecs::setup_with_host(|f| configure(f).0).await
-        }
+        };
         #[cfg(not(feature = "test-support"))]
-        codecs::setup_with_host(|f| configure(f).0).await
+        let setup = codecs::setup_with_host(|f| configure(f).0).await;
+        setup
     };
     *peer.ledger.lock().unwrap() = Some(f.config.database.clone());
     let room = clients[1]

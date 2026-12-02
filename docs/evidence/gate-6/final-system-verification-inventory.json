@@ -199,9 +199,10 @@
         "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_preserves_decoded_duplex_under_sql",
         "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_revokes_only_native_subscription",
         "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_begin_busy_keeps_the_original_media",
+        "canonical_native_connections::consultation::groups::replacement::telephone::credential_programme::production_moved_sip_programme_refuses_credential_before_begin_then_refreshes_after_enrollment",
         "canonical_native_connections::consultation::groups::credential_refresh::production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
       ],
-      "evidence": "Same original signed credential rotation and physical Core owner. Fresh independently decoded A/V while the actual Applied write reports Busy under matching Writer and SQL, exact subscription reduction, unchanged SIP Port, private Return, pre-effect refusal keeping original media and actual credential revocation."
+      "evidence": "Same original signed credential rotation and physical Core owner. Fresh independently decoded A/V while the actual Applied write reports Busy under matching Writer and SQL, exact subscription reduction, unchanged SIP Port, private Return, pre-effect refusal keeping original media and actual credential revocation. A moved SIP programme awaiting ordinary enrollment must refuse a correlated refresh before any Prepared row without holding SQL or a broad Writer, keep fresh duplex media, settle the same original handoff once, then apply one fresh signed retry on unchanged physical bindings."
     }
   ],
   "mac_prequalification": {

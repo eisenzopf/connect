@@ -220,7 +220,8 @@ async fn duplex(
                         timestamp:(clock.elapsed().as_micros()*8/1000) as u32, ssrc:0x47368000},
                 }).unwrap();
                 packets.send(&wire).unwrap();
-                phone.send_rtp_marker(0, to_native).await;
+                time::timeout_at(until, phone.send_rtp_marker(0, to_native)).await
+                    .expect("original duplex source cutoff; release the held programme on failure");
             },
             received = packets.receive() => {
                 let bytes = received.unwrap();
