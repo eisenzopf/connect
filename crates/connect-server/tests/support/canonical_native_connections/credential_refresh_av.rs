@@ -39,6 +39,19 @@ struct Captured {
     audible_samples: usize,
     frames: usize,
     decoded: Option<NativeVideoFrame>,
+    span: [Option<(Instant, Instant)>; 2],
+}
+impl Captured {
+    fn note(&mut self, medium: usize) {
+        let now = Instant::now();
+        self.span[medium].get_or_insert((now, now)).1 = now;
+    }
+
+    fn sustained(&self) -> bool {
+        self.span.iter().all(|span| {
+            span.is_some_and(|(first, last)| last - first >= Duration::from_millis(400))
+        })
+    }
 }
 impl Peer {
     async fn open(
@@ -185,6 +198,7 @@ impl Route {
             audible_samples: 0,
             frames: 0,
             decoded: None,
+            span: [None; 2],
         };
         let sample = pcmu_magnitude(marker.audio);
         loop {
@@ -208,8 +222,12 @@ impl Route {
                         // PCMU expands to real signed sample values. Neither
                         // silence, comfort noise nor a preceding stage can
                         // satisfy this narrow original producer marker.
-                        captured.audible_samples += audio.rtp.payload.iter().filter(|v|
+                        let samples = audio.rtp.payload.iter().filter(|v|
                             (pcmu_magnitude(**v) - sample).abs() <= 400).count();
+                        captured.audible_samples += samples;
+                        if samples >= 80 {
+                            captured.note(0);
+                        }
                     } else if packet.stream_local_id == self.incoming[1] {
                         let native = connect_client::NativeVideoPacket::parse(
                             packet.rtp.packet().serialize().unwrap().to_vec(),
@@ -221,6 +239,7 @@ impl Route {
                                 assert_eq!(frame.encoded, VP8);
                                 captured.frames += 1;
                                 captured.decoded.get_or_insert(frame);
+                                captured.note(1);
                             }
                         }
                     } else {
@@ -236,10 +255,10 @@ impl Route {
                     captured.audible_samples, captured.frames
                 ));
             }
-        } else if captured.audible_samples < 1_280 || captured.frames < 3 {
+        } else if captured.audible_samples < 1_280 || captured.frames < 3 || !captured.sustained() {
             return Err(format!(
-                "insufficient physical A/V for phase {} on SSRC {}: {} PCMU samples, {} VP8 frames",
-                marker.phase, self.ssrc, captured.audible_samples, captured.frames
+                "insufficient physical A/V for phase {} on SSRC {}: {} PCMU samples, {} VP8 frames, span={:?}",
+                marker.phase, self.ssrc, captured.audible_samples, captured.frames, captured.span
             ));
         }
         if let Some(frame) = captured.decoded.as_ref() {
@@ -518,6 +537,14 @@ async fn exercise(f: &Fixture) {
             assert!(
                 !refresh.is_finished(),
                 "media decoded before the original signed refresh result"
+            );
+            assert_eq!(
+                store
+                    .try_acquire_authority(std::slice::from_ref(&writer_scope))
+                    .unwrap_err()
+                    .code,
+                "authority-busy",
+                "the original conversation Writer remained held throughout both decoders"
             );
             assert_eq!(
                 rotation(&reader),
