@@ -83,6 +83,7 @@ fn admission(
 fn installed_rtp_credential_publication_survives_its_exact_applied_sql_interval() {
     let (f, request, original, next) = setup();
     let store = &f.store;
+    let _watcher = store.start_media_authorization_watcher().unwrap();
     let footprint = crate::EstablishedRtpFootprint {
         target: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]
             .into_iter()
