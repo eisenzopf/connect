@@ -44,6 +44,15 @@ A physical worker and an outstanding receipt have different lifetimes. Both stay
 | File and native-custody cohort | All 37 Store cases passed. They include a child process killed with an open upload, recovery after reopening the installation, cancellation before the first database mutation, and retry with the original route Writer. |
 | Original uncertain attempt | The integrated Store test acknowledged the same uncertainty twice and counted one effect attempt. |
 | Linked Connect Service | All 33 tests passed, including two real Service installations, both held-handoff scenarios and the native planning/role-boundary check. |
-| Signed native audio | The normal server fixture and decoded-audio probes are still pending. |
+| Signed native audio | Both Session handoffs completed and decoded. Conversation/Observe stopped before the first effect on two runs. Conversation/Leave had no result in those runs. |
 
 The artifact worker streams hashes through 32 KiB windows and performs file work outside the Store command writer. Authorized append and publication still serialize at SQLite. The local tests establish behavior under the injected stalls. Carrier throughput and the Gate 6 matrix have separate qualification.
+
+
+## Live Conversation handoff investigation
+
+The signed native fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave in that order. The first two completed with decoded audio. In the third case, the worker returned `authority-busy` and stopped. The journal still showed `Accepted`, revision 0, with zero effects. The fourth case never started. The independent owner tests above pass for both scopes.
+
+In an isolated diagnostic copy, delaying only the first status read by one second let the exact Conversation/Observe handoff complete and decode. Media continued throughout. The original test keeps immediate polling. We are correcting status-read admission and the handling of transient refusal before the first effect, and will verify the unchanged polling fixture.
+
+Four local server/file regressions passed using the existing production libraries. Two historical Gate 4 cases and one Gate 6 attachment case required current HTTP Conversation and Message setup. A separate signed UCTP/2 case exercised named Task upload, original-operation replay and byte reads.

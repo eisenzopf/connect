@@ -8291,6 +8291,62 @@
             "command": "cargo test --locked --offline -p connect-service --lib -- orchestration_owner canonical_runtime::role_scopes service_installations_share_tenant_capacity pending_store_read_leaves_role_free --test-threads=1",
             "observed": "33 local linked Service tests passed, including both stalled-handoff tests and separate Service installations.",
             "output_sha256": "5798e200b38a7468e5b53ef7d87fbfb523fa53fadea99c94e8c0ce7a4f6e9214"
+          },
+          {
+            "id": "COS03-native-live-first",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Session Observe and Leave completed. Conversation Observe remained Accepted at revision zero; Leave unexecuted.",
+            "output_sha256": "de896b70c4ec2fd2402cadec4a7658e5633b4b334479ba1ab1d7701411e4154b"
+          },
+          {
+            "id": "COS03-native-live-repeat",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Same Conversation Observe failure. Worker returned authority-busy before the first effect.",
+            "output_sha256": "f8c51ee72c4a7e2c8b2385647226796099a60ac64186156bc5fc935d54004018"
+          },
+          {
+            "id": "COS03-delayed-observer",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Isolated diagnostic: deferring the first status request alone allowed the Conversation Observe handoff to complete with live audio.",
+            "output_sha256": "66f6f4f547aba8e842ab493e3ae51ba3dc6d97e8ca1b5e13d1fa5f94e425df90"
+          },
+          {
+            "id": "COS03-artifact-legacy-entry",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Two historical file cases stopped at a retired Conversation setup command before file I/O.",
+            "output_sha256": "97b7765c4cc9013d5bb8f137cabba739dd3dfff6aa2e2ae3256e43c11faccc11"
+          },
+          {
+            "id": "COS03-artifact-current-setup",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Both original Gate 4 artifact grant cases passed with current setup.",
+            "output_sha256": "12323fb50800c8ed0984e1eff5bc9156203bca263c3eab90adf13bc8f8d484b5"
+          },
+          {
+            "id": "COS03-attachment-current-setup",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Gate 6 attachment audience, SDK and deletion assertions passed on current setup.",
+            "output_sha256": "da09cb4ef17670f0a52b2e8e7d30404b2799d8e8b3802b6c53459ae7c330d271"
+          },
+          {
+            "id": "COS03-signed-task-artifact",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Signed UCTP/2 Conversation and named Task file begin, append, finish, same-ID replay and byte read passed.",
+            "output_sha256": "bf45ebba719b87ba211f35ee5e349d10354ac9159bdd7dd5dfe2f52fa3617b56"
           }
         ],
         "causal_experiments": [
@@ -8359,7 +8415,7 @@
           }
         ],
         "review": null,
-        "next_action": "Verify the normal native path, physical drain and shared process counters, then complete independent component review."
+        "next_action": "Verify the accepted-handoff status read, original preflight recovery and all four live native role/disposition cases under immediate polling."
       }
     ],
     "work_packet_fields": [
@@ -8407,5 +8463,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 passed 33 linked Service tests locally. While one handoff remained held, another completed in the same Conversation and in a separate Conversation. All 37 Store regressions passed. The signed native server fixture is pending."
+  "implementation_status": "33 linked Service tests and 37 Store regressions passed locally. Two live Session handoffs completed with decoded audio. The Conversation/Observe handoff stopped before its first effect while clients polled its status. Correction and integrated retest are in progress."
 }
