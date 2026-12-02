@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 10,
-  "status": "recommended-contract-directions-approved-specifications-pending",
+  "revision": 11,
+  "status": "implementation-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "184e3e32c1bdce501beead97e2691f9104abdcaa6a5ce5fe0a4b391aac5b3e5e",
+  "html_sha256": "735667f9888fff7bfbe84c58f38303a5548a5d705c0883fff948f22b44264e2b",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -32,7 +32,7 @@
     "quality": "Existing media criteria; bounded cross-device overlap explicit; no unconditional zero-overlap guarantee",
     "drain_cutoff": "Set once at physical publication from accepted bounded duration, capped by current grant expiry/shutdown; separate from first-effect entry cutoff; never renewed",
     "domains": "Six composed domain charts: Conversation, Message, Session, Participant, Connection and Stream; operation/effect/recovery is shared machinery",
-    "wire": "Retain UCTP v2 outer framing; exact successor media profiles and explicitly negotiated correlated publication receipt must be specified and reviewed before coding; no implicit reuse of generic ack or v1 meanings",
+    "wire": "Use UCTP/2 and the reviewed negotiated handoff extension families from orchestration-readiness/profiles.json. Native media framing retains its independent version.",
     "storage_profiles": "Preserve durable Conversation vision; current ephemeral mode excludes SIP/durable provider dispatch and one-hour sweep covers eligible journal/terminal operation history only",
     "message_and_file_scope": "Full MIME/encoding/attachment/reply/receipt/history semantics; supporting Artifact subchart and bounded independent bulk effects; review U6-REQ-0152/0154 profile differences before conformance closure",
     "strategy": "Composed event-driven statecharts with a bounded asynchronous executor; no separate general-purpose DAG as canonical runtime model",
@@ -46,7 +46,7 @@
         "VC-D08"
       ],
       "reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
-      "scope": "Recommended direction approved; exact specifications pending COS-01; no runtime implementation authorization inferred."
+      "scope": "Approved strategy with independent local implementation specification review. See implementation_entry."
     }
   },
   "progress": {
@@ -59,15 +59,17 @@
       "id": "COS-01",
       "owner": "/root",
       "reviewer": "/root/integration_audit",
-      "title": "COS-01 \u00b7 Freeze the contract and complete wiring inventory",
-      "status": "audit-drafted-review-pending",
+      "title": "COS-01 · Freeze the contract and complete wiring inventory",
+      "status": "contract-reviewed",
       "depends_on": [],
       "required_proofs": [
         "COS-T01"
       ],
       "failure_ids": [],
-      "evidence": [],
-      "review_status": "pending-implementation",
+      "evidence": [
+        "docs/developer/orchestration-readiness/design-reviews.json"
+      ],
+      "review_status": "accepted-for-implementation",
       "vision_requirements": [
         "Six nouns and all original/slide verbs mapped to actual SDK APIs",
         "All 67 envelope names classified by owner, supported capability or native/read-only/unsupported boundary",
@@ -81,7 +83,7 @@
       "id": "COS-02",
       "owner": "/root/integration_audit",
       "reviewer": "/root/ephemeral_store",
-      "title": "COS-02 \u00b7 Build the typed model and generated review artifacts",
+      "title": "COS-02 · Build the typed model and generated review artifacts",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-01"
@@ -104,7 +106,7 @@
       "id": "COS-03",
       "owner": "/root/ephemeral_store",
       "reviewer": "/root/integration_audit",
-      "title": "COS-03 \u00b7 Install scoped control owners and asynchronous effect custody",
+      "title": "COS-03 · Install scoped control owners and asynchronous effect custody",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-02"
@@ -129,7 +131,7 @@
       "id": "COS-04",
       "owner": "/root/ephemeral_store",
       "reviewer": "/root/mac_fixture_readiness",
-      "title": "COS-04 \u00b7 Make authority changes exact and independent of packet processing",
+      "title": "COS-04 · Make authority changes exact and independent of packet processing",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-01",
@@ -151,7 +153,7 @@
       "id": "COS-05",
       "owner": "/root/integration_audit",
       "reviewer": "/root/mac_fixture_readiness",
-      "title": "COS-05 \u00b7 Prove one complete Native handoff through the new owner",
+      "title": "COS-05 · Prove one complete Native handoff through the new owner",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-02",
@@ -176,7 +178,7 @@
       "id": "COS-06",
       "owner": "/root/integration_audit",
       "reviewer": "/root/ephemeral_store",
-      "title": "COS-06 \u00b7 Migrate replacement, consult/return and the full lifecycle",
+      "title": "COS-06 · Migrate replacement, consult/return and the full lifecycle",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-05"
@@ -206,7 +208,7 @@
       "id": "COS-07",
       "owner": "/root/mac_fixture_readiness",
       "reviewer": "/root/integration_audit",
-      "title": "COS-07 \u00b7 Complete adapter and media-lane contracts",
+      "title": "COS-07 · Complete adapter and media-lane contracts",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-07A",
@@ -230,7 +232,7 @@
       "id": "COS-08",
       "owner": "/root/mac_fixture_readiness",
       "reviewer": "/root/ephemeral_store",
-      "title": "COS-08 \u00b7 Wire server, SDKs and fixtures to the same contract",
+      "title": "COS-08 · Wire server, SDKs and fixtures to the same contract",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-05",
@@ -265,7 +267,7 @@
       "id": "COS-09",
       "owner": "/root",
       "reviewer": "/root/mac_fixture_readiness",
-      "title": "COS-09 \u00b7 Close every failure with causal and integrated evidence",
+      "title": "COS-09 · Close every failure with causal and integrated evidence",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-04",
@@ -302,7 +304,7 @@
       "evidence": [],
       "review_status": "pending-implementation",
       "vision_requirements": [
-        "VC-P01\u201312 conformance scenarios qualified in supported profiles alongside causal failure closure",
+        "VC-P01–12 conformance scenarios qualified in supported profiles alongside causal failure closure",
         "Held-terminal-SQL evidence proves media independence without imposing universal event timestamp ordering",
         "Add current server/SDK no-Session file journey, exact retry/size/hash failure cases, separate audience/revocation/replay cases and file-pressure media isolation",
         "Independent positive/causal negative normal-entry behavior with exact artifact evidence; keep G6-094 protocol conformance separate from historical v1 client"
@@ -312,7 +314,7 @@
       "id": "COS-10",
       "owner": "/root",
       "reviewer": "/root/integration_audit",
-      "title": "COS-10 \u00b7 Remove duplicate authorities and present matrix readiness",
+      "title": "COS-10 · Remove duplicate authorities and present matrix readiness",
       "status": "proposed-not-started",
       "depends_on": [
         "COS-09"
@@ -427,55 +429,55 @@
   "proof_specs": [
     {
       "id": "COS-T01",
-      "title": "COS-T01 \u00b7 Specification and wiring",
+      "title": "COS-T01 · Specification and wiring",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T02",
-      "title": "COS-T02 \u00b7 Deterministic state and concurrency",
+      "title": "COS-T02 · Deterministic state and concurrency",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T03",
-      "title": "COS-T03 \u00b7 Real media isolation and exact withdrawal",
+      "title": "COS-T03 · Real media isolation and exact withdrawal",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T04",
-      "title": "COS-T04 \u00b7 Handoff overlap and readiness",
+      "title": "COS-T04 · Handoff overlap and readiness",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T05",
-      "title": "COS-T05 \u00b7 Relevant state changes only",
+      "title": "COS-T05 · Relevant state changes only",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T06",
-      "title": "COS-T06 \u00b7 Physical publication versus receipts",
+      "title": "COS-T06 · Physical publication versus receipts",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T07",
-      "title": "COS-T07 \u00b7 Native protocol contracts",
+      "title": "COS-T07 · Native protocol contracts",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T08",
-      "title": "COS-T08 \u00b7 End-to-end release and cleanup",
+      "title": "COS-T08 · End-to-end release and cleanup",
       "status": "specified-not-executed",
       "evidence": []
     },
     {
       "id": "COS-T09",
-      "title": "COS-T09 \u00b7 Causal negatives and resource pressure",
+      "title": "COS-T09 · Causal negatives and resource pressure",
       "status": "specified-not-executed",
       "evidence": []
     }
@@ -580,7 +582,7 @@
     },
     {
       "reviewer": "/root/ephemeral_store and /root/integration_audit; diagram by /root/mac_fixture_readiness",
-      "scope": "Owner-identified missing messaging/files; VoIP3\u00a73.3 and UCTP\u00a79 mapped to real Message/Artifact APIs and SDK/example gaps",
+      "scope": "Owner-identified missing messaging/files; VoIP3§3.3 and UCTP§9 mapped to real Message/Artifact APIs and SDK/example gaps",
       "findings_incorporated": [
         "Full typed content and attachments/reply fields",
         "Separate file and Message audience and lifecycle",
@@ -809,12 +811,36 @@
   ],
   "design_artifacts": [
     {
-      "path": "connect-voip3-uctp-design.html",
-      "sha256": "659caedd8753da6e0679e38cd6b8e98a45c330021663e2c0abf33536ee52fea2"
+      "path": "connect-orchestration-contract-audit.html",
+      "sha256": "9ddb540fd4eaccf3ea3fd3969ccd56fd77d9e5d417f3558ad4c469313572f2bc"
+    },
+    {
+      "path": "connect-orchestration-contract-audit.json",
+      "sha256": "212af1e5e61912b6d0e8f09b2f00c364e67adcc2015764ce7533a66e9e5d0b7b"
+    },
+    {
+      "path": "connect-orchestration-delivery-loop.html",
+      "sha256": "023c889fee058ed9f2129181ca1bf804a2c421fe2df8c79ff7fc3366294b3b53"
+    },
+    {
+      "path": "connect-orchestration-implementation-details.html",
+      "sha256": "60ad7b15b113d932351bc03d82bb739e350ddd2255380d824453aa917cb08179"
+    },
+    {
+      "path": "connect-orchestration-implementation-details.json",
+      "sha256": "b59bb1ea3ba251005a94e3a891c44bef3b4ec0b727c63dbcbbc96d1a81392bc3"
+    },
+    {
+      "path": "connect-orchestration-readiness.html",
+      "sha256": "77e249a38b61086e45cead0aa7f44d9e12897b00ca397191de8543f82e8fbc39"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
       "sha256": "909730eb174a6eeb786d20265d52e2c7024d1e942729156dbf30802710babea3"
+    },
+    {
+      "path": "connect-voip3-uctp-design.html",
+      "sha256": "68147881662900bb0ebd74a74528d7f703f1f5f3d160e49434f6f817db98c23e"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -837,28 +863,60 @@
       "sha256": "cab4b4b1c773f1ce849d13ff2ad0ed7d1461c291a13815643cf98c69cdb00c59"
     },
     {
-      "path": "connect-orchestration-delivery-loop.html",
-      "sha256": "023c889fee058ed9f2129181ca1bf804a2c421fe2df8c79ff7fc3366294b3b53"
+      "path": "orchestration-readiness/README.md",
+      "sha256": "c7495337201e9c2b992f21f817d8a48994f97f3efccbc72188ce83a2dd66caaf"
     },
     {
-      "path": "connect-orchestration-contract-audit.json",
-      "sha256": "212af1e5e61912b6d0e8f09b2f00c364e67adcc2015764ce7533a66e9e5d0b7b"
+      "path": "orchestration-readiness/contract-bindings.json",
+      "sha256": "14f29a6352a726dd2ab6d792405d302fbcf0945678d0967acdb1bccdd663c134"
     },
     {
-      "path": "connect-orchestration-contract-audit.html",
-      "sha256": "cb86a1158908dc91f83090bdd11f7544c6952f6e50e787e5a8b001a87bc0b1af"
+      "path": "orchestration-readiness/design-reviews.json",
+      "sha256": "5125f9c3065bcecbb96d3d369cb78fb29a7cee9d90dfd06d4b2dfd309d189af1"
     },
     {
-      "path": "connect-orchestration-implementation-details.json",
-      "sha256": "e5be8c8a5fb94edf5537ff299b8717c454aeb48ccf93c5158d68b193dd1d021f"
+      "path": "orchestration-readiness/gate-porting.json",
+      "sha256": "6385b721de039a08f58185c03249c2283940e12552a10bf35c5d41f4aeee50b2"
     },
     {
-      "path": "connect-orchestration-implementation-details.html",
-      "sha256": "f403d486a16a9c1f9f2827a8a5c2dfa8c56d67f3ff714d042dfaa0ae80975f31"
+      "path": "orchestration-readiness/model-guide.md",
+      "sha256": "efa7b3574b70bf2c42e9c6f3e9bf76a2ea4f403801e94173fe6f0dac9f01678a"
+    },
+    {
+      "path": "orchestration-readiness/model-traces.json",
+      "sha256": "b4553061b5efb0a7bbac1b742643145d22d755b2accb11d3e950cdb795f1cd28"
+    },
+    {
+      "path": "orchestration-readiness/model.schema.json",
+      "sha256": "75b2d2256de0a58b620b49830697e1e5e4098faef13a4d4a66ed9e81efa718c0"
+    },
+    {
+      "path": "orchestration-readiness/model.yaml",
+      "sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff"
+    },
+    {
+      "path": "orchestration-readiness/planned-proofs.json",
+      "sha256": "d92857535a0b552196f6eda66ecd2c19221e6033e9ab3cee2d4dfe9db81d72e9"
+    },
+    {
+      "path": "orchestration-readiness/profile-vectors.json",
+      "sha256": "21b308687cbb8829987efc8df488c0bdabc274f4d923d12faf20b46bf12e2dfc"
+    },
+    {
+      "path": "orchestration-readiness/profiles.json",
+      "sha256": "2e519b8f6093f6c3ea7fab14f22b10b0d99b39efdd8ed17ac1508889d21c6dca"
+    },
+    {
+      "path": "orchestration-readiness/wire-profiles.schema.json",
+      "sha256": "0a7e287f089f19e76378ab85118693b290db05e6a8f569afb2a6d036c9f5db28"
+    },
+    {
+      "path": "orchestration-readiness/writer-rules.json",
+      "sha256": "7c2f34d2de5756e167e5cc555d99cd1a8b8d440df403351e4ad95d3d3e8bbffd"
     }
   ],
   "contract_coverage_design": {
-    "status": "proposed-not-implemented",
+    "status": "mapped-and-reviewed-for-implementation",
     "definition": "connect-voip3-uctp-design.html#contract-coverage",
     "principle": "Existing contracts remain semantic source; one versioned crosswalk links clauses to real enforcement and exact-version evidence without duplicating rules",
     "inventory_snapshot": {
@@ -958,7 +1016,7 @@
   "strategy_definition": "connect-voip3-uctp-design.html#orchestration-strategy",
   "verification": {
     "format": "connect/orchestration-verification/1",
-    "scope": "Design obligation inventory. Section mapping is specified, not behavior qualification. Full contract leaf-to-production inventory remains COS-01; existing 207 UCTP clauses/67 envelope names are not declared wired or verified by this ledger.",
+    "scope": "The 63 obligations have reviewed design inputs and 126 planned proof cases. The runtime evidence ledger advances when the server, SDKs and adapters exhibit the required behavior.",
     "design": "connect-voip3-uctp-design.html",
     "dashboard": "connect-orchestration-verification.html",
     "requirements": [
@@ -3530,7 +3588,7 @@
       },
       {
         "section": "decisions",
-        "sha256": "5de08cd249c57f3696baec7a93c0d8fee9d62041ff5a3fd549b6997b0087d2e3",
+        "sha256": "0d0b325eb0775e754895265be88e572e38c1e7aba96b0a5b8a59a1cc1150b875",
         "requirements": [
           "CO-R060",
           "CO-R061"
@@ -3566,10 +3624,16 @@
         "approved_by": "owner",
         "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
         "approval_statement": "lets go with your recommendations and record them in our docs",
-        "specification_status": "drafted-awaiting-review",
-        "specification_reference": "docs/developer/connect-orchestration-implementation-details.json",
-        "specification_review": null,
-        "remaining_specification": "Detailed field/rule/outcome draft recorded. Final schema/profile configuration and independent contract review remain; no runtime implementation or acceptance change inferred."
+        "specification_status": "complete",
+        "specification_reference": "docs/developer/orchestration-readiness/profiles.json",
+        "specification_review": {
+          "author": "/root",
+          "reviewer": "/root/model",
+          "decision": "accepted",
+          "reviewed_at": "2026-12-02",
+          "receipt": "docs/developer/orchestration-readiness/design-reviews.json#CR-02"
+        },
+        "remaining_specification": "Implementation starts from the reviewed profile, schemas and vectors in the entry package."
       },
       {
         "id": "VC-D04",
@@ -3579,10 +3643,16 @@
         "approved_by": "owner",
         "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
         "approval_statement": "lets go with your recommendations and record them in our docs",
-        "specification_status": "drafted-awaiting-review",
-        "specification_reference": "docs/developer/connect-orchestration-implementation-details.json",
-        "specification_review": null,
-        "remaining_specification": "Detailed field/rule/outcome draft recorded. Final schema/profile configuration and independent contract review remain; no runtime implementation or acceptance change inferred."
+        "specification_status": "complete",
+        "specification_reference": "docs/developer/orchestration-readiness/profiles.json",
+        "specification_review": {
+          "author": "/root",
+          "reviewer": "/root/model",
+          "decision": "accepted",
+          "reviewed_at": "2026-12-02",
+          "receipt": "docs/developer/orchestration-readiness/design-reviews.json#CR-02"
+        },
+        "remaining_specification": "Implementation starts from the reviewed profile, schemas and vectors in the entry package."
       },
       {
         "id": "VC-D08",
@@ -3592,10 +3662,16 @@
         "approved_by": "owner",
         "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
         "approval_statement": "lets go with your recommendations and record them in our docs",
-        "specification_status": "drafted-awaiting-review",
-        "specification_reference": "docs/developer/connect-orchestration-implementation-details.json",
-        "specification_review": null,
-        "remaining_specification": "Detailed field/rule/outcome draft recorded. Final schema/profile configuration and independent contract review remain; no runtime implementation or acceptance change inferred."
+        "specification_status": "complete",
+        "specification_reference": "docs/developer/orchestration-readiness/profiles.json",
+        "specification_review": {
+          "author": "/root",
+          "reviewer": "/root/model",
+          "decision": "accepted",
+          "reviewed_at": "2026-12-02",
+          "receipt": "docs/developer/orchestration-readiness/design-reviews.json#CR-02"
+        },
+        "remaining_specification": "Implementation starts from the reviewed profile, schemas and vectors in the entry package."
       }
     ],
     "gate_impact": [
@@ -3604,7 +3680,7 @@
         "contract": "docs/connect-gate-1-implementation.html",
         "scope": "Bootstrap, identity, persistence, native path and narrow SDK",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-03",
           "COS-04",
@@ -3648,8 +3724,12 @@
           "A11"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/connect-gate-1-implementation.html",
         "acceptance_source_sha256": "edcda3d097b0ef9f1222fff14291cd145ffd0279d40f3b1d39ab17f951d3632c",
         "acceptance_items": [
@@ -3669,11 +3749,16 @@
               "CO-R035",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2",
@@ -3691,11 +3776,16 @@
               "CO-R015",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3",
@@ -3713,11 +3803,16 @@
               "CO-R028",
               "CO-R051"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4",
@@ -3733,11 +3828,16 @@
               "CO-R048",
               "CO-R051"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5",
@@ -3755,11 +3855,16 @@
               "CO-R035",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6",
@@ -3777,11 +3882,16 @@
               "CO-R017",
               "CO-R035"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A7",
@@ -3799,11 +3909,16 @@
               "CO-R026",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A8",
@@ -3820,11 +3935,16 @@
               "CO-R024",
               "CO-R036"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A9",
@@ -3841,11 +3961,16 @@
               "CO-R035",
               "CO-R060"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A10",
@@ -3863,11 +3988,16 @@
               "CO-R032",
               "CO-R047"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A11",
@@ -3884,11 +4014,16 @@
               "CO-R050",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       },
@@ -3897,7 +4032,7 @@
         "contract": "docs/connect-gate-2-implementation.html",
         "scope": "Presence, addressing, shared identity and delivery",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-04",
           "COS-06",
@@ -3939,8 +4074,12 @@
           "A2-11"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-2-acceptance.json",
         "acceptance_source_sha256": "6e218b8d9667b23deaf9d1b3eeb87f515a918a98dd6a0985e6f8ff1cc766398b",
         "acceptance_items": [
@@ -3959,11 +4098,16 @@
               "CO-R035",
               "CO-R060"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-02",
@@ -3979,11 +4123,16 @@
               "CO-R023",
               "CO-R034"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-03",
@@ -3997,11 +4146,16 @@
               "CO-R023",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-04",
@@ -4016,11 +4170,16 @@
               "CO-R015",
               "CO-R017"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-05",
@@ -4036,11 +4195,16 @@
               "CO-R048",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-06",
@@ -4056,15 +4220,20 @@
               "CO-R027",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-07",
-            "title": "Real human\u2013assistant SMS loop",
+            "title": "Real human–assistant SMS loop",
             "historical_status": "See original scoped gate record",
             "original_task_ids": [
               "G2-018",
@@ -4075,11 +4244,16 @@
               "CO-R023",
               "CO-R038"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-08",
@@ -4092,11 +4266,16 @@
               "CO-R038",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-09",
@@ -4112,11 +4291,16 @@
               "CO-R027",
               "CO-R039"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-10",
@@ -4131,11 +4315,16 @@
               "CO-R027",
               "CO-R039"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A2-11",
@@ -4151,11 +4340,16 @@
               "CO-R035",
               "CO-R047"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       },
@@ -4164,7 +4358,7 @@
         "contract": "docs/connect-gate-3-implementation.html",
         "scope": "Live media, SIP/WebRTC/QUIC, files and continuity",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-04",
           "COS-06",
@@ -4219,8 +4413,12 @@
           "A3-13"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-3-acceptance.json",
         "acceptance_source_sha256": "5fab6c3dd7f0b76a8c30b16a562a47a99c4bbf2ab65f6683cfd34f027c34207f",
         "acceptance_items": [
@@ -4246,11 +4444,16 @@
               "CO-R009",
               "CO-R010"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-02",
@@ -4269,11 +4472,16 @@
               "CO-R026",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-03",
@@ -4295,11 +4503,16 @@
               "CO-R027",
               "CO-R028"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-04",
@@ -4316,11 +4529,16 @@
               "CO-R030",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-05",
@@ -4337,11 +4555,16 @@
               "CO-R034",
               "CO-R047"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-06",
@@ -4361,11 +4584,16 @@
               "CO-R041",
               "CO-R049"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-07",
@@ -4385,11 +4613,16 @@
               "CO-R019",
               "CO-R021"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-08",
@@ -4407,11 +4640,16 @@
               "CO-R048",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-09",
@@ -4430,11 +4668,16 @@
               "CO-R011",
               "CO-R026"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-10",
@@ -4457,11 +4700,16 @@
               "CO-R017",
               "CO-R038"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-11",
@@ -4488,11 +4736,16 @@
               "CO-R035",
               "CO-R042"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-12",
@@ -4515,11 +4768,16 @@
               "CO-R050",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A3-13",
@@ -4537,11 +4795,16 @@
               "CO-R038",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       },
@@ -4550,7 +4813,7 @@
         "contract": "docs/connect-gate-4-implementation.html",
         "scope": "Durable tasks, tool/host ingress and uncertain effects",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-03",
           "COS-06",
@@ -4596,8 +4859,12 @@
           "A4-14"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-4-acceptance.json",
         "acceptance_source_sha256": "a253a19b37ef6d6a8eacfe203e82d496df583c638e30dbd6fb2c3bffcd5dacad",
         "acceptance_items": [
@@ -4619,11 +4886,16 @@
               "CO-R032",
               "CO-R034"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-02",
@@ -4646,11 +4918,16 @@
               "CO-R026",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-03",
@@ -4672,11 +4949,16 @@
               "CO-R017",
               "CO-R023"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-04",
@@ -4699,11 +4981,16 @@
               "CO-R034",
               "CO-R035"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-05",
@@ -4725,11 +5012,16 @@
               "CO-R019",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-06",
@@ -4750,11 +5042,16 @@
               "CO-R023",
               "CO-R026"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-07",
@@ -4778,11 +5075,16 @@
               "CO-R048",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-08",
@@ -4802,11 +5104,16 @@
               "CO-R011",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-09",
@@ -4826,11 +5133,16 @@
               "CO-R023",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-10",
@@ -4852,11 +5164,16 @@
               "CO-R023",
               "CO-R034"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-11",
@@ -4874,11 +5191,16 @@
               "CO-R023",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-12",
@@ -4896,11 +5218,16 @@
               "CO-R017",
               "CO-R038"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-13",
@@ -4924,11 +5251,16 @@
               "CO-R034",
               "CO-R036"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A4-14",
@@ -4950,11 +5282,16 @@
               "CO-R059",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       },
@@ -4963,7 +5300,7 @@
         "contract": "docs/connect-gate-5-implementation.html",
         "scope": "Video, connector conformance, integrated journeys and packaging",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-07",
           "COS-08",
@@ -5018,8 +5355,12 @@
           "A5-16"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-5-acceptance.json",
         "acceptance_source_sha256": "09d42b8355afe625d7c8bd6cfe51ffe9c37aef36ba8d794a0fc30630ce19a0b7",
         "acceptance_items": [
@@ -5027,258 +5368,539 @@
             "id": "A5-01",
             "title": "A usable first run",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-027",
+              "G5-029",
+              "G5-032",
+              "G5-034",
+              "G5-035",
+              "G5-037",
+              "G5-044",
+              "G5-045",
+              "G5-046",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R048",
               "CO-R050",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-02",
             "title": "Give an agent presence",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-034",
+              "G5-038",
+              "G5-045",
+              "G5-046",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R011",
               "CO-R023",
               "CO-R038"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-03",
             "title": "Make an app reachable",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-034",
+              "G5-037",
+              "G5-045",
+              "G5-046",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R011",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-04",
             "title": "Two-party video on named paths",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-003",
+              "G5-004",
+              "G5-005",
+              "G5-007",
+              "G5-008",
+              "G5-009",
+              "G5-010",
+              "G5-011",
+              "G5-012",
+              "G5-013",
+              "G5-014",
+              "G5-015",
+              "G5-016",
+              "G5-035",
+              "G5-042",
+              "G5-045",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R025",
               "CO-R030",
               "CO-R040",
               "CO-R041"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-05",
             "title": "A reference client developers can learn from",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-013",
+              "G5-014",
+              "G5-035",
+              "G5-039",
+              "G5-045",
+              "G5-046",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R038",
               "CO-R048",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-06",
             "title": "A contributor adds a connector",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-017",
+              "G5-018",
+              "G5-019",
+              "G5-020",
+              "G5-022",
+              "G5-023",
+              "G5-047",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R003",
               "CO-R027",
               "CO-R055",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-07",
             "title": "Provider lifecycle remains explicit",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-003",
+              "G5-005",
+              "G5-017",
+              "G5-018",
+              "G5-019",
+              "G5-020",
+              "G5-021",
+              "G5-022",
+              "G5-023",
+              "G5-033",
+              "G5-040",
+              "G5-043",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R023",
               "CO-R034",
               "CO-R035"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-08",
             "title": "An independent UCTP client interoperates",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-003",
+              "G5-024",
+              "G5-025",
+              "G5-026",
+              "G5-045",
+              "G5-047",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R051",
               "CO-R052",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-09",
             "title": "One honest interface matrix",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-003",
+              "G5-007",
+              "G5-011",
+              "G5-012",
+              "G5-017",
+              "G5-021",
+              "G5-024",
+              "G5-025",
+              "G5-026",
+              "G5-036",
+              "G5-038",
+              "G5-042",
+              "G5-043",
+              "G5-044",
+              "G5-047",
+              "G5-048",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R048",
               "CO-R050",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-10",
             "title": "Setup is recoverable and understandable",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-027",
+              "G5-028",
+              "G5-029",
+              "G5-030",
+              "G5-031",
+              "G5-032",
+              "G5-033",
+              "G5-034",
+              "G5-040",
+              "G5-046",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R003",
               "CO-R035",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-11",
             "title": "One conversation survives channel changes",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-003",
+              "G5-008",
+              "G5-009",
+              "G5-013",
+              "G5-015",
+              "G5-035",
+              "G5-037",
+              "G5-038",
+              "G5-039",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R005",
               "CO-R017",
               "CO-R038"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-12",
             "title": "Revocation, SMS rules and data recovery hold",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-002",
+              "G5-003",
+              "G5-008",
+              "G5-015",
+              "G5-018",
+              "G5-021",
+              "G5-028",
+              "G5-029",
+              "G5-031",
+              "G5-033",
+              "G5-037",
+              "G5-039",
+              "G5-040",
+              "G5-041",
+              "G5-042",
+              "G5-045",
+              "G5-048",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R019",
               "CO-R026",
               "CO-R035",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-13",
             "title": "Measured operating and usability limits",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-004",
+              "G5-006",
+              "G5-009",
+              "G5-010",
+              "G5-012",
+              "G5-015",
+              "G5-016",
+              "G5-020",
+              "G5-032",
+              "G5-042",
+              "G5-046",
+              "G5-047",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R024",
               "CO-R025",
               "CO-R036",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-14",
             "title": "Current release evidence is complete",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-002",
+              "G5-006",
+              "G5-014",
+              "G5-021",
+              "G5-022",
+              "G5-026",
+              "G5-036",
+              "G5-038",
+              "G5-040",
+              "G5-041",
+              "G5-042",
+              "G5-043",
+              "G5-045",
+              "G5-048",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R059",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-15",
             "title": "A reproducible package and contribution surface",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-002",
+              "G5-005",
+              "G5-006",
+              "G5-011",
+              "G5-019",
+              "G5-022",
+              "G5-023",
+              "G5-024",
+              "G5-025",
+              "G5-027",
+              "G5-028",
+              "G5-030",
+              "G5-034",
+              "G5-036",
+              "G5-041",
+              "G5-044",
+              "G5-045",
+              "G5-047",
+              "G5-048",
+              "G5-049"
+            ],
             "requirement_ids": [
               "CO-R048",
               "CO-R050",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A5-16",
             "title": "Owner review precedes publication",
             "historical_status": "qualified",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G5-001",
+              "G5-043",
+              "G5-047",
+              "G5-050"
+            ],
             "requirement_ids": [
               "CO-R059",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       },
@@ -5287,7 +5909,7 @@
         "contract": "docs/connect-gate-6-implementation.html",
         "scope": "Six-object model, UCTP v2, current SDKs and integrated qualification",
         "historical_evidence": "Preserved for recorded source, platform and profile; not transferred to redesigned runtime.",
-        "assessment_status": "impact-review-required",
+        "assessment_status": "implementation-impact-reviewed",
         "tasks": [
           "COS-01",
           "COS-02",
@@ -5389,8 +6011,12 @@
           "A6-28"
         ],
         "evidence": [],
-        "review": null,
-        "gap": "Exact acceptance IDs are inventoried. Original test selector porting, independent impact decisions and runtime requalification remain pending; no historical pass transfers automatically.",
+        "review": {
+          "reviewer": "/root/contracts",
+          "decision": "accepted-for-porting",
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        },
+        "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-6-acceptance.json",
         "acceptance_source_sha256": "fdfb370d1a23b70b716f793ae54d094d5569a6b2376caf6b0871e12e83921add",
         "acceptance_items": [
@@ -5398,7 +6024,20 @@
             "id": "A6-01",
             "title": "One precise conversation model",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-002",
+              "G6-004",
+              "G6-006",
+              "G6-014",
+              "G6-016",
+              "G6-017",
+              "G6-019",
+              "G6-028",
+              "G6-059",
+              "G6-083",
+              "G6-089",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R005",
               "CO-R006",
@@ -5407,51 +6046,123 @@
               "CO-R009",
               "CO-R010"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-02",
             "title": "The targeted UCTP contract is fully accounted for",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-002",
+              "G6-003",
+              "G6-007",
+              "G6-008",
+              "G6-009",
+              "G6-010",
+              "G6-013",
+              "G6-014",
+              "G6-016",
+              "G6-018",
+              "G6-020",
+              "G6-024",
+              "G6-026",
+              "G6-027",
+              "G6-028",
+              "G6-033",
+              "G6-037",
+              "G6-046",
+              "G6-049",
+              "G6-051",
+              "G6-083",
+              "G6-085",
+              "G6-092",
+              "G6-094",
+              "G6-101",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R051",
               "CO-R052",
               "CO-R054",
               "CO-R058"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-03",
             "title": "Participants and endpoints can be provisioned through public interfaces",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-004",
+              "G6-005",
+              "G6-017",
+              "G6-019",
+              "G6-029",
+              "G6-030",
+              "G6-031",
+              "G6-032",
+              "G6-038",
+              "G6-041",
+              "G6-045",
+              "G6-055",
+              "G6-066",
+              "G6-075",
+              "G6-096"
+            ],
             "requirement_ids": [
               "CO-R008",
               "CO-R009",
               "CO-R011",
               "CO-R048"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-04",
             "title": "Messages and files have explicit audiences and outcomes",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-005",
+              "G6-010",
+              "G6-018",
+              "G6-029",
+              "G6-033",
+              "G6-034",
+              "G6-037",
+              "G6-044",
+              "G6-045",
+              "G6-074",
+              "G6-075",
+              "G6-096",
+              "G6-097"
+            ],
             "requirement_ids": [
               "CO-R015",
               "CO-R016",
@@ -5460,17 +6171,47 @@
               "CO-R019",
               "CO-R020"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-05",
             "title": "Privacy follows content across every surface",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-005",
+              "G6-008",
+              "G6-009",
+              "G6-010",
+              "G6-018",
+              "G6-021",
+              "G6-027",
+              "G6-029",
+              "G6-031",
+              "G6-033",
+              "G6-034",
+              "G6-036",
+              "G6-039",
+              "G6-040",
+              "G6-042",
+              "G6-045",
+              "G6-046",
+              "G6-055",
+              "G6-075",
+              "G6-076",
+              "G6-078",
+              "G6-083",
+              "G6-096",
+              "G6-101"
+            ],
             "requirement_ids": [
               "CO-R016",
               "CO-R019",
@@ -5478,50 +6219,112 @@
               "CO-R029",
               "CO-R044"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-06",
             "title": "Sessions support the complete live model",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-004",
+              "G6-006",
+              "G6-009",
+              "G6-011",
+              "G6-017",
+              "G6-019",
+              "G6-020",
+              "G6-022",
+              "G6-024",
+              "G6-032",
+              "G6-038",
+              "G6-050",
+              "G6-051",
+              "G6-064",
+              "G6-095",
+              "G6-098"
+            ],
             "requirement_ids": [
               "CO-R007",
               "CO-R010",
               "CO-R032",
               "CO-R039"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-07",
             "title": "Consult privately without losing the remote call",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-005",
+              "G6-006",
+              "G6-021",
+              "G6-031",
+              "G6-039",
+              "G6-042",
+              "G6-047",
+              "G6-071",
+              "G6-076",
+              "G6-079",
+              "G6-083",
+              "G6-096",
+              "G6-098",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R014",
               "CO-R029",
               "CO-R044"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-08",
             "title": "Handoff preserves the established interaction",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-006",
+              "G6-019",
+              "G6-022",
+              "G6-025",
+              "G6-035",
+              "G6-040",
+              "G6-047",
+              "G6-071",
+              "G6-076",
+              "G6-079",
+              "G6-083",
+              "G6-096",
+              "G6-098",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R012",
               "CO-R040",
@@ -5531,17 +6334,40 @@
               "CO-R046",
               "CO-R047"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-09",
             "title": "Move between devices without duplicate calls",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-004",
+              "G6-006",
+              "G6-017",
+              "G6-023",
+              "G6-032",
+              "G6-035",
+              "G6-041",
+              "G6-044",
+              "G6-047",
+              "G6-052",
+              "G6-071",
+              "G6-077",
+              "G6-079",
+              "G6-083",
+              "G6-096",
+              "G6-098",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R009",
               "CO-R012",
@@ -5549,102 +6375,254 @@
               "CO-R043",
               "CO-R045"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-10",
             "title": "Operations and events survive uncertainty",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-003",
+              "G6-006",
+              "G6-007",
+              "G6-008",
+              "G6-010",
+              "G6-022",
+              "G6-023",
+              "G6-026",
+              "G6-029",
+              "G6-031",
+              "G6-033",
+              "G6-035",
+              "G6-036",
+              "G6-037",
+              "G6-039",
+              "G6-040",
+              "G6-041",
+              "G6-043",
+              "G6-045",
+              "G6-047",
+              "G6-051",
+              "G6-052",
+              "G6-057",
+              "G6-062",
+              "G6-063",
+              "G6-070",
+              "G6-073",
+              "G6-077",
+              "G6-078",
+              "G6-079",
+              "G6-088",
+              "G6-096"
+            ],
             "requirement_ids": [
               "CO-R033",
               "CO-R034",
               "CO-R035",
               "CO-R046"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-11",
             "title": "An external agent worker has the context and events it needs",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-005",
+              "G6-008",
+              "G6-009",
+              "G6-021",
+              "G6-025",
+              "G6-036",
+              "G6-039",
+              "G6-040",
+              "G6-042",
+              "G6-043",
+              "G6-044",
+              "G6-062",
+              "G6-063",
+              "G6-065",
+              "G6-070",
+              "G6-071",
+              "G6-073",
+              "G6-074",
+              "G6-076",
+              "G6-078",
+              "G6-080",
+              "G6-084",
+              "G6-097",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R011",
               "CO-R017",
               "CO-R023",
               "CO-R031"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-12",
             "title": "Connectors express the full supported lifecycle",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-025",
+              "G6-032",
+              "G6-043",
+              "G6-044",
+              "G6-045",
+              "G6-067",
+              "G6-068",
+              "G6-075",
+              "G6-086",
+              "G6-087",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R003",
               "CO-R027",
               "CO-R055",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-13",
             "title": "Native QUIC remains a first-class path",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-009",
+              "G6-011",
+              "G6-020",
+              "G6-024",
+              "G6-038",
+              "G6-048",
+              "G6-049",
+              "G6-050",
+              "G6-052",
+              "G6-054",
+              "G6-058",
+              "G6-060",
+              "G6-064",
+              "G6-094",
+              "G6-095",
+              "G6-098"
+            ],
             "requirement_ids": [
               "CO-R025",
               "CO-R027",
               "CO-R028",
               "CO-R030"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-14",
             "title": "Browsers use UCTP with explicit fallback",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-009",
+              "G6-011",
+              "G6-020",
+              "G6-024",
+              "G6-038",
+              "G6-049",
+              "G6-050",
+              "G6-051",
+              "G6-052",
+              "G6-054",
+              "G6-058",
+              "G6-061",
+              "G6-074",
+              "G6-095",
+              "G6-098"
+            ],
             "requirement_ids": [
               "CO-R027",
               "CO-R028",
               "CO-R049",
               "CO-R051"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-15",
             "title": "A developer can operate a remote Connect server",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-011",
+              "G6-030",
+              "G6-048",
+              "G6-049",
+              "G6-052",
+              "G6-053",
+              "G6-054",
+              "G6-055",
+              "G6-056",
+              "G6-057",
+              "G6-058",
+              "G6-066",
+              "G6-086",
+              "G6-088",
+              "G6-093",
+              "G6-095",
+              "G6-098",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R024",
               "CO-R035",
@@ -5652,51 +6630,112 @@
               "CO-R060",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-16",
             "title": "A separate implementation proves interoperability",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-002",
+              "G6-003",
+              "G6-013",
+              "G6-016",
+              "G6-028",
+              "G6-037",
+              "G6-085",
+              "G6-087",
+              "G6-092",
+              "G6-094",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R051",
               "CO-R052",
               "CO-R054",
               "CO-R058"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-17",
             "title": "Supporting UCTP behavior is implemented",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-002",
+              "G6-007",
+              "G6-009",
+              "G6-016",
+              "G6-020",
+              "G6-023",
+              "G6-024",
+              "G6-026",
+              "G6-037",
+              "G6-041",
+              "G6-046",
+              "G6-048",
+              "G6-053",
+              "G6-055",
+              "G6-058",
+              "G6-065",
+              "G6-085",
+              "G6-094",
+              "G6-096",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R010",
               "CO-R011",
               "CO-R026",
               "CO-R053"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-18",
             "title": "vCon and recording behavior is useful and private",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-002",
+              "G6-005",
+              "G6-009",
+              "G6-027",
+              "G6-034",
+              "G6-046",
+              "G6-078",
+              "G6-085",
+              "G6-088",
+              "G6-094",
+              "G6-096",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R019",
               "CO-R029",
@@ -5704,66 +6743,171 @@
               "CO-R044",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-19",
             "title": "Installable SDKs expose a consistent developer contract",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-010",
+              "G6-012",
+              "G6-030",
+              "G6-050",
+              "G6-055",
+              "G6-059",
+              "G6-060",
+              "G6-061",
+              "G6-062",
+              "G6-063",
+              "G6-064",
+              "G6-065",
+              "G6-066",
+              "G6-067",
+              "G6-069",
+              "G6-070",
+              "G6-072",
+              "G6-079",
+              "G6-080",
+              "G6-082",
+              "G6-084",
+              "G6-085",
+              "G6-090",
+              "G6-097",
+              "G6-101",
+              "G6-102"
+            ],
             "requirement_ids": [
               "CO-R015",
               "CO-R048",
               "CO-R049",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-20",
             "title": "A new developer succeeds quickly",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-012",
+              "G6-013",
+              "G6-061",
+              "G6-066",
+              "G6-071",
+              "G6-072",
+              "G6-074",
+              "G6-077",
+              "G6-079",
+              "G6-081",
+              "G6-082",
+              "G6-084",
+              "G6-086",
+              "G6-089",
+              "G6-090",
+              "G6-091",
+              "G6-092",
+              "G6-099",
+              "G6-101",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R038",
               "CO-R048",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-21",
             "title": "The Parley-style app uses only public Connect interfaces",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-012",
+              "G6-042",
+              "G6-043",
+              "G6-059",
+              "G6-061",
+              "G6-071",
+              "G6-072",
+              "G6-073",
+              "G6-074",
+              "G6-075",
+              "G6-076",
+              "G6-077",
+              "G6-078",
+              "G6-079",
+              "G6-080",
+              "G6-084",
+              "G6-095",
+              "G6-099",
+              "G6-100"
+            ],
             "requirement_ids": [
               "CO-R038",
               "CO-R048",
               "CO-R050"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-22",
             "title": "Failures and operating limits are qualified",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-011",
+              "G6-013",
+              "G6-024",
+              "G6-036",
+              "G6-047",
+              "G6-054",
+              "G6-057",
+              "G6-058",
+              "G6-064",
+              "G6-092",
+              "G6-093",
+              "G6-095",
+              "G6-096",
+              "G6-098",
+              "G6-101",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R025",
               "CO-R035",
@@ -5771,108 +6915,234 @@
               "CO-R047",
               "CO-R062"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-23",
             "title": "Existing capabilities remain tested on the new contract",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-001",
+              "G6-003",
+              "G6-010",
+              "G6-013",
+              "G6-015",
+              "G6-028",
+              "G6-029",
+              "G6-031",
+              "G6-034",
+              "G6-037",
+              "G6-044",
+              "G6-047",
+              "G6-051",
+              "G6-056",
+              "G6-065",
+              "G6-069",
+              "G6-070",
+              "G6-080",
+              "G6-088",
+              "G6-092",
+              "G6-097",
+              "G6-101",
+              "G6-102",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R054",
               "CO-R059",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-24",
             "title": "Documentation tells one current developer story",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-065",
+              "G6-081",
+              "G6-082",
+              "G6-083",
+              "G6-084",
+              "G6-085",
+              "G6-086",
+              "G6-087",
+              "G6-088",
+              "G6-089",
+              "G6-090",
+              "G6-091",
+              "G6-092",
+              "G6-099",
+              "G6-101",
+              "G6-103",
+              "G6-104"
+            ],
             "requirement_ids": [
               "CO-R050",
               "CO-R054",
               "CO-R056"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-25",
             "title": "A contributor can extend and independently use the contract",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-013",
+              "G6-067",
+              "G6-068",
+              "G6-085",
+              "G6-087",
+              "G6-091",
+              "G6-092",
+              "G6-099",
+              "G6-101",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R003",
               "CO-R055",
               "CO-R058",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-26",
             "title": "The candidate and distribution are reproducible",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-012",
+              "G6-015",
+              "G6-028",
+              "G6-056",
+              "G6-060",
+              "G6-068",
+              "G6-069",
+              "G6-070",
+              "G6-088",
+              "G6-089",
+              "G6-090",
+              "G6-097",
+              "G6-102",
+              "G6-103",
+              "G6-104"
+            ],
             "requirement_ids": [
               "CO-R048",
               "CO-R050",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-27",
             "title": "Owner review closes the gate honestly",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-001",
+              "G6-013",
+              "G6-014",
+              "G6-089",
+              "G6-103",
+              "G6-104",
+              "G6-105"
+            ],
             "requirement_ids": [
               "CO-R059",
               "CO-R063"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "candidate-evidence-review",
+            "rationale": "Review installed artifacts, references and evidence from the redesigned implementation against this exact original assertion.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           },
           {
             "id": "A6-28",
             "title": "Real provider paths reproduce the relevant demo behavior",
             "historical_status": "in-progress",
-            "original_task_ids": [],
+            "original_task_ids": [
+              "G6-011",
+              "G6-013",
+              "G6-044",
+              "G6-071",
+              "G6-075",
+              "G6-077",
+              "G6-086",
+              "G6-092",
+              "G6-093",
+              "G6-100",
+              "G6-101",
+              "G6-103"
+            ],
             "requirement_ids": [
               "CO-R023",
               "CO-R027",
               "CO-R038",
               "CO-R061"
             ],
-            "disposition": "impact-review-required",
-            "rationale": "Shared implementation is changing; compare original scope with these obligations before deciding the exact current-interface regression. Historical results are preserved.",
+            "disposition": "requalify-through-current-interface",
+            "rationale": "Drive the original assertion through the current public entry and observe its own normal outputs. Preserve its historical scope, actors and failure cases, and bind the new owner/effect trace for the affected requirements.",
             "test_bindings": [],
             "evidence": [],
-            "review": null
+            "review": {
+              "reviewer": "/root/contracts",
+              "decision": "accepted-for-porting",
+              "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+            },
+            "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
         ]
       }
@@ -5943,7 +7213,7 @@
     "task_execution": [
       {
         "task_id": "COS-01",
-        "stage": "specify",
+        "stage": "review",
         "owner": "/root",
         "reviewer": "/root/integration_audit",
         "depends_on": [],
@@ -5969,8 +7239,19 @@
           "CO-R060",
           "CO-R061"
         ],
-        "milestone_evidence": [],
-        "review": null
+        "milestone_evidence": [
+          "docs/developer/orchestration-readiness/design-reviews.json"
+        ],
+        "review": {
+          "decision": "contract-reviewed",
+          "reviewers": [
+            "/root",
+            "/root/contracts",
+            "/root/model",
+            "/root/writers"
+          ],
+          "reference": "docs/developer/orchestration-readiness/design-reviews.json"
+        }
       },
       {
         "task_id": "COS-02",
@@ -6229,7 +7510,7 @@
         ],
         "exit_milestone": "integrated-verified",
         "deliverables": [
-          "Causal and restored-positive experiment for each RA-F01\u201312 failure",
+          "Causal and restored-positive experiment for each RA-F01–12 failure",
           "Requirement/profile test cohorts, all attempts and affected gate regressions",
           "Independent reviewer receipts and open-gap list"
         ],
@@ -6350,7 +7631,46 @@
         "review": null
       }
     ],
-    "work_packets": [],
+    "work_packets": [
+      {
+        "id": "COS-02-model-port",
+        "task_id": "COS-02",
+        "requirement_ids": [
+          "CO-R001",
+          "CO-R002",
+          "CO-R032",
+          "CO-R056",
+          "CO-R058"
+        ],
+        "failure_ids": [],
+        "stage": "specify",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root/ephemeral_store",
+        "source_baseline": "725b8a5ea266bdc562a82aa018902c515758689c",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/model.yaml",
+          "docs/developer/orchestration-readiness/model.schema.json",
+          "docs/developer/orchestration-readiness/model-traces.json",
+          "docs/developer/orchestration-readiness/contract-bindings.json"
+        ],
+        "profile": "local deterministic reducer",
+        "cause_hypothesis": "Multiple existing service, Store and adapter decision sites can interpret the same lifecycle event differently. One authored reducer must produce a single transition decision for every registered semantic input.",
+        "production_path": "connect-service constructs scoped typed input; connect-orchestration reduces it; service dispatches the resulting typed effect under original custody.",
+        "scope_files": [
+          "crates/connect-orchestration",
+          "orchestration/connect.yaml",
+          "crates/connect-service",
+          "contracts"
+        ],
+        "oracle": "Match reference state, refusal and effect list for each exact input in model-traces.json. Reject missing/duplicate guards, ambiguous branches and duplicate semantic writers.",
+        "test_plan": "Implement Rust reducer parity against every reference trace. Include stale/duplicate/wrong generation, missing tracks and malformed schemas. Normal server entry integration follows COS-05 and COS-08.",
+        "dependency_review": "COS-01 contract review complete; consumes immutable model/schema and source identities.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Port reference grammar to typed Rust and run the shared trace corpus through the reducer."
+      }
+    ],
     "work_packet_fields": [
       "id",
       "task_id",
@@ -6379,12 +7699,20 @@
     "inventory": "connect-orchestration-contract-audit.json",
     "implementation_details": "connect-orchestration-implementation-details.html",
     "implementation_details_data": "connect-orchestration-implementation-details.json",
-    "status": "source-audit-and-detailed-draft; independent-review-and-executable-bindings-pending",
+    "status": "design-reviewed-implementation-ready",
     "findings": 12,
     "contract_artifacts": 168,
     "uctp_clauses": 207,
     "transition_rows": 27,
     "runtime_tests_run": false,
-    "notes": "Complete artifact inventory and source-section mapping are not proof of exhaustive normative-leaf enforcement or production writer reachability. Remaining closure is explicit in CR-01\u201304."
+    "notes": "The CR-01 through CR-04 records link the reviewed bindings, finite profiles, executable model, exact SQL footprints and planned qualification. Runtime evidence will be collected through ordinary production paths."
+  },
+  "implementation_entry": {
+    "status": "ready",
+    "document": "connect-orchestration-readiness.html",
+    "review_evidence": "orchestration-readiness/design-reviews.json",
+    "resume_from_task": "COS-02",
+    "product_base": "725b8a5ea266bdc562a82aa018902c515758689c",
+    "checker": "scripts/check-orchestration-start.py"
   }
 }

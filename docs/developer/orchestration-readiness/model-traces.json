@@ -1,0 +1,1024 @@
+{
+  "format": "connect-design-model-traces/1",
+  "facts": {
+    "currentAuthority": true,
+    "allowedOverlap": true,
+    "reservedCapacity": true,
+    "noSubmission": true,
+    "allAcceptedReady": true,
+    "noOtherEligibleConnection": true,
+    "noEligibleOrPending": true,
+    "audienceAndReplyValid": true,
+    "validTypedDraft": true,
+    "recipientReceiptAllowed": true,
+    "targetAuthorized": true,
+    "privateScope": true,
+    "compatible": true,
+    "signalScope": true,
+    "sameParticipant": true,
+    "transferScope": true,
+    "custody": "op7/effect3/attempt1/owner8",
+    "binding": "old2/target5/stream4/decoder3",
+    "publication": "cut4/target5/notice2",
+    "uploadGeneration": "upload4/generation2",
+    "invite": "invite7/appearance3",
+    "revision": 7,
+    "offset": 32768,
+    "requiredTracks": [
+      "mic@4",
+      "camera@5"
+    ],
+    "prepareDeadline": 1000,
+    "prepareTimer": "prepare/timer4/epoch7",
+    "readinessDeadline": 1000,
+    "drainDeadline": 1000,
+    "drainTimer": "drain/timer4/epoch7",
+    "noticeDeadline": 1000,
+    "noticeTimer": "notice/timer4/epoch7",
+    "effectDeadline": 1000,
+    "effectTimer": "effect/timer4/epoch7",
+    "graceDeadline": 1000,
+    "graceTimer": "grace/timer4/epoch7",
+    "idleDeadline": 1000,
+    "idleTimer": "idle/timer4/epoch7",
+    "uploadDeadline": 1000,
+    "uploadTimer": "upload/timer4/epoch7",
+    "invitePrincipal": true,
+    "shareScope": true,
+    "ownPreferences": true,
+    "invitationDeadline": 1000
+  },
+  "event_defaults": {
+    "custody": "op7/effect3/attempt1/owner8",
+    "binding": "old2/target5/stream4/decoder3",
+    "publication": "cut4/target5/notice2",
+    "uploadGeneration": "upload4/generation2",
+    "invite": "invite7/appearance3",
+    "revision": 7,
+    "now": 700,
+    "offset": 32768,
+    "readyTracks": [
+      "mic@4",
+      "camera@5"
+    ],
+    "appliedWitness": true,
+    "digestAndLengthMatch": true,
+    "remoteLoss": true,
+    "definitelyNotApplied": true,
+    "timer": "drain/timer4/epoch7"
+  },
+  "cases": [
+    {
+      "id": "M01",
+      "title": "One switch while terminal journal settlement is held; receipt precedes presentation",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.replace",
+          "result": "ORCH-REPLACE/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/prepare",
+          "effects": [
+            "adapter.preparePrivateCandidate"
+          ]
+        },
+        {
+          "event": "target-owned-preparation",
+          "result": "ORCH-CONNECTION-PREPARE/target-owned-preparation",
+          "effects": [
+            "adapter.prepareTransportAndCodecs"
+          ]
+        },
+        {
+          "event": "prepared-resources",
+          "result": "ORCH-CONNECTION-CONFIRM/prepared-resources",
+          "effects": []
+        },
+        {
+          "event": "decoder-ready",
+          "result": "usableTracks",
+          "effects": [],
+          "state": {
+            "Connection.transport": "negotiated",
+            "Connection.selection": "preparing"
+          },
+          "inputs": {
+            "readyTracks": [
+              "mic@4"
+            ]
+          }
+        },
+        {
+          "event": "decoder-ready",
+          "result": "usableTracks",
+          "effects": [],
+          "inputs": {
+            "readyTracks": [
+              "mic@4",
+              "camera@5",
+              "foreign"
+            ]
+          }
+        },
+        {
+          "event": "decoder-ready",
+          "result": "currentBinding",
+          "effects": [],
+          "inputs": {
+            "binding": "old-decoder"
+          }
+        },
+        {
+          "event": "decoder-ready",
+          "result": "ORCH-CONNECTION-CONFIRM/private-ready",
+          "effects": [],
+          "state": {
+            "Connection.transport": "usable",
+            "Connection.selection": "preparing"
+          }
+        },
+        {
+          "event": "move.publish-request",
+          "result": "ORCH-REPLACE/request-publish",
+          "effects": [
+            "core.compareAndPublishOriginal"
+          ],
+          "state": {
+            "Connection.selection": "publishPending",
+            "Operation.notice": "reserved"
+          }
+        },
+        {
+          "event": "physical-publication",
+          "result": "ORCH-NOTIFY/after-cut",
+          "effects": [
+            "notify.originalPublication",
+            "journal.settleOriginalCut"
+          ],
+          "state": {
+            "Connection.selection": "draining",
+            "Operation.notice": "pending"
+          }
+        },
+        {
+          "event": "physical-publication",
+          "result": "out-of-state",
+          "effects": []
+        },
+        {
+          "event": "notice.retry",
+          "result": "ORCH-NOTIFY/repeat-notice",
+          "effects": [
+            "notify.originalPublication"
+          ]
+        },
+        {
+          "event": "publication-receipt",
+          "result": "originalNotice",
+          "effects": [],
+          "inputs": {
+            "publication": "older-cut"
+          }
+        },
+        {
+          "event": "publication-receipt",
+          "result": "ORCH-NOTIFY/ack",
+          "effects": [],
+          "state": {
+            "Operation.notice": "acknowledged",
+            "Connection.selection": "draining"
+          }
+        },
+        {
+          "event": "move.presented",
+          "result": "usableTracks",
+          "effects": [],
+          "inputs": {
+            "readyTracks": [
+              "camera@5"
+            ]
+          }
+        },
+        {
+          "event": "move.presented",
+          "result": "ORCH-REPLACE/move.presented",
+          "effects": [
+            "adapter.retireOldReceiver"
+          ],
+          "state": {
+            "Connection.selection": "successor"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M02",
+      "title": "Revocation before actual publish aborts private candidate",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.replace",
+          "result": "ORCH-REPLACE/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/prepare",
+          "effects": [
+            "adapter.preparePrivateCandidate"
+          ]
+        },
+        {
+          "event": "target-owned-preparation",
+          "result": "ORCH-CONNECTION-PREPARE/target-owned-preparation",
+          "effects": [
+            "adapter.prepareTransportAndCodecs"
+          ]
+        },
+        {
+          "event": "prepared-resources",
+          "result": "ORCH-CONNECTION-CONFIRM/prepared-resources",
+          "effects": []
+        },
+        {
+          "event": "move.target-withdrawn",
+          "result": "ORCH-REPLACE/withdraw-pre-cut",
+          "effects": [
+            "authority.fenceCandidate",
+            "adapter.discardCandidate",
+            "executor.releaseOriginalReservation"
+          ],
+          "state": {
+            "Connection.selection": "incumbent",
+            "Operation.notice": "absent"
+          }
+        },
+        {
+          "event": "decoder-ready",
+          "result": "targetAuthorized",
+          "effects": [],
+          "facts": {
+            "targetAuthorized": false
+          }
+        },
+        {
+          "event": "move.publish-request",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M03",
+      "title": "Resolve an uncertain cut using the original witness; withdrawal blocks notification",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.replace",
+          "result": "ORCH-REPLACE/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/prepare",
+          "effects": [
+            "adapter.preparePrivateCandidate"
+          ]
+        },
+        {
+          "event": "target-owned-preparation",
+          "result": "ORCH-CONNECTION-PREPARE/target-owned-preparation",
+          "effects": [
+            "adapter.prepareTransportAndCodecs"
+          ]
+        },
+        {
+          "event": "prepared-resources",
+          "result": "ORCH-CONNECTION-CONFIRM/prepared-resources",
+          "effects": []
+        },
+        {
+          "event": "decoder-ready",
+          "result": "ORCH-CONNECTION-CONFIRM/private-ready",
+          "effects": [],
+          "state": {
+            "Connection.transport": "usable",
+            "Connection.selection": "preparing"
+          }
+        },
+        {
+          "event": "move.publish-request",
+          "result": "ORCH-REPLACE/request-publish",
+          "effects": [
+            "core.compareAndPublishOriginal"
+          ],
+          "state": {
+            "Connection.selection": "publishPending",
+            "Operation.notice": "reserved"
+          }
+        },
+        {
+          "event": "move.publish-unknown",
+          "result": "ORCH-REPLACE/uncertain",
+          "effects": [
+            "executor.reconcileOriginalCut"
+          ]
+        },
+        {
+          "event": "move.publish-request",
+          "result": "out-of-state",
+          "effects": []
+        },
+        {
+          "event": "move.target-withdrawn",
+          "result": "ORCH-REPLACE/withdraw-during-cut",
+          "effects": [
+            "authority.fenceCandidate",
+            "executor.reconcileOriginalCut"
+          ]
+        },
+        {
+          "event": "physical-publication",
+          "result": "ORCH-NOTIFY/after-cut",
+          "effects": [
+            "notify.originalPublication",
+            "journal.settleOriginalCut"
+          ],
+          "state": {
+            "Connection.selection": "draining",
+            "Operation.notice": "pending"
+          }
+        },
+        {
+          "event": "notice.retry",
+          "result": "targetAuthorized",
+          "effects": [],
+          "facts": {
+            "targetAuthorized": false
+          }
+        },
+        {
+          "event": "publication-receipt",
+          "result": "targetAuthorized",
+          "effects": [],
+          "facts": {
+            "targetAuthorized": false
+          }
+        },
+        {
+          "event": "move.drain-expiry",
+          "result": "ORCH-REPLACE/move.drain-expiry",
+          "effects": [
+            "adapter.retireOldReceiver"
+          ],
+          "inputs": {
+            "now": 1000
+          }
+        },
+        {
+          "event": "notification-expiry",
+          "result": "ORCH-NOTIFY/expire",
+          "effects": [],
+          "state": {
+            "Operation.notice": "expired",
+            "Connection.selection": "successor"
+          },
+          "inputs": {
+            "now": 1200,
+            "timer": "notice/timer4/epoch7"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M04",
+      "title": "Outbox saturation and definite preparation refusal keep original route",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "session.handoff",
+          "result": "finiteCapacity",
+          "effects": [],
+          "facts": {
+            "reservedCapacity": false
+          }
+        },
+        {
+          "event": "session.handoff",
+          "result": "ORCH-HANDOFF/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/prepare",
+          "effects": [
+            "adapter.preparePrivateCandidate"
+          ]
+        },
+        {
+          "event": "move.prepare-refused",
+          "result": "ORCH-REPLACE/release-reservation",
+          "effects": [
+            "adapter.discardCandidate",
+            "executor.releaseOriginalReservation"
+          ],
+          "state": {
+            "Operation.notice": "absent",
+            "Connection.selection": "incumbent"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M05",
+      "title": "Artifact deletion races a valid but stale digest result",
+      "initial": {
+        "Artifact.content": "uploading"
+      },
+      "steps": [
+        {
+          "event": "artifact_finish",
+          "result": "ORCH-FILE-FINISH/finish",
+          "effects": [
+            "bulk.verifyReservedGeneration"
+          ]
+        },
+        {
+          "event": "artifact_delete",
+          "result": "ORCH-FILE-RETIRE/artifact_delete",
+          "effects": [
+            "authority.fenceArtifact",
+            "bulk.discardOwnedGeneration",
+            "journal.tombstone"
+          ]
+        },
+        {
+          "event": "upload.verified",
+          "result": "out-of-state",
+          "effects": [],
+          "state": {
+            "Artifact.content": "unavailable"
+          }
+        },
+        {
+          "event": "upload.ready",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M06",
+      "title": "Typed message and separately authorized receipt",
+      "initial": {},
+      "steps": [
+        {
+          "event": "message.send",
+          "result": "frozenAudience",
+          "effects": [],
+          "facts": {
+            "audienceAndReplyValid": false
+          }
+        },
+        {
+          "event": "message.send",
+          "result": "ORCH-MESSAGE/submit",
+          "effects": [
+            "journal.acceptMessageWithEffects"
+          ]
+        },
+        {
+          "event": "message.accepted",
+          "result": "correlated",
+          "effects": [],
+          "inputs": {
+            "custody": "different-operation"
+          }
+        },
+        {
+          "event": "message.accepted",
+          "result": "ORCH-MESSAGE/accepted",
+          "effects": [
+            "worker.dispatchReservedRecipients"
+          ]
+        },
+        {
+          "event": "message.send",
+          "result": "out-of-state",
+          "effects": []
+        },
+        {
+          "event": "message.read",
+          "result": "receiptVisible",
+          "effects": [],
+          "facts": {
+            "recipientReceiptAllowed": false
+          }
+        },
+        {
+          "event": "message.delivered",
+          "result": "ORCH-RECEIPT/message.delivered",
+          "effects": [
+            "journal.recordReceipt"
+          ]
+        },
+        {
+          "event": "receipt.committed-delivered",
+          "result": "ORCH-RECEIPT/committed-delivered",
+          "effects": [],
+          "state": {
+            "Message.delivery": "delivered"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M07",
+      "title": "End a Connection without ending its Session",
+      "initial": {
+        "Connection.transport": "usable",
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.end",
+          "result": "ORCH-END/connection.end",
+          "effects": [
+            "authority.fenceConnection",
+            "executor.joinConnection"
+          ]
+        },
+        {
+          "event": "connection.joined",
+          "result": "ORCH-END/connection-ended",
+          "effects": [],
+          "state": {
+            "Connection.transport": "ended",
+            "Session.engagement": "active"
+          }
+        },
+        {
+          "event": "session.last-loss",
+          "result": "remainingSessionEmpty",
+          "effects": [],
+          "facts": {
+            "noEligibleOrPending": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "M08",
+      "title": "Unknown provider/native effect never resubmits on cancel",
+      "initial": {},
+      "steps": [
+        {
+          "event": "operation.cancel:possible-submission",
+          "result": "ORCH-OPERATION/cancel-after-submit",
+          "effects": [
+            "executor.reconcileOriginalEffect"
+          ]
+        },
+        {
+          "event": "operation.cancel",
+          "result": "ORCH-OPERATION/cancel-uncertain",
+          "effects": [
+            "executor.reconcileOriginalEffect"
+          ]
+        },
+        {
+          "event": "effect-completion:applied",
+          "result": "ORCH-OPERATION/applied",
+          "effects": [],
+          "state": {
+            "Operation.effect": "applied"
+          }
+        },
+        {
+          "event": "effect-completion:unknown",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M09",
+      "title": "Codec renegotiation preserves existing program on definite refusal",
+      "initial": {
+        "Connection.transport": "usable",
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.update:codec-renegotiate",
+          "result": "ORCH-RENEGOTIATE/request",
+          "effects": [
+            "adapter.prepareNewParameters"
+          ]
+        },
+        {
+          "event": "parameter-batch.refused",
+          "result": "ORCH-RENEGOTIATE/preserve",
+          "effects": [],
+          "state": {
+            "Connection.transport": "usable",
+            "Session.engagement": "active"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M10",
+      "title": "Initial start requires a usable public connection for every accepted participant",
+      "initial": {
+        "Session.engagement": "negotiating"
+      },
+      "steps": [
+        {
+          "event": "public-connection-ready",
+          "result": "eligiblePublicConnections",
+          "effects": [],
+          "facts": {
+            "allAcceptedReady": false
+          }
+        },
+        {
+          "event": "public-connection-ready",
+          "result": "ORCH-SESSION-START/public-connection-ready",
+          "effects": [
+            "journal.startSessionIfAbsent"
+          ]
+        },
+        {
+          "event": "session.start-committed",
+          "result": "ORCH-SESSION-START/commit-start",
+          "effects": [],
+          "state": {
+            "Session.engagement": "active"
+          }
+        },
+        {
+          "event": "session.start-committed",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M11",
+      "title": "Rollback of an exact membership change preserves the previous authorized generation",
+      "initial": {
+        "Participant.membership": "active"
+      },
+      "steps": [
+        {
+          "event": "conversation.participant.remove",
+          "result": "ORCH-MEMBER/remove",
+          "effects": [
+            "journal.changeMembership"
+          ]
+        },
+        {
+          "event": "membership.rollback:active",
+          "result": "ORCH-MEMBER/rollback-active",
+          "effects": [
+            "executor.disposeOriginal"
+          ],
+          "state": {
+            "Participant.membership": "active"
+          }
+        },
+        {
+          "event": "membership.remove-applied",
+          "result": "out-of-state",
+          "effects": []
+        },
+        {
+          "event": "conversation.participant.remove",
+          "result": "ORCH-MEMBER/remove",
+          "effects": [
+            "journal.changeMembership"
+          ]
+        },
+        {
+          "event": "membership.remove-applied",
+          "result": "ORCH-MEMBER/commit-remove",
+          "effects": [
+            "notify.membershipFact"
+          ],
+          "state": {
+            "Participant.membership": "removed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M12",
+      "title": "Provider response loss reconciles original dispatch without repeating delivery",
+      "initial": {},
+      "steps": [
+        {
+          "event": "provider.submitted",
+          "result": "ORCH-RECEIPT/provider.submitted",
+          "effects": []
+        },
+        {
+          "event": "provider.uncertain",
+          "result": "ORCH-RECEIPT/provider.uncertain",
+          "effects": [
+            "executor.inspectOriginalProviderRef"
+          ]
+        },
+        {
+          "event": "provider.status",
+          "result": "ORCH-RECEIPT/provider.status",
+          "effects": [
+            "executor.inspectOriginalProviderRef"
+          ]
+        },
+        {
+          "event": "provider.submitted",
+          "result": "out-of-state",
+          "effects": [],
+          "state": {
+            "Message.delivery": "unknown"
+          }
+        },
+        {
+          "event": "provider.no-delivery",
+          "result": "ORCH-RECEIPT/provider.no-delivery",
+          "effects": [
+            "journal.recordProviderFailure"
+          ],
+          "state": {
+            "Message.delivery": "failed"
+          }
+        },
+        {
+          "event": "receipt.committed-delivered",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M13",
+      "title": "A delayed journal grant released after withdrawal can never activate the new route",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.replace",
+          "result": "ORCH-REPLACE/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.target-withdrawn",
+          "result": "ORCH-REPLACE/cancel-reserving-move.target-withdrawn",
+          "effects": [
+            "authority.fenceCandidate",
+            "executor.inspectOriginalReservation"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/late-reservation",
+          "effects": [
+            "executor.releaseOriginalReservation"
+          ],
+          "state": {
+            "Connection.selection": "incumbent",
+            "Operation.notice": "absent"
+          }
+        },
+        {
+          "event": "move.publish-request",
+          "result": "out-of-state",
+          "effects": []
+        }
+      ]
+    },
+    {
+      "id": "M14",
+      "title": "Reject a notification timer delivered as the predecessor drain deadline",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "connection.replace",
+          "result": "ORCH-REPLACE/begin",
+          "effects": [
+            "journal.reserveMoveAndOutbox"
+          ]
+        },
+        {
+          "event": "move.reserved",
+          "result": "ORCH-REPLACE/prepare",
+          "effects": [
+            "adapter.preparePrivateCandidate"
+          ]
+        },
+        {
+          "event": "target-owned-preparation",
+          "result": "ORCH-CONNECTION-PREPARE/target-owned-preparation",
+          "effects": [
+            "adapter.prepareTransportAndCodecs"
+          ]
+        },
+        {
+          "event": "prepared-resources",
+          "result": "ORCH-CONNECTION-CONFIRM/prepared-resources",
+          "effects": []
+        },
+        {
+          "event": "decoder-ready",
+          "result": "ORCH-CONNECTION-CONFIRM/private-ready",
+          "effects": [],
+          "state": {
+            "Connection.transport": "usable",
+            "Connection.selection": "preparing"
+          }
+        },
+        {
+          "event": "move.publish-request",
+          "result": "ORCH-REPLACE/request-publish",
+          "effects": [
+            "core.compareAndPublishOriginal"
+          ],
+          "state": {
+            "Connection.selection": "publishPending",
+            "Operation.notice": "reserved"
+          }
+        },
+        {
+          "event": "physical-publication",
+          "result": "ORCH-NOTIFY/after-cut",
+          "effects": [
+            "notify.originalPublication",
+            "journal.settleOriginalCut"
+          ],
+          "state": {
+            "Connection.selection": "draining",
+            "Operation.notice": "pending"
+          }
+        },
+        {
+          "event": "move.drain-expiry",
+          "result": "drainTimerMatches",
+          "effects": [],
+          "state": {
+            "Connection.selection": "draining"
+          },
+          "inputs": {
+            "now": 5000,
+            "timer": "notice/timer4/epoch7"
+          }
+        },
+        {
+          "event": "move.drain-expiry",
+          "result": "ORCH-REPLACE/move.drain-expiry",
+          "effects": [
+            "adapter.retireOldReceiver"
+          ],
+          "inputs": {
+            "now": 1001,
+            "timer": "drain/timer4/epoch7"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M15",
+      "title": "Saturated ordinary capacity preserves exact membership revocation",
+      "initial": {
+        "Participant.membership": "active"
+      },
+      "steps": [
+        {
+          "event": "conversation.participant.remove",
+          "result": "ORCH-MEMBER/remove",
+          "effects": [
+            "journal.changeMembership"
+          ],
+          "facts": {
+            "reservedCapacity": false
+          }
+        },
+        {
+          "event": "membership.remove-applied",
+          "result": "ORCH-MEMBER/commit-remove",
+          "effects": [
+            "notify.membershipFact"
+          ],
+          "state": {
+            "Participant.membership": "removed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "M16",
+      "title": "Invitation and history-share scope survive independently of Session media and receipt facts",
+      "initial": {
+        "Session.engagement": "active"
+      },
+      "steps": [
+        {
+          "event": "membership:invite",
+          "result": "ORCH-MEMBER/invite",
+          "effects": [
+            "journal.reserveMembershipInvitation"
+          ]
+        },
+        {
+          "event": "membership.invite-applied",
+          "result": "ORCH-MEMBER/invited",
+          "effects": []
+        },
+        {
+          "event": "membership:join",
+          "result": "invitePrincipal",
+          "effects": [],
+          "facts": {
+            "invitePrincipal": false
+          }
+        },
+        {
+          "event": "membership:join",
+          "result": "ORCH-MEMBER/join",
+          "effects": [
+            "journal.joinMembershipInvitation"
+          ]
+        },
+        {
+          "event": "membership.join-applied",
+          "result": "ORCH-MEMBER/join-applied",
+          "effects": [],
+          "state": {
+            "Participant.membership": "active"
+          }
+        },
+        {
+          "event": "membership:share_history",
+          "result": "ORCH-MEMBER/share_history",
+          "effects": [
+            "journal.grantExactHistoryShare"
+          ]
+        },
+        {
+          "event": "membership.history-granted",
+          "result": "ORCH-MEMBER/share_history-applied",
+          "effects": []
+        },
+        {
+          "event": "membership:revoke_history_share",
+          "result": "ORCH-MEMBER/revoke_history_share",
+          "effects": [
+            "journal.revokeExactHistoryShare"
+          ]
+        },
+        {
+          "event": "membership.history-revoked",
+          "result": "ORCH-MEMBER/revoke_history_share-applied",
+          "effects": [],
+          "state": {
+            "Session.engagement": "active"
+          }
+        },
+        {
+          "event": "receipt_preferences_set",
+          "result": "ORCH-RECEIPT/preferences",
+          "effects": [
+            "journal.setOwnReceiptPreference"
+          ],
+          "state": {
+            "Message.delivery": "queued"
+          }
+        }
+      ]
+    }
+  ]
+}

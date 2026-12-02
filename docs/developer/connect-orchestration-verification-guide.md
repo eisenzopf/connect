@@ -217,3 +217,8 @@ python3 -m unittest discover -s scripts/tests -p 'test_orchestration*.py'
 ```
 
 Use `--source /absolute/path/to/audited-worktree` on the audit checker to recheck receipt hashes and excerpts against the frozen implementation source. It does not build or run product tests. The source worktree and documentation main baseline intentionally differ; the 32 contract deltas require explicit reconciliation before runtime migration.
+
+
+## Starting the implementation
+
+Use the [reviewed implementation entry](connect-orchestration-readiness.html) for COS-02. The [entry package](orchestration-readiness/README.md) contains source reconciliation, the executable design model, profile defaults, writer policy and the original gate porting scopes. The start checker validates design inputs. The separate product readiness check continues to require observed product evidence.

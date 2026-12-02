@@ -158,6 +158,7 @@ class VerificationChecks(unittest.TestCase):
     def test_owner_approval_does_not_complete_specification(self):
         r, _ = self.seed_verified_fixture()
         r['decision_dependency'] = 'VC-D03'
+        self.data['verification']['readiness_decisions'][0]['specification_status'] = 'drafted-awaiting-review'
         self.assert_rejected('Contract specification incomplete')
 
     def test_approval_requires_owner_record(self):
@@ -167,10 +168,12 @@ class VerificationChecks(unittest.TestCase):
     def test_specification_completion_requires_review_and_reference(self):
         self.data['verification']['readiness_decisions'][0]['specification_status'] = 'complete'
         self.data['verification']['readiness_decisions'][0]['specification_reference'] = None
+        self.data['verification']['readiness_decisions'][0]['specification_review'] = None
         self.assert_rejected('Missing specification reference')
         self.assert_rejected('Missing independent specification review')
 
     def test_draft_requires_real_specification(self):
+        self.data['verification']['readiness_decisions'][0]['specification_status'] = 'drafted-awaiting-review'
         self.data['verification']['readiness_decisions'][0]['specification_reference'] = None
         self.assert_rejected('Missing drafted specification')
 
@@ -189,6 +192,7 @@ class VerificationChecks(unittest.TestCase):
 
     def test_false_gate_completion_rejected(self):
         self.data['verification']['gate_impact'][0]['assessment_status'] = 'complete'
+        self.data['verification']['gate_impact'][0]['review'] = None
         self.assert_rejected('Gate impact needs exact acceptance IDs and review')
 
     def test_missing_gate_acceptance_rejected(self):

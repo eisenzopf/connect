@@ -1,0 +1,81 @@
+{
+  "purpose": "Implementation entry. Product behavior has separate evidence tracking.",
+  "reviews": [
+    {
+      "review_id": "CR-01",
+      "scope": "Contract-to-owner and proof bindings",
+      "author": "/root/contracts",
+      "reviewer": "/root",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "contract-bindings.json": "14f29a6352a726dd2ab6d792405d302fbcf0945678d0967acdb1bccdd663c134"
+      },
+      "basis": "Coordinator verified the actual SQL, service and SDK anchors against the frozen source, inspected UCTP 85/88/105/144/152/154/159/175, and traced HTTP registrations. Review corrected artifact handler mappings, the legacy ready envelope, and missing membership/receipt preference routes. Historic G6-046 local coverage remains attributed to its original source."
+    },
+    {
+      "review_id": "CR-02",
+      "scope": "D03, D04 and D08 local implementation profiles",
+      "author": "/root",
+      "reviewer": "/root/model",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "profiles.json": "2e519b8f6093f6c3ea7fab14f22b10b0d99b39efdd8ed17ac1508889d21c6dca",
+        "wire-profiles.schema.json": "0a7e287f089f19e76378ab85118693b290db05e6a8f569afb2a6d036c9f5db28",
+        "profile-vectors.json": "21b308687cbb8829987efc8df488c0bdabc274f4d923d12faf20b46bf12e2dfc"
+      },
+      "basis": "Independent review against ADR018, the original physical readiness profiles, protocol AttachmentRef and actual upload/download routes. The final rules distinguish notice and drain lifetimes and persist the finite issuer cap. Reviewed as engineering defaults for the local implementation scope."
+    },
+    {
+      "review_id": "CR-03",
+      "scope": "Reference model semantics and held-control boundaries",
+      "author": "/root/model",
+      "reviewer": "/root/writers",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "model.yaml": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+        "model.schema.json": "75b2d2256de0a58b620b49830697e1e5e4098faef13a4d4a66ed9e81efa718c0",
+        "model-traces.json": "b4553061b5efb0a7bbac1b742643145d22d755b2accb11d3e950cdb795f1cd28"
+      },
+      "basis": "Independent review of the final 145-row model and 16 design traces, including reserved revocation capacity, stale reservation disposal, generation-bound timers and membership invitation/history/receipt settings. The 14 model checker tests passed locally."
+    },
+    {
+      "review_id": "CR-04",
+      "scope": "Store writer footprints and media isolation",
+      "author": "/root/writers",
+      "reviewer": "/root",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "writer-rules.json": "7c2f34d2de5756e167e5cc555d99cd1a8b8d440df403351e4ad95d3d3e8bbffd"
+      },
+      "basis": "Coordinator reconstructed schema 135 from the ordered 135 migrations in an empty in-memory SQLite database, matched every application table, column and migration trigger against the manifest, checked cited function locations, and reviewed net-delta, rollback, invalidation and physical cut rules. Eleven production-level proofs have identified barriers and oracles."
+    },
+    {
+      "review_id": "GATE-IMPACT",
+      "scope": "Gate 1–6 impact and porting",
+      "author": "/root",
+      "reviewer": "/root/contracts",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "gate-porting.json": "6385b721de039a08f58185c03249c2283940e12552a10bf35c5d41f4aeee50b2"
+      },
+      "basis": "Independent check of all 93 acceptance IDs, unique proposed selectors and runner hashes, and all 105 Gate 6 task IDs. Seven execution profiles were clarified for ARM, installed consumers, serial matrix authorization and separate durable/provider evidence."
+    },
+    {
+      "review_id": "PROOFS",
+      "scope": "126 planned positive and counterexample cases",
+      "author": "/root/contracts",
+      "reviewer": "/root",
+      "decision": "accepted",
+      "reviewed_at": "2026-12-02",
+      "inputs": {
+        "planned-proofs.json": "d92857535a0b552196f6eda66ecd2c19221e6033e9ab3cee2d4dfe9db81d72e9"
+      },
+      "basis": "All cases match exact IDs, assertions, kinds and owning tasks. The coordinator checked the corrected six-domain and full journey mappings, installed consumer cases, and distinct manifest, causal cohort and manual gate evidence requirements."
+    }
+  ]
+}

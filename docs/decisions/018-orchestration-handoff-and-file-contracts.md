@@ -1,7 +1,7 @@
 # Decision 018: orchestration handoff, publication recovery and file references
 
 Date: December 2, 2026 (America/Los_Angeles).
-Status: **Owner-approved design decisions; detailed contract specification pending COS-01.**
+Status: **Owner-approved design decisions. COS-01 contract specifications reviewed for implementation.** See the [implementation entry package](../developer/orchestration-readiness/README.md) for the governing schemas, bounds, examples and review receipts.
 
 The owner approved the three recommendations after their walkthrough:
 “lets go with your recommendations and record them in our docs”.
@@ -108,9 +108,7 @@ and fresh audio/video under concurrent slow transfer, hashing and cleanup.
 
 ## Approval, specification and verification are separate
 
-The ledger records `status: approved` for all three choices, with this decision
-as the approval reference. `specification_status: pending-cos-01` records the work
-needed to make those choices executable. Completing that work within the approved
+The ledger records owner approval for all three choices and records the independent specification reviews separately. Completing that work within the approved
 direction does not require asking the owner to choose the same strategy again.
 Material changes to approved semantics or acceptance criteria require an explicit
 new decision. Independent contract review and implementation evidence remain

@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-implementation-details/1",
-  "status": "draft-for-contract-review-not-runtime-implementation",
+  "status": "reviewed-implementation-entry",
   "audited_product_commit": "725b8a5ea266bdc562a82aa018902c515758689c",
   "design": "connect-voip3-uctp-design.html",
   "audit": "connect-orchestration-contract-audit.json",
@@ -87,7 +87,7 @@
   "contract_profiles": [
     {
       "id": "VC-D03",
-      "proposed_profile": "connect-receiver-overlap/2 (new profile name proposed, not installed)",
+      "proposed_profile": "connect/receiver-overlap/2",
       "scope": "Authorized replacement/handoff; not a mandate that SIP expose browser decoder evidence.",
       "fields": {
         "Preparation": [
@@ -129,7 +129,7 @@
         "Remove the old final-ordinal/post-F readiness requirement from the successor profile. Preserve stream lineage and source-clock mapping, not equality of clocks across machines.",
         "After a possible cut, reconcile original witness. Never rollback by resurrecting stale old permissions. Before-cut failure leaves old usable route intact."
       ],
-      "bounds": "Policy must declare finite preparation, readiness, receive-drain and reconciliation deadlines plus maximum simultaneous candidates; values are resolved into the run manifest before dispatch. Start with existing operation deadlines/capacity ceilings. New drain numeric default needs profile review; no inherited 5-second pre-cut bridge timer is silently reused.",
+      "bounds": "Local preparation 10000 ms, readiness 5000 ms and drain 500 ms, each capped by original current authority. See the governing profiles.json for reservation and expiry rules.",
       "replaces": [
         "contracts/webrtc-public-video.md: activated/final-old-ordinal dependency",
         "contracts/webrtc-public-video-precut-bridge.md: optional predecode as sole exception",
@@ -145,7 +145,7 @@
     },
     {
       "id": "VC-D04",
-      "proposed_profile": "connect-publication-receipt/1 (new explicitly negotiated payload profile)",
+      "proposed_profile": "connect/publication-receipt/1",
       "scope": "Runtime notification recovery, separate from logical operation completion and receiver presentation.",
       "fields": {
         "Notice": [
@@ -169,7 +169,7 @@
         ]
       },
       "rules": [
-        "Negotiate support through the capability/profile registry before reserving a publication. Do not silently reinterpret generic ack or every connection.ready. Proposed carrier: distinct typed payload variant on the existing authenticated readiness/notification exchange, reviewed with schemas and vectors.",
+        "Negotiate the five typed extension families on the current authenticated target peer. The wire schema, authorized directions and original-operation correlation are defined in orchestration-readiness/profiles.json.",
         "Reserve original outbox slot and completion custody before physical cut. Capacity refusal is pre-cut and leaves old route.",
         "Once applied, publish the exact witness and retrievable notice to runtime custody without awaiting terminal SQL. Same publication ID on retransmission; fresh signed envelope IDs.",
         "Receipt validates authenticated original target, generation, expiry and current local permission. It acknowledges receipt only; a separate observation proves decoded/presented media.",
@@ -178,7 +178,7 @@
         "Reconciliation reads original custody; permission withdrawal denies recovery and fences affected edges. Terminal SQL lag stays pending/unknown metadata, not a media stop.",
         "In-memory outbox is process-lifetime only. Durable crash recovery requires persisted original intent/fencing and native resource reconciliation; ephemeral deployments report loss honestly."
       ],
-      "bounds": "notice expiry cannot exceed original operation/recovery policy; retry interval and jitter bounded by resolved profile; maximum pending notices and completion slots reserved per owner and tenant. Missing finite configuration is startup/profile validation failure.",
+      "bounds": "Local notice TTL 5000 ms with six bounded send opportunities. Reserve before physical publication. See profiles.json for quota, retry and custody limits.",
       "replaces": [
         "contracts/webrtc-public-video.md: final release only in Completed transaction",
         "uncorrelated receiver_video_release interpreted as generalized publication acknowledgement"
@@ -191,7 +191,7 @@
     },
     {
       "id": "VC-D08",
-      "proposed_profile": "Connect typed Message + authorized Artifact-reference profile",
+      "proposed_profile": "Connect typed Message and protected Artifact reference",
       "scope": "Messages, files, history, replies, audience, bytes and receipts across all SDKs.",
       "fields": {
         "MessageDraft": [
@@ -213,14 +213,13 @@
           "frozen audience and separate access/expiry policy"
         ],
         "History projection": [
-          "message fields under current/send-time audience",
-          "include_attachments=false: stable reference summaries (ID/type/size where authorized)",
-          "include_attachments=true: authorized expanded reference metadata; no embedded bytes or permanent public URLs",
-          "unavailable/forbidden reference status without leaking hidden file metadata"
+          "Visible immutable references retain id, content_type and size_bytes",
+          "include_attachments=true adds authorized attachment_details",
+          "Revoked or inaccessible files are omitted from both output arrays"
         ]
       },
       "rules": [
-        "U6-REQ-0154 URL delivery is explicitly resolved to stable Artifact references plus authenticated retrieval; do not claim literal URL-form compliance. U6-REQ-0152 include_attachments=false preserves authorized reference summaries; true expands authorized metadata, not bytes or inline content URLs. Preserve enough lawful reference identity to render an unavailable attachment.",
+        "Apply U6-REQ-0152/0154 as specified in orchestration-readiness/profiles.json. Remove hidden or revoked references from summaries and expanded history before computing counts.",
         "Existing named begin/append/finish/delete/inspect/upload-link/download-link/link-append/link-get HTTP application operations remain explicit; do not invent a new UCTP envelope per chunk. Update exact OpenAPI contracts and SDK shape fixtures together.",
         "Begin reserves capacity and freezes audience. Chunk retries preserve logical mutation and expected offset; conflicting bytes/metadata fail.",
         "Finish reserves immutable upload generation, verifies exact size/hash off decision/SQL owner, then publishes Ready only if generation and current authority remain valid. Stale success disposes only its own temporary content.",
@@ -229,7 +228,7 @@
         "Plain text send is a convenience over the same full typed draft. Rust/TS/Python high-level Conversation APIs must expose typed messages and files, not only low-level legacy helpers.",
         "Provider delivered/read evidence is per recipient/channel; read preference remains opt-in. Reply parent access is checked independently."
       ],
-      "bounds": "Retain current defaults unless separately changed: 16 KiB message, 16 MiB file, 32 KiB chunk, 256 MiB aggregate artifact content (connect-protocol/src/lib.rs). All deployment overrides advertised and enforced consistently; bulk worker concurrency/memory also finite.",
+      "bounds": "Current file and message limits and authorization rules apply. The typed schemas, normal and delegated retrieval paths and SDK projections are specified in profiles.json.",
       "replaces": [
         "unqualified literal upstream URL/history attachment interpretation"
       ],
@@ -1161,25 +1160,33 @@
       "id": "CR-01",
       "owner_task": "COS-01",
       "item": "Independently review the frozen artifact dispositions and proposed clause/rule mapping; resolve historical-versus-normative ambiguities before executable contracts are frozen.",
-      "closure": "Signed manifest with retain/port/supersede rationale and precise transition/guard/native-boundary ID."
+      "closure": "Signed manifest with retain/port/supersede rationale and precise transition/guard/native-boundary ID.",
+      "status": "design-reviewed-for-implementation",
+      "review_reference": "orchestration-readiness/design-reviews.json"
     },
     {
       "id": "CR-02",
       "owner_task": "COS-01",
       "item": "Select finite overlap/outbox/mailbox/worker defaults and supported readiness capability combinations.",
-      "closure": "Versioned profile configuration and examples; no unspecified runtime limits. New acceptance thresholds remain owner-controlled."
+      "closure": "Versioned profile configuration and examples; no unspecified runtime limits. New acceptance thresholds remain owner-controlled.",
+      "status": "design-reviewed-for-implementation",
+      "review_reference": "orchestration-readiness/design-reviews.json"
     },
     {
       "id": "CR-03",
       "owner_task": "COS-02",
       "item": "Finalize typed model module boundaries and executable YAML grammar with exact event/guard/effect enum variants.",
-      "closure": "Schema, generated table, state/action coverage and independent design review; no runtime policy duplicated in YAML and handwritten branches."
+      "closure": "Schema, generated table, state/action coverage and independent design review; no runtime policy duplicated in YAML and handwritten branches.",
+      "status": "design-reviewed-for-implementation",
+      "review_reference": "orchestration-readiness/design-reviews.json"
     },
     {
       "id": "CR-04",
       "owner_task": "COS-04",
       "item": "Close actual writer/trigger/native callback reachability and classify each invalidation footprint.",
-      "closure": "Production-source manifest, including direct SQL/admin/expiry paths, plus explicit harmless/tightening/gain-only/physical-cut categories."
+      "closure": "Production-source manifest, including direct SQL/admin/expiry paths, plus explicit harmless/tightening/gain-only/physical-cut categories.",
+      "status": "design-reviewed-for-implementation",
+      "review_reference": "orchestration-readiness/design-reviews.json"
     }
   ],
   "implementation_protocol": [
@@ -1215,5 +1222,7 @@
       "boundary": "Migration",
       "rule": "Migrate complete vertical slices using one authoritative dispatch selection per operation/model version. Old code may be compared in isolated counterfactual tests, but production must never run two orchestration writers for the same effect. Delete old authority only when exact normal-entry parity is proved."
     }
-  ]
+  ],
+  "governing_specification": "orchestration-readiness/README.md",
+  "implementation_entry": "connect-orchestration-readiness.html"
 }

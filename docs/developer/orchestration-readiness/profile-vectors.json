@@ -1,0 +1,920 @@
+{
+  "context": {
+    "original": {
+      "operation_id": "op1",
+      "effect_id": "fx1",
+      "source_connection_id": "old",
+      "target_connection_id": "new",
+      "source_generation": 3,
+      "target_generation": 8,
+      "nonce": "n1"
+    },
+    "publication": {
+      "operation_id": "op1",
+      "effect_id": "fx1",
+      "publication_id": "pub1",
+      "notice_id": "notice1",
+      "target_connection_id": "new",
+      "target_generation": 8,
+      "owner_incarnation": "owner1",
+      "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+    },
+    "required_tracks": [
+      {
+        "stream_id": "a",
+        "stream_revision": 4,
+        "stream_generation": 12,
+        "physical_receiver_incarnation": "sink1",
+        "codec_binding_id": "opus1",
+        "medium": "audio"
+      },
+      {
+        "stream_id": "v",
+        "stream_revision": 4,
+        "stream_generation": 12,
+        "physical_receiver_incarnation": "sink1",
+        "codec_binding_id": "vp81",
+        "medium": "video"
+      }
+    ],
+    "keyframes": {
+      "v": "firstVP8"
+    },
+    "negotiated": true,
+    "current_authority": true,
+    "expired": false,
+    "readable_refs": {
+      "artifact1": {
+        "id": "artifact1",
+        "content_type": "text/plain",
+        "size_bytes": 11
+      }
+    },
+    "expand": false,
+    "effective_local_limit_ms": 5000
+  },
+  "vectors": [
+    {
+      "id": "handoff.challenge",
+      "payload": {
+        "type": "handoff.challenge",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio"
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video"
+          }
+        ],
+        "remaining_ms": 1000
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "handoff.readiness",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "handoff.published",
+      "payload": {
+        "type": "handoff.published",
+        "remaining_ms": 4500,
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "handoff.received",
+      "payload": {
+        "type": "handoff.received",
+        "status": "received",
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "handoff.presented",
+      "payload": {
+        "type": "handoff.presented",
+        "presented_track_ids": [
+          "a",
+          "v"
+        ],
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "candidate-still-private",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "unauthorized",
+      "context_overrides": {
+        "current_authority": false
+      }
+    },
+    {
+      "id": "stale-on-retry",
+      "payload": {
+        "type": "handoff.received",
+        "status": "received",
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "expired",
+      "context_overrides": {
+        "expired": true
+      }
+    },
+    {
+      "id": "profile-unnegotiated",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "unauthorized",
+      "context_overrides": {
+        "negotiated": false
+      }
+    },
+    {
+      "id": "wrong-target-generation",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 9,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "wrong-operation-or-generation",
+      "context_overrides": {}
+    },
+    {
+      "id": "old-challenge",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "stale",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "wrong-operation-or-generation",
+      "context_overrides": {}
+    },
+    {
+      "id": "missing-audio",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "missing-or-substituted-track",
+      "context_overrides": {}
+    },
+    {
+      "id": "wrong-decoder",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "retired",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "missing-or-substituted-track",
+      "context_overrides": {}
+    },
+    {
+      "id": "wrong-keyframe",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "old"
+          }
+        ]
+      },
+      "expect": "wrong-keyframe-witness",
+      "context_overrides": {}
+    },
+    {
+      "id": "zero-pcm",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 0
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "invalid-wire-shape",
+      "context_overrides": {}
+    },
+    {
+      "id": "two-audio-same-stream",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 480
+          }
+        ]
+      },
+      "expect": "duplicate-track",
+      "context_overrides": {}
+    },
+    {
+      "id": "partial-takeover",
+      "payload": {
+        "type": "handoff.presented",
+        "presented_track_ids": [
+          "a"
+        ],
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "incomplete-takeover",
+      "context_overrides": {}
+    },
+    {
+      "id": "extra-takeover",
+      "payload": {
+        "type": "handoff.presented",
+        "presented_track_ids": [
+          "a",
+          "v",
+          "stale"
+        ],
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "incomplete-takeover",
+      "context_overrides": {}
+    },
+    {
+      "id": "empty-takeover",
+      "payload": {
+        "type": "handoff.presented",
+        "presented_track_ids": [],
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "invalid-wire-shape",
+      "context_overrides": {}
+    },
+    {
+      "id": "lost-notice-retransmit",
+      "payload": {
+        "type": "handoff.published",
+        "remaining_ms": 4500,
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "duplicate-receipt",
+      "payload": {
+        "type": "handoff.received",
+        "status": "received",
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "wrong-notice-id",
+      "payload": {
+        "type": "handoff.received",
+        "status": "received",
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "old",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "wrong-publication",
+      "context_overrides": {}
+    },
+    {
+      "id": "wrong-incarnation",
+      "payload": {
+        "type": "handoff.published",
+        "remaining_ms": 4500,
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "old",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a"
+      },
+      "expect": "wrong-publication",
+      "context_overrides": {}
+    },
+    {
+      "id": "expanded-ack",
+      "payload": {
+        "type": "handoff.received",
+        "status": "received",
+        "profile": "connect/publication-receipt/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "publication_id": "pub1",
+        "notice_id": "notice1",
+        "target_connection_id": "new",
+        "target_generation": 8,
+        "owner_incarnation": "owner1",
+        "track_set_sha256": "da19201be066c3efecbcc1c96ba0c96156c31fd5e42a3b5a806b235b7fa7553a",
+        "switch_again": true
+      },
+      "expect": "invalid-wire-shape",
+      "context_overrides": {}
+    },
+    {
+      "id": "profile-version",
+      "payload": {
+        "type": "handoff.readiness",
+        "profile": "uctp/1",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio",
+            "evidence": "decoded-pcm",
+            "decoded_samples": 960
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video",
+            "evidence": "decoded-keyframe",
+            "decoded_frames": 1,
+            "keyframe_witness_id": "firstVP8"
+          }
+        ]
+      },
+      "expect": "invalid-wire-shape",
+      "context_overrides": {}
+    },
+    {
+      "id": "history-default",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11
+          }
+        ]
+      },
+      "expect": "accept",
+      "context_overrides": {}
+    },
+    {
+      "id": "history-expanded",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11
+          }
+        ],
+        "attachment_details": [
+          {
+            "reference": {
+              "id": "artifact1",
+              "content_type": "text/plain",
+              "size_bytes": 11
+            },
+            "verified_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "sample.txt",
+            "expires_at": null
+          }
+        ]
+      },
+      "expect": "accept",
+      "context_overrides": {
+        "expand": true
+      }
+    },
+    {
+      "id": "history-expanded-empty",
+      "payload": {
+        "attachments": [],
+        "attachment_details": []
+      },
+      "expect": "accept",
+      "context_overrides": {
+        "expand": true,
+        "readable_refs": {}
+      }
+    },
+    {
+      "id": "history-lost-authority",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11
+          }
+        ]
+      },
+      "expect": "hidden-or-substituted-reference",
+      "context_overrides": {
+        "readable_refs": {}
+      }
+    },
+    {
+      "id": "history-implicit-expansion",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11
+          }
+        ],
+        "attachment_details": [
+          {
+            "reference": {
+              "id": "artifact1",
+              "content_type": "text/plain",
+              "size_bytes": 11
+            },
+            "verified_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "name": "sample.txt",
+            "expires_at": null
+          }
+        ]
+      },
+      "expect": "history-expansion",
+      "context_overrides": {}
+    },
+    {
+      "id": "history-file-substituted",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 42
+          }
+        ]
+      },
+      "expect": "hidden-or-substituted-reference",
+      "context_overrides": {}
+    },
+    {
+      "id": "history-expansion-unbound",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11
+          }
+        ],
+        "attachment_details": []
+      },
+      "expect": "expansion-references",
+      "context_overrides": {
+        "expand": true
+      }
+    },
+    {
+      "id": "history-embedded-url",
+      "payload": {
+        "attachments": [
+          {
+            "id": "artifact1",
+            "content_type": "text/plain",
+            "size_bytes": 11,
+            "url": "https://example.invalid"
+          }
+        ]
+      },
+      "expect": "invalid-wire-shape",
+      "context_overrides": {}
+    },
+    {
+      "id": "duration-exceeds-local-cap",
+      "payload": {
+        "type": "handoff.challenge",
+        "profile": "connect/receiver-overlap/2",
+        "operation_id": "op1",
+        "effect_id": "fx1",
+        "source_connection_id": "old",
+        "target_connection_id": "new",
+        "source_generation": 3,
+        "target_generation": 8,
+        "nonce": "n1",
+        "tracks": [
+          {
+            "stream_id": "a",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "opus1",
+            "medium": "audio"
+          },
+          {
+            "stream_id": "v",
+            "stream_revision": 4,
+            "stream_generation": 12,
+            "physical_receiver_incarnation": "sink1",
+            "codec_binding_id": "vp81",
+            "medium": "video"
+          }
+        ],
+        "remaining_ms": 5001
+      },
+      "expect": "exceeds-effective-cap",
+      "context_overrides": {}
+    }
+  ]
+}
