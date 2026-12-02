@@ -7307,7 +7307,7 @@
       },
       {
         "task_id": "COS-03",
-        "stage": "implement",
+        "stage": "challenge",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "depends_on": [
@@ -8037,7 +8037,7 @@
           "RA-F03",
           "RA-F07"
         ],
-        "stage": "implement",
+        "stage": "challenge",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "source_baseline": "4b3d6c51a14312d26dc0a6c22ec30a98039a51bf",
@@ -8056,8 +8056,46 @@
         "oracle": "Keep an entered effect held while a second handoff completes in a disjoint Session of the same Conversation. Conflicting work must retain its original identity and capacity.",
         "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
-        "attempts": [],
-        "causal_experiments": [],
+        "attempts": [
+          {
+            "id": "COS03-held-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 c0484ee610dbb46c87477a9debc03e640aae5b052bc39f589ae56bcd5515e87c",
+            "command": "rustc --test, local service owner module with Cargo-produced dependencies",
+            "observed": "22 component tests passed",
+            "output_sha256": "2d1dd2ff199659e2d4dbe5635cd7ee84eaa14741d541fe2f1e979a499a1e563b"
+          },
+          {
+            "id": "COS03-held-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 09525d96810bce02384ee8ce91ea13e64034304932babfc73fba8bc3e4e8c0a5",
+            "command": "rustc --test, local service owner module with Cargo-produced dependencies",
+            "observed": "B did not finish with A's publication held; timeout in same-Conversation test",
+            "output_sha256": "d37cb4756f8e16d465db4e66ae1af1582f22106f6dcec38dc3447161b17c3355"
+          },
+          {
+            "id": "COS03-held-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 c0484ee610dbb46c87477a9debc03e640aae5b052bc39f589ae56bcd5515e87c",
+            "command": "rustc --test, local service owner module with Cargo-produced dependencies",
+            "observed": "22 component tests passed",
+            "output_sha256": "2d1dd2ff199659e2d4dbe5635cd7ee84eaa14741d541fe2f1e979a499a1e563b"
+          }
+        ],
+        "causal_experiments": [
+          {
+            "attempt_ids": [
+              "COS03-held-positive",
+              "COS03-held-negative",
+              "COS03-held-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "change": "Hold self.owner.inner.lock() across ticket.completion().await in the completion entry."
+          }
+        ],
         "review": null,
         "next_action": "Build and challenge the scoped service paths locally."
       }
@@ -8107,5 +8145,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. The local proof holds one handoff and exercises a second Session in the same Conversation. COS-02 passed all 16 reviewed scenarios."
+  "implementation_status": "COS-03 owner isolation passed locally. With A held at publication, B completed in the same Conversation. Reintroducing the owner lock across the wait made B time out. Native audio and Store checks are in progress."
 }
