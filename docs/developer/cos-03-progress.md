@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · COS-03 is in progress.** The Mac Studio reproduced contention in two additional Store reads while a signed client held the original handoff status open. The corrected reads returned the original and its context in 1.65 ms and 1.42 ms. All 53 linked Store checks passed. The linked Service suite passed 36 checks, including two disjoint handoffs sharing a Conversation. In the four-case native fixture on `c488fa41`, both Session cases passed, Conversation/Observe stalled, and Conversation/Leave did not start. A trace localized the stall to Store SQL reacquisition during planning. Local verification of that fix remains open.
+**December 2, 2026 · COS-03 is in progress.** A handoff with its publication stalled allowed a disjoint handoff to complete in the same Conversation. All four native audio cases also passed on the intermediate revision, but the two Conversation cases required hundreds of scene-read retries. The control-reader fix has passed the held-SQL checks. Its four-case native verification is pending.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -11,43 +11,30 @@
 
 [Implementation plan](connect-orchestration-state-machine-plan.html#COS-03) · [Verification tracker](connect-orchestration-verification.html#progress) · [Previous reducer results](cos-02-progress.md). The full G6-058 matrix remains paused.
 
+## Current verification on the Mac Studio
+
+| Entry | Result | What ran |
+| --- | --- | --- |
+| Native audio handoffs | 4 of 4 passed on the intermediate `3f5c06eb` in 129.77 s. Current control-reader revision pending. | One local server fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. Each verifies the original single effect, receiver roles and decoded audio in both directions and after planning-grant expiry. |
+| Store controls | 59 of 59 passed on the control-reader revision `4203f30e` in 98.26 s. | Scope isolation, native custody, fresh and expired status, preflight refusal and recovery. The held-primary cases exercised original identification, context, principal, both scene reads and the prepared lease. They also exhausted the observer pool, cancelled the wait and revoked the original credential. |
+| Connect Service | 36 of 36 passed on `c488fa41`. | Two installed Services, same- and different-Conversation handoffs, Session role availability, capacity, cancellation, preflight retry and original receipt custody. |
+| File APIs | 4 of 4 passed on the previous linked libraries. | Two Gate 4 authorization, resume and deletion cases, a Gate 6 single-use attachment link, and a signed UCTP/2 named Task with upload, replay and byte read. |
+
 ## Held handoff proof
 
-A reached its real asynchronous worker entry and remained in `publishPending`. Its normal completion waiter was polled until pending. While both were held, B completed publication, notification, journal settlement, presentation and retirement in a disjoint Session of the same Conversation. Releasing A then completed the exact original ticket. A separate case exercised different Conversations.
+Handoff A reached its worker and stopped at `publishPending`. Its normal completion waiter remained pending. In that interval, handoff B completed publication, notification, journal settlement, presentation and retirement for a disjoint Session of the same Conversation. Releasing A completed its original ticket. The other-Conversation test exercises the same guarantee. The test uses a controlled publication backend at the Service boundary.
 
-In an isolated copy, holding the Conversation lock across the completion wait made B time out at the intended assertion. Restoring the source returned all 22 component tests in that run to green. The service-owner tests used a controlled publication backend. The local native audio fixture and Store checks have separate results.
-
+An isolated mutation kept the Conversation lock through A’s wait. B timed out at the intended progress assertion. Restoring the production code cleared the failure. A separate mutation gave two Sessions the same role coordinator. Holding one then blocked the other. The production registry keys each coordinator by Session.
 
 ## Store and native isolation checks
 
-Seven artifact tests passed on the Mac. One held a verified upload before publication and completed an unrelated SQL write. The same tenant's second upload hit its capacity bound. Other tests revoked the credential, deleted the candidate, replayed a rejected original operation, and checked a digest spanning several chunks. The tests exercised both in-memory and durable storage.
+The native handoff reserves capacity for the authenticated tenant, Conversation and original handoff record. Independent Services in a process share capacity. Each owns its own journal, workers and shutdown signal. Returning from a physical worker leaves its capacity charged until the original receipt settles. Retrying an uncertain journal write keeps the same effect attempt.
 
-The native Session registry passed a separate counter-test. Holding Session A allowed Session B to acquire its own role coordinator. Giving both Sessions the same registry key made B fail. Restoring the Session key cleared that failure. The reducer regression suite also passed all 35 tests.
-
-The final owner module passed 26 local tests. Reintroducing a wait under the Conversation turn or giving each installation its own process quota reproduced the respective failure. Service installations now share quota accounting while retaining their own journals, worker lifetimes and shutdown signals.
-
-The wider Store checks passed 18 artifact tests and 17 native handoff custody tests. They cover reauthorization before returning file bytes, the first actual database mutation, the original effect ID after an uncertain outcome, and restart. The signed native handoff and decoded-audio fixture is still pending.
-
-
-## What runs in production
-
-The native signed handoff reserves capacity using the authenticated tenant, Conversation, and original handoff record. Independent Services share process and tenant limits and keep their own journals and shutdown signals. The native planner and its SQL route lookups run on bounded blocking work. The final Session turn takes already-verified routes, rechecks the original revision and grant, and publishes. Retirement of the old private group runs after the turn releases its guards.
-
-A physical worker and an outstanding receipt have different lifetimes. Both stay bounded. A slow journal write keeps the original reservation charged. An uncertain handoff can retry its journal update from the exact original attempt. The full migration of signed statechart event producers and SDK behavior belongs to the later work packets.
+A held artifact upload allowed an unrelated SQL write while enforcing the tenant upload limit. The file cases cover credential revocation, deletion, same-ID replay, multi-chunk digest verification and reopening the installation after a child process died during upload. The worker reads hashes in 32 KiB windows. Append and publication acquire the SQLite writer only for their actual mutations.
 
 ## Latest focused results
 
-| Local check | Observation |
-| --- | --- |
-| Original completion held | All 29 service-owner and effect tests passed in the final isolated module. Holding the Conversation lock across the wait made the other handoff time out. Restoring the source returned 29 passes. |
-| Receipt and physical worker lifetimes | All 13 executor tests passed. Releasing capacity at physical return allowed an extra admission. Dropping the uncertain attempt broke journal-only replay. Each mutation failed its intended test. |
-| File and native-custody cohort | All 37 Store cases passed. They include a child process killed with an open upload, recovery after reopening the installation, cancellation before the first database mutation, and retry with the original route Writer. |
-| Original uncertain attempt | The integrated Store test acknowledged the same uncertainty twice and counted one effect attempt. |
-| Linked Connect Service | All 33 tests passed, including two real Service installations, both held-handoff scenarios and the native planning/role-boundary check. |
-| Signed native audio | Both Session handoffs completed and decoded. Conversation/Observe stopped before the first effect on two runs. Conversation/Leave had no result in those runs. |
-
-The artifact worker streams hashes through 32 KiB windows and performs file work outside the Store command writer. Authorized append and publication still serialize at SQLite. The local tests establish behavior under the injected stalls. Carrier throughput and the Gate 6 matrix have separate qualification.
-
+Releasing capacity when a physical worker returned admitted one extra handoff during slow journal settlement. Dropping the uncertain attempt broke journal-only replay. Restoring the production behavior cleared both injected failures. Giving each installation its own process quota also reproduced over-admission. The machine-readable tracker retains each focused run, perturbation, source identity and output hash. [Attempt ledger](connect-orchestration-verification.html#progress)
 
 ## Live Conversation handoff investigation
 
@@ -69,15 +56,10 @@ After the status-reader and supervisor fixes on `c488fa41`, both Session-scoped 
 
 In the traced Conversation/Observe case, 506 of 531 initial scene-read refusals over 15.01 seconds fell inside the status reader's primary SQL scope lookup. The planner read the scene to determine required authority, released SQL to acquire the scope grant, then tried to reacquire SQL to validate the scene. The status reader had taken the available connection. A failed reacquisition discarded the expensive first read and restarted the sequence. The longest recorded SQL hold in the interval lasted 12.10 ms. The one successful second capture encountered the same contention on the subsequent scene refresh.
 
-The repair under test gives both control-plane reads a bounded opportunity to regain SQL under the original deadline. It must preserve the original grant, revision and expiry, keep admitted media independent of SQL, and finish with the fixture's immediate polling. COS-T09 resource and pressure qualification remains open. The complete local trace has SHA-256 `80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29`. [Mac Studio trace](../../../cos-02-reducer/.local/cos-03/scene-read-sql-custody.log)
+A deterministic counter-test held the primary SQL mutex and required the original, context and principal to return before release. Replacing only the query-only checkouts with the primary connection reproduced the timeout at that assertion. Restoring the production reads passed. Separate counters reproduced failures for both the initial and refreshed scenes and for the prepared lease before Begin. In the corrected run all three scene reads returned the same authorized selection while primary SQL remained held.
 
-## Current verification on the Mac Studio
+The control-reader repair in `4203f30e` uses query-only SQL observers for initial and refreshed scene reads, original identification, context, credential and the prepared scene before Begin. A fresh committed snapshot validates the original under the current grant. The original deadline bounds observer admission. It must preserve the original grant, revision and expiry, keep admitted media independent of SQL, and finish with the fixture's immediate polling. COS-T09 resource and pressure qualification remains open. On the intermediate `3f5c06eb`, immediate polling completed all four native handoffs, but Conversation/Observe still needed 287 scene-read retries (280 initial and 7 refreshed), and Conversation/Leave needed 65. The four-case verification of the control-reader repair will establish whether it removed those collisions. The earlier failing trace on `c488fa41` has SHA-256 `80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29`. [Mac Studio trace](../../../cos-02-reducer/.local/cos-03/scene-read-sql-custody.log)
 
-| Entry | Result | Scope |
-| --- | --- | --- |
-| Store control regressions | 53 of 53 passed on `3f5c06eb` in 89.49 seconds | Includes the 3 new native metadata tests, current and stale signed Get, original preflight, custody and peer-operation controls. In this run the original and context reads completed in 1.67 ms and 1.43 ms under the held reader. |
-| Linked Connect Service | 36 of 36 passed on `c488fa41` | Includes two Service installations, two held-handoff scenarios, a stalled Store read with the Session role still available, and three supervisor tests. The subsequent read-grant change is confined to Store. |
-| Server file APIs | Four of four passed on the previous linked libraries | Two Gate 4 resume, authorization and deletion cases, one Gate 6 single-use attachment link and one signed UCTP/2 named Task upload with same-ID replay and byte read. |
-| Native handoffs | 2 completed, 1 failed, 1 unstarted on `c488fa41`. Verification of the SQL repair is pending. | Exercise Session and Conversation scope with Observe and Leave on immediate status polling. Verify decoded post-cut audio, original receipt, one effect and cleanup. |
+## Qualification scope
 
-Product commit `c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7` contains the status-reader and preflight-supervision fixes. Commit `3f5c06ebe516d15f1bed4006926931bad403dd89` adds the native origin and context fix. The tracker lists an output digest for each Store and supervisor challenge result. These are focused COS-03 checks. G6-058 remains paused.
+These are local COS-03 component and integration checks. Signed event migration, complete SDK producer coverage, COS-T09 resource-pressure qualification, carrier throughput and the full Gate 6 matrix retain their own work packets and acceptance criteria.

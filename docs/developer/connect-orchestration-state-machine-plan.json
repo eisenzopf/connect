@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 17,
+  "revision": 18,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "2aff08f99c337a7d446b5aa48edb7a9305e6090b5d93ade8a478839b1efa037c",
+  "html_sha256": "c14e4573c59a6be0369a0d52f334810fafb865495628bf501d8ae6f91c9502cd",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8445,6 +8445,62 @@
             "source_identity": "product c488fa41, local macOS arm64 linked canonical native fixture with immediate status polling",
             "observed": "Conversation/Observe had 531 immediate primary SQL refusals in 15.01s. 506 overlapped the status scope derivation on the primary Store connection. 507 first captures preceded only one successful second capture, followed by a refused scene refresh. Longest observed custody in this interval was 12.10ms.",
             "output_sha256": "80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29"
+          },
+          {
+            "id": "COS03-intermediate-native-audio-four",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product 3f5c06ebe516d15f1bed4006926931bad403dd89, single four-case canonical native fixture on local Mac Studio",
+            "observed": "Four cases completed, decoding both directions and after planning-read expiry, with immediate status polling. Total 129.77s. Conversation/Observe still needed 287 scene retries and Conversation/Leave 65.",
+            "output_sha256": "5d66be1d89a0b3d054acb9137b49034f90e6c35a6ffab1ef222618230d983358"
+          },
+          {
+            "id": "COS03-cold-scene-primary-counter",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store fixture on pre-control-reader code",
+            "observed": "Holding primary SQL made the initial scene and refreshed selection fail the required read assertion.",
+            "output_sha256": "c4dddbc7e9a78c9d74a51406df1fdc898e1d344a7a419f07768b10b37dd6d779"
+          },
+          {
+            "id": "COS03-prepared-scene-primary-counter",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store fixture with original prepared primary-SQL dependency",
+            "observed": "The exact prepared scene read hit primary SQL custody before Begin.",
+            "output_sha256": "7933dc5bbd646f5bb564fabb10b6b1b41c0ee2014753f01602994da39ec171c8"
+          },
+          {
+            "id": "COS03-cold-prepared-scenes-fixed",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store with native control readers, Mac Studio",
+            "observed": "4 passed. Initial, refreshed and prepared reads succeeded under held primary SQL. The pool-limit and withdrawn-source check and ephemeral runtime regression passed.",
+            "output_sha256": "a966ec02570213a41c5cd7ab9da6792d261489230ac4fab7b1b8d539cc123c89"
+          },
+          {
+            "id": "COS03-control-reader-store-linked",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64 Cargo-linked Store",
+            "observed": "59 of 59 passed in 98.26s. Origin, context, current principal, initial and refreshed scene and prepared-lease read all completed while primary SQL remained held. Cancellation, expiry, credential, immutable-intent and budget controls passed.",
+            "output_sha256": "8bff1ff10fb52abd3eab72e61c1a6a7065284934db2e779edd70ffd481fb2641"
+          },
+          {
+            "id": "COS03-primary-metadata-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated handoff_source.rs SHA-256 233a1b0d0c69a29e8409be49ab235fde4801379b19d63ab1e4ddefeb7281407f",
+            "observed": "Changing only the two query-only checkouts back to primary SQL timed out at the pre-release original/context/principal assertion.",
+            "output_sha256": "40d2a4e25e8f5e00a9a79279dc505bbe41680fe16f6fe15a84637501473b74bf"
+          },
+          {
+            "id": "COS03-primary-metadata-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "restored handoff_source.rs SHA-256 6b1856d647ed03d0384d8e55e293303f42636ad89b710f3d83473fe079d4673c, identical to product 4203f30e",
+            "observed": "The same fixture returned the original metadata and principal before primary release.",
+            "output_sha256": "32b252c8ed61f9b5b5ca37342bd6693daabfc8512e586ce17666584c6e00749d"
           }
         ],
         "causal_experiments": [
@@ -8519,10 +8575,19 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
             "change": "Return the original error immediately when Prepare is temporarily refused, removing the authenticated same-original recovery check and retry."
+          },
+          {
+            "attempt_ids": [
+              "COS03-control-reader-store-linked",
+              "COS03-primary-metadata-negative",
+              "COS03-primary-metadata-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "change": "Replace both native handoff metadata observer checkouts with the primary command connection, retaining the original grant and all revalidation."
           }
         ],
         "review": null,
-        "next_action": "Verify bounded primary SQL reacquisition in both scene reads, then verify all four unchanged Session/Conversation Observe/Leave cases and review the exact result. COS-T09 and the full matrix keep their separate qualification."
+        "next_action": "Verify the unchanged four native audio cases on 4203f30e and compare scene-read refusal counts under immediate polling. COS-T09 resource qualification and the full matrix stay separate."
       }
     ],
     "work_packet_fields": [
@@ -8570,5 +8635,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. 53/53 Store, 36/36 Service and four file API cases passed; native fixture on c488fa41 finished 2 cases, failed Conversation/Observe and did not start Conversation/Leave. 506/531 initial planning refusals coincided with the status reader holding the Store's primary SQL connection. Verification of the scoped repair remains open."
+  "implementation_status": "COS-03 in progress. Intermediate 3f5c06eb passed all four native handoff cases but required 287 scene-read retries for Conversation/Observe and 65 for Conversation/Leave. Bounded control snapshots on 4203f30e passed the 59-check Store cohort. Combined-code four-case native verification is pending."
 }
