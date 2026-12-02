@@ -15,6 +15,7 @@ pub struct NativeEstablishedRouteRequest {
 /// must stay private until the Core publication that owns this exact cut.
 pub struct NativeEstablishedReplacementPermit {
     pub(super) route: Arc<Route>,
+    pub(super) seal: Arc<Seal>,
     pub(super) target: PeerConnectionProjection,
     pub(super) source: Option<PeerConnectionProjection>,
     pub(super) expires_at: i64,
@@ -32,6 +33,7 @@ impl NativeEstablishedReplacementPermit {
     pub fn into_binding<T: Send + Sync + 'static>(self, payload: T) -> NativeEstablishedMedia<T> {
         NativeEstablishedMedia {
             route: self.route,
+            seal: self.seal,
             payload,
             expires_at: self.expires_at,
         }
@@ -289,13 +291,14 @@ impl CutRoutes {
                 {
                     return Err(Error::forbidden());
                 }
-                let route =
-                    store.build_established_route(seal.selected(&request.footprint)?, &owner)?;
+                let seal = seal.selected(&request.footprint)?;
+                let route = store.build_established_route(seal.clone(), &owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
+                    expires_at: seal.captured.expires_at,
+                    seal,
                     target: target.clone(),
                     source: source.clone(),
-                    expires_at: seal.captured.expires_at,
                     may_subscribe: *may_subscribe,
                 })
             })

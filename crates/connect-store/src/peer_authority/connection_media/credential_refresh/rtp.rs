@@ -10,6 +10,10 @@ pub(in crate::peer_authority::connection_media) struct RtpCredentialProjection {
 }
 
 impl RtpCredentialProjection {
+    pub(in crate::peer_authority::connection_media) fn predecessor(&self) -> &NativeMediaOrigin {
+        &self.predecessor
+    }
+
     pub(in crate::peer_authority::connection_media) fn require_current(
         &self,
         store: &Store,

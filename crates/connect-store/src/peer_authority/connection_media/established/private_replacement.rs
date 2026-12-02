@@ -253,10 +253,11 @@ impl Store {
                     private_return: None,
                     handoff: None,
                 };
-                let route =
-                    self.build_established_route(seal.selected(&request.footprint)?, &held.owner)?;
+                let seal = seal.selected(&request.footprint)?;
+                let route = self.build_established_route(seal.clone(), &held.owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
+                    seal,
                     target: facts.target,
                     source: facts.source,
                     expires_at,

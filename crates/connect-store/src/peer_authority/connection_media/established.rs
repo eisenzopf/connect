@@ -18,6 +18,7 @@ use std::{collections::BTreeSet, time::Instant};
 /// authority scopes or process lock that originally admitted this route.
 pub struct NativeEstablishedMedia<T> {
     route: Arc<Route>,
+    seal: Arc<Seal>,
     payload: T,
     expires_at: i64,
 }
@@ -456,6 +457,35 @@ impl Seal {
                 _ => false,
             }
     }
+    fn checked_facts(
+        &self,
+        store: &Store,
+        c: &Connection,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<CheckedFacts> {
+        if let Some(replacement) = &self.replacement {
+            replacement_cut::check_route(
+                store,
+                c,
+                &replacement.activation,
+                replacement.inherited.as_ref(),
+                &self.target,
+                self.source.as_ref(),
+                owner,
+            )
+        } else if let Some(returned) = &self.private_return {
+            returned.checked_route(store, c, &self.target, self.source.as_ref(), owner)
+        } else if let Some(private) = &self.private_replacement {
+            private.checked_route(store, c, &self.target, self.source.as_ref(), owner)
+        } else if let Some(handoff) = &self.handoff {
+            handoff.checked_route(store, c, &self.target, self.source.as_ref(), owner)
+        } else if let Some(private) = &self.private {
+            private.checked_route(store, c, &self.target, self.source.as_ref(), owner)
+        } else {
+            Capture::checked(store, c, &self.target, self.source.as_ref(), owner)
+        }
+    }
+
     fn recheck(
         &self,
         store: &Store,
@@ -466,27 +496,7 @@ impl Seal {
             captured: current,
             keys: current_keys,
             ..
-        } = if let Some(replacement) = &self.replacement {
-            replacement_cut::check_route(
-                store,
-                c,
-                &replacement.activation,
-                replacement.inherited.as_ref(),
-                &self.target,
-                self.source.as_ref(),
-                owner,
-            )?
-        } else if let Some(returned) = &self.private_return {
-            returned.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
-        } else if let Some(private) = &self.private_replacement {
-            private.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
-        } else if let Some(handoff) = &self.handoff {
-            handoff.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
-        } else if let Some(private) = &self.private {
-            private.checked_route(store, c, &self.target, self.source.as_ref(), owner)?
-        } else {
-            Capture::checked(store, c, &self.target, self.source.as_ref(), owner)?
-        };
+        } = self.checked_facts(store, c, owner)?;
         if current_keys.is_subset(&self.keys)
             && (!self.captured.may_subscribe || current.may_subscribe)
             && self.captured.target.covered_by(&current.target)
@@ -517,6 +527,62 @@ impl Store {
         footprint: &EstablishedRtpFootprint,
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<Option<NativeEstablishedMedia<T>>> {
+        self.stage_credential_rtp(
+            plan,
+            attempt,
+            proof,
+            target,
+            source,
+            footprint,
+            None,
+            &[],
+            install,
+        )
+    }
+
+    /// Preserve the selected incumbent's specialized private or public
+    /// continuation geometry when replacing only its credential.
+    pub fn stage_native_credential_selected_rtp_from<T, U>(
+        &self,
+        incumbent: &NativeEstablishedMedia<U>,
+        plan: &NativeCredentialRefreshPlan,
+        attempt: &NativeCredentialRefreshAttempt,
+        proof: &PeerAuthorityGuard,
+        target: &Arc<NativeMediaOrigin>,
+        source: Option<&Arc<NativeMediaOrigin>>,
+        dependencies: &[Arc<NativeMediaOrigin>],
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<Option<NativeEstablishedMedia<T>>>
+    where
+        T: Send + Sync + 'static,
+    {
+        incumbent.admit()?;
+        self.stage_credential_rtp(
+            plan,
+            attempt,
+            proof,
+            target,
+            source,
+            footprint,
+            Some(&incumbent.seal),
+            dependencies,
+            install,
+        )
+    }
+
+    fn stage_credential_rtp<T: Send + Sync + 'static>(
+        &self,
+        plan: &NativeCredentialRefreshPlan,
+        attempt: &NativeCredentialRefreshAttempt,
+        proof: &PeerAuthorityGuard,
+        target: &Arc<NativeMediaOrigin>,
+        source: Option<&Arc<NativeMediaOrigin>>,
+        footprint: &EstablishedRtpFootprint,
+        incumbent: Option<&Seal>,
+        dependencies: &[Arc<NativeMediaOrigin>],
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<Option<NativeEstablishedMedia<T>>> {
         let owner = self.require_runtime_owner()?;
         let c = self.try_connection()?;
         attempt.validate_rtp_preparation(self, &c, plan, proof)?;
@@ -530,6 +596,18 @@ impl Store {
                 .is_none_or(|origin| origin.rtp_credential_projection.is_none())
         {
             return Err(Error::forbidden());
+        }
+        if let Some(incumbent) = incumbent {
+            if !target.is_same_rtp_incarnation(&incumbent.target)
+                || !match (source.as_ref(), incumbent.source.as_ref()) {
+                    (Some(source), Some(old)) => source.is_same_rtp_incarnation(old),
+                    (None, None) => true,
+                    _ => false,
+                }
+            {
+                return Err(Error::forbidden());
+            }
+            incumbent.selected(footprint)?;
         }
         let target_actor = subscription_actor(&c, &target)?;
         if target.rtp_credential_projection.is_some()
@@ -549,24 +627,38 @@ impl Store {
                 return Ok(None);
             }
         }
-        let handoff = handoff_cut::HandoffSeal::settled(self, &c, &target, &owner)?;
-        let facts = match &handoff {
-            Some(handoff) => handoff.checked_route(self, &c, &target, source.as_ref(), &owner)?,
-            None => Capture::checked(self, &c, &target, source.as_ref(), &owner)?,
+        let (mut seal, facts) = if let Some(incumbent) = incumbent {
+            let mut seal = incumbent.clone();
+            seal.target = target;
+            seal.source = source;
+            seal.refresh_private_dependencies(self, &c, plan, attempt, dependencies)?;
+            let facts = seal.checked_facts(self, &c, &owner)?;
+            (seal, facts)
+        } else {
+            let handoff = handoff_cut::HandoffSeal::settled(self, &c, &target, &owner)?;
+            let facts = match &handoff {
+                Some(handoff) => {
+                    handoff.checked_route(self, &c, &target, source.as_ref(), &owner)?
+                }
+                None => Capture::checked(self, &c, &target, source.as_ref(), &owner)?,
+            };
+            let seal = Seal {
+                captured: facts.captured.clone(),
+                target,
+                source,
+                keys: BTreeSet::new(),
+                replacement: None,
+                private: None,
+                private_replacement: None,
+                private_return: None,
+                handoff,
+            };
+            (seal, facts)
         };
-        let expires_at = facts.captured.expires_at;
-        let seal = Seal {
-            captured: facts.captured,
-            target,
-            source,
-            keys: facts.keys,
-            replacement: None,
-            private: None,
-            private_replacement: None,
-            private_return: None,
-            handoff,
-        }
-        .selected(footprint)?;
+        seal.captured = facts.captured;
+        seal.keys = facts.keys;
+        let seal = seal.selected(footprint)?;
+        let expires_at = seal.captured.expires_at;
         let payload = install(&NativeEstablishedMediaFacts {
             target: &facts.target,
             source: facts.source.as_ref(),
@@ -578,10 +670,11 @@ impl Store {
         }
         // The process-owned SQL interval excludes a committed permission
         // change between checking unrotated peers and indexing this grant.
-        let route = self.build_established_route(seal, &owner)?;
+        let route = self.build_established_route(seal.clone(), &owner)?;
         drop(c);
         Ok(Some(NativeEstablishedMedia {
             route,
+            seal,
             payload,
             expires_at,
         }))
@@ -720,9 +813,10 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let route = self.build_established_route(seal, &read.owner)?;
+        let route = self.build_established_route(seal.clone(), &read.owner)?;
         Ok(NativeEstablishedMedia {
             route,
+            seal,
             payload,
             expires_at,
         })

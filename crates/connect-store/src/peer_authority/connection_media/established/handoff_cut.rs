@@ -309,9 +309,10 @@ impl Store {
                 }
                 .selected(&request.footprint)?;
                 let expires_at = seal.captured.expires_at;
-                let route = self.build_established_route(seal, &held.owner)?;
+                let route = self.build_established_route(seal.clone(), &held.owner)?;
                 Ok(NativeEstablishedReplacementPermit {
                     route,
+                    seal,
                     target: facts.target,
                     source: facts.source,
                     expires_at,

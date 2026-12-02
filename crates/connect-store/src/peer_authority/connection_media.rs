@@ -112,6 +112,16 @@ fn native_snapshot_hints(
     .into())
 }
 impl NativeMediaOrigin {
+    pub(crate) fn is_same_rtp_incarnation(&self, original: &Self) -> bool {
+        Arc::ptr_eq(&self.metadata, &original.metadata)
+            || self
+                .rtp_credential_projection
+                .as_ref()
+                .is_some_and(|projection| {
+                    Arc::ptr_eq(&projection.predecessor().metadata, &original.metadata)
+                })
+    }
+
     pub(crate) fn require_runtime(&self, store: &Store) -> Result<()> {
         current_owner(store, self).map(|_| ())
     }
