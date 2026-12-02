@@ -1,8 +1,8 @@
 {
   "format": "connect/g6-058-agent-work-tracker/1",
-  "updated_at": "2026-11-23T11:25:58.895640+00:00",
-  "revision": 179,
-  "status": "Checkpoint 179. Two prior readiness scopes passed on e99294a6. The strict Firefox rehearsal failed video quality on both moving routes. The reviewed bounded keyframe recovery and diagnostics pass all 35 focused controls on dependency generation 572. Same-source readiness and strict Firefox verification are pending.",
+  "updated_at": "2026-12-02T00:07:01.166145+00:00",
+  "revision": 180,
+  "status": "Architecture recovery: clean Store121, SDK207 and observer78 pass. Integrated signed publication delivery and live server/browser verification are in progress. No new matrix run.",
   "coordinator_agent": "/root",
   "mobile_document": {
     "url": "https://docs.google.com/document/d/1LZa9wSCYccAsfX4iX5g819QgxoeG3BaJF4y3rhNfK4Y/edit",
@@ -7260,10 +7260,9 @@
   },
   "next_media_fix_plan": "docs/evidence/gate-6/g6-058-v216-media-quality-next-fix-plan.json",
   "current_execution_authorization": {
-    "instruction": "Finish the plan",
-    "scope": "Implement and verify current approved G6-058 plan; existing local Mac/nativeARM resources. G6-054 remains parked.",
-    "coordinator": "/root",
-    "previous_runtime_owners": "Original build24 and all241 runtime owners are closed; actual239/241 result independently verified. Next scoped-writer causal counters and complete fix batch are authorized locally; no provider/cloud execution."
+    "instruction": "Keep working until components, server and SDK integration, system and end-to-end verification are complete and ready for a matrix run.",
+    "scope": "Mac Studio only. Targeted local verification and original eight Mac-local prequalification cells under the approved plan. No ARM VM or full32 without separate owner approval.",
+    "coordinator": "/root"
   },
   "checkpoint_after45": {
     "state": "accepted component checkpoint; complete241 and matrix pending",
@@ -14275,12 +14274,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-01T21:35:28.014790+00:00",
+    "updated_at": "2026-12-02T00:07:01.166145+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
-    "status": "Implementation and targeted Mac verification; full matrix requires separate owner approval",
+    "status": "Component fixes integrated; first combined Service build exposed type errors corrected at289dc0b1. Final signed publication queue fix and local integrated verification in progress.",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "870e039a; live binary production5c2ef43a; selected/private/SIP source pending integration",
+    "current_source": "d53100866d7fe6bec6549e6bba5afcffb0108e20",
     "tasks": [
       {
         "id": "RA-01",
@@ -14292,15 +14291,15 @@
       {
         "id": "RA-02",
         "owner": "/root/ephemeral_store",
-        "state": "component-verified-followup-in-progress",
+        "state": "component-verified",
         "verified": "125 Store checks plus39 exact RTP/Data scope checks",
-        "remaining": "Selected physical Core/Service and browser widening staged through db17b097; combined compile and live proof pending",
-        "recent_verified": "Selected-codec regression, 27 authority-writer checks, two retention checks and both corrected reconnect fixture cases passed",
+        "remaining": "Actual signed integrated Service and public SDK route evidence",
+        "recent_verified": "Clean source b2fb4a6d: all121 historical Store failures pass, zero skipped; four adjacent checks pass.",
         "subtasks": [
           {
             "id": "PRIVATE-ESTABLISHED",
             "owner": "/root/ephemeral_store",
-            "state": "cause-confirmed-implementing",
+            "state": "implemented-component-verified",
             "cause": "Applied private consultation remains excluded from installed RTP and uses native snapshot writer-intent lifetime",
             "source_evidence": [
               "crates/connect-store/src/connection_control/private_consultation/active.rs",
@@ -14308,7 +14307,7 @@
               "crates/connect-service/src/canonical_media/native_snapshots.rs",
               "crates/connect-store/src/media_authorization.rs"
             ],
-            "required_verification": "Exact private audience and expiry; actual A/V during benign matching Writer/SQL holds; affected-only revoke and private return/cutoff; no widening to public routes"
+            "required_verification": "Final combined signed private audience, held Writer/SQL, affected-only revocation and return/cutoff checks remain pending."
           }
         ],
         "fixture_regression": {
@@ -14327,7 +14326,7 @@
         "reviewer": "/root",
         "state": "implemented-verifying",
         "verified": "25 Core publication primitive checks;4 packet checks;4 control cases",
-        "remaining": "Signed held-writer and actual shared-cut integration; browser/WT widening",
+        "remaining": "Final combined signed initial, selected/private, SIP and published browser media proofs",
         "live_verified": "Seven exact Native SDK/server checks passed on production5c2ef43a, including same-conversation writer/SQL, shared-cut lifetime beyond preparation expiry, exact revocation, metadata retry, original publication expiry and generation-three handoff"
       },
       {
@@ -14338,13 +14337,13 @@
           "/root/integration_audit"
         ],
         "state": "component-verified-followup-in-progress",
-        "verified": "8 SIP ingress wire checks with 2 exact negative counterexamples; 13 WebRTC DTMF wire, 24 WebRTC timeline and 6 shared authority checks; 6 earlier named SIP loopbacks",
-        "remaining": "Atomic SIP peer/key; original socket-read generation; exact bound-sender owner across same-peer replacement; queued RTCP; SIP shared-cut retained counterpart; private consultation wiring; combined normal-entry verification",
+        "verified": "146 actual SIP/SRTP transport checks;5 exact causal negatives and5 restored positives; SDK207 and observer78 synthetic checks; selected Core handoff original test passes.",
+        "remaining": "Bounded signed browser publication delivery pressure fix; actual combined Service/SIP/private/WebRTC/WT and installed-browser proof",
         "subtasks": [
           {
             "id": "SIP-STORE",
             "owner": "/root/integration_audit",
-            "state": "store-implemented-service-wiring-and-verification-pending",
+            "state": "implemented-component-verified",
             "source_evidence": [
               "crates/connect-store/src/initial_telephone_snapshot.rs",
               "crates/connect-store/src/telephone_media_snapshot.rs",
@@ -14353,7 +14352,7 @@
             "cause": "Ordinary SIP packet snapshot uses Prepared scoped readers and writer-intent epochs; current test explicitly requires invalidation on an unchanged Writer",
             "required_verification": "Ordinary and mixed installed media continues during matching Writer/SQL holds; actual credential, selected codec, role and lifetime loss fences the exact route",
             "implementation": "Store1826541d, ordinary/mixed Service8e4452dc",
-            "remaining": "Retained SIP counterpart in exact Native final scene and same physical cut; ordinary directed Port change staging; build and live verification"
+            "remaining": "Final combined signed mixed SIP/native held-control and physical-cut verification"
           }
         ],
         "diagnostics_verified": "All runtime diagnostics use bounded sink;2 production-module checks and exact old-wiring negative witness passed. Actual Quinn module integration verification in progress."
@@ -14362,8 +14361,8 @@
         "id": "RA-05",
         "owner": "/root",
         "state": "pending-dependencies",
-        "remaining": "Signed integrated proofs then8Mac-local cells; full32 requires separate permission",
-        "verified": "TypeScript build and82 focused SDK replacement/recovery tests, zero skips; synthetic browser/control fixtures only",
+        "remaining": "Finish pending signed publication delivery, integrate/typecheck all five server test targets, actual system and browser proofs, then8originalMac-localcells",
+        "verified": "Core731 original managed handoff passes; UCTP733 three native-refusal tests pass; all121 historical Store failures pass on cleanb2fb4a6d.",
         "evidence": "docs/evidence/gate-6/installed-route-sdk-replacement.json"
       }
     ],
@@ -14375,13 +14374,15 @@
     },
     "mobile_document": {
       "format": "local-html",
-      "path": "/Volumes/LaCie/Connect-G6-058/route-architecture/docs/developer/g6-058-architecture-assessment.html",
-      "reason": "Owner requested local HTML instead of Google Doc"
+      "path": "/Volumes/D2-2019/Developer/Connect/.local/gate-6/media-continuation/docs/developer/g6-058-architecture-assessment.html",
+      "reason": "Owner requested local HTML instead of Google Doc",
+      "sync_status": "pending-exact-owned-file-mirror"
     },
     "targeted_live": {
       "passed": 7,
       "evidence": "docs/evidence/gate-6/installed-route-live-proof.json",
       "scope": "Actual signed Mac Native QUIC SDK/server regressions; not original cell or matrix qualification"
-    }
+    },
+    "browser_publication_components": "docs/evidence/gate-6/browser-published-release-components.json"
   }
 }

@@ -1,14 +1,25 @@
 {
   "task": "G6-058",
   "architecture_plan": "docs/developer/g6-058-architecture-assessment.html#fix-order",
-  "reviewed_source": "fabf125e3245a19db799d73fef2b17bbf82c637b",
-  "reviewed_fixture_additions": ["d0912182", "c39c3c23"],
+  "reviewed_source": "d53100866d7fe6bec6549e6bba5afcffb0108e20",
+  "reviewed_fixture_additions": [
+    "d0912182",
+    "c39c3c23"
+  ],
   "qualification_source": null,
   "state": "Inventory only. Exact combined-source runs and cell verdicts are pending.",
   "previous_matrix": {
     "source": "987533112339e562ce32948e7a371beb4302f50e",
-    "cells": {"passed": 6, "failed": 5, "blocked": 21},
-    "requirements": {"passed": 128, "failed": 5, "blocked": 299}
+    "cells": {
+      "passed": 6,
+      "failed": 5,
+      "blocked": 21
+    },
+    "requirements": {
+      "passed": 128,
+      "failed": 5,
+      "blocked": 299
+    }
   },
   "preflight": {
     "host": "Mac Studio, macOS arm64, loopback. Run timed owners serially.",
@@ -30,8 +41,12 @@
   },
   "serial_system_checks": [
     {
-      "plan_items": ["RA-01"],
-      "failure_patterns": ["A4"],
+      "plan_items": [
+        "RA-01"
+      ],
+      "failure_patterns": [
+        "A4"
+      ],
       "target": "ephemeral_canonical",
       "cases": [
         "canonical_ephemeral_bootstrap_uses_fresh_authority_on_restart",
@@ -40,8 +55,14 @@
       "evidence": "Real shipped CLI process, new ephemeral authority, old identity denied and cleanup after normal restart and abrupt exit. Also retain separate peer-entry, timeout reaping and archive-flush fault receipts."
     },
     {
-      "plan_items": ["RA-02", "RA-03"],
-      "failure_patterns": ["A1", "A2"],
+      "plan_items": [
+        "RA-02",
+        "RA-03"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A2"
+      ],
       "target": "gate6_replacement_video",
       "module": "sdk_handles::replacement_video_recovery::readiness::representative::initial_av",
       "cases": [
@@ -51,11 +72,21 @@
         "diagnostic_pressure::ephemeral_established_six_source_av_survives_full_production_diagnostic_sink"
       ],
       "evidence": "Real independently decoded six-source duplex Opus/VP8 across two signed SDK sessions, including actual authority and SQL holds, exact revocation and continuing disjoint media. The dedicated child also proves the unchanged production diagnostic mailbox stays full through decoding and cleanup.",
-      "historical_receipts": ["docs/evidence/gate-6/installed-route-live-proof.json", "docs/evidence/gate-6/runtime-diagnostics-isolation.json"]
+      "historical_receipts": [
+        "docs/evidence/gate-6/installed-route-live-proof.json",
+        "docs/evidence/gate-6/runtime-diagnostics-isolation.json"
+      ]
     },
     {
-      "plan_items": ["RA-02", "RA-03"],
-      "failure_patterns": ["A1", "A2", "A3"],
+      "plan_items": [
+        "RA-02",
+        "RA-03"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A2",
+        "A3"
+      ],
       "target": "gate6_canonical_runtime",
       "module": "canonical_native_connections",
       "cases": [
@@ -77,8 +108,14 @@
       "evidence": "Keep incumbent media until selected successor is live. Preserve private audience and exact physical endpoint custody across cut, delayed receipt, Return and repeated handoff. Require original operation identity and one physical effect through recovery. Attribute expiry, revoke and refused offers separately from unsuccessful observation."
     },
     {
-      "plan_items": ["RA-04"],
-      "failure_patterns": ["A1", "A2", "A3"],
+      "plan_items": [
+        "RA-04"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A2",
+        "A3"
+      ],
       "target": "gate6_canonical_webtransport",
       "cases": [
         "canonical_websocket_control::webrtc::subscriptions::av::replacement_av::established::signed_webrtc_established_av_decodes_new_duplex_markers_while_matching_writer_is_held",
@@ -90,8 +127,13 @@
       "evidence": "Real signed protocol and transport peers, exact selected port and decoded owner transition under authority contention. The WebRTC peer is Rust. Installed Chrome and Firefox still require real browser evidence."
     },
     {
-      "plan_items": ["RA-04"],
-      "failure_patterns": ["A1", "A3"],
+      "plan_items": [
+        "RA-04"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A3"
+      ],
       "target": "gate6_enrollment",
       "module": "browser_handoff",
       "cases": [
@@ -101,8 +143,14 @@
       "evidence": "Installed Chrome and production SDK, actual prepared handoff on each browser transport and owned UDP failure selecting authorized WSS fallback. Original transport paths retain their identity and effect counts."
     },
     {
-      "plan_items": ["RA-04"],
-      "failure_patterns": ["A2", "A3", "A5"],
+      "plan_items": [
+        "RA-04"
+      ],
+      "failure_patterns": [
+        "A2",
+        "A3",
+        "A5"
+      ],
       "target": "gate6_canonical_runtime",
       "module": "canonical_native_connections",
       "cases": [
@@ -115,31 +163,83 @@
         "dtmf::production_native_dtmf_metadata_contention_waits_without_io_readers_and_keeps_original_intent"
       ],
       "evidence": "Real local SIP peers and decoded duplex PCMU/PCMA. Include exact existing transport transaction controls for negotiated re-INVITE, stale queued RTP, same-socket payload reuse, RTCP BYE and SRTP rekey. Keep DTMF evidence distinct and require primary media continuity."
+    },
+    {
+      "plan_items": [
+        "RA-03",
+        "RA-04"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A2",
+        "A3"
+      ],
+      "target": "gate6_replacement_video",
+      "cases": [
+        "actual_firefox_public_av_advances_before_first_original_completed_and_activated"
+      ],
+      "selection": "Resolve the exact unique libtest name from the sealed binary --list; no substring test execution.",
+      "evidence": "Actual installed Firefox receives the signed published floor while first Completed/Activated remain pending under matching Writer and SQL. Require fresh public pixels and audible PCM, no hidden preview audio, exact credential revocation and continuing disjoint media."
     }
   ],
   "mac_prequalification": {
-    "plan_items": ["RA-04", "RA-05"],
+    "plan_items": [
+      "RA-04",
+      "RA-05"
+    ],
     "contract": "contracts/gate6-transport-matrix.json",
     "command": "python3 scripts/run-gate6-transport-matrix.py --phase run --stage full --mac-local-only --chrome <approved Chrome> --firefox <approved Firefox> --mac-local-scratch-parent <admitted internal owner> --output <fresh private LaCie status directory>",
     "cycles_per_cell": 3,
     "required_checks": 108,
     "cell_prefix": "G6-058/macos-arm64/local/",
     "cells": [
-      {"id": "native-quic/EdDSA", "checks": 12, "previous": "failed"},
-      {"id": "native-quic/ES256", "checks": 12, "previous": "failed"},
-      {"id": "chrome-webtransport/EdDSA", "checks": 14, "previous": "passed"},
-      {"id": "chrome-webtransport/ES256", "checks": 14, "previous": "passed"},
-      {"id": "chrome-wss-webrtc/EdDSA", "checks": 14, "previous": "passed"},
-      {"id": "chrome-wss-webrtc/ES256", "checks": 14, "previous": "failed"},
-      {"id": "firefox-wss-webrtc/EdDSA", "checks": 14, "previous": "passed"},
-      {"id": "firefox-wss-webrtc/ES256", "checks": 14, "previous": "failed"}
+      {
+        "id": "native-quic/EdDSA",
+        "checks": 12,
+        "previous": "failed"
+      },
+      {
+        "id": "native-quic/ES256",
+        "checks": 12,
+        "previous": "failed"
+      },
+      {
+        "id": "chrome-webtransport/EdDSA",
+        "checks": 14,
+        "previous": "passed"
+      },
+      {
+        "id": "chrome-webtransport/ES256",
+        "checks": 14,
+        "previous": "passed"
+      },
+      {
+        "id": "chrome-wss-webrtc/EdDSA",
+        "checks": 14,
+        "previous": "passed"
+      },
+      {
+        "id": "chrome-wss-webrtc/ES256",
+        "checks": 14,
+        "previous": "failed"
+      },
+      {
+        "id": "firefox-wss-webrtc/EdDSA",
+        "checks": 14,
+        "previous": "passed"
+      },
+      {
+        "id": "firefox-wss-webrtc/ES256",
+        "checks": 14,
+        "previous": "failed"
+      }
     ],
     "requirements": "Current revision only. Keep original four moves per cycle, two-Session overlap, independent decoded output, strict Firefox source-frame and packet capture checks, and joined process/cleanup evidence. Refresh status.html and matrix.json as each actual result lands.",
     "browser_transport_selection": "scripts/lib/browser_matrix_selection.mjs checks authorized WSS fallback from unavailable WebTransport and explicit both-path refusal before any command, then recovers the same original operation. The cell verifier requires the four observed physical attempts and original owner joins for each cycle."
   },
   "unclosed_proofs": [
     "Exact integrated build and system test results for the final source, including diagnostic sink pressure and restored private hold/revoke fixtures.",
-    "Installed-browser delayed original receipt and real revoke proof through the actual browser SDK. Observe either the still-playing incumbent or authorized public successor video while the receipt is held. The SDK currently awaits replacementCompletion before attaching the successor public video surface. Signed Rust-peer, private candidate preview and synthetic SDK tests qualify their own boundaries.",
+    "Signed published browser release is wired in Service/UCTP, public SDK and observation fixture. Synthetic SDK and observer controls pass. Bounded delivery pressure fix, integrated Rust and actual held-first-completion Firefox evidence remain pending.",
     "The historical three missing Firefox RTP sequences still need capture attribution if the same sender-switch failure reproduces.",
     "The eight fresh Mac-local verdicts remain pending. Mac remote-profile and Linux ARM rows require separate authorizations and real evidence. Full exit remains 32 original passing cells and 432 passing checks."
   ]

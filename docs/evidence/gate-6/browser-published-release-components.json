@@ -1,0 +1,78 @@
+{
+  "format": "connect/g6-058-browser-published-release-components/1",
+  "updated_at": "2026-12-02T00:07:01.166145+00:00",
+  "implementation_source": "8d0f62ed",
+  "integrated_source": "d53100866d7fe6bec6549e6bba5afcffb0108e20",
+  "reviewer": "/root",
+  "scope": "Synthetic browser/control components and observation fixtures. Actual signed server and installed Firefox proof pending. No cell or full-matrix result.",
+  "sdk": {
+    "passed": 207,
+    "failed": 0,
+    "skipped": 0
+  },
+  "observer": {
+    "passed": 78,
+    "failed": 0,
+    "skipped": 0
+  },
+  "causal_negative": "Restoring only the original terminal-completion wait fails the exact first-completion public-selection assertion.",
+  "private_receipt": "/Volumes/LaCie/Connect-G6-058/browser-published-release/.local/browser-release/final-receipt.json",
+  "private_receipt_sha256": "4f27494df007e3585d633afa930ccd462686cafb9f385bdfabf02dda7b592b33",
+  "source_manifest": "/Volumes/LaCie/Connect-G6-058/browser-published-release/.local/browser-release/source-manifest-final03.json",
+  "source_manifest_sha256": "3dd0af6b0a90c9a3b06f60be1d76a40ac604238fc2212f447f937b2d06b20695",
+  "suite_receipts": [
+    {
+      "name": "sdk-final02",
+      "command": [
+        "node",
+        "--test",
+        "--test-timeout=15000",
+        "sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs",
+        "sdk/tests/browser_webrtc_public_video_readiness.test.mjs",
+        "sdk/tests/browser_receiver_video_release.test.mjs",
+        "sdk/tests/browser_client_public_video_ready.test.mjs",
+        "sdk/tests/browser_webrtc_signaling.test.mjs",
+        "sdk/tests/browser_webrtc_replacement.test.mjs",
+        "sdk/tests/browser_sdk_webrtc_replacement.test.mjs",
+        "sdk/tests/browser_sdk_webrtc.test.mjs",
+        "sdk/tests/browser_sdk_replacement_target.test.mjs",
+        "sdk/tests/browser_webrtc_readiness.test.mjs",
+        "sdk/tests/browser_webrtc_receive_reservation.test.mjs",
+        "sdk/tests/browser_webrtc_public_video_bridge.test.mjs",
+        "sdk/tests/browser_render_retirement.test.mjs"
+      ],
+      "pid": 10899,
+      "pgid": 10899,
+      "exit": 0,
+      "joined": true,
+      "forced": false,
+      "elapsed_seconds": 5.348347292048857,
+      "log_sha256": "5211a663e43b95b0ab823b5a12172cab36459faa769d8fd60ab3f8fc31796e9f"
+    },
+    {
+      "name": "observer-final",
+      "command": [
+        "node",
+        "--test",
+        "--test-timeout=15000",
+        "scripts/tests/browser_matrix_observation.test.mjs",
+        "scripts/tests/browser_matrix_stages.test.mjs",
+        "scripts/tests/browser_matrix_source_frame_witness.test.mjs",
+        "scripts/tests/browser_matrix_programme.test.mjs"
+      ],
+      "pid": 10913,
+      "pgid": 10913,
+      "exit": 0,
+      "joined": true,
+      "forced": false,
+      "elapsed_seconds": 6.009297125041485,
+      "log_sha256": "70e2b7d182658b2d949a3ecbd5a592c02bbd74a8f7f49dc5887a7162db769f54"
+    }
+  ],
+  "remaining": [
+    "Bounded original publication delivery under control queue pressure",
+    "Actual integrated Rust typecheck and UCTP delivery tests",
+    "Actual installed Firefox public A/V with first terminal receipt withheld and exact revocation",
+    "Original eight Mac-local cells after targeted verification"
+  ]
+}
