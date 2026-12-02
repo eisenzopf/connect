@@ -1029,10 +1029,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         } else {
             let accepted = controller.transition(command.clone()).await.unwrap();
             if let Some(proof) = &mut credential_programme {
-                assert_eq!(accepted.operation_id, command.operation_id);
+                assert_eq!(accepted.operation_id.as_str(), command.operation_id.as_str());
                 let record = accepted
                     .record_id
-                    .as_deref()
+                    .as_ref()
+                    .map(|id| id.as_str())
                     .expect("original signed SIP programme record");
                 // The private DTMF confirmation has not been sent. Arm the
                 // physical cut marker with the original accepted record now.
