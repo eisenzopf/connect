@@ -1,7 +1,7 @@
 {
   "task": "G6-058",
   "architecture_plan": "docs/developer/g6-058-architecture-assessment.html#fix-order",
-  "reviewed_source": "224fe33b4783c685eacb8a56777c7b43e8c16b8b",
+  "reviewed_source": "ea66957b7d565baf57960ec526142de8f81edaa1",
   "reviewed_fixture_additions": [
     "d0912182",
     "c39c3c23"
@@ -36,7 +36,7 @@
         "cargo build --release --locked --manifest-path examples/rust-sdk-journey/Cargo.toml"
       ],
       "focused_server_tests": "cargo test --locked -p connect-server --features test-support --test ephemeral_canonical --test gate6_replacement_video --test gate6_canonical_runtime --test gate6_canonical_webtransport --test gate6_enrollment --no-run",
-      "selection": "Use each exact libtest name below. Enable ignored tests only for the explicit installed-browser case. Record the original binary digest, result and child joins for each timed test."
+      "selection": "Resolve each listed libtest selector to one exact test. Opt in to ignored cases only when that exact selector is listed and its installed-browser or explicit local decoder prerequisites are present. Record its binary digest, result and original child joins."
     }
   },
   "serial_system_checks": [

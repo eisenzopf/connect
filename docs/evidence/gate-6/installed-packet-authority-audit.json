@@ -1,0 +1,231 @@
+{
+  "audit": "G6-058 packet authority for physically selected realtime RTP",
+  "source_head": "684709c96ed7c9eb1bd2a4e4ed3196f9dd5db197",
+  "dependency_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
+  "prepared_rvoip_marker_sha256": "b1f95342b0220bf52319b64e6b409692780b2fa8ab5d702ddca7e6a10793265b",
+  "qualification": "Source review only. Combined component and wire test receipts remain separate.",
+  "installed": [
+    {
+      "scope": "Core ordinary and retained audio/video/screen RTP",
+      "finding": "Exact published Port/ticket reads bypass controller State for realtime admission. The established hook is authoritative when it returns a result, including refusal. Accepted queued copies retain the exact installed owner and packet authorization.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 3595
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 3754
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 1665
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media.rs",
+          "line": 1297
+        }
+      ]
+    },
+    {
+      "scope": "Native QUIC, WebTransport, and signed WebRTC ordinary RTP",
+      "finding": "RCU reads choose current immutable controller credential and exact source registration. Installed slot binds matching selected endpoints, codec and Port. Atomics, expiry, and actual credential/Core cut determine freshness without retaining SQL or a signaling Reader.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/established_native.rs",
+          "line": 702
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/established_native.rs",
+          "line": 1327
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/established_native.rs",
+          "line": 1081
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/published.rs",
+          "line": 32
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/peer_authority/connection_media/established.rs",
+          "line": 17
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/media_authorization.rs",
+          "line": 146
+        }
+      ]
+    },
+    {
+      "scope": "Ordinary SIP ingress/egress and signed\u2194SIP directed pairs",
+      "finding": "Initial and established policies use exact installed SIP epochs; mixed pairs route through the corresponding selected phone entry. Physically selected moved SIP programme already has its own immutable exact route set and committed Core handle while durable projection/enrollment is pending.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/initial_telephone/policy.rs",
+          "line": 494
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/telephone_replacement/media.rs",
+          "line": 379
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/sip_installed.rs",
+          "line": 794
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/telephone_replacement/programme.rs",
+          "line": 267
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/telephone_replacement/programme.rs",
+          "line": 418
+        }
+      ]
+    },
+    {
+      "scope": "Admitted private duplex audio and revoke/exit",
+      "finding": "Actual private-group selectors run before ordinary or mixed SIP logic. Exact selected member, runtime Port, private restored/retired flags and the installed private route epoch are read from published control state; failed admission has no public fallback.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/established_native/private_rtp.rs",
+          "line": 1009
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/established_native/private_rtp/credential_refresh.rs",
+          "line": 84
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media.rs",
+          "line": 1303
+        }
+      ]
+    },
+    {
+      "scope": "Ordinary video RTCP feedback",
+      "finding": "Both legs pass the same Core packet admission and precise route epoch selection. Initial picture and recovery requests during private preparation retain the distinct warm control path.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/video_feedback.rs",
+          "line": 271
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/video_feedback.rs",
+          "line": 285
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/direct_subscriptions/post_cut_public/initial_picture.rs",
+          "line": 244
+        }
+      ]
+    }
+  ],
+  "remaining_temporary_authority": [
+    {
+      "scope": "Candidate/bridge and unpublished warm video",
+      "finding": "Original recovery preview is explicitly selected before established RTP, and warm branch only while its publication is false. It looks up the already-published exact scene generation and its originally retained Reader custody. Factory refresh/authority validation lives on control lane, and may withhold this bounded preview under relevant authority loss or transition. This is a candidate path, not the incumbent or steady-state post-cut RTP route.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 3754
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media.rs",
+          "line": 1340
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_replacement/media.rs",
+          "line": 808
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_replacement/media.rs",
+          "line": 939
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_replacement/media/snapshots.rs",
+          "line": 141
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/replacement_scene_snapshot.rs",
+          "line": 54
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/media_authorization.rs",
+          "line": 420
+        }
+      ]
+    },
+    {
+      "scope": "Muted audio preparation and held selector/purpose admission",
+      "finding": "Preflight and control admit a prospective codec/participant with exact temporary purpose grants. Fresh participant receive performs SQL in these control calls. The actual mixer packet path uses Core installed RTP admission once selected.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/endpoint_preparation.rs",
+          "line": 206
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/audio_subscriptions.rs",
+          "line": 953
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams/selection_intent.rs",
+          "line": 198
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/streams.rs",
+          "line": 527
+        }
+      ]
+    },
+    {
+      "scope": "Private candidate lifecycle/control, typed Data",
+      "finding": "The SIP private phase watcher observes SQL outside actual packets. Exact control/receipt/type Data retains its separate authority checks, outside this RTP claim.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/initial_telephone/private_candidate.rs",
+          "line": 219
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/transitions/initial_telephone/media/private_phase.rs",
+          "line": 25
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 3595
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.deps/rvoip/crates/foundation/rvoip-core/src/staged_streams.rs",
+          "line": 3768
+        }
+      ]
+    }
+  ],
+  "unverified_followup": [
+    {
+      "scope": "Mid-settlement moved SIP credential rotation",
+      "finding": "At audited head, separately published programme is live after retained readiness revision commits; new SIP credential stage skips programmes. Two independent cuts can otherwise strand the unchanged SIP/native pair under old credential. Isolated 44145841 defers only exact selected programme overlap before Prepare/Begin while original bearer remains current. Shared conversation Write and retained SIP Reader scopes exclude a simultaneous new original cut. Candidate source and wire proof pending integrated verification.",
+      "trace": [
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/telephone_replacement/movement/managed_final.rs",
+          "line": 461
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-store/src/transitions/native_replacements/telephone/runtime/media/commit.rs",
+          "line": 363
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/telephone_replacement/movement.rs",
+          "line": 254
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/final-route-integration/crates/connect-service/src/canonical_media/sip_installed/credential_refresh.rs",
+          "line": 98
+        },
+        {
+          "file": "/Volumes/LaCie/Connect-G6-058/sip-programme-credential-preflight/crates/connect-service/src/canonical_media/established_native/credential_rtp.rs",
+          "line": 76
+        }
+      ]
+    }
+  ]
+}

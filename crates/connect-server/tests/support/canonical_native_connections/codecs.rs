@@ -45,9 +45,15 @@ pub(super) async fn setup_with_host_and_source<T>(
     let f = Fixture::with_native_end_scope("EdDSA", 12).await;
     let host = configure(&f);
     setup_started_session_profile_with_source(
-        f, host, "codec-target-offer", "codec-source-offer", capabilities(), None,
+        f,
+        host,
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+        None,
         json!({"audio":["g.711-mu","g.711-a"]}),
-    ).await
+    )
+    .await
 }
 pub(super) async fn setup_with_telephone<T>(
     configure: impl FnOnce(
@@ -228,9 +234,15 @@ async fn setup_started_session_profile<T>(
     session_capabilities: Value,
 ) -> (Running, T) {
     let (running, host, _) = setup_started_session_profile_with_source(
-        f, host, target_operation, source_operation, target_capabilities, source_scope,
+        f,
+        host,
+        target_operation,
+        source_operation,
+        target_capabilities,
+        source_scope,
         session_capabilities,
-    ).await;
+    )
+    .await;
     (running, host)
 }
 

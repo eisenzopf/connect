@@ -1,8 +1,8 @@
 {
   "format": "connect/g6-058-agent-work-tracker/1",
-  "updated_at": "2026-12-02T01:26:53.056030+00:00",
-  "revision": 181,
-  "status": "Architecture recovery: Store121, SDK207, observer78, UCTP8 and Service3 component passes recorded. Credential transition audit follow-up integrated ordinary/private/SIP; new component and41 signed system checks pending. No new matrix run.",
+  "updated_at": "2026-12-02T01:49:29.324879+00:00",
+  "revision": 182,
+  "status": "Credential transition follow-up integrated after independent source review; Store direct2pass/1fixture setup failure corrected; regression275 assertions/11incomplete at wrapper cutoff. Combined42system checks pending. No new matrix.",
   "coordinator_agent": "/root",
   "mobile_document": {
     "url": "https://docs.google.com/document/d/1LZa9wSCYccAsfX4iX5g819QgxoeG3BaJF4y3rhNfK4Y/edit",
@@ -14274,12 +14274,12 @@
     "full_matrix_authorized": false
   },
   "architecture_implementation_checkpoint": {
-    "updated_at": "2026-12-02T01:26:53.056030+00:00",
+    "updated_at": "2026-12-02T01:49:29.324879+00:00",
     "plan": "docs/developer/g6-058-architecture-assessment.html",
-    "status": "Signed release component checks pass; ordinary/private/SIP credential-transition batch integrated for combined-source component and system qualification.",
+    "status": "Credential transition follow-up integrated after independent source review; Store direct2pass/1fixture setup failure corrected; regression275 assertions/11incomplete at wrapper cutoff. Combined42system checks pending. No new matrix.",
     "coordinator": "/root",
     "preserve_historical_tasks": true,
-    "current_source": "224fe33b4783c685eacb8a56777c7b43e8c16b8b",
+    "current_source": "ea66957b7d565baf57960ec526142de8f81edaa1",
     "tasks": [
       {
         "id": "RA-01",
@@ -14361,7 +14361,7 @@
         "id": "RA-05",
         "owner": "/root",
         "state": "pending-dependencies",
-        "remaining": "Combined compile, exact component and41 system checks, stock release sealing, then8Mac-localcells",
+        "remaining": "Combined compile; exact component and42system checks; stock release sealing; then8Mac-localcells",
         "verified": "Core731 original managed handoff passes; UCTP733 three native-refusal tests pass; all121 historical Store failures pass on cleanb2fb4a6d.",
         "evidence": "docs/evidence/gate-6/installed-route-sdk-replacement.json"
       }
@@ -14376,7 +14376,7 @@
       "format": "local-html",
       "path": "/Volumes/D2-2019/Developer/Connect/.local/gate-6/media-continuation/docs/developer/g6-058-architecture-assessment.html",
       "reason": "Owner requested local HTML instead of Google Doc",
-      "sync_status": "pending exact HTML/evidence mirror for this checkpoint"
+      "sync_status": "pending exact mirror after final source checkpoint"
     },
     "targeted_live": {
       "passed": 7,
@@ -14407,8 +14407,10 @@
         "canonical_native_connections::consultation::groups::credential_refresh::production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
       ],
       "acceptance": "Actual Core publication selects exact successor. Benign Store Busy does not stop media; real rights loss or expiry does. No deadline extension or new effect on receipt retry.",
-      "mixed_successor_revocation_fixture": "224fe33b4783c685eacb8a56777c7b43e8c16b8b"
+      "mixed_successor_revocation_fixture": "224fe33b4783c685eacb8a56777c7b43e8c16b8b",
+      "additional_followup_review": "docs/evidence/gate-6/credential-transition-review.json"
     },
-    "published_video_components": "docs/evidence/gate-6/published-video-rust-components.json"
+    "published_video_components": "docs/evidence/gate-6/published-video-rust-components.json",
+    "packet_authority_audit": "docs/evidence/gate-6/installed-packet-authority-audit.json"
   }
 }
