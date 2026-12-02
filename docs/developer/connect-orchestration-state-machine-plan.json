@@ -1,24 +1,22 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 11,
-  "status": "implementation-ready",
+  "revision": 12,
+  "status": "cos-02-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "735667f9888fff7bfbe84c58f38303a5548a5d705c0883fff948f22b44264e2b",
+  "html_sha256": "69a5712e715bee2228f655ff0a7264d19003efac2067764320c4dab7d716551f",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
-  "implementation_authorized": false,
+  "implementation_authorized": true,
   "new_product_tests_run": false,
   "matrix_authorized": false,
   "constraints": [
-    "Design-only until owner review",
-    "Preserve partial work; no product implementation during review",
+    "COS-02 reducer, compiler, review artifacts and focused local component tests. The full G6-058 matrix requires separate owner approval.",
     "Focused qualification local Mac first after implementation approval",
     "No full matrix without separate explicit owner authorization",
     "No acceptance-criteria relaxation",
-    "No legacy compatibility layer",
-    "No product test runs during plan authoring"
+    "No legacy compatibility layer"
   ],
   "decisions": {
     "authoring": "Versioned modular YAML statecharts with one root manifest",
@@ -84,7 +82,7 @@
       "owner": "/root/integration_audit",
       "reviewer": "/root/ephemeral_store",
       "title": "COS-02 · Build the typed model and generated review artifacts",
-      "status": "proposed-not-started",
+      "status": "in-progress",
       "depends_on": [
         "COS-01"
       ],
@@ -7255,7 +7253,7 @@
       },
       {
         "task_id": "COS-02",
-        "stage": "not-started",
+        "stage": "implement",
         "owner": "/root/integration_audit",
         "reviewer": "/root/ephemeral_store",
         "depends_on": [
@@ -7643,7 +7641,7 @@
           "CO-R058"
         ],
         "failure_ids": [],
-        "stage": "specify",
+        "stage": "implement",
         "owner": "/root/integration_audit",
         "reviewer": "/root/ephemeral_store",
         "source_baseline": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -7714,5 +7712,7 @@
     "resume_from_task": "COS-02",
     "product_base": "725b8a5ea266bdc562a82aa018902c515758689c",
     "checker": "scripts/check-orchestration-start.py"
-  }
+  },
+  "authorization_scope": "COS-02 reducer, compiler, review artifacts and focused local component tests. The full G6-058 matrix requires separate owner approval.",
+  "implementation_status": "COS-02 implementation in progress. Local Rust scenario results pending."
 }
