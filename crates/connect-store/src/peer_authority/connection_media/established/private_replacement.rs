@@ -2,6 +2,7 @@
 use super::*;
 use crate::connection_control::private_consultation::{active, replacement_lineage};
 
+#[derive(Clone)]
 pub(super) struct PrivateReplacement {
     previous: Arc<NativePrivateConsultationSeal>,
     activation: Arc<NativeReplacementActivation>,
@@ -10,6 +11,22 @@ pub(super) struct PrivateReplacement {
 }
 
 impl PrivateReplacement {
+    pub(super) fn for_credential_refresh(
+        &self,
+        store: &Store,
+        c: &Connection,
+        plan: &NativeCredentialRefreshPlan,
+        attempt: &NativeCredentialRefreshAttempt,
+        dependencies: &[Arc<NativeMediaOrigin>],
+    ) -> Result<Arc<Self>> {
+        let mut next = self.clone();
+        let owner = self.previous.installation_owner()?;
+        next.previous =
+            self.previous
+                .for_credential_refresh(store, c, &owner, plan, attempt, dependencies)?;
+        Ok(Arc::new(next))
+    }
+
     pub(super) fn checked_route(
         &self,
         store: &Store,
@@ -19,10 +36,9 @@ impl PrivateReplacement {
         owner: &Arc<InstallationOwnership>,
     ) -> Result<CheckedFacts> {
         self.previous.require_original(store, c, owner)?;
-        let candidate = self.activation.origin();
+        let candidate = self.previous.credential_origin(self.activation.origin());
         let member = |origin: &NativeMediaOrigin| {
-            Arc::ptr_eq(&origin.metadata, &candidate.metadata)
-                || origin.connection_id() == self.retained
+            origin.is_same_rtp_incarnation(candidate) || origin.connection_id() == self.retained
         };
         if !member(target)
             || source.is_some_and(|source| {
@@ -107,7 +123,7 @@ impl PrivateReplacement {
 
         let resolve = |origin: &NativeMediaOrigin| {
             check_original_runtime(origin, owner)?;
-            if Arc::ptr_eq(&origin.metadata, &candidate.metadata) {
+            if origin.is_same_rtp_incarnation(candidate) {
                 if let Some(facts) = &pending {
                     return Ok(facts.clone());
                 }

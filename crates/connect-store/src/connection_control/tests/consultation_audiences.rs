@@ -2,6 +2,7 @@
 use super::*;
 use crate::NativeMediaOrigin;
 use std::sync::Arc;
+mod credential_refresh;
 pub(super) fn candidate(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,

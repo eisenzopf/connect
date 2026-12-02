@@ -4,6 +4,7 @@ use crate::canonical_media::consultation::{AudienceInvocation, AudienceRead};
 use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal, NativeReturnRead};
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
+mod credential_refresh;
 mod sip;
 
 type Pair = (ConnectionId, Option<ConnectionId>);
@@ -12,7 +13,7 @@ pub(in crate::canonical_media) type Groups = BTreeMap<ConnectionId, Vec<Arc<Priv
 
 #[derive(Clone)]
 enum Physical {
-    Signed(Weak<Connection>),
+    Signed(Arc<credential_refresh::SignedMember>),
     InitialSip(Weak<crate::initial_telephone::policy::Leg>),
     EstablishedSip(Weak<crate::telephone_replacement::media::Policy>),
 }
@@ -26,27 +27,21 @@ struct Member {
 impl Member {
     fn new(connection: &Arc<Connection>) -> Self {
         Self {
-            physical: Physical::Signed(Arc::downgrade(connection)),
+            physical: Physical::Signed(Arc::new(credential_refresh::SignedMember::new(connection))),
             retired: connection.private_audio_retired.clone(),
         }
     }
 
     fn native(&self) -> Option<Arc<Connection>> {
         match &self.physical {
-            Physical::Signed(connection) => connection.upgrade(),
+            Physical::Signed(connection) => connection.selected(),
             _ => None,
         }
     }
 
     fn registered(&self, policy: &Policy, id: &ConnectionId) -> bool {
         match &self.physical {
-            Physical::Signed(connection) => policy.entries.snapshot().is_ok_and(|entries| {
-                connection.upgrade().is_some_and(|owned| {
-                    entries
-                        .get(id)
-                        .is_some_and(|live| Arc::ptr_eq(live, &owned))
-                })
-            }),
+            Physical::Signed(connection) => connection.registered(policy, id),
             Physical::InitialSip(leg) => policy
                 .initial_target(id)
                 .ok()
@@ -68,7 +63,7 @@ impl Member {
     ) -> ControlResult<()> {
         match &self.physical {
             Physical::Signed(connection) => {
-                let connection = connection.upgrade().ok_or(StreamControlError::Authority)?;
+                let connection = connection.selected().ok_or(StreamControlError::Authority)?;
                 policy.scope(scope, connection.as_ref())
             }
             Physical::InitialSip(leg) if transport == Transport::Sip && leg.strong_count() > 0 => {
@@ -88,6 +83,7 @@ impl Member {
 enum PrivateRoute {
     Signed(Route),
     Sip(sip::Route),
+    Credentials(Arc<Vec<PrivateRoute>>),
 }
 
 impl PrivateRoute {
@@ -97,6 +93,7 @@ impl PrivateRoute {
                 route.lease.epoch.store.current() && !route.selection.is_retired()
             }
             Self::Sip(route) => route.packet.ready(),
+            Self::Credentials(routes) => routes.iter().any(Self::ready),
         }
     }
 
@@ -104,6 +101,7 @@ impl PrivateRoute {
         match self {
             Self::Signed(route) => route.authority.retire(),
             Self::Sip(route) => route.packet.retire(),
+            Self::Credentials(routes) => routes.iter().for_each(Self::retire),
         }
     }
 
@@ -111,6 +109,7 @@ impl PrivateRoute {
         match self {
             Self::Signed(route) => route.selection.is_retired(),
             Self::Sip(route) => route.packet.port_retired(),
+            Self::Credentials(routes) => routes.iter().all(Self::port_retired),
         }
     }
 
@@ -118,6 +117,7 @@ impl PrivateRoute {
         match self {
             Self::Signed(route) => route.authority.is_terminal(),
             Self::Sip(route) => route.packet.is_terminal(),
+            Self::Credentials(routes) => routes.iter().all(Self::is_terminal),
         }
     }
 }
@@ -195,19 +195,7 @@ impl PrivateGroup {
                 .then_some(route)
             })
             .ok_or(StreamControlError::Authority)?;
-        match route {
-            PrivateRoute::Signed(route) => {
-                let packet = route
-                    .authority
-                    .admit()
-                    .map_err(|_| StreamControlError::Authority)?;
-                if !route.lease.epoch.current() || !packet.matches(transport, binding, source) {
-                    return Err(StreamControlError::Authority);
-                }
-                Ok(route.lease.clone())
-            }
-            PrivateRoute::Sip(route) => route.packet.admit(scope, source, transport, binding),
-        }
+        credential_refresh::admit(route, scope, source, transport, binding)
     }
 }
 
@@ -878,6 +866,7 @@ impl Policy {
                 PrivateRoute::Sip(route) => {
                     PrivateRoute::Sip(route.renew(&self.store, &group.seal)?)
                 }
+                PrivateRoute::Credentials(_) => route.clone(),
             };
             routes.insert((target.clone(), source.clone()), renewed);
         }
@@ -1156,6 +1145,7 @@ fn private_route(
             cut: Some(cut.clone()),
             restore: Some(restoration.clone()),
             successor: SuccessorFence::default(),
+            credential: Default::default(),
         }),
         expires_at,
     });

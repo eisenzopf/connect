@@ -251,7 +251,7 @@ fn validate_with_expiry(
             private_actors.push((identity.clone(), vec![actor]));
             continue;
         }
-        let current:Option<(String,i64,i64,Vec<u8>)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key FROM connections v
+        let current:Option<(String,i64,i64,Vec<u8>,String)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key,k.id FROM connections v
              JOIN connection_offers mapping ON mapping.connection_id=v.id
              JOIN native_connection_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0
              JOIN native_admission_sources n ON n.operation_record_id=life.operation_record_id
@@ -268,18 +268,18 @@ fn validate_with_expiry(
              JOIN sessions s ON s.id=v.session_id AND s.state IN ('accepted','ready','active')
              JOIN conversations room ON room.id=s.conversation_id AND room.closed=0
              WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND mapping.runtime_connection_id=?5 AND v.observed_runtime_id=?6 AND v.session_id=?7 AND v.state IN ('ready','active')
-             AND n.credential_id=?9 AND n.key_id=?10 AND ep.id=?11 AND ep.device_id=?12 AND d.kind=?13 AND d.platform=?14 AND key.algorithm=?15
+             AND (n.credential_id=?9 OR EXISTS(SELECT 1 FROM native_original_admission_sources original WHERE original.operation_record_id=n.operation_record_id AND original.attempt_runtime=n.attempt_runtime AND original.credential_id=?9) OR EXISTS(SELECT 1 FROM native_media_credential_bindings prior WHERE prior.parent_record_id=n.operation_record_id AND prior.runtime_epoch=n.attempt_runtime AND prior.state='applied' AND prior.credential_id=?9)) AND n.key_id=?10 AND ep.id=?11 AND ep.device_id=?12 AND d.kind=?13 AND d.platform=?14 AND key.algorithm=?15
              AND (?16=0 OR (EXISTS(SELECT 1 FROM json_each(ep.capabilities_json) WHERE value='audio')
              AND EXISTS(SELECT 1 FROM json_each(s.media) WHERE value='audio')))").map_err(|_|Error::storage())?.query_row(
             params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,original.runtime_connection_id,store.runtime_epoch(),session,crate::now(),original.credential_id,original.key_id,original.endpoint_id,original.device_id,original.device_kind,original.device_platform,original.key_algorithm,purpose.media()],
-            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
         ).optional().map_err(|_|Error::storage())?;
-        let (identity, credential_expiry, key_expiry, public_key) =
+        let (identity, credential_expiry, key_expiry, public_key, credential) =
             current.ok_or_else(Error::forbidden)?;
         if hex::encode(Sha256::digest(&public_key)) != original.public_key_sha256 {
             return Err(Error::forbidden());
         }
-        let actor = crate::identity::actor_from_connection(c, &original.credential_id)?;
+        let actor = crate::identity::actor_from_connection(c, &credential)?;
         if purpose.media() {
             actor.require("connection.offer")?;
         }

@@ -2,10 +2,12 @@
 use super::*;
 use crate::connection_control::private_consultation::active;
 use std::sync::Weak;
+mod credential_refresh;
 
 /// Original durable Started invitation and its exact captured audience.
 /// This is control metadata. It owns neither SQL nor the original Writer,
 /// and cannot publish a route until the host stages the actual Core cut.
+#[derive(Clone)]
 pub struct NativePrivateConsultationSeal {
     owner: Weak<InstallationOwnership>,
     record: String,
@@ -16,6 +18,7 @@ pub struct NativePrivateConsultationSeal {
     pub(super) selection: String,
     pub(super) audience: String,
     members: BTreeSet<String>,
+    credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
 }
 
 impl NativePrivateConsultationSeal {
@@ -65,9 +68,41 @@ impl NativePrivateConsultationSeal {
             selection: selection.into(),
             audience,
             members,
+            credential_origins: Default::default(),
         };
         sealed.current(store, c, owner)?;
         Ok(sealed)
+    }
+
+    pub(super) fn credential_origin<'a>(
+        &'a self,
+        original: &'a NativeMediaOrigin,
+    ) -> &'a NativeMediaOrigin {
+        self.credential_origins
+            .get(original.connection_id())
+            .map(AsRef::as_ref)
+            .unwrap_or(original)
+    }
+
+    pub fn depends_on_connection(&self, connection: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.selection)
+            .ok()
+            .is_some_and(|selection| {
+                selection["private"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(std::iter::once(&selection["remote"]))
+                    .any(|member| member["connection_id"].as_str() == Some(connection))
+            })
+    }
+
+    pub fn retains_remote_connection(&self, connection: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.selection)
+            .ok()
+            .is_some_and(|selection| {
+                selection["remote"]["connection_id"].as_str() == Some(connection)
+            })
     }
 
     pub fn record_id(&self) -> &str {
@@ -75,7 +110,10 @@ impl NativePrivateConsultationSeal {
     }
 
     pub(crate) fn installation_owner(&self) -> Result<Arc<InstallationOwnership>> {
-        self.owner.upgrade().filter(|owner| owner.current()).ok_or_else(Error::forbidden)
+        self.owner
+            .upgrade()
+            .filter(|owner| owner.current())
+            .ok_or_else(Error::forbidden)
     }
 
     /// Check the exact original reciprocal pair before creating any private
@@ -240,6 +278,28 @@ impl NativePrivateConsultationSeal {
                 continue;
             }
             keys.insert(Key::new("connection", connection, None));
+            let credential = if let Some(origin) = self.credential_origins.get(connection) {
+                Some((
+                    origin
+                        .binding
+                        .credentials
+                        .last()
+                        .ok_or_else(Error::forbidden)?
+                        .clone(),
+                    origin.offer_record_id().to_owned(),
+                    origin.credential_epoch(),
+                ))
+            } else {
+                c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM native_media_credential_bindings b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM native_admission_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
+            };
+            if let Some((credential, parent, epoch)) = &credential {
+                keys.insert(Key::new("credential", credential, None));
+                keys.insert(Key::new(
+                    "credential-epoch",
+                    parent,
+                    Some(&epoch.to_string()),
+                ));
+            }
             for (relation, field) in [
                 ("credential", "credential_id"),
                 ("signing-key", "key_id"),
@@ -247,6 +307,9 @@ impl NativePrivateConsultationSeal {
                 ("endpoint", "endpoint_id"),
                 ("participant", "participant_id"),
             ] {
+                if relation == "credential" && credential.is_some() {
+                    continue;
+                }
                 if let Some(id) = binding[field].as_str() {
                     keys.insert(Key::new(relation, id, None));
                 }

@@ -804,16 +804,18 @@ fn installed_private_endpoints(f: &Fixture) -> usize {
 #[tokio::test]
 async fn production_disjoint_private_consultations_preserve_each_others_audio_and_return_independently(
 ) {
-    disjoint_private_consultations(false).await;
+    disjoint_private_consultations(false, false).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn production_private_candidate_revocation_stops_exact_audio_keeps_disjoint_public_route() {
-    disjoint_private_consultations(true).await;
+    disjoint_private_consultations(true, false).await;
 }
 
-async fn disjoint_private_consultations(revoke_second_candidate: bool) {
+mod credential_refresh;
+
+async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
     let codecs::Running {
         f,
         mut clients,
@@ -949,6 +951,21 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool) {
             }
         })
         .await;
+    }
+    if refresh_private {
+        credential_refresh::rotate(&f, &mut peers, PA).await;
+        credential_refresh::rotate(&f, &mut peers, CA).await;
+        credential_refresh::rotate(&f, &mut peers, CB).await;
+        for (source, receiver, name) in [
+            (PA, CA, "credential-refreshed-private-a"),
+            (CA, PA, "credential-refreshed-private-a-reverse"),
+            (PB, CB, "credential-refreshed-private-b"),
+            (CB, PB, "credential-refreshed-private-b-reverse"),
+        ] {
+            probe(&mut peers, source, &[receiver], name).await;
+        }
+        #[cfg(feature = "test-support")]
+        assert_eq!(installed_private_endpoints(&f), 4);
     }
     for (receiver, own_candidate, other_candidate) in [
         (PA, Some(CA), CB),
