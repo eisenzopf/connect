@@ -107,7 +107,7 @@ pub(in super::super) async fn through_private_activation(
                     let frame=unpack_rtp_datagram(&bytes).unwrap();
                     assert_eq!(frame.stream_local_id,retained.handle);
                     if pcmu_marker::payload_has_tone(&frame.rtp.payload,ORIGINAL) {
-                        left.record(Instant::now(),frame.rtp.ssrc,frame.rtp.sequence_number);
+                        left.record(Instant::now(),frame.rtp.ssrc,frame.rtp.sequence_number,frame.rtp.timestamp);
                     }
                 }
                 received=incumbent.client.receive_native_media_datagram()=>{
@@ -115,7 +115,7 @@ pub(in super::super) async fn through_private_activation(
                     let frame=unpack_rtp_datagram(&bytes).unwrap();
                     assert_eq!(frame.stream_local_id,incumbent.handle);
                     if pcmu_marker::payload_has_tone(&frame.rtp.payload,RETAINED) {
-                        right.record(Instant::now(),frame.rtp.ssrc,frame.rtp.sequence_number);
+                        right.record(Instant::now(),frame.rtp.ssrc,frame.rtp.sequence_number,frame.rtp.timestamp);
                     }
                 }
             }

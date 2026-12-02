@@ -25,19 +25,29 @@ const RETAINED: usize = 32;
 const ORIGINAL: usize = 8;
 const SUCCESSOR: usize = 4;
 
-#[derive(Default)]
 struct Heard {
     times: Vec<Instant>,
     packets: BTreeSet<(u32, u16)>,
+    rtp: Vec<(u32, u16, u32)>,
+}
+impl Default for Heard {
+    fn default() -> Self {
+        Self {
+            times: Vec::new(),
+            packets: BTreeSet::new(),
+            rtp: Vec::with_capacity(1800),
+        }
+    }
 }
 impl Heard {
-    fn record(&mut self, at: Instant, ssrc: u32, sequence: u16) {
+    fn record(&mut self, at: Instant, ssrc: u32, sequence: u16, timestamp: u32) {
         assert!(
             self.packets.insert((ssrc, sequence)),
             "duplicate marked RTP packet"
         );
         assert!(self.times.len() < 1800);
         self.times.push(at);
+        self.rtp.push((ssrc, sequence, timestamp));
     }
     fn first(&self) -> Instant {
         *self.times.first().expect("missing first speaker marker")
@@ -54,11 +64,17 @@ impl Heard {
     }
 }
 
-fn emit(peer: &mut Peer, marker: usize, ssrc: u32) {
+struct Submitted {
+    at: Instant,
+    rtp: (u32, u16, u32),
+}
+
+fn emit(peer: &mut Peer, marker: usize, ssrc: u32) -> Submitted {
     peer.sequence += 1;
     let body = (0..160)
         .map(|i| if i % marker < marker / 2 { 0x80 } else { 0 })
         .collect::<Vec<_>>();
+    let timestamp = (peer.clock.elapsed().as_micros() * 8 / 1000) as u32;
     let packet = pack_rtp_datagram(&RtpDatagram {
         flags: 0,
         stream_local_id: peer.handle,
@@ -67,12 +83,37 @@ fn emit(peer: &mut Peer, marker: usize, ssrc: u32) {
             payload: body.into(),
             payload_type: 0,
             sequence_number: peer.sequence as u16,
-            timestamp: (peer.clock.elapsed().as_micros() * 8 / 1000) as u32,
+            timestamp,
             ssrc,
         },
     })
     .unwrap();
     peer.client.send_native_media_datagram(&packet).unwrap();
+    Submitted {
+        at: Instant::now(),
+        rtp: (ssrc, peer.sequence as u16, timestamp),
+    }
+}
+
+fn old_gap_receipt(direction: &str, heard: &Heard, sent: &[Submitted], anchor: Instant) {
+    let us = |at: Instant| at.saturating_duration_since(anchor).as_micros();
+    let Some((index, pair)) = heard
+        .times
+        .windows(2)
+        .enumerate()
+        .max_by_key(|(_, p)| p[1] - p[0])
+    else {
+        return;
+    };
+    let within = sent
+        .iter()
+        .filter(|p| p.at > pair[0] && p.at < pair[1])
+        .collect::<Vec<_>>();
+    let largest_send = sent.windows(2).max_by_key(|p| p[1].at - p[0].at);
+    eprintln!("SIP old-gap {direction} gap_us={} capture_us={}-{} received_rtp={:?}->{:?} source_submissions={} source_in_gap={} source_first_in_gap={:?} source_last_in_gap={:?} largest_source_gap={:?}",
+        (pair[1]-pair[0]).as_micros(),us(pair[0]),us(pair[1]),heard.rtp[index],heard.rtp[index+1],sent.len(),within.len(),
+        within.first().map(|p|(us(p.at),p.rtp)),within.last().map(|p|(us(p.at),p.rtp)),
+        largest_send.map(|p|((p[1].at-p[0].at).as_micros(),us(p[0].at),us(p[1].at),p[0].rtp,p[1].rtp)));
 }
 
 fn original_appearance(db: &rusqlite::Connection, operation: &str) -> (Option<String>, bool) {
@@ -98,6 +139,7 @@ pub(super) async fn exercise(
     route: &str,
     revoke: bool,
 ) {
+    let anchor = Instant::now();
     let record: String = db.query_row(
         "SELECT record_id FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",
         [operation], |row| row.get(0),
@@ -108,7 +150,9 @@ pub(super) async fn exercise(
         .original_sip_cut_observation_for_test(&record)
         .unwrap();
     assert!(!cut.committed());
+    let prepared_observed = Instant::now();
     let writer = projection_recovery::hold_original(f, operation);
+    let projection_held = Instant::now();
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
     let control = async {
@@ -156,6 +200,10 @@ pub(super) async fn exercise(
         let mut old_receive = Heard::default();
         let mut new_publish = Heard::default();
         let mut new_receive = Heard::default();
+        let mut submitted_retained = Vec::with_capacity(1800);
+        let mut submitted_original = Vec::with_capacity(1800);
+        let mut ready_at = None;
+        let mut longest_sip_send = (anchor, Duration::ZERO);
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (retained, rest) = peers.split_at_mut(1);
@@ -172,9 +220,13 @@ pub(super) async fn exercise(
                 biased;
                 restored = &mut done_rx => break restored.unwrap(),
                 _ = tick.tick() => {
-                    emit(retained, RETAINED, 0x47368000);
-                    if !cut.committed() { emit(original, ORIGINAL, 0x47368001); }
+                    assert!(submitted_retained.len() < 1800);
+                    submitted_retained.push(emit(retained, RETAINED, 0x47368000));
+                    if !cut.committed() { submitted_original.push(emit(original, ORIGINAL, 0x47368001)); }
+                    let sip_send_started = Instant::now();
                     phone.send_rtp_marker(payload, SUCCESSOR).await;
+                    let elapsed = sip_send_started.elapsed();
+                    if elapsed > longest_sip_send.1 { longest_sip_send = (sip_send_started, elapsed); }
                 }
                 incoming = retained.client.receive_native_media_datagram() => {
                     let bytes = incoming.unwrap();
@@ -184,10 +236,10 @@ pub(super) async fn exercise(
                     let now = Instant::now();
                     if pcmu_marker::payload_has_tone(bytes, ORIGINAL) {
                         assert!(new_publish.times.is_empty(), "old speaker replayed after the new speaker");
-                        old_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number);
+                        old_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                     } else if pcmu_marker::payload_has_tone(bytes, SUCCESSOR) {
                         assert!(cut.committed(), "private SIP speaker entered programme before the cut");
-                        new_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number);
+                        new_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                     }
                     assert!(!pcmu_marker::payload_has_tone(bytes, RETAINED), "retained speaker heard its own marker");
                 }
@@ -197,7 +249,7 @@ pub(super) async fn exercise(
                             let packet = unpack_rtp_datagram(&bytes).unwrap();
                             assert_eq!(packet.stream_local_id, original.handle);
                             if pcmu_marker::payload_has_tone(&packet.rtp.payload, RETAINED) {
-                                old_receive.record(Instant::now(), packet.rtp.ssrc, packet.rtp.sequence_number);
+                                old_receive.record(Instant::now(), packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                             }
                         }
                         Err(_) if cut.committed() => old_packets_left = false,
@@ -216,13 +268,15 @@ pub(super) async fn exercise(
                             assert!(cut.committed(), "private candidate heard programme before the cut");
                             let seq = u16::from_be_bytes([buffer[2], buffer[3]]);
                             let ssrc = u32::from_be_bytes(buffer[8..12].try_into().unwrap());
-                            new_receive.record(Instant::now(), ssrc, seq);
+                            let timestamp = u32::from_be_bytes(buffer[4..8].try_into().unwrap());
+                            new_receive.record(Instant::now(), ssrc, seq, timestamp);
                         }
                     }
                 }
             }
             if old_publish.times.len() >= 12 && old_receive.times.len() >= 12 {
                 if let Some(ready) = ready_tx.take() {
+                    ready_at = Some(Instant::now());
                     ready.send(()).unwrap();
                 }
             }
@@ -233,6 +287,31 @@ pub(super) async fn exercise(
             cut.committed(),
         );
         let cut_time = at_cut.expect("missing physical Core cut");
+        // Bounded in-memory observations only during media. Print both old
+        // directions before either assertion can hide the other receipt.
+        let us = |at: Instant| at.saturating_duration_since(anchor).as_micros();
+        eprintln!("SIP programme timeline prepared_observed_us={} projection_held_us={} old_duplex_ready_us={:?} cut_first_observed_us={} completed_observation_us={} longest_sip_send_start_us={} longest_sip_send_us={}",
+            us(prepared_observed),us(projection_held),ready_at.map(|at| us(at)),us(cut_time),us(restored),us(longest_sip_send.0),longest_sip_send.1.as_micros());
+        old_gap_receipt(
+            "original-to-retained",
+            &old_publish,
+            &submitted_original,
+            anchor,
+        );
+        old_gap_receipt(
+            "retained-to-original",
+            &old_receive,
+            &submitted_retained,
+            anchor,
+        );
+        for (direction, previous, current) in [
+            ("sip-to-native", &old_publish, &new_publish),
+            ("native-to-sip", &old_receive, &new_receive),
+        ] {
+            eprintln!("SIP held projection {direction} old={} new={} transition_ms={} old_gap_us={} gap_ms={} tail_ms={} held_after_cut_ms={}",
+                previous.times.len(),current.times.len(),current.first().saturating_duration_since(previous.last()).as_millis(),previous.max_gap().as_micros(),current.max_gap().as_millis(),
+                restored.saturating_duration_since(current.last()).as_millis(),restored.saturating_duration_since(cut_time).as_millis());
+        }
         // The local decoded-media clean-gap limit is 220 ms. The one handoff
         // transition in the retained speaker sequence has its separate 1s limit.
         let clean = Duration::from_millis(220);
@@ -242,10 +321,11 @@ pub(super) async fn exercise(
         ] {
             let cut_gap = current.first().saturating_duration_since(previous.last());
             let tail = restored.saturating_duration_since(current.last());
-            eprintln!("SIP held projection {direction} old={} new={} transition_ms={} gap_ms={} tail_ms={} held_after_cut_ms={}",
-                previous.times.len(),current.times.len(),cut_gap.as_millis(),current.max_gap().as_millis(),
-                tail.as_millis(),restored.saturating_duration_since(cut_time).as_millis());
-            assert!(previous.max_gap() <= clean);
+            assert!(
+                previous.max_gap() <= clean,
+                "{direction}: original programme gap {:?}",
+                previous.max_gap()
+            );
             assert!(
                 current.times.len() >= 200,
                 "insufficient marked audio while the writer was held"
