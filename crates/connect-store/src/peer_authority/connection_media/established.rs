@@ -590,10 +590,19 @@ impl Store {
         let source = source
             .map(|origin| attempt.rtp_origin(plan, origin))
             .transpose()?;
+        let private_dependency_rotates = incumbent.is_some_and(|seal| {
+            (seal.private.is_some() || seal.private_replacement.is_some())
+                && dependencies.iter().any(|origin| {
+                    plan.targets()
+                        .iter()
+                        .any(|target| Arc::ptr_eq(target.next(), origin))
+                })
+        });
         if target.rtp_credential_projection.is_none()
             && source
                 .as_ref()
                 .is_none_or(|origin| origin.rtp_credential_projection.is_none())
+            && !private_dependency_rotates
         {
             return Err(Error::forbidden());
         }

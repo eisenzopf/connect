@@ -295,29 +295,29 @@ async fn worker(
         .store
         .prepare_native_credential_refresh(&plan, &grant.proof, refresh.refresh_id())
         .map_err(store_error)?;
-    let staged_rtp = match runtime.media.stage_credential_rtp(
-        &runtime.core,
-        &plan,
-        &attempt,
-        &grant.proof,
-        rtp_owners,
-    ) {
-        Ok(staged) if staged.is_ready() => staged,
-        Ok(_) => {
-            runtime
-                .media
-                .store
-                .record_native_credential_refresh_stopped(&attempt, false)
-                .map_err(store_error)?;
+    let staged = (|| {
+        let public = runtime
+            .media
+            .stage_credential_rtp(&runtime.core, &plan, &attempt, &grant.proof, &rtp_owners)
+            .map_err(store_error)?;
+        let private = runtime
+            .media
+            .stage_private_credential_routes(&rtp_owners, &plan, &attempt, &grant.proof)
+            .map_err(|_| DispatchError::Authority)?;
+        if !public.is_ready() || !private.is_ready() {
             return Err(DispatchError::Authority);
         }
+        Ok((public, private))
+    })();
+    let (staged_rtp, staged_private) = match staged {
+        Ok(staged) => staged,
         Err(error) => {
             runtime
                 .media
                 .store
                 .record_native_credential_refresh_stopped(&attempt, false)
                 .map_err(store_error)?;
-            return Err(store_error(error));
+            return Err(error);
         }
     };
     refresh.mark_media_transition_started();
@@ -411,6 +411,7 @@ async fn worker(
         .install_successors(&pairs)
         .map_err(|_| DispatchError::Authority)?;
     staged_rtp.finish();
+    staged_private.finish();
     for ((_, next), result) in pairs.iter().zip(results) {
         let id = ConnectionId::from_string(next.origin.runtime_connection_id());
         result.install_data_origin()?;

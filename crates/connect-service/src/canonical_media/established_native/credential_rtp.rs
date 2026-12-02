@@ -76,11 +76,11 @@ impl Policy {
         plan: &NativeCredentialRefreshPlan,
         attempt: &NativeCredentialRefreshAttempt,
         proof: &PeerAuthorityGuard,
-        owners: BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,
+        owners: &BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,
     ) -> connect_protocol::Result<StagedCredentialRtp> {
         let mut staged = StagedCredentialRtp {
             policy: self.clone(),
-            owners,
+            owners: owners.clone(),
             routes: Vec::new(),
         };
         let mut selected = BTreeSet::new();
