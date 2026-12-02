@@ -450,6 +450,21 @@ impl Service {
             )
     }
 
+    /// Observe the exact old and new installed route epochs in Native→SIP,
+    /// SIP→Native order. This exposes no packet authority or new admission.
+    #[cfg(feature = "test-support")]
+    pub fn canonical_sip_credential_epochs_for_test(
+        &self,
+        native_connection_id: &str,
+        sip_runtime_connection_id: &str,
+    ) -> Result<[(bool, bool); 2]> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .staged_sip_credential_epochs_for_test(native_connection_id, sip_runtime_connection_id)
+    }
+
     /// Observe only the actual installed old and successor packet epochs.
     #[cfg(feature = "test-support")]
     pub fn canonical_native_publisher_credential_epochs_for_test(

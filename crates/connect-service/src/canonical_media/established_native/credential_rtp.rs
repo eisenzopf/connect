@@ -1,5 +1,5 @@
 //! Stage selected RTP permission on both sides of one Core credential change.
-use super::super::credential_refresh::RtpCredentialOwner;
+use super::super::{credential_refresh::RtpCredentialOwner, sip_installed::StagedSipRoute};
 use super::*;
 use connect_store::{
     NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan, PeerAuthorityGuard,
@@ -10,6 +10,7 @@ pub(crate) struct StagedCredentialRtp {
     policy: Arc<Policy>,
     owners: BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,
     routes: Vec<StagedOrdinaryRtp>,
+    sip: Vec<StagedSipRoute>,
 }
 
 impl StagedCredentialRtp {
@@ -20,14 +21,16 @@ impl StagedCredentialRtp {
     }
 
     pub(crate) fn is_ready(&self) -> bool {
-        self.routes
-            .iter()
-            .flat_map(|entry| &entry.inserted)
-            .all(|(_, _, route)| {
-                route.lease.epoch.live()
-                    && route.lease.epoch.store.current()
-                    && !route.selection.is_retired()
-            })
+        self.sip.iter().all(StagedSipRoute::ready)
+            && self
+                .routes
+                .iter()
+                .flat_map(|entry| &entry.inserted)
+                .all(|(_, _, route)| {
+                    route.lease.epoch.live()
+                        && route.lease.epoch.store.current()
+                        && !route.selection.is_retired()
+                })
     }
 }
 
@@ -82,6 +85,7 @@ impl Policy {
             policy: self.clone(),
             owners: owners.clone(),
             routes: Vec::new(),
+            sip: Vec::new(),
         };
         let mut selected = BTreeSet::new();
         for (id, owner) in &staged.owners {
@@ -97,6 +101,18 @@ impl Policy {
             selected.insert((session, id.clone(), None));
         }
         for (session, target, source) in selected {
+            if let Some(source) = source.as_ref() {
+                let rotating = match (staged.owners.get(&target), staged.owners.get(source)) {
+                    (Some(owner), None) => Some((owner, source)),
+                    (None, Some(owner)) => Some((owner, &target)),
+                    _ => None,
+                };
+                if let Some((owner, peer)) = rotating {
+                    staged.sip.extend(self.stage_sip_credential_routes(
+                        core, plan, attempt, proof, owner, &session, peer, &target, source,
+                    )?);
+                }
+            }
             let Some(targets) = self.credential_rtp_versions(&staged.owners, &target)? else {
                 continue;
             };

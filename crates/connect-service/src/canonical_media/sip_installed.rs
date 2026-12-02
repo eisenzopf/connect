@@ -48,6 +48,7 @@ struct Epoch {
 pub(super) enum Visibility {
     Managed(PeerCutPublication),
     Control(Arc<AtomicBool>),
+    Credential(Arc<dyn PacketEpoch>),
     Private {
         start: PeerCutPublication,
         alive: Arc<AtomicBool>,
@@ -60,6 +61,7 @@ impl Visibility {
         match self {
             Self::Managed(publication) => publication.is_published(),
             Self::Control(publication) => publication.load(Ordering::Acquire),
+            Self::Credential(epoch) => epoch.current(),
             Self::Private { start, alive, exit } => {
                 start.is_published()
                     && alive.load(Ordering::Acquire)
@@ -83,7 +85,9 @@ impl Epoch {
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
-        self.ready() && self.cut.as_ref().is_none_or(Visibility::published) && self.credential.current()
+        self.ready()
+            && self.cut.as_ref().is_none_or(Visibility::published)
+            && self.credential.current()
     }
 }
 

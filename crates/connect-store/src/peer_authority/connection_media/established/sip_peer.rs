@@ -69,6 +69,14 @@ impl Store {
                 checked.captured.expires_at,
                 checked.may_subscribe,
             )
+        } else if let Some(handoff) = handoff_cut::HandoffSeal::settled(self, c, origin, owner)? {
+            let checked = handoff.checked_route(self, c, origin, None, owner)?;
+            (
+                checked.target,
+                checked.scopes,
+                checked.captured.expires_at,
+                checked.may_subscribe,
+            )
         } else {
             ordinary_origin(self, c, origin)?;
             let (view, _, scopes, expires_at) =
