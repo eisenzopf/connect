@@ -25,6 +25,7 @@ from lib.native_matrix_process import NativeOwner, publish
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = 'docs/evidence/gate-6/final-system-verification-inventory.json'
 TARGETS = ('gate6_replacement_video', 'gate6_canonical_runtime', 'gate6_canonical_webtransport')
+DEDICATED = ('gate6_enrollment', 'ephemeral_canonical')
 FIREFOX = 'actual_firefox_public_av_advances_before_first_original_completed_and_activated'
 DIAGNOSTIC = 'ephemeral_established_six_source_av_survives_full_production_diagnostic_sink'
 CRASH = 'production_sigkill_native_answer_before_confirmation_never_becomes_ready_eddsa'
@@ -54,28 +55,40 @@ def scheduled_cases(inventory):
     for group in inventory['serial_system_checks']:
         for case in group['cases']:
             target = group['target']
-            if target in TARGETS and case != FIREFOX:
+            firefox = target == 'gate6_replacement_video' and case.rsplit('::', 1)[-1] == FIREFOX
+            if target in TARGETS and not firefox:
                 selected[target].append(case)
-            else:
+            elif target in DEDICATED or firefox:
                 excluded.append({'target': target, 'case': case})
+            else:
+                raise ValueError(f'Unhandled serial component target {target}')
     for target, cases in selected.items():
         if not cases or len(set(cases)) != len(cases):
             raise ValueError(f'Empty or ambiguous inventory for {target}')
     return selected, excluded
 
 
-def list_cases(binary, root, ignored=False):
+def list_cases(binary, root, scratch, ignored=False):
+    scratch.mkdir(mode=0o700)
     command = [str(binary), '--list']
     if ignored:
         command.append('--ignored')
-    listing = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=30, cwd=root, check=True).stdout
-    return set(re.findall(r'^(\S+): test$', listing, re.M))
+    log = scratch / 'listing.log'
+    owner = NativeOwner(command, scratch / 'owner', log, cwd=root,
+                        env=dict(os.environ, TMPDIR=str(scratch), RUST_MIN_STACK='8388608'))
+    try:
+        code, timed_out = wait_case(owner, 30)
+    finally:
+        custody, interrupted = close_original(owner)
+    drained = group_drained(owner.pid)
+    if timed_out or code != 0 or interrupted or not fully_joined(custody, drained):
+        raise RuntimeError(f'Could not join the original libtest selector listing: {custody}')
+    return set(re.findall(r'^(\S+): test$', log.read_text(), re.M))
 
 
-def resolve_cases(binary, root, requested):
-    available = list_cases(binary, root)
-    ignored = list_cases(binary, root, ignored=True)
+def resolve_cases(binary, root, requested, scratch):
+    available = list_cases(binary, root, scratch / 'all')
+    ignored = list_cases(binary, root, scratch / 'ignored', ignored=True)
     exact = []
     for case in requested:
         found = [name for name in available if name == case or name.endswith('::' + case)]
@@ -161,6 +174,33 @@ def archive_diagnostic(log, scratch, output, binary_sha256):
             and group_drained(receipt['process_group']))
 
 
+def firefox_group_joined(output):
+    fixture = output / 'fixture'
+    capture = json.loads((fixture / 'capture.json').read_text())
+    if not capture['complete'] or capture['stage'] != 'after-original-cleanup-attempts':
+        return False
+    entries = {entry['name']: entry for entry in capture['files']}
+    names = ('original-browser-owner.json', 'original-browser-closure.json')
+    for name in names:
+        path = fixture / name
+        row = entries[name]
+        if path.is_symlink() or path.stat().st_size != row['bytes'] or digest(path) != row['sha256']:
+            return False
+    owner, closure = (json.loads((fixture / name).read_text()) for name in names)
+    return (owner['profile'] == 'connect/original-firefox-owner/1'
+            and closure['profile'] == 'connect/original-firefox-closure/1'
+            and owner['observed_while_original_child_live'] is True and owner['pgid_inferred'] is False
+            and type(owner['pid']) is int and owner['pid'] > 1
+            and owner['pid'] == owner['pgid'] == closure['pid'] == closure['pgid']
+            and closure['separate_from_rust_group'] is True and closure['original_cleanup_seconds'] == 5
+            and closure['deadline_renewed'] is False and closure['qualified'] is True
+            and closure['child_wait_returned'] is True and closure['owning_drop_disarmed_at_reap'] is True
+            and closure['exit_success'] is True and closure['exit_code'] == 0
+            and closure['forced'] is False and closure['group_absent'] is True
+            and closure['absence_observed_within_original_cutoff'] is True
+            and group_drained(owner['pgid']))
+
+
 def wait_case(owner, timeout):
     deadline = time.monotonic() + timeout
     while True:
@@ -174,6 +214,29 @@ def wait_case(owner, timeout):
         time.sleep(.03)
 
 
+def close_original(owner):
+    # A second interruption must allow the already-owned supervisor to
+    # finish its join before the caller marks this run stopped.
+    interrupted = False
+
+    def record(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    handlers = {sig: signal.signal(sig, record) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        custody = owner.close()
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+    return custody, interrupted
+
+
+def fully_joined(custody, drained):
+    return (drained and custody['original_supervisor_joined']
+            and custody['original_workers_joined'] and not custody['forced'])
+
+
 def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, root):
     scratch.mkdir(mode=0o700)
     output.mkdir(mode=0o700)
@@ -182,6 +245,9 @@ def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, ro
     environment.pop('CONNECT_G6_CRASH_CAPTURE', None)
     if exact.endswith('::' + CRASH):
         environment['CONNECT_G6_CRASH_CAPTURE'] = str(output / 'native-crash.json')
+    firefox = exact.rsplit('::', 1)[-1] == FIREFOX
+    if firefox:
+        environment['CONNECT_GATE6_CANONICAL_BROWSER_ARTIFACTS'] = str(output)
     command = [str(binary), '--exact', '--test-threads=1', '--nocapture', exact]
     if ignored:
         command.append('--ignored')
@@ -197,12 +263,14 @@ def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, ro
         interrupted = True
         # This test has a distinct child PGID and an original 60s join
         # boundary. Keep that Rust owner live through its original cleanup.
-        if exact.endswith('::' + DIAGNOSTIC):
-            exit_code, timed_out = wait_case(owner, 90)
+        if firefox or exact.endswith('::' + DIAGNOSTIC):
+            remaining = max(0, entered + timeout - time.monotonic())
+            exit_code, timed_out = wait_case(owner, remaining)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         fault = type(error).__name__
     finally:
-        custody = owner.close()
+        custody, late_interrupt = close_original(owner)
+    interrupted = interrupted or late_interrupt
     drained = group_drained(owner.pid)
     log_hash = require_same_copy(log, output / 'test.log')
     nested = True
@@ -221,9 +289,14 @@ def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, ro
         except (KeyError, OSError, ValueError) as error:
             fault = type(error).__name__
             nested = False
+    elif firefox:
+        try:
+            nested = firefox_group_joined(output)
+        except (KeyError, OSError, ValueError) as error:
+            fault = type(error).__name__
+            nested = False
     passed = (exit_code == 0 and PASS.search(result_lines) is not None and not timed_out and not interrupted
-              and fault is None and custody['original_supervisor_joined']
-              and custody['original_workers_joined'] and not custody['forced'] and drained and nested)
+              and fault is None and fully_joined(custody, drained) and nested)
     receipt = {**identity, 'test': exact, 'ignored_selector': ignored,
                'archive_log_sha256': log_hash, 'exit_code': exit_code, 'timed_out': timed_out,
                'interrupted': interrupted, 'fault': fault, 'outer_supervisor_pgid': owner.pid,
@@ -270,6 +343,8 @@ def main():
     output = Path(tempfile.mkdtemp(prefix='final-system-components-', dir=private))
     scratch = Path(tempfile.mkdtemp(prefix='g6058-final-system-components-', dir='/private/tmp'))
     summary = {'source': sources, 'source_lock_sha256': lock, 'inventory_sha256': digest(inventory),
+               'runner_sha256': digest(Path(__file__).resolve()),
+               'owner_sha256': digest(Path(__file__).resolve().parent / 'lib/native_matrix_process.py'),
                'fixture_digests': inputs, 'resolve_only': options.resolve_only, 'excluded': excluded,
                'scratch': str(scratch), 'targets': {}, 'passed': False}
     publish(output / 'summary.json', summary)
@@ -284,8 +359,9 @@ def main():
         binary = seal_binary(entry, target, directory)
         target_record = {'archive': entry, 'cases': [], 'sealed_copy_removed': False}
         summary['targets'][target] = target_record
+        remove_copy = False
         try:
-            resolved = resolve_cases(binary, root, requested)
+            resolved = resolve_cases(binary, root, requested, directory)
             target_record['resolved'] = [{'test': exact, 'ignored': ignored} for exact, ignored in resolved]
             if not options.resolve_only:
                 for index, (exact, ignored) in enumerate(resolved, 1):
@@ -297,12 +373,18 @@ def main():
                     target_record['cases'].append(receipt)
                     publish(output / 'summary.json', summary)
                     print(f'{exact} {"passed" if receipt["passed"] else "failed"}', flush=True)
-                    if (receipt['interrupted'] or receipt['timed_out'] or not receipt['outer_group_drained']
-                            or receipt['custody']['forced'] or not receipt['fixture_child_joined']):
+                    if (receipt['interrupted'] or receipt['timed_out']
+                            or not fully_joined(receipt['custody'], receipt['outer_group_drained'])
+                            or not receipt['fixture_child_joined']):
                         stopped = True
                         break
+            after = digest(binary)
+            target_record['sealed_sha256_after'] = after
+            if after != entry['sha256']:
+                raise ValueError(f'{target} changed during its sealed verification')
+            remove_copy = not stopped
         finally:
-            if not stopped:
+            if remove_copy:
                 binary.unlink()
                 target_record['sealed_copy_removed'] = True
             publish(output / 'summary.json', summary)

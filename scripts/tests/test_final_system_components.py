@@ -30,13 +30,36 @@ class FinalComponentRunnerTests(unittest.TestCase):
     def test_exact_selection_records_ignored_and_refuses_ambiguous_suffix(self):
         items = {'first::nested::run', 'second::nested::run', 'third::runner', 'third::run_only'}
         with patch.object(runner, 'list_cases', side_effect=[items, {'third::run_only'}]):
-            self.assertEqual(runner.resolve_cases('binary', 'root', ['run_only']), [('third::run_only', True)])
+            self.assertEqual(runner.resolve_cases('binary', 'root', ['run_only'], Path('.')), [('third::run_only', True)])
         with patch.object(runner, 'list_cases', side_effect=[items, set()]):
             with self.assertRaisesRegex(ValueError, 'one exact libtest name'):
-                runner.resolve_cases('binary', 'root', ['nested::run'])
+                runner.resolve_cases('binary', 'root', ['nested::run'], Path('.'))
         with patch.object(runner, 'list_cases', side_effect=[items, set()]):
             with self.assertRaisesRegex(ValueError, 'one exact libtest name'):
-                runner.resolve_cases('binary', 'root', ['runn'])
+                runner.resolve_cases('binary', 'root', ['runn'], Path('.'))
+
+    def test_fully_qualified_firefox_stays_in_dedicated_lane(self):
+        groups = [{'target': target, 'cases': ['case']} for target in runner.TARGETS]
+        groups[0]['cases'].append('readiness::representative::' + runner.FIREFOX)
+        included, excluded = runner.scheduled_cases({'serial_system_checks': groups})
+        self.assertEqual(included[runner.TARGETS[0]], ['case'])
+        self.assertEqual(len(excluded), 1)
+        with self.assertRaisesRegex(ValueError, 'Unhandled'):
+            runner.scheduled_cases({'serial_system_checks': groups + [
+                {'target': 'unreviewed', 'cases': ['x']}]})
+
+    def test_selector_listing_has_exact_owned_child_receipt(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            fake = self.fake_test(root, 'libtest', """import subprocess, sys
+assert sys.argv[1:] == ['--list', '--ignored']
+subprocess.run([sys.executable, '-c', 'pass'], check=True)
+print('actual::fully_qualified_case: test')
+""")
+            self.assertEqual(runner.list_cases(fake, root, root / 'list', ignored=True),
+                             {'actual::fully_qualified_case'})
+            receipt = json.loads((root / 'list/owner/owner.json').read_text())
+            self.assertTrue(runner.group_drained(receipt['pid']))
 
     def test_seal_requires_the_archived_digest_and_a_distinct_private_copy(self):
         with tempfile.TemporaryDirectory() as path:
