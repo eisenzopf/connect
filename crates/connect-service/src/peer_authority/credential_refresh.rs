@@ -165,6 +165,23 @@ pub(super) async fn refresh(
     }
     rx.await.map_err(|_| DispatchError::Closed)?
 }
+async fn join_refresh_admission<T>(
+    mut admission: tokio::task::JoinHandle<connect_protocol::Result<T>>,
+    wait: &AuthorityWait,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> Result<T, DispatchError> {
+    tokio::select! { biased;
+        result = &mut admission => result.map_err(|_| DispatchError::Authority)?.map_err(store_error),
+        _ = cancelled => {
+            // This is the original wait and blocking read. A peer closing
+            // must not leave an admission owner running outside Runtime work.
+            wait.cancel();
+            let _ = admission.await;
+            Err(DispatchError::Closed)
+        }
+    }
+}
+
 async fn worker(
     runtime: Arc<crate::canonical_runtime::Runtime>,
     physical: Arc<crate::canonical_runtime::Physical>,
@@ -189,11 +206,13 @@ async fn worker(
     let admission = tokio::task::spawn_blocking(move || {
         store.admit_native_credential_refresh(&req, &origins, &admission_wait)
     });
-    let (mut proof, plan) = tokio::select! {biased;
-        r=admission=>r.map_err(|_|DispatchError::Authority)?.map_err(store_error)?,
-        _=refresh.cancellation().cancelled_owned()=>return Err(DispatchError::Closed),
-        _=runtime.stop.cancelled()=>return Err(DispatchError::Closed),
-    };
+    let (mut proof, plan) = join_refresh_admission(admission, &wait, async {
+        tokio::select! {
+            _ = refresh.cancellation().cancelled_owned() => (),
+            _ = runtime.stop.cancelled() => (),
+        }
+    })
+    .await?;
     let expiry = refresh
         .previous()
         .principal
@@ -278,6 +297,10 @@ async fn worker(
     if !lease.current() {
         return Err(DispatchError::Authority);
     }
+    let selected_rtp = runtime
+        .media
+        .prepare_credential_rtp_selection(&runtime.core, &rtp_owners)
+        .map_err(store_error)?;
     let mut receipt_slot = {
         let mut receipts = runtime
             .credential_refresh_receipts
@@ -303,7 +326,14 @@ async fn worker(
     let staged = (|| {
         let public = runtime
             .media
-            .stage_credential_rtp(&runtime.core, &plan, &attempt, &grant.proof, &rtp_owners)
+            .stage_credential_rtp(
+                &runtime.core,
+                &plan,
+                &attempt,
+                &grant.proof,
+                &rtp_owners,
+                selected_rtp,
+            )
             .map_err(store_error)?;
         let private = runtime
             .media
@@ -499,4 +529,31 @@ async fn worker(
     }
     fence.armed = false;
     Ok(lease)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_credential_admission_keeps_the_original_worker_owned_until_exit() {
+        let wait = AuthorityWait::new(Duration::from_secs(2));
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let admission = tokio::task::spawn_blocking(move || {
+            entered.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(2)).unwrap();
+            Ok(())
+        });
+        running.await.unwrap();
+        let mut waiting = std::pin::pin!(join_refresh_admission(
+            admission,
+            &wait,
+            std::future::ready(()),
+        ));
+        let held = futures_util::poll!(&mut waiting);
+        release.send(()).unwrap();
+        assert!(held.is_pending());
+        assert!(matches!(waiting.await, Err(DispatchError::Closed)));
+    }
 }

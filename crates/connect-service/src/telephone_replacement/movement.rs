@@ -268,6 +268,18 @@ impl Runtime {
         }
         let session = SessionId::from_string(origin.snapshot().session_id.clone());
         let id = ConnectionId::from_string(origin.snapshot().runtime_connection_id.clone());
+        #[cfg(feature = "test-support")]
+        self.media
+            .await_replacement_projection_for_test(
+                &format!(
+                    "telephone-programme-enrollment:{}",
+                    root.handle.intent().operation_id.as_str()
+                ),
+                false,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(8),
+                &self.stop,
+            )
+            .await?;
         loop {
             let publication = retry_metadata(&self.stop, || async {
                 if !started.policy.established_signal_current() {

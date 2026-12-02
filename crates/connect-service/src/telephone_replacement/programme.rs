@@ -282,6 +282,28 @@ impl Programme {
         Ok(route)
     }
 
+    fn has_credential_edge(&self, edge: &SelectedRtpEdge) -> bool {
+        let phone = self.prepared.snapshot().runtime_connection_id.as_str();
+        let route = if edge.target.connection.as_str() == phone {
+            self.receive.get(&edge.source.connection)
+        } else if edge.source.connection.as_str() == phone {
+            self.send.get(&edge.target.connection)
+        } else {
+            None
+        };
+        route.is_some_and(|packet| {
+            packet.epoch.target.connection == edge.target.connection
+                && packet
+                    .epoch
+                    .target
+                    .matches(edge.target.transport, &edge.target.binding)
+                && packet.epoch.source.as_ref().is_some_and(|source| {
+                    source.connection == edge.source.connection
+                        && source.matches(edge.source.transport, &edge.source.binding)
+                })
+        })
+    }
+
     pub(super) fn selected_packet(
         &self,
         scope: &MediaScope<'_>,
@@ -303,7 +325,45 @@ impl Programme {
     }
 }
 
+fn require_no_programme_credential_overlap(
+    cut: Option<&dyn TelephoneProgrammeCut>,
+    overlaps: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    if cut.is_some_and(|cut| cut.committed()) && overlaps()? {
+        return Err(Error::new(
+            "authority-busy",
+            "Original SIP programme is still installing its selected RTP routes",
+        ));
+    }
+    Ok(())
+}
+
 impl Policy {
+    /// Preserve either direction of the physically selected programme while
+    /// its original movement installs ordinary grants. The rotating peer owns
+    /// the same Store scope that any new programme cut would require.
+    pub(crate) fn require_no_programme_credential_overlap(
+        &self,
+        selected: impl FnOnce() -> Result<Vec<SelectedRtpEdge>>,
+    ) -> Result<()> {
+        let programme = self.programme.load();
+        let Some(programme) = programme.as_ref() else {
+            return Ok(());
+        };
+        let cut = self
+            .root
+            .upgrade()
+            .map(|root| OriginalCut(Arc::downgrade(&root.handle)));
+        require_no_programme_credential_overlap(
+            cut.as_ref().map(|cut| cut as &dyn TelephoneProgrammeCut),
+            || {
+                Ok(selected()?
+                    .iter()
+                    .any(|edge| programme.has_credential_edge(edge)))
+            },
+        )
+    }
+
     pub(crate) fn selected_programme_packet(
         &self,
         scope: &MediaScope<'_>,
@@ -438,5 +498,39 @@ impl crate::Service {
         let entries = runtime.replacements.lock().map_err(|_| Error::storage())?;
         let original = entries.get(record).ok_or_else(Error::forbidden)?;
         Ok(Arc::new(OriginalCut(Arc::downgrade(&original.handle))))
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Cut(AtomicBool);
+    impl TelephoneProgrammeCut for Cut {
+        fn committed(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    #[test]
+    fn only_the_published_selected_programme_pair_defers_credential_rotation() {
+        let cut = Cut(AtomicBool::new(false));
+        require_no_programme_credential_overlap(Some(&cut), || {
+            panic!("private preparation must not inspect or defer the original rotation")
+        })
+        .unwrap();
+        cut.0.store(true, Ordering::Release);
+        assert_eq!(
+            require_no_programme_credential_overlap(Some(&cut), || Ok(true))
+                .unwrap_err()
+                .code,
+            "authority-busy"
+        );
+        require_no_programme_credential_overlap(Some(&cut), || Ok(false)).unwrap();
+        require_no_programme_credential_overlap(None, || {
+            panic!("ordinary installed route must not inspect a released programme")
+        })
+        .unwrap();
     }
 }

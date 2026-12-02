@@ -416,6 +416,23 @@ impl Service {
             .pause_replacement_projection_for_test(record, false)
     }
 
+    /// Pause one physically selected SIP programme before ordinary packet
+    /// enrollment, after the retained controllers' stream revisions settle.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_telephone_programme_enrollment_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-programme-enrollment:{operation_id}"),
+                false,
+            )
+    }
+
     /// Pause one installed public video release before its original WSS send.
     /// The Core cut is already visible and its transient readers are gone.
     #[cfg(feature = "test-support")]

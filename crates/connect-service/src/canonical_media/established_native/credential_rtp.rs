@@ -73,22 +73,13 @@ impl Policy {
         Ok((active(&owner.previous), active(&owner.successor)))
     }
 
-    pub(crate) fn stage_credential_rtp(
-        self: &Arc<Self>,
+    pub(crate) fn prepare_credential_rtp_selection(
+        &self,
         core: &Orchestrator,
-        plan: &NativeCredentialRefreshPlan,
-        attempt: &NativeCredentialRefreshAttempt,
-        proof: &PeerAuthorityGuard,
         owners: &BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,
-    ) -> connect_protocol::Result<StagedCredentialRtp> {
-        let mut staged = StagedCredentialRtp {
-            policy: self.clone(),
-            owners: owners.clone(),
-            routes: Vec::new(),
-            sip: Vec::new(),
-        };
+    ) -> connect_protocol::Result<BTreeSet<(SessionId, ConnectionId, Option<ConnectionId>)>> {
         let mut selected = BTreeSet::new();
-        for (id, owner) in &staged.owners {
+        for (id, owner) in owners {
             let session = SessionId::from_string(owner.previous.origin.session_id());
             let hints = core
                 .staged_media_route_preparation_hints(&session, id)
@@ -100,6 +91,44 @@ impl Policy {
             );
             selected.insert((session, id.clone(), None));
         }
+        // Do this before reserving a durable credential attempt. Already-cut
+        // SIP programme edges stay on their original owner until ordinary
+        // enrollment. No unrelated or merely prepared phone route defers it.
+        for (session, target, source) in &selected {
+            let Some(source) = source else { continue };
+            let peer = match (owners.get(target), owners.get(source)) {
+                (Some(_), None) => source,
+                (None, Some(_)) => target,
+                _ => continue,
+            };
+            if let Some(leg) = self
+                .telephone_target(peer)
+                .map_err(established_preparation_error)?
+            {
+                leg.require_no_programme_credential_overlap(|| {
+                    core.try_selected_rtp_pair(session, target, source)
+                        .map_err(crate::canonical_runtime::participant_observation_error)
+                })?;
+            }
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn stage_credential_rtp(
+        self: &Arc<Self>,
+        core: &Orchestrator,
+        plan: &NativeCredentialRefreshPlan,
+        attempt: &NativeCredentialRefreshAttempt,
+        proof: &PeerAuthorityGuard,
+        owners: &BTreeMap<ConnectionId, Arc<RtpCredentialOwner>>,
+        selected: BTreeSet<(SessionId, ConnectionId, Option<ConnectionId>)>,
+    ) -> connect_protocol::Result<StagedCredentialRtp> {
+        let mut staged = StagedCredentialRtp {
+            policy: self.clone(),
+            owners: owners.clone(),
+            routes: Vec::new(),
+            sip: Vec::new(),
+        };
         for (session, target, source) in selected {
             if let Some(source) = source.as_ref() {
                 let rotating = match (staged.owners.get(&target), staged.owners.get(source)) {
