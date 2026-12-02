@@ -24,3 +24,12 @@ python3 scripts/generate-developer-navigation.py --check
 
 Run those commands from the repository root. They check local targets and HTML
 anchors, not remote websites, SDK execution or runtime qualification.
+
+## Canonical orchestration design
+
+[Architecture and boundaries](developer/connect-voip3-uctp-design.html) ·
+[Implementation workplan](developer/connect-orchestration-state-machine-plan.html) ·
+[Verification and gate impact](developer/connect-orchestration-verification.html) ·
+[Maintainer workflow](developer/connect-orchestration-verification-guide.md).
+The dashboard is generated from the existing task ledger; no product pass is
+implied by specification or source coverage.

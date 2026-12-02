@@ -1,0 +1,436 @@
+{
+  "format": "connect/uctp-conformance-audit/1",
+  "status": "design-review",
+  "evidence_scope": {
+    "checked": [
+      "source and document identity",
+      "wire registry membership",
+      "source-observed behavior and contract differences"
+    ],
+    "new_product_tests_run": false,
+    "runtime_qualification_granted": false,
+    "matrix_authorized": false,
+    "implementation_authorized": false,
+    "new_wire_behavior_approved": false
+  },
+  "source": {
+    "connect_product_commit": "725b8a5ea266bdc562a82aa018902c515758689c",
+    "reviewed_plan_commit": "24558cbf501d41e13995235d06a8740081ac465e",
+    "source_lock": {
+      "path": "dependencies/source-lock.json",
+      "sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde"
+    },
+    "historical_contract_baseline": "f4d528eaabbac935bce9a6404d3ce4fdec35ed0f",
+    "prepared_rvoip_revision": "ca7861af4c9920f6949422ae1f40507bf56ede97",
+    "compared_upstream_revision": "9e6b320a14cc9facb37936bb74c4f0a632486bef",
+    "matching_upstream_documents": [
+      {
+        "id": "uctp-v0",
+        "prepared_path": ".deps/rvoip/docs/CONVERSATION_PROTOCOL.md",
+        "upstream_url": "https://github.com/eisenzopf/rvoip/blob/9e6b320a14cc9facb37936bb74c4f0a632486bef/docs/CONVERSATION_PROTOCOL.md",
+        "sha256": "782749349b6fc52e10866bef932c658cd49ca04bdd3bfffa9e826b4c7a161b8f",
+        "comparison": "byte-identical"
+      },
+      {
+        "id": "voip3",
+        "prepared_path": ".deps/rvoip/docs/voip-3-conversation-model.md",
+        "upstream_url": "https://github.com/eisenzopf/rvoip/blob/9e6b320a14cc9facb37936bb74c4f0a632486bef/docs/voip-3-conversation-model.md",
+        "sha256": "6ed185de10721e9a339ae14e0267920296bea7f002c34f2767129d16c4a4bb4b",
+        "comparison": "byte-identical"
+      }
+    ],
+    "connect_overlay": {
+      "document": ".deps/rvoip/docs/CONVERSATION_PROTOCOL_V2.md",
+      "sha256": "55085c9dc38c8e3cbe945f9e4f21df97e91d71f8b188437bfc574cc09ee8f3e3",
+      "present_at_compared_upstream_revision": false,
+      "upstream_paths_not_found": [
+        "docs/CONVERSATION_PROTOCOL_V2.md",
+        "crates/uctp/rvoip-uctp/src/v2/mod.rs",
+        "crates/uctp/rvoip-uctp/src/v2/payloads.rs",
+        "crates/uctp/rvoip-uctp/src/v2/envelope.schema.json"
+      ],
+      "registered_patches": {
+        "patches/rvoip/gate6-uctp-v2.patch": "9d51be0956cc3df85d72d553f2191e60be5ca9ca1ba3972856f09a243747c704",
+        "patches/rvoip/connect-publish-original-webrtc-receiver-release.patch": "8707e0a5708ae286c8f92419ea2767e1f754ec9ea2506a8d78ac6a3d11f946d9"
+      }
+    }
+  },
+  "wire_profiles": {
+    "upstream_working_draft": {
+      "envelope_version": 1,
+      "raw_quic_alpn": "uctp/1",
+      "webtransport_alpn": "h3",
+      "media_datagram_version": 1,
+      "media_profile": "rtp-datagram/1",
+      "reference": ".deps/rvoip/crates/uctp/rvoip-uctp/src/compatibility.rs:13"
+    },
+    "current_connect": {
+      "envelope_version": 2,
+      "raw_quic_alpn": "uctp/2",
+      "application_profile": "connect/2",
+      "webtransport_alpn": "h3",
+      "media_datagram_version": 1,
+      "media_profile": "rtp-datagram/1",
+      "schema": "contracts/schemas/uctp-envelope-2.schema.json",
+      "prepared_schema": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json",
+      "schema_sha256": "6628e9a55f80459dc2309fe4a5dc20de329d7b231074501902113510eeb47f9b",
+      "reference_ids": [
+        "canonical_constants",
+        "connect_envelope"
+      ]
+    },
+    "proposed_compatibility_boundary": {
+      "status": "proposed",
+      "envelope_version": 2,
+      "raw_quic_alpn": "uctp/2",
+      "application_profile": "connect/2",
+      "media_datagram_version": 1,
+      "media_profile": "rtp-datagram/1",
+      "scope": "Keep envelope and transport framing. Version closed receiver-release and private-readiness payload profiles whose rules change."
+    }
+  },
+  "inventory": {
+    "normative_ledger": "contracts/uctp-gate-6-requirements.json",
+    "normative_clause_count": 207,
+    "baseline_count": 49,
+    "extension_count": 18,
+    "schema_count": 67,
+    "missing_baseline_families": [],
+    "baseline_families": [
+      "ack",
+      "auth.bye",
+      "auth.challenge",
+      "auth.hello",
+      "auth.keepalive",
+      "auth.refresh",
+      "auth.response",
+      "auth.session",
+      "capability.advertise",
+      "connection.answer",
+      "connection.end",
+      "connection.ice-candidate",
+      "connection.offer",
+      "connection.quality",
+      "connection.ready",
+      "connection.update",
+      "conversation.close",
+      "conversation.closed",
+      "conversation.create",
+      "conversation.list",
+      "conversation.opened",
+      "dtmf.received",
+      "dtmf.send",
+      "error",
+      "identity.assurance-changed",
+      "identity.step-up-request",
+      "identity.step-up-response",
+      "message.delivered",
+      "message.history",
+      "message.read",
+      "message.send",
+      "recording.vcon-fetch",
+      "recording.vcon-fetched",
+      "recording.vcon-ready",
+      "session.accept",
+      "session.cancel",
+      "session.end",
+      "session.ended",
+      "session.invite",
+      "session.participant.joined",
+      "session.participant.left",
+      "session.reject",
+      "session.started",
+      "session.update",
+      "stream.active-speaker",
+      "stream.closed",
+      "stream.opened",
+      "stream.subscribe",
+      "stream.unsubscribe"
+    ],
+    "connect_extension_families": [
+      "connection.replace",
+      "conversation.event",
+      "conversation.get",
+      "conversation.participant.add",
+      "conversation.participant.changed",
+      "conversation.participant.remove",
+      "conversation.participant.update",
+      "conversation.snapshot",
+      "conversation.subscribe",
+      "operation.cancel",
+      "operation.get",
+      "operation.reconcile",
+      "operation.updated",
+      "session.consult",
+      "session.consult.return",
+      "session.handoff",
+      "session.observation",
+      "stream.epoch"
+    ],
+    "qualification": "Envelope recognition and schema identity establish coverage of definitions. Transport, lane, direction, authorization and operation outcomes require separate runtime evidence."
+  },
+  "approved_model_refinements": [
+    {
+      "id": "MODEL-IDENTITY",
+      "rule": "Conversation is the business context. A Session is its bounded live engagement. Participant identity, role, Session presence and Membership are distinct. Connection is a Participant attachment, while Stream is a directional media or Data flow. An asynchronous Message does not require a live Session.",
+      "reference_ids": [
+        "voip3_lifecycle",
+        "connect_mapping"
+      ]
+    },
+    {
+      "id": "MODEL-SCOPE",
+      "rule": "A Session role handoff preserves unrelated Sessions. Conversation-scoped handoff also changes role defaults. Session leave is distinct from Conversation Membership removal. Device replacement retains the Participant and Session. QUIC path migration and ICE restart are transport-local.",
+      "reference_ids": [
+        "handoff_roles",
+        "connect_mapping",
+        "v0_layers"
+      ]
+    },
+    {
+      "id": "MODEL-ADMISSION",
+      "rule": "Only a current observed public Connection covering the required direction for each accepted Participant can start a Session. Accept, offer, answer and private decoder readiness are separate facts. Reconnect grace starts from confirmed loss and a fixed deadline. Silence does not establish loss.",
+      "reference_ids": [
+        "session_start",
+        "reconnect"
+      ]
+    },
+    {
+      "id": "MODEL-MEDIA",
+      "rule": "Prepare transport and codecs before committing the route. Keep permitted original media flowing until the successor is ready. Ordinary signaling and SQL do not interrupt active media. Recheck affected rights on relevant state changes and enforce exact withdrawal or expiry at local dispatch.",
+      "reference_ids": [
+        "current_core_cut",
+        "reserved_video_contract",
+        "proposed_orchestration"
+      ]
+    }
+  ],
+  "current_contract": {
+    "transport": {
+      "native_quic_and_webtransport": "Reliable control streams and RTP media datagrams use independent scheduling and framing.",
+      "websocket": "Signed UCTP text signaling can negotiate separate WebRTC DTLS-SRTP media.",
+      "interop": "SIP and WebRTC keep their own signaling, media and security behavior at the Session boundary.",
+      "reference_ids": [
+        "v0_layers",
+        "canonical_constants"
+      ]
+    },
+    "authentication_and_identity": {
+      "signed_peer": "The peer negotiates connect/2, verifies signed original envelope fields, authorizes current principal and scope, and applies per-physical replay protection before dispatch. Request actor fields are assertions.",
+      "command_identity": "A fresh envelope id identifies each signed transmission. The stable operation_id and normalized business-intent digest identify the logical mutation under installation, tenant and authenticated stable actor. expected_revision compares the relevant Conversation, Session or Connection scope.",
+      "operation_decisions": "operation.cancel and operation.reconcile have their own mutation IDs and name a separate target in the payload. session.cancel has an exact original invitation reference exception for a signed native peer. A reply correlation gives no mutation authority.",
+      "peer_refresh_exception": "Unscoped auth.refresh and verified step-up use authenticated peer generation and their original signed envelope id. This custody does not imply a public operation_id or operation.get replay contract.",
+      "reference_ids": [
+        "signed_dispatch",
+        "connect_envelope",
+        "logical_operation",
+        "operation_decisions",
+        "refresh_identity"
+      ]
+    },
+    "ready_publication_and_receipts": {
+      "connection_ready": "Ordinary connection.ready describes original established media resource bindings. It does not prove a device handoff selected, a renderer showed the frame, or the operation completed.",
+      "reserved_webrtc_publication": {
+        "type": "connection.ready",
+        "payload_field": "receiver_video_release",
+        "profile": "connect-receiver-video-release-v1",
+        "correlation": "Unsolicited with no in_reply_to. Requires the exact original operation_id, cid, sid and target connid.",
+        "binding": "One public receive-only video Stream with exact original reservation, source cut, target and independent connection/stream generations, physical writer incarnation, SSRC and RTP floor.",
+        "current_frontier": "The original keyframe ordinal must exceed last_old_ordinal. The installed selected route must still be current at submission."
+      },
+      "batch_ack": "A correlated ack completes the current reply batch. Terminal operation.updated and media publication have separate state, evidence and lifetime.",
+      "sdk_boundary": "The browser handoff.selected Promise is an SDK symbol rather than an envelope family. Private preview is never public release.",
+      "reference_ids": [
+        "connect_ack",
+        "reserved_video_contract",
+        "signed_publication",
+        "publication_queue",
+        "current_frontier_rust",
+        "current_frontier_typescript",
+        "current_browser_listener",
+        "browser_selected_promise"
+      ]
+    },
+    "http": {
+      "installed": {
+        "method": "POST",
+        "path": "/v2/commands",
+        "request": "Full unsigned canonical v2 envelope with client-generated id and timestamp and current bearer authority. HTTP rejects signature and in_reply_to assertions.",
+        "response": "Correlated connect/2 reply batch. Successful batches are HTTP 200, including accepted asynchronous operation results. Peer-only mutations and signed publication are not available through bearer HTTP.",
+        "session_or_operation_status": "Use the finite canonical operation.get command where authorized."
+      },
+      "documented_facade_target": {
+        "owner_item": "G6-065",
+        "request": "Simplified command body with server-generated envelope metadata.",
+        "status": "HTTP 202 for accepted asynchronous mutations and dedicated REST reads/cancel.",
+        "review": "Distinguish this target from the installed command endpoint and OpenAPI."
+      },
+      "reference_ids": [
+        "http_target",
+        "http_current",
+        "http_router",
+        "http_reply_status"
+      ]
+    },
+    "failure_and_recovery": {
+      "public_examples": {
+        "unsupported_feature": 501,
+        "storage_unavailable": 503,
+        "authority_unavailable": 503,
+        "reconciliation_required": 409,
+        "unsupported_v2_envelope_version": 426
+      },
+      "rule": "A transport status or ACK cannot prove whether a physical effect started. Retry only the same authorized logical intent within its declared boundary. After possible submission, query or reconcile using the exact owner, attempt and effect. Late receipts may settle the historical outcome without reentering physical effects or reviving previous authority.",
+      "reference_ids": [
+        "canonical_error_codes",
+        "business_errors",
+        "logical_operation"
+      ]
+    }
+  },
+  "proposed_wire_decisions": [
+    {
+      "id": "UCTP-D01",
+      "status": "proposed",
+      "topic": "Publication frontier and profile version",
+      "preferred_outcome": "Keep uctp/2, connect/2 and rtp-datagram/1. Negotiate revised closed receiver-release and private-readiness profiles for the generation-qualified frontier. Preserve the canonical connection.ready observation family where possible. Each v1 profile retains its original rules.",
+      "required_proof": "Updated closed schemas, Rust and TypeScript validators, OpenAPI and golden vectors distinguish old and new profiles. Prove exact public generation, delayed old RTP and private-source refusal on the real browser path.",
+      "reference_ids": [
+        "reserved_video_contract",
+        "current_frontier_rust",
+        "current_frontier_typescript"
+      ],
+      "review_gate": "COS-01 must record exact negotiation, release and readiness field semantics, registration and Unsupported results. The new wire contract is not approved."
+    },
+    {
+      "id": "UCTP-D02",
+      "status": "proposed",
+      "topic": "Publication outbox acknowledgment and deduplication",
+      "preferred_outcome": "Negotiate a closed typed publication receipt and correlate it to an exact registered pending publication on the original authenticated physical peer. Use a stable publication identity across fresh signed envelope ids and timestamps. Keep this receipt separate from the generic ACK, decoding, presentation and business completion. Reserve bounded original custody and keep the original cutoff.",
+      "required_proof": "Lose the first signed release while Applied/Completed SQL and matching signaling are held. Recover from immutable runtime custody, recheck the installed grant at dequeue and actual submission, deduplicate the receiver action and reject old or foreign generations and acknowledgments.",
+      "reference_ids": [
+        "connect_ack",
+        "reply_routing",
+        "signed_publication",
+        "publication_queue"
+      ],
+      "review_gate": "COS-01 must define exact receipt fields, registration and correlation, lifetime, duplicate handling and capability refusal. The new wire contract is not approved."
+    },
+    {
+      "id": "UCTP-D03",
+      "status": "proposed",
+      "topic": "HTTP compatibility and examples",
+      "preferred_outcome": "Use actual bearer HTTP and verified Connect v2 SDK shapes in runnable examples. Label Rudeless upstream v0 examples accordingly. Keep the G6-065 compact/REST/202 facade on its existing track. Do not change the HTTP contract as a side effect of moving orchestration.",
+      "required_proof": "Use actual OpenAPI, current endpoint and native SDK example vectors to check framing, identity, scopes, statuses and failure responses.",
+      "reference_ids": [
+        "http_target",
+        "http_current",
+        "connect_mapping"
+      ]
+    },
+    {
+      "id": "UCTP-D04",
+      "status": "proposed",
+      "topic": "Peer refresh ownership",
+      "preferred_outcome": "Retain auth.refresh and verified step-up as scoped peer lifecycle effects. Coordinate their exact route and grant changes through the common owner without adding a public business operation contract. Specify that contract separately if refresh must become resumable across peers.",
+      "required_proof": "Same physical peer and stable authenticated owner, exact old/new grant generations, benign live continuity and affected-only withdrawal.",
+      "reference_ids": [
+        "refresh_identity",
+        "signed_dispatch",
+        "logical_operation"
+      ]
+    },
+    {
+      "id": "UCTP-D05",
+      "status": "proposed",
+      "topic": "Ephemeral retention boundary",
+      "preferred_outcome": "Treat local in-memory history limits as an explicit runtime profile. Retain active and unresolved obligations and enforce actual replay limits within the installation epoch. Keep the default durable receipt requirement and VoIP 3.0 durable Conversation contract explicit.",
+      "required_proof": "Time, capacity and restart controls show retained reconciliation custody, refused stale replay and no resurrection of a physical grant. A durable profile separately verifies its published receipt window.",
+      "reference_ids": [
+        "operation_retention",
+        "voip3_durability",
+        "proposed_orchestration"
+      ]
+    }
+  ],
+  "references": {
+    "voip3_lifecycle": ".deps/rvoip/docs/voip-3-conversation-model.md:69",
+    "voip3_durability": ".deps/rvoip/docs/voip-3-conversation-model.md:241",
+    "v0_layers": ".deps/rvoip/docs/CONVERSATION_PROTOCOL.md:13",
+    "v0_session_start": ".deps/rvoip/docs/CONVERSATION_PROTOCOL.md:665",
+    "v0_session_boundary": ".deps/rvoip/docs/CONVERSATION_PROTOCOL.md:798",
+    "stock_session_machine": ".deps/rvoip/crates/uctp/rvoip-uctp/src/state/session.rs:55",
+    "stock_connection_machine": ".deps/rvoip/crates/uctp/rvoip-uctp/src/state/connection.rs:227",
+    "canonical_constants": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/mod.rs:42",
+    "canonical_error_codes": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/mod.rs:111",
+    "signed_dispatch": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs:785",
+    "reply_routing": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs:860",
+    "refresh_identity": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/credential_refresh.rs:129",
+    "connect_envelope": "contracts/connect-uctp.md:69",
+    "connect_mapping": "contracts/connect-uctp.md:196",
+    "connect_ack": "contracts/connect-uctp.md:421",
+    "logical_operation": "contracts/connect-operations.md:58",
+    "operation_retention": "contracts/connect-operations.md:121",
+    "session_start": "crates/connect-store/src/session_lifecycle.rs:17",
+    "reconnect": "crates/connect-store/src/session_reconnect.rs:11",
+    "handoff_roles": "crates/connect-store/src/connection_control/tests/handoff_roles.rs:90",
+    "http_target": "contracts/connect-uctp.md:238",
+    "http_current": "docs/developer/canonical-http.md:1",
+    "http_router": "crates/connect-server/src/transports/canonical_http.rs:17",
+    "http_reply_status": "crates/connect-service/src/canonical_http.rs:69",
+    "operation_decisions": "crates/connect-service/src/canonical_operations.rs:11",
+    "business_errors": "crates/connect-protocol/src/canonical_http.rs:18",
+    "reserved_video_contract": "contracts/webrtc-public-video.md:40",
+    "signed_publication": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs:174",
+    "publication_queue": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs:1006",
+    "current_frontier_rust": "crates/connect-protocol/src/replacement_receiver_video_release.rs:94",
+    "current_frontier_typescript": "sdk/typescript/src/browser_receiver_video_release.ts:81",
+    "current_browser_listener": "sdk/typescript/src/browser_webrtc_replacement.ts:313",
+    "browser_selected_promise": "sdk/typescript/src/browser_webrtc_public_video_lifecycle.ts:29",
+    "current_core_cut": ".deps/rvoip/crates/foundation/rvoip-core-traits/src/peer_switch.rs:283",
+    "proposed_orchestration": "docs/developer/connect-orchestration-state-machine-plan.html#execution"
+  },
+  "messaging_and_files_review": {
+    "status": "source-reviewed; design correction and open conformance decisions; no runtime qualification",
+    "upstream_model": "VoIP3 \u00a73.3 includes asynchronous text, image, audio, video and file transfer as Messages; no live Session required",
+    "upstream_uctp": "\u00a79.1 MIME/UTF8/base64/attachments/replies; \u00a79.2 independent delivered/read; \u00a79.3 history and attachment inclusion; \u00a79.4 out-of-band upload plus issued URL",
+    "current_rich_message": "Canonical v2 message.send/history use shared typed MessageDraft/audience writer; accepts ready Artifact ID/type/size; rejects caller URL",
+    "current_file_transfer": "Named application ArtifactBegin/Append/Finish/Inspect/Get/Delete and protected link operations; binary /v1/conversations/{cid}/artifacts/{artifactId} with bounded offset/limit, no claimed HTTP Range/206",
+    "current_data_profile": "Connection-scoped negotiated Native DataMessage permits bounded MIME body but rejects attachments and reply references",
+    "current_sdk_gap": "Object Conversation.send helpers are text-only; Rust CanonicalClient.send_message accepts rich draft; other canonical/raw/file clients are distinct surfaces awaiting consistent typed object facade",
+    "current_example_gap": "Reference browser file component exists but combined send/history workflow uses retired generic operations and requires canonical rewiring",
+    "current_execution_gap": "Artifact finish hashes/copies stored bytes and may publish/fsync a durable file inside original Store mutation; independent bulk effect workers are proposed, not installed",
+    "authority": "Message and Artifact audiences are independently frozen by participant epoch. Direct file read requires file authority; Message-linked reads additionally require current Message access and exact binding. Explicit parent history grants may permit a reply. Expired/deleted content may retain authorized summary metadata.",
+    "limits": {
+      "ordinary_message_default_bytes": 16384,
+      "attachment_reference_hard_cap": 16,
+      "file_default_bytes": 16777216,
+      "chunk_default_bytes": 32768,
+      "aggregate_declared_artifact_default_bytes": 268435456,
+      "note": "Actual configured limits and transport/profile bounds apply; these are not universal wire ceilings."
+    },
+    "open_requirements": [
+      "U6-REQ-0152",
+      "U6-REQ-0154"
+    ],
+    "decision": "VC-D08: review stable references, issued retrieval links, include_attachments and SDK/HTTP mappings before claiming literal baseline compliance",
+    "proofs": [
+      "VC-P13",
+      "VC-P14",
+      "VC-P15",
+      "VC-P16"
+    ],
+    "source_paths": [
+      ".deps/rvoip/docs/voip-3-conversation-model.md",
+      ".deps/rvoip/docs/CONVERSATION_PROTOCOL.md",
+      "crates/connect-protocol/src/messages.rs",
+      "crates/connect-protocol/src/native_data.rs",
+      "crates/connect-client/src/canonical/calls.rs",
+      "crates/connect-service/src/messages.rs",
+      "crates/connect-store/src/artifacts.rs",
+      "crates/connect-store/src/artifact_links.rs",
+      "crates/connect-store/src/artifacts/retention.rs",
+      "crates/connect-server/src/transports/artifact_http.rs"
+    ]
+  }
+}

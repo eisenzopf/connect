@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="1656" viewBox="0 0 640 1656" role="img" aria-labelledby="title desc" style="max-width:100%;height:auto">
+  <title id="title">Message records and file bytes: separate lifecycles</title>
+  <desc id="desc">Proposed conceptual model, not a claim that every UCTP file SDK path is implemented. Messages and files belong to the same Conversation without requiring a Session. A Message has an ID, MIME content type, a bounded UTF-8 or base64-encoded binary body, reply correlation, an explicit audience and optional artifact references. File bytes follow their own lifecycle: begin with a frozen file audience and size/hash intent, append bounded resumable chunks whose retries preserve that chunk's request ID, offset and bytes, verify total size and content hash, then become a ready artifact. Sending a Message reference requires matching artifact ID, MIME type and size, ready unexpired bytes and current file access for every selected Message recipient. The Message audience and file audience remain separate frozen sets of participant IDs and membership epochs. Downloads recheck current file authority; Message-scoped links also bind the exact Message and file. Revoked file access blocks references and bytes. Independent file authority remains distinct from Message-reading permission; sharing Message history alone does not share files. Message acceptance, delivery evidence and optional authenticated client-reported read are distinct; none proves human reading. Interrupted uploads retain explicit progress, and deleted or unavailable bytes are never invented. The Conversation control owner decides transitions while bounded bulk I/O workers operate independently of decision turns and realtime media.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#526277"/></marker>
+    <style>
+      text{font-family:Arial,Helvetica,sans-serif;fill:#17263a}
+      .title{font-size:29px;font-weight:700}.sub{font-size:19px;fill:#46566b}
+      .head{font-size:22px;font-weight:700}.step{font-size:20px;font-weight:700}
+      .body{font-size:20px}.small{font-size:18px}.tag{font-size:17px;font-weight:700;letter-spacing:.6px}
+      .card{fill:#fff;stroke:#c9d2df;stroke-width:1.5}
+      .flow{fill:none;stroke:#526277;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="640" height="1656" rx="18" fill="#f6f8fb"/>
+  <text x="24" y="44" class="title">Message records and file bytes</text>
+  <text x="24" y="76" class="sub">Proposed model · not a complete UCTP file SDK claim</text>
+
+  <rect x="24" y="104" width="592" height="90" rx="12" fill="#edf3fc" stroke="#8ba5cb" stroke-width="1.5"/>
+  <text x="42" y="136" class="head">One Conversation · no Session required</text>
+  <text x="42" y="168" class="body">Message records and file bytes have separate lifecycles.</text>
+
+  <rect x="24" y="218" width="592" height="146" rx="12" fill="#f1edf8" stroke="#ab93c9" stroke-width="1.5"/>
+  <text x="42" y="250" class="head">Message metadata</text>
+  <text x="42" y="282" class="body">ID, MIME; UTF-8 / base64 binary body; reply link.</text>
+  <text x="42" y="310" class="body">Explicit audience + optional artifact references.</text>
+  <text x="42" y="338" class="small">Body limits still apply. Messages without files skip upload.</text>
+  <path d="M 320 364 L 320 386" class="flow"/>
+  <path d="M 24 290 L 12 290 L 12 906 L 24 906" class="flow"/>
+
+  <rect x="24" y="394" width="592" height="430" rx="12" fill="#eaf5ef" stroke="#7aa892" stroke-width="1.5"/>
+  <text x="42" y="424" class="tag">FILE BYTES · A SEPARATE RESOURCE</text>
+  <rect x="42" y="446" width="250" height="126" rx="9" class="card"/>
+  <text x="58" y="478" class="step">1  Begin upload</text>
+  <text x="58" y="512" class="small">Freeze file audience.</text>
+  <text x="58" y="540" class="small">Bind size / hash intent.</text>
+  <path d="M 292 510 L 340 510" class="flow"/>
+
+  <rect x="348" y="446" width="250" height="126" rx="9" class="card"/>
+  <text x="364" y="478" class="step">2  Resumable chunks</text>
+  <text x="364" y="512" class="small">Bounded chunks. On retry:</text>
+  <text x="364" y="540" class="small">same ID, offset, bytes.</text>
+  <path d="M 473 572 L 473 612" class="flow"/>
+
+  <rect x="348" y="620" width="250" height="150" rx="9" class="card"/>
+  <text x="364" y="652" class="step">3  Size + hash verify</text>
+  <text x="364" y="686" class="small">Finish exact original.</text>
+  <text x="364" y="714" class="small">Check complete bytes.</text>
+  <text x="364" y="742" class="small">Mismatch ≠ ready.</text>
+  <path d="M 348 696 L 300 696" class="flow"/>
+
+  <rect x="42" y="620" width="250" height="150" rx="9" fill="#dceee3" stroke="#7aa892" stroke-width="1.5"/>
+  <text x="58" y="652" class="step">4  Ready artifact</text>
+  <text x="58" y="686" class="small">Stable ID, MIME, size.</text>
+  <text x="58" y="714" class="small">Current, unexpired bytes.</text>
+  <text x="58" y="742" class="small">Not yet a Message.</text>
+  <path d="M 167 770 L 167 786 L 320 786 L 320 842" class="flow"/>
+
+  <rect x="24" y="850" width="592" height="146" rx="12" fill="#f1edf8" stroke="#ab93c9" stroke-width="1.5"/>
+  <text x="42" y="882" class="head">Accept Message + optional artifact reference</text>
+  <text x="42" y="914" class="small">Match ID / MIME / size; ready bytes, never a caller URL.</text>
+  <text x="42" y="942" class="small">Every Message recipient needs current access to its files.</text>
+  <text x="42" y="970" class="small">Separate frozen audiences; no later-member expansion.</text>
+  <path d="M 320 996 L 320 1020" class="flow"/>
+
+  <rect x="24" y="1028" width="592" height="126" rx="12" fill="#edf3fc" stroke="#8ba5cb" stroke-width="1.5"/>
+  <text x="42" y="1060" class="head">Audience-checked download</text>
+  <text x="42" y="1092" class="small">Recheck file scope, access and expiry. Message links bind both.</text>
+  <text x="42" y="1118" class="small">Revoked file access blocks references and bytes.</text>
+  <text x="42" y="1140" class="small">Sharing Message history alone does not share files.</text>
+
+  <rect x="24" y="1176" width="592" height="152" rx="12" class="card"/>
+  <text x="42" y="1208" class="head">Message receipts · independent of download</text>
+  <text x="42" y="1242" class="body">Accepted ≠ delivered ≠ client-reported read.</text>
+  <text x="42" y="1272" class="small">Read is opt-in and authenticated as the original recipient.</text>
+  <text x="42" y="1300" class="small">No receipt proves that a person read the contents.</text>
+
+  <rect x="24" y="1350" width="592" height="128" rx="12" fill="#fff5e6" stroke="#c8a46b" stroke-width="1.5"/>
+  <text x="42" y="1382" class="head">Unavailable stays explicit</text>
+  <text x="42" y="1414" class="small">Interrupted: retain progress; inspect and resume exact intent.</text>
+  <text x="42" y="1442" class="small">File deleted / expired / access revoked: no bytes.</text>
+  <text x="42" y="1464" class="small">Unknown delivery: reconcile; never invent reading or resend blindly.</text>
+
+  <rect x="24" y="1500" width="592" height="132" rx="12" fill="#f0f2f5" stroke="#b7c0cc" stroke-width="1.5"/>
+  <text x="42" y="1532" class="head">Control decides; bulk I/O workers move bytes</text>
+  <text x="42" y="1564" class="small">Conversation owner governs the legal transitions.</text>
+  <text x="42" y="1592" class="small">Bounded queues; upload/download workers run independently.</text>
+  <text x="42" y="1618" class="small">No bulk I/O inside decision turns or realtime media lanes.</text>
+</svg>

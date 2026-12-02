@@ -192,6 +192,20 @@
       "original_cases": [
         "dedicated installed Firefox held-first-completion proof"
       ]
+    },
+    {
+      "id": "RA-F12",
+      "title": "WebRTC repair feedback still uses signaling-owned lookup",
+      "classification": "confirmed design dependency; historical matrix attribution unproven",
+      "owner": "/root/ephemeral_store",
+      "reviewer": "/root/integration_audit",
+      "coordinator": "/root",
+      "state": "isolated registered upstream patch and causal regression in progress",
+      "observed_cause_or_limit": "Production keyframe/NACK/source-change feedback resolves a signaling registry, route installation lock and allocation owner. A repair request can be delayed/refused there; an Invoked marker can suppress retry before actual transmission. Existing Store-writer isolation tests do not hold these adapter locks.",
+      "change": "Prepare exact weak immutable feedback endpoint with original selected Port/generation; preserve source/receiver revocation at actual secure egress and distinguish definite non-submission from uncertain send.",
+      "required_proof": "Hold real adapter registry, installation and allocation ownership, request actual PLI and require a newly decoded keyframe. Restore the former lookup path as a causal negative. Reject stale/revoked source or receiver generations; never replay an uncertain request.",
+      "original_cases": [],
+      "source_audit": "/Volumes/LaCie/Connect-G6-058/firefox-first-completion-proof/.local/held-first-verification/selected-rtp-wiring-audit-725b8a5e.json"
     }
   ],
   "closure_rule": [
@@ -212,5 +226,11 @@
       "/root/integration_audit"
     ],
     "note": "Prepared fixture corrections and bounded diagnostics are integrated. Diagnostic changes do not close product failures."
+  },
+  "execution_status": {
+    "state": "paused-for-owner-design-review",
+    "proposal": "../../developer/connect-orchestration-state-machine-plan.html",
+    "product_tests_started_since_stop": false,
+    "note": "Pattern-level observations and prior statuses below are historical; no implementation is currently running."
   }
 }

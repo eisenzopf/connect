@@ -86,3 +86,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture guide](docs/ARCHITE
 [Open an issue](https://github.com/eisenzopf/connect/issues) with a use case, connector idea, or protocol question. Tell us what you're building and who or what it needs to communicate with.
 
 Connect grows from our work on [rvoip](https://github.com/eisenzopf/rvoip), [Thelve](https://rudeless.ai/thelve), and [Parley](https://github.com/eisenzopf/parley).
+
+## Orchestration architecture and verification
+
+The [Connect orchestration design](docs/developer/connect-voip3-uctp-design.html)
+defines the proposed statechart, native protocol and independent media boundaries.
+Track implementation obligations, counter-tests and gate reassessment in the
+[verification dashboard](docs/developer/connect-orchestration-verification.html)
+and [maintainer workflow](docs/developer/connect-orchestration-verification-guide.md).
+These documents describe the target; their presence is not runtime qualification.

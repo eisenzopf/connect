@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connect:design:orchestration:model:1",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "connect-orchestration-design/1"
+    },
+    "encoding": {
+      "type": "string",
+      "minLength": 1
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "initial": {
+            "type": "string",
+            "minLength": 1
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "scope": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "initial",
+          "states",
+          "scope"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "types": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "token",
+                "u64",
+                "bool",
+                "trackSet"
+              ]
+            }
+          }
+        },
+        "required": [
+          "origin",
+          "source",
+          "fields"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "guards": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "operator": {
+            "enum": [
+              "true",
+              "eq",
+              "lt",
+              "ge",
+              "seteq"
+            ]
+          },
+          "left": {
+            "type": "string",
+            "minLength": 1
+          },
+          "right": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meaning": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "operator",
+          "left",
+          "right",
+          "meaning"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "effects": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "enum": [
+              "journal",
+              "adapter",
+              "core",
+              "bulk",
+              "notify",
+              "worker",
+              "authority",
+              "executor"
+            ]
+          },
+          "args_type": {
+            "enum": [
+              "BoundJournalMutation",
+              "BoundNativeRequest",
+              "BoundGraphChange",
+              "BoundBulkRequest",
+              "BoundDelivery",
+              "BoundWorkerRequest",
+              "BoundFenceChange",
+              "OriginalEffectRequest"
+            ]
+          },
+          "completion": {
+            "type": "string",
+            "minLength": 1
+          },
+          "symbol": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "owner",
+          "args_type",
+          "completion",
+          "symbol"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "minItems": 27,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "family": {
+            "type": "string",
+            "minLength": 1
+          },
+          "on": {
+            "type": "string",
+            "minLength": 1
+          },
+          "from": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            }
+          },
+          "guards": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "assign": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "emit": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "contract_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          },
+          "proof": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "family",
+          "on",
+          "from",
+          "guards",
+          "assign",
+          "emit",
+          "contract_paths",
+          "proof"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "facts": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "token",
+          "u64",
+          "bool",
+          "trackSet"
+        ]
+      }
+    },
+    "wire_bindings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "format",
+    "encoding",
+    "regions",
+    "types",
+    "events",
+    "guards",
+    "effects",
+    "transitions",
+    "facts",
+    "wire_bindings"
+  ],
+  "additionalProperties": false
+}

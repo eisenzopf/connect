@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="967" viewBox="0 0 440 967" role="img" aria-labelledby="planes-title planes-desc">
+  <title id="planes-title">Connect control and media planes</title>
+  <desc id="planes-desc">Business workflows remain in the application. Connect SDKs use signed UCTP version 2 with the connect/2 profile or the HTTP facade through the same command router. The Conversation control owner decides state changes. Journal and effect workers execute asynchronously. Control publishes or revokes exact route generations, and independent Core media reports outcomes. Media packets flow from source through Core forwarding or mixing to the receiver under installed routes, with no per-packet control or SQL call. Adapters handle SIP and RTP, WebRTC, Native QUIC and WebTransport, and the WebSocket control plus WebRTC media profile.</desc>
+  <defs>
+    <style>
+      svg { font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; color-scheme: light dark }
+      .canvas { fill: #f5f7fb }
+      .card { fill: #fff; stroke: #aebfdb }
+      .control { fill: #eaf1fe; stroke: #aebfdb }
+      .media { fill: #e7f4f0; stroke: #a1c2b9 }
+      .media-card { fill: #fff; stroke: #a1c2b9 }
+      .ink { fill: #17263c }
+      .detail { fill: #384d67 }
+      .blue { fill: #164e9e }
+      .green { fill: #126054 }
+      .command { fill: none; stroke: #164e9e; stroke-width: 2 }
+      .observation { fill: none; stroke: #126054; stroke-width: 2; stroke-dasharray: 4 4 }
+      @media (prefers-color-scheme: dark) {
+        .canvas { fill: #111823 }
+        .card { fill: #192435; stroke: #54739a }
+        .control { fill: #203552; stroke: #54739a }
+        .media { fill: #1a3737; stroke: #50847a }
+        .media-card { fill: #182b2d; stroke: #50847a }
+        .ink { fill: #ecf2fc }
+        .detail { fill: #bfcee3 }
+        .blue { fill: #9cc5ff }
+        .green { fill: #9adfd0 }
+        .command { stroke: #9cc5ff }
+        .observation { stroke: #9adfd0 }
+      }
+    </style>
+    <marker id="command-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto">
+      <path class="blue" d="M0 0 8 4 0 8Z"/>
+    </marker>
+    <marker id="observation-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto">
+      <path class="green" d="M0 0 8 4 0 8Z"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" width="440" height="967" rx="18"/>
+  <text class="ink" x="24" y="45" font-size="28" font-weight="700">Connect architecture</text>
+  <text class="detail" x="24" y="72" font-size="18">Control decisions and real-time delivery</text>
+
+  <rect class="card" x="24" y="101" width="392" height="73" rx="12"/>
+  <text class="ink" x="42" y="131" font-size="21" font-weight="700">Application</text>
+  <text class="detail" x="42" y="155" font-size="17">Business rules and workflows</text>
+
+  <path class="command" d="M220 174V202" marker-end="url(#command-arrow)" aria-hidden="true"/>
+  <rect class="card" x="24" y="206" width="392" height="96" rx="12"/>
+  <text class="ink" x="42" y="236" font-size="21" font-weight="700">Connect SDK and ingress</text>
+  <text class="detail" x="42" y="262" font-size="17">Signed UCTP v2 · connect/2</text>
+  <text class="detail" x="42" y="284" font-size="17">HTTP facade shares the command router</text>
+
+  <path class="command" d="M220 302V340" marker-end="url(#command-arrow)" aria-hidden="true"/>
+  <rect class="control" x="24" y="344" width="392" height="202" rx="14"/>
+  <text class="blue" x="42" y="371" font-size="16" font-weight="700">CONTROL PLANE</text>
+  <rect class="card" x="40" y="382" width="360" height="64" rx="10"/>
+  <text class="ink" x="56" y="409" font-size="20" font-weight="700">Conversation control owner</text>
+  <text class="detail" x="56" y="433" font-size="17">Decides authorized state changes</text>
+  <path class="command" d="M220 446V462" marker-end="url(#command-arrow)" aria-hidden="true"/>
+  <rect class="card" x="40" y="466" width="360" height="64" rx="10"/>
+  <text class="ink" x="56" y="493" font-size="20" font-weight="700">Journal and effect workers</text>
+  <text class="detail" x="56" y="517" font-size="17">Execute outside the control turn</text>
+
+  <g aria-hidden="true">
+    <path class="command" d="M209 546V592" marker-end="url(#command-arrow)"/>
+    <path class="observation" d="M231 596V550" marker-end="url(#observation-arrow)"/>
+  </g>
+  <text class="blue" x="197" y="576" text-anchor="end" font-size="16" font-weight="600">Publish or revoke</text>
+  <text class="green" x="243" y="576" font-size="16" font-weight="600">Observe outcomes</text>
+
+  <rect class="media" x="24" y="596" width="392" height="133" rx="14"/>
+  <text class="green" x="42" y="623" font-size="16" font-weight="700">MEDIA PLANE</text>
+  <rect class="media-card" x="40" y="635" width="360" height="80" rx="10"/>
+  <text class="ink" x="56" y="662" font-size="20" font-weight="700">Core and installed routes</text>
+  <text class="green" x="56" y="688" font-size="17" font-weight="600">Source → forward or mix → receiver</text>
+  <text class="detail" x="56" y="708" font-size="16">Exact route generations</text>
+
+  <text class="ink" x="24" y="761" font-size="17" font-weight="700">Transport adapters serve both planes</text>
+  <rect class="card" x="24" y="771" width="188" height="55" rx="10"/>
+  <text class="ink" x="37" y="796" font-size="18" font-weight="700">SIP</text>
+  <text class="detail" x="37" y="817" font-size="16">Dialog and RTP</text>
+  <rect class="card" x="228" y="771" width="188" height="55" rx="10"/>
+  <text class="ink" x="241" y="796" font-size="18" font-weight="700">WebRTC</text>
+  <text class="detail" x="241" y="817" font-size="16">ICE and DTLS-SRTP</text>
+  <rect class="card" x="24" y="836" width="188" height="62" rx="10"/>
+  <text class="ink" x="37" y="862" font-size="18" font-weight="700">Native QUIC</text>
+  <text class="detail" x="37" y="886" font-size="16">and WebTransport</text>
+  <rect class="card" x="228" y="836" width="188" height="62" rx="10"/>
+  <text class="ink" x="241" y="862" font-size="17" font-weight="700">WebSocket control</text>
+  <text class="detail" x="241" y="886" font-size="16">with WebRTC media</text>
+
+  <text class="ink" x="24" y="936" font-size="18" font-weight="700">Packets stay in the media plane</text>
+  <text class="detail" x="24" y="957" font-size="16">Control and SQL run off the packet path.</text>
+</svg>

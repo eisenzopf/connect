@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "scope": "Local development and first implementation profile. Finite defaults are engineering choices. Deployment tuning uses a versioned profile, discovery of effective capabilities and a pinned configuration digest per operation.",
+  "limits": {
+    "prepare_ms": 10000,
+    "readiness_ms": 5000,
+    "drain_ms": 500,
+    "notice_ttl_ms": 5000,
+    "recovery_probe_ms": 5000,
+    "retry_offsets_ms": [
+      0,
+      100,
+      300,
+      700,
+      1500,
+      3100
+    ],
+    "owner_queue": 128,
+    "owner_turn_max_events": 1,
+    "effects_per_owner": 32,
+    "outbox_per_owner": 16,
+    "candidates_per_incumbent": 1,
+    "owner_slots_per_process": 256,
+    "effects_per_process": 256,
+    "outbox_per_process": 128,
+    "owner_slots_per_tenant": 64,
+    "effects_per_tenant": 64,
+    "outbox_per_tenant": 32,
+    "blocking_sql_workers_per_store": 1,
+    "bulk_workers_per_process": 2,
+    "bulk_workers_per_tenant": 1,
+    "bulk_queue_per_process": 8,
+    "bulk_heap_bytes_per_worker": 131072,
+    "normalized_command_bytes": 65536,
+    "max_tracks_per_move": 16,
+    "outstanding_effect_completions_per_effect": 1,
+    "adapter_sdp_bytes_per_effect": 557056,
+    "bulk_chunk_bytes": 32768
+  },
+  "admission": [
+    "Reserve one owner slot per active Conversation incarnation, a tenant and process effect slot, a completion slot per submitted effect, and a notice/settlement slot per pending publication. Fail atomically with capacity-exceeded before side effects when any required reservation fails. One pending candidate per incumbent. Never evict active custody to satisfy a new reservation.",
+    "One event per decision turn. Each ready owner has one fair scheduler entry. Keep reserved per-effect completion records and an independent shutdown/authority invalidation signal keyed to installed route handles. Enforce process and tenant limits in addition to per-owner caps. Per-tenant admission uses the lower remaining quota. Release reservation once when its original effect is positively resolved.",
+    "Charge envelope and SDP bytes against existing ingress profile limits. The 64 KiB owner mailbox item ceiling applies after normalization. Validate and transfer large SDP into bounded adapter custody before enqueueing an immutable handle. Declared adapter and command capacity must be reserved together."
+  ],
+  "clocks": [
+    "Prepare expires at min(original operation deadline, now + prepare_ms, applicable current grants). Readiness expires at min(prepare cutoff, challenge issue + readiness_ms). Delayed negotiation consumes that original budget. Never subtract clocks across hosts. remaining_ms is an upper bound for endpoint work. The authority enforces its own monotonic deadline and may shorten it.",
+    "Drain begins on actual physical publish and stops on the first of authenticated takeover for every required track, local duration, effective grant expiry, affected revocation, End or shutdown. Its fixed deadline survives retries. Receipt only confirms notice delivery. No new duration is obtained by repeating a callback.",
+    "Runtime notification attempts are scheduled once at the listed offsets from publication while current and unacknowledged, with fixed expiry min(publish + notice_ttl_ms, original notice/recovery authority deadline). After expiry dispose delivery custody and expose delivery-expired. Preserve selected route and unresolved physical evidence separately. A recovery probe has a bounded 5s turn. Unknown state retains a slot or durable recovery record, denies conflicting work and allows status by original ID.",
+    "Notice.remaining_ms covers notification delivery only. Successor receipt, replay and retrieval cannot extend predecessor receive eligibility. At the receiving endpoint, deduplicate publication_id even if a fresh signed notice arrives with a different remaining duration. A post-cut credential expiry fences only routes depending on that credential.",
+    "At validation use the smaller of the signed remaining_ms and the locally tracked original remaining lifetime for that purpose. Reject an issuer message advertising more than the local profile duration. Readiness timeout uses the local prepare/challenge minimum. Expiry checking uses the issuer clock and preserved reservation lifetime. A network delay cannot renew authority."
+  ],
+  "sizing": [
+    "The local matrix has two concurrent Sessions and two moves per Session with separate prepare times. One candidate per incumbent covers that workload. The 500 ms drain allows several frames of overlap after a ready candidate is selected. This duration limits duplicate receiver eligibility. G6-058 measures actual output separately.",
+    "The five-second decoder preparation bound follows existing bounded preparation in canonical_replacement/preparation/audio.rs and video.rs. Retry offsets and executor quotas are initial local implementation choices. Persist the effective limits in evidence and test saturation and recovery before proposing production operating limits."
+  ],
+  "negotiation": [
+    "Register five new extension family names in connect-protocol and the UCTP/2 registry. The schema type discriminant belongs to the outer envelope. All remaining normalized fields form the payload. Extend canonical OpenAPI, generated client framing and signed vectors together. Preserve all 67 prior families.",
+    "Advertise connect/receiver-overlap/2 and connect/publication-receipt/1 in the existing capability descriptors during authenticated setup on the actual target peer. Freeze the intersection and required track evidence in the original preparation. If either required profile is absent, refuse the move before public selection. Client metadata cannot add privileges. HTTP may read authorized operation status. It cannot produce physical observations.",
+    "For the five families require authenticated original peer, fresh verified per-envelope signature/replay checks, cid/sid/connid binding, original operation/owner/credential generation, correct direction, current grant and unexpired exact custody. Challenge/notice are server\u2192target. Readiness/receipt/takeover are target\u2192server. Receipts reply to an accepted notice envelope ID, readiness replies to the original challenge envelope, takeover names the publication it presented. Use the original stable notice/publication ID across signed delivery retries. Bound accepted reply-envelope aliases to the six sent notice IDs.",
+    "A track set is a duplicate-free set by stream_id and must exactly equal the frozen set after stable sorting by ASCII stream_id. Compare every immutable track/operation/generation/physical field. Compute track_set_sha256 over RFC 8785 canonical JSON of the sorted array of challenge Track objects. Zero counters, foreign streams and evidence from a different decoder instance fail. Video witness resolves to the original receiver decoder event for a complete keyframe. Where counters are unavailable, instrument codec input plus successful fresh decoder output for that same generation. An unidentified rendered frame alone is insufficient.",
+    "Use adapter-specific evidence only for its declared capability. A SIP gateway issues an internal normalized effect outcome for the actual dialog and RTP generation. It cannot impersonate a signed decoder endpoint. Strict decoded moves to a SIP handset without endpoint evidence refuse before cut. A separately selected audio flow profile can report usable gateway RTP with explicit evidence class. The G6-058 four transport families all require actual decoded audio and video in local fixtures."
+  ],
+  "transport_capabilities": [
+    {
+      "path": "native-quic",
+      "prepare": "existing selected QUIC media plane plus private native candidate bindings",
+      "audio": "candidate decoder produces marked PCM",
+      "video": "keyframe from candidate stream, generation and decoder startup verified",
+      "presentation": "native SDK sink reports selected track output"
+    },
+    {
+      "path": "chrome-webtransport",
+      "prepare": "QUIC/WT datagrams and independent receiver decoder",
+      "audio": "actual decoder PCM",
+      "video": "instrumented keyframe and matching decoded output",
+      "presentation": "SDK selected renderer/audio sink"
+    },
+    {
+      "path": "chrome-wss-webrtc / firefox-wss-webrtc",
+      "prepare": "keep old PC playing, negotiate second PC and private receiver; preserve MID, SSRC and binding identity",
+      "audio": "receiver decoded PCM from correct track",
+      "video": "fresh decoder keyframe observation tied to queued source/physical binding and receiver output",
+      "presentation": "selected receiver video callback and audio sink observation"
+    },
+    {
+      "path": "sip gateway",
+      "prepare": "adapter-owned provisional SIP dialog/SDP, exact negotiated native RTP route",
+      "audio": "gateway receipt/decoded PCM at gateway only, capability and direction labelled",
+      "video": "requires implemented codec/endpoint evidence capability, otherwise pre-cut refusal",
+      "presentation": "remote handset presentation unavailable without a negotiated mechanism"
+    }
+  ],
+  "artifacts": [
+    "Canonical ordinary MessageDraft carries to, content_type, body, body_encoding, label, attachments:[{id,content_type,size_bytes}], optional msg_id/in_reply_to_msg. Preserve plain UTF-8 convenience and expose the complete draft via Rust/Python send_message and TypeScript sendMessage on Conversation. Match immutable referenced file size/type and current recipient access at message acceptance. Enforce normalized MIME, UTF-8/base64 validity, decoded byte budgets, unique IDs and 16-reference ceiling.",
+    "For message.history absence or false for include_attachments, emit authorized reference summaries. For true, also include attachment_details for currently readable Ready objects with their SHA-256, name and expiry. A revoked, deleted, expired or unshared file is omitted from both lists before computing counts. Do not reveal its ID, name, size, total, or a per-hidden-item placeholder. An already-authorized client with a previously known reference may render unavailable on an indistinguishable retrieval refusal. Explicit empty arrays are legal. U6-REQ-0152 and U6-REQ-0154 use this protected-reference profile.",
+    "POST /v1/operations for artifact_begin, artifact_append, artifact_finish, artifact_inspect, artifact_delete, artifact_upload_link and artifact_download_link under existing application dispatch. Use PUT/GET /v1/conversations/{conversation_id}/artifacts/{artifact_id}/links/{token} for bounded bytes. Delegated access uses protected task invocation. Original chunk request_id, offset and byte digest survive link renewal. Preserve existing 1\u2013300s link lifetime bounds and installation/credential/epoch/purpose binding. For normal messages pass through canonical message.send / message.history over public clients.",
+    "Finish in three stages. Transaction 1 freezes exact artifact generation, complete byte count and original effect ID as verifying. A worker streams immutable ranges in 32 KiB chunks, incrementally hashes them and finalizes a private blob in durable mode. Ephemeral mode retains frozen data and avoids filesystem I/O. The worker holds no Store mutex across hashing or file writes. A short range-read transaction may copy one bounded slice per turn. Transaction 2 compares original verifying generation, authority, size, digest and current state, then emits ready and publishes metadata exactly once. Delete/expiry tombstones win. Unmatched temporaries are released by their owner. Restart reconciles the same reserved generation; digest mismatch returns an explicit failure and never publishes bytes."
+  ],
+  "recovery": [
+    "Journal original prepare/reservation and stable operation/effect identity before possible submission. At cut check source/target/stream/role generations and all current permission dependencies, commit selected source plus old receive-only drain atomically and retain original physical witness in the reserved completion/outbox slot before exposing the new graph. Native primitive must return either known-not-applied, applied(witness) or unknown(handle).",
+    "Reconcile runtime publication from original handle while SQL settlement is held. Route selection, receipt and actual presentation each have separate evidence. Native disconnect/owner restart stops affected process-owned media. A durable deployment recovers original intent and reconciles observable physical effect/terminal status or reports unknown when proof is unavailable. An ephemeral installation loses its in-memory journal on process loss. Retry cannot silently re-originate a possible effect."
+  ],
+  "source": [
+    "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+    "contracts/schemas/replacement-decoder-readiness-1.schema.json",
+    "contracts/webrtc-public-video.md",
+    "contracts/gate6-transport-matrix.json",
+    "crates/connect-protocol/src/messages.rs",
+    "contracts/openapi-attachments.json",
+    "docs/developer/attachments-and-receipts.md"
+  ]
+}

@@ -48,3 +48,16 @@
   preserve WebRTC/SIP wire semantics at adapters while keeping UCTP canonical
   control and the declared QUIC media paths. Do not substitute a protocol rewrite
   or weaker acceptance for a demonstrated fix.
+- The canonical orchestration design is
+  `docs/developer/connect-voip3-uctp-design.html`. Its workplan and single task/
+  requirement ledger are `docs/developer/connect-orchestration-state-machine-plan.html`
+  and `.json`; follow `docs/developer/connect-orchestration-verification-guide.md`.
+  Preserve CO-R, COS, VC and existing gate/failure IDs. Update contract references,
+  normal server/SDK/adapter bindings, positive/counter-tests and independent evidence
+  before claiming completion. Run `python3 scripts/check-orchestration-verification.py`
+  for documentation integrity; it does not execute product tests or qualify behavior.
+  Generated `connect-orchestration-verification.html` must match the ledger.
+  Review impact across Gates 1–6 and requalify affected behavior; preserve historical
+  evidence scopes. This documentation preparation does not authorize runtime
+  implementation, a provider rehearsal or a matrix rerun. Follow current owner
+  instructions; the full matrix requires separate approval.

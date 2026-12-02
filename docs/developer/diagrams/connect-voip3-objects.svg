@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="894" viewBox="0 0 440 894" role="img" aria-labelledby="objects-title objects-desc">
+  <title id="objects-title">VoIP 3 objects in Connect</title>
+  <desc id="objects-desc">A Conversation holds zero or more asynchronous Messages, one or more Participants, and zero or more bounded live Sessions. A Participant is the Conversation-scoped appearance of a durable Identity, which can use multiple Devices. Session presence references these Participants. A Session can have zero or more Connections, each binding exactly one Participant, with simultaneous Connections on the same transport permitted. An established Connection carries one or more Streams. A device move can preserve the logical flow across distinct physical Stream incarnations.</desc>
+  <defs>
+    <style>
+      svg { font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; color-scheme: light dark }
+      .canvas { fill: #f5f7fb }
+      .group { fill: #eaf1fe; stroke: #aebfdb }
+      .card { fill: #fff; stroke: #aebfdb }
+      .support { fill: #eef1f6; stroke: #a6b3c7; stroke-dasharray: 4 3 }
+      .ink { fill: #17263c }
+      .detail { fill: #384d67 }
+      .accent { fill: #164e9e }
+      .flow { fill: none; stroke: #164e9e; stroke-width: 2 }
+      .reference { fill: none; stroke: #506079; stroke-width: 2; stroke-dasharray: 4 4 }
+      .reference-tip { fill: #506079 }
+      @media (prefers-color-scheme: dark) {
+        .canvas { fill: #111823 }
+        .group { fill: #203552; stroke: #54739a }
+        .card { fill: #192435; stroke: #54739a }
+        .support { fill: #192435; stroke: #6c829f }
+        .ink { fill: #ecf2fc }
+        .detail { fill: #bfcee3 }
+        .accent { fill: #9cc5ff }
+        .flow { stroke: #9cc5ff }
+        .reference { stroke: #a6bbd6 }
+        .reference-tip { fill: #a6bbd6 }
+      }
+    </style>
+    <marker id="object-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto">
+      <path class="accent" d="M0 0 8 4 0 8Z"/>
+    </marker>
+    <marker id="presence-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4" markerHeight="4" orient="auto">
+      <path class="reference-tip" d="M0 0 8 4 0 8Z"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" width="440" height="894" rx="18"/>
+  <text class="ink" x="24" y="45" font-size="28" font-weight="700">VoIP 3 objects</text>
+  <text class="detail" x="24" y="72" font-size="18">Conversation, live presence and media</text>
+
+  <rect class="group" x="16" y="98" width="408" height="647" rx="16"/>
+  <text class="ink" x="32" y="135" font-size="24" font-weight="700">Conversation</text>
+  <text class="detail" x="32" y="162" font-size="18">Durable history across time and channels</text>
+
+  <g aria-hidden="true">
+    <path class="flow" d="M220 176V193H120V211" marker-end="url(#object-arrow)"/>
+    <path class="flow" d="M220 193H321V211" marker-end="url(#object-arrow)"/>
+    <path class="flow" d="M220 193V361" marker-end="url(#object-arrow)"/>
+    <path class="reference" d="M322 365V311" marker-end="url(#presence-arrow)"/>
+    <path class="flow" d="M220 458V494" marker-end="url(#object-arrow)"/>
+    <path class="flow" d="M220 595V631" marker-end="url(#object-arrow)"/>
+  </g>
+
+  <rect class="card" x="32" y="214" width="176" height="96" rx="11"/>
+  <text class="ink" x="46" y="245" font-size="21" font-weight="700">Message</text>
+  <text class="detail" x="46" y="271" font-size="17">0 or more</text>
+  <text class="detail" x="46" y="294" font-size="16">Asynchronous event</text>
+
+  <rect class="card" x="232" y="214" width="176" height="96" rx="11"/>
+  <text class="ink" x="246" y="245" font-size="21" font-weight="700">Participant</text>
+  <text class="detail" x="246" y="271" font-size="17">1 or more</text>
+  <text class="detail" x="246" y="294" font-size="17">Identity in this CID</text>
+  <text class="detail" x="332" y="345" font-size="16">Presence</text>
+
+  <rect class="card" x="32" y="365" width="376" height="93" rx="11"/>
+  <text class="ink" x="46" y="397" font-size="21" font-weight="700">Session</text>
+  <text class="detail" x="46" y="424" font-size="17">0 or more per Conversation</text>
+  <text class="detail" x="46" y="446" font-size="17">Bounded live engagement</text>
+
+  <text class="accent" x="232" y="482" font-size="16" font-weight="600">0 or more</text>
+  <rect class="card" x="32" y="498" width="376" height="97" rx="11"/>
+  <text class="ink" x="46" y="530" font-size="21" font-weight="700">Connection</text>
+  <text class="detail" x="46" y="557" font-size="17">One Participant in one Session</text>
+  <text class="detail" x="46" y="580" font-size="17">Same-transport devices may overlap</text>
+
+  <text class="accent" x="232" y="619" font-size="16" font-weight="600">1 or more when open</text>
+  <rect class="card" x="32" y="635" width="376" height="94" rx="11"/>
+  <text class="ink" x="46" y="667" font-size="21" font-weight="700">Stream</text>
+  <text class="detail" x="46" y="694" font-size="17">One physical flow on one Connection</text>
+  <text class="detail" x="46" y="717" font-size="17">Logical flow can survive a device move</text>
+
+  <text class="ink" x="24" y="776" font-size="17" font-weight="700">Supporting concepts</text>
+  <rect class="support" x="24" y="789" width="187" height="84" rx="11"/>
+  <text class="ink" x="38" y="818" font-size="19" font-weight="700">Identity</text>
+  <text class="detail" x="38" y="843" font-size="17">Durable entity across</text>
+  <text class="detail" x="38" y="863" font-size="17">Conversations</text>
+  <rect class="support" x="229" y="789" width="187" height="84" rx="11"/>
+  <text class="ink" x="243" y="818" font-size="19" font-weight="700">Device</text>
+  <text class="detail" x="243" y="843" font-size="17">An Identity can use</text>
+  <text class="detail" x="243" y="863" font-size="17">multiple Devices</text>
+</svg>

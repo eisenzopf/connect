@@ -135,3 +135,13 @@ configuration remains available. Provider origins
 still need a verified adapter. The exchange is absent from the webhook listener.
 See [installation](TASK_ACCESS.md) and the [wire contract](../contracts/connect-task-access-v1.md).
 Both access modes require their own source-linked installed-host qualification.
+
+## Proposed Connect orchestration contract
+
+The canonical [VoIP 3 / UCTP v2 orchestration design](developer/connect-voip3-uctp-design.html)
+and [workplan](developer/connect-orchestration-state-machine-plan.html) define the
+proposed replacement of distributed lifecycle policy. See the
+[verification ledger and gate impact](developer/connect-orchestration-verification.html).
+Native Rvoip protocol state machines remain; Connect owns communication policy,
+and admitted media runs independently of control/Store work. This is a proposed
+architecture, not a claim that the current runtime has been migrated.

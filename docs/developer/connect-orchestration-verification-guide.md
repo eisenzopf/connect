@@ -1,0 +1,224 @@
+# Connect orchestration: design, implementation and proof
+
+The canonical [architecture design](connect-voip3-uctp-design.html), its five
+linked diagrams and [implementation workplan](connect-orchestration-state-machine-plan.html)
+are repository documents. They are not temporary test-run artifacts.
+The [HTML verification dashboard](connect-orchestration-verification.html)
+is generated from the existing
+[task and verification ledger](connect-orchestration-state-machine-plan.json).
+Do not create another independently edited status tracker.
+
+The design is proposed implementation policy under the approved Connect UCTP v2
+contract. Documentation preparation does not authorize product implementation,
+product tests, provider calls or the full matrix. Dependent implementation must
+complete the exact VC-D03, VC-D04 and VC-D08 specifications and the COS-01 coverage
+review. Their recommended directions were approved by the owner on December 2,
+2026 in [Decision 018](../decisions/018-orchestration-handoff-and-file-contracts.md);
+do not ask for the same strategy approval again. Existing
+owner-assigned tasks remain assigned; this document does not start agents.
+
+## What is tracked
+
+- 63 initial design requirements, with stable `CO-Rnnn` IDs.
+- 126 specified positive and causal counter-tests, not executed tests.
+- The existing 10 tasks, 2 subtasks, 9 component proof specifications,
+  16 vision proof specifications and RA-F01–12 failure mappings.
+- Every design section, classified as an obligation mapping or source provenance.
+- All 93 original acceptance items across Gates 1–6, with initial requirement
+  mappings awaiting impact review, plus the separate carrier qualification scope.
+
+Each requirement names its design section, contract sources, responsible
+boundary, task/proof IDs, owner, independent reviewer, test expectations,
+production bindings, evidence and decision dependencies. Normative leaf-clause
+inventory is still COS-01 work: the existing 207 UCTP clauses and 67 envelope
+families have not all been assigned production bindings by this documentation
+change. Section mapping is a review aid, not a proof that prose is semantically
+complete. An independent reviewer must split compound obligations or add missing
+rows before accepting coverage. Never silently renumber existing IDs.
+
+## Local documentation checks
+
+From the repository root, using Python 3.10 or later:
+
+```sh
+python3 scripts/check-orchestration-verification.py --write
+python3 scripts/check-orchestration-verification.py
+python3 -m unittest discover -s scripts/tests -p 'test_orchestration_verification.py'
+```
+
+These commands validate traceability, evidence provenance and generated HTML.
+They do not build Connect, initialize databases, start VMs, contact providers,
+run browsers or execute the media matrix. No upstream preparation is required
+for these standard-library documentation checks.
+
+`--write` regenerates only the dashboard; it does not repair stale source hashes
+or promote statuses. A changed design section requires reviewing its obligation
+mapping and explicitly updating the recorded digest. Update the workplan/artifact
+hashes after reviewed document edits. Evidence remains invalid until rerun or
+reassessed for those changed inputs. Never refresh evidence hashes to make an old
+run appear current.
+
+```sh
+python3 scripts/check-orchestration-verification.py --ready
+```
+
+This is a readiness assertion, not a test runner. It intentionally fails now:
+implementation, integrated evidence, contract decisions and independent reviews
+are pending. Even a future successful readiness check does not authorize a
+matrix run, waive gate criteria or establish carrier qualification.
+
+## Delivery loop
+
+Use the [implementation, test and verification loop](connect-orchestration-delivery-loop.html)
+for entry checks, causal experiments, integrated cohorts, independent review and
+failure handling. The existing ledger owns `delivery_loop.task_execution` and
+`delivery_loop.work_packets`. Component milestones are separate from requirement
+verification; task dependencies must not wait for downstream integration evidence
+that cannot exist until those dependencies are implemented. Detailed task outputs
+and verification methods are in the generated dashboard. No packet is started by
+this documentation change.
+
+## Advancement rules
+
+1. **Specified:** behavior, positive and counterexample expectations, boundary,
+   owner and reviewer are recorded. A planned test has `binding: null`.
+2. **Implemented:** `production_bindings` names real repository `path`, `symbol`,
+   `boundary` and normal `entry_point`. Source text must contain the symbol.
+3. **Wired:** every test has an actual repository `path`, executable `selector`,
+   local invocation `command` and a specific `assertion_id` present in that source.
+   Source presence is a structural check; the reviewer must establish that the
+   ordinary SDK/server route actually reaches it. Inventory production entries
+   independently; do not infer completeness from the ledger itself.
+4. **Verified:** each case has integrated normal-entry evidence with an independent
+   accepted review tied to the exact evidence IDs. Positive cases pass;
+   counterexamples fail at the intended assertion. Startup failure or an unrelated
+   timeout cannot satisfy the causal negative. Component results remain supporting
+   evidence in their existing task records and do not close requirements.
+
+A causal negative uses a declared immutable fault injection or restores the
+specific boundary in an isolated derived build, never the shared working tree. Record the patch/injection digest in
+the evidence inputs, then restore the fix. Do not ship the counterexample. Pair it with a positive and restored-positive
+attempt, preserving all three identities and the exact perturbation. The current
+checker compares evidence inputs to the working candidate; a separately built
+counterfactual must not be laundered into that schema by replacing its hashes.
+COS-09 must implement and test explicit baseline/derived-build validation before
+those derived-build receipts can close a requirement. An immutable runtime
+injection can share the baseline inputs while recording its actual configuration.
+Do not weaken acceptance thresholds to make the positive pass.
+
+## Evidence format
+
+Add evidence to `verification.evidence_records` and reference its ID from the
+requirement. Each record needs:
+
+- `id`, `requirement_id`, `case_id`, `level: integrated-normal-entry`,
+  `outcome: pass` or `expected-failure`, and the actual `observed_assertion`.
+- Full `source_commit`, `executed_at`, declared `profile` and `binary_identity`
+  (including browser/native helper versions when applicable).
+- `dependency_digest` for `dependencies/source-lock.json`, nonempty `model_paths`,
+  and `model_digest` computed as SHA-256 of Python `json.dumps` with `sort_keys=True`
+  over the map of model paths to current SHA-256 digests.
+- `input_sha256`: all relevant contract, production, test, model, fixture,
+  dependency and injection inputs. The checker requires each requirement's
+  declared contract/production/test inputs and source lock; additional recorded
+  inputs are also verified. `design-section:<id>` contains the digest of that
+  exact section's inner HTML. The independent reviewer checks input completeness.
+- Repository-relative `summary_path` and `summary_sha256` for a sanitized evidence
+  summary with command, injected boundary, decoded-media/quality measurements,
+  intended assertion result and cleanup outcome. Keep private/raw logs under
+  ignored `.local/`; summaries should identify their retained evidence bundle
+  and digest without secrets or machine-specific public links.
+
+The requirement's `review` needs `reviewer`, `decision: accepted`, `reviewed_at`
+and exactly the accepted `evidence_ids`. The reviewer must differ from the author
+and match the assigned reviewer. Role names are accountability metadata, not
+cryptographic signatures; this checker cannot establish that a human or agent
+actually reviewed the evidence. Review the attached receipts and code.
+
+The checker refuses unknown IDs, missing positive/counter-tests, missing paths
+or source selectors, stale relevant inputs, mismatched outcomes/assertions,
+self-review, unreviewed contract changes, orphan evidence and stale generated
+HTML. It does not prove native behavior, execute the tests, discover every
+production ingress or replace the future model compiler/wiring checker.
+
+## Gate reassessment policy
+
+**Gate 6 remains the current product and acceptance contract.** This redesign
+changes the implementation strategy; it does not reset its task IDs, erase its
+failures, approve new wire semantics or reduce its acceptance criteria. G6-058
+matrix qualification and G6-094 independent conformance retain their existing
+scope and dependencies. The approved readiness/release, receipt recovery and file-reference directions
+need exact contract specifications and independent review before their implementation.
+
+**Review all gates for impact, then requalify affected behavior.** Preserve Gates
+1–5 evidence for the exact versions/platforms/profiles it tested. Do not transfer
+those passes to the redesigned runtime. Because this change spans authority,
+state, SDK ingress and media, broad regression qualification is expected; the
+impact register is not a pretext for avoiding it. All 93 exact acceptance IDs are inventoried now with initial requirement mappings.
+At COS-01, port the original test selectors to the affected current production
+bindings and obtain independent impact review. At COS-09/10, verify current equivalents
+through supported current APIs. Do not recreate obsolete pre-alpha compatibility.
+
+For each acceptance item record unchanged-with-rationale, affected-needs-rerun,
+requalified-with-evidence, or explicitly superseded by an approved contract
+change. Unknown impact means further investigation or broader qualification,
+never an assumed pass. Unchanged acceptance requires a reviewed dependency
+argument; changed evidence requires new results. A gate cannot be declared
+qualified on the new runtime while required affected obligations remain open.
+
+The dashboard starts all six gate assessments as `impact-review-required` with
+preliminary coverage areas. Exact acceptance IDs and initial requirement mappings are populated from the
+original gate records. Test bindings, impact decisions and new runtime evidence
+remain pending rather than invented. During implementation, the coordinator maintains
+these entries alongside requirement status and the existing gate ledgers.
+Historical gate ledgers are not rewritten by this design preparation.
+
+**Carrier deployment is separate.** Declare capacity/latency objectives, load and
+soak, supported-protocol interoperability, node/process failure, ownership fencing,
+durable failover, security and operational tests. A local 32-cell matrix pass
+alone does not qualify a carrier deployment. Keep those gaps visible.
+
+## Repository and review workflow
+
+Keep the design at `docs/developer/connect-voip3-uctp-design.html` to preserve its
+stable path and anchors. README, the architecture guide and contributor
+instructions link to it. Update design, contract mapping, tasks, proof bindings
+and the generated dashboard in the same change whenever their meaning changes.
+
+The documentation PR is based on `d2297bd9` and carries no pending product changes
+from audited source `725b8a5e`. Portable source receipts retain audit identities;
+they do not assert that current main contains that product implementation.
+Product porting/integration still belongs to the workplan and must be verified.
+
+Only local documentation-tool tests run for this PR. Its commit uses `[skip ci]`
+to suppress automatic push/pull-request workflows under the owner's local-only
+execution direction; see [GitHub's documented skip semantics](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs).
+No merge or release is implied. Future implementation and test authorization
+must follow the current owner instruction, with the full matrix separately
+approved.
+
+Decision status and specification status are separate: `approved` records the owner
+choice and its `approval_reference`; `specification_status` remains `pending-cos-01`
+until the exact contract is written. Marking it `complete` requires a repository
+`specification_reference` and an accepted independent `specification_review` naming
+its author, reviewer and review date. Neither milestone supplies runtime evidence.
+
+
+## Contract investigation and detailed implementation
+
+The [contract audit](connect-orchestration-contract-audit.html) fingerprints all 168 audited contract artifacts and preserves all 207 UCTP clause IDs. The [implementation specification](connect-orchestration-implementation-details.html) records proposed transition rules, wire-profile drafts, native boundaries, source modules, implementation tasks and failure injections. These are source/design records, not runtime qualification. Broad prose-section candidate mappings are labelled; independent rule/writer review remains explicit.
+
+Regenerate and check these documentation artifacts locally:
+
+```sh
+python3 scripts/render-orchestration-contract-audit.py
+python3 scripts/check-orchestration-contract-audit.py
+python3 -m unittest discover -s scripts/tests -p 'test_orchestration*.py'
+```
+
+Use `--source /absolute/path/to/audited-worktree` on the audit checker to recheck receipt hashes and excerpts against the frozen implementation source. It does not build or run product tests. The source worktree and documentation main baseline intentionally differ; the 32 contract deltas require explicit reconciliation before runtime migration.
+
+
+## Starting the implementation
+
+Use the [reviewed implementation entry](connect-orchestration-readiness.html) for COS-02. The [entry package](orchestration-readiness/README.md) contains source reconciliation, the executable design model, profile defaults, writer policy and the original gate porting scopes. The start checker validates design inputs. The separate product readiness check continues to require observed product evidence.
