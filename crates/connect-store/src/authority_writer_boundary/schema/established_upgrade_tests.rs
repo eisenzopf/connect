@@ -88,6 +88,7 @@ fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
         ("selected", WriterPrograms::SelectedRtp),
         ("sip", WriterPrograms::SelectedSip),
         ("private", WriterPrograms::PrivateRtp),
+        ("prior-credential", WriterPrograms::PriorCredentialEpochs),
     ] {
         let path = dir.path().join(format!("{name}.sqlite3"));
         let store = Store::initialize(&path, Limits::default()).unwrap();
