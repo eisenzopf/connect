@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · Local owner isolation and immutable upload verification passed. Native integration in progress.** The audited server shared one native role-projection mutex across Sessions. The implementation scopes that coordination to the Core Session, gives each Conversation bounded control turns, and moves work that can wait onto bounded executors.
+**December 2, 2026 · Owner isolation, file transfer and original-receipt recovery passed locally. Signed native verification is in progress.** The audited server shared one native role-projection mutex across Sessions. The implementation scopes that coordination to the Core Session, gives each Conversation bounded control turns, and moves work that can wait onto bounded executors.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -24,4 +24,25 @@ Seven artifact tests passed on the Mac. One held a verified upload before public
 
 The native Session registry passed a separate counter-test. Holding Session A allowed Session B to acquire its own role coordinator. Giving both Sessions the same registry key made B fail. Restoring the Session key cleared that failure. The reducer regression suite also passed all 35 tests.
 
-The normal signed native handoff fixture is being built locally. Review identified synchronous credential metadata reads on its async worker and separate accounting across Service installations. Both paths are under correction before component sign-off.
+The final owner module passed 26 local tests. Reintroducing a wait under the Conversation turn or giving each installation its own process quota reproduced the respective failure. Service installations now share quota accounting while retaining their own journals, worker lifetimes and shutdown signals.
+
+The wider Store checks passed 18 artifact tests and 17 native handoff custody tests. They cover reauthorization before returning file bytes, the first actual database mutation, the original effect ID after an uncertain outcome, and restart. The signed native handoff and decoded-audio fixture is still pending.
+
+
+## What runs in production
+
+The native signed handoff reserves capacity using the authenticated tenant, Conversation, and original handoff record. Independent Services share process and tenant limits and keep their own journals and shutdown signals. The native planner and its SQL route lookups run on bounded blocking work. The final Session turn takes already-verified routes, rechecks the original revision and grant, and publishes. Retirement of the old private group runs after the turn releases its guards.
+
+A physical worker and an outstanding receipt have different lifetimes. Both stay bounded. A slow journal write keeps the original reservation charged. An uncertain handoff can retry its journal update from the exact original attempt. The full migration of signed statechart event producers and SDK behavior belongs to the later work packets.
+
+## Latest focused results
+
+| Local check | Observation |
+| --- | --- |
+| Original completion held | All 29 service-owner and effect tests passed in the final isolated module. Holding the Conversation lock across the wait made the other handoff time out. Restoring the source returned 29 passes. |
+| Receipt and physical worker lifetimes | All 13 executor tests passed. Releasing capacity at physical return allowed an extra admission. Dropping the uncertain attempt broke journal-only replay. Each mutation failed its intended test. |
+| File and native-custody cohort | All 37 Store cases passed. They include a child process killed with an open upload, recovery after reopening the installation, cancellation before the first database mutation, and retry with the original route Writer. |
+| Original uncertain attempt | The integrated Store test acknowledged the same uncertainty twice and counted one effect attempt. |
+| Signed native audio | The normal server fixture and decoded-audio probes are still pending. |
+
+The artifact worker streams hashes through 32 KiB windows and performs file work outside the Store command writer. Authorized append and publication still serialize at SQLite. The local tests establish behavior under the injected stalls. Carrier throughput and the Gate 6 matrix have separate qualification.

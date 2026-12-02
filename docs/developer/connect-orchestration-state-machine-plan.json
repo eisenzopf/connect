@@ -8052,6 +8052,7 @@
         "production_path": "Connect Service control owners, Store original operation custody and native session role projection.",
         "scope_files": [
           "crates/connect-service",
+          "crates/connect-store",
           "crates/connect-orchestration",
           "crates/connect-server/tests"
         ],
@@ -8085,6 +8086,204 @@
             "command": "rustc --test, local service owner module with Cargo-produced dependencies",
             "observed": "22 component tests passed",
             "output_sha256": "2d1dd2ff199659e2d4dbe5635cd7ee84eaa14741d541fe2f1e979a499a1e563b"
+          },
+          {
+            "id": "COS03-final-owner-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 5e22835d9d9cad5596fddd3983e882b955dba79e27c859f09752dc18a7e84aed",
+            "command": "rustc --test, original product sources and Cargo-built dependencies on macOS arm64",
+            "observed": "26 passed",
+            "output_sha256": "afc05b7937abe87afa3def287b0642172cee295f3d1113fef66eea8a8c4136b2"
+          },
+          {
+            "id": "COS03-final-owner-intended-failure",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 5e5ea0b2a4a6af2663008c48d707dbc4e06e0a5ffd2e5e28114c765c166b597d",
+            "command": "rustc --test, original product sources and Cargo-built dependencies on macOS arm64",
+            "observed": "B did not finish with A's publication held",
+            "output_sha256": "9177f62969f4a77662cffc2d9dd8c2e7aa30e18c795ebd78ab5861328b662104"
+          },
+          {
+            "id": "COS03-final-owner-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "source_identity": "owner module sha256 5e22835d9d9cad5596fddd3983e882b955dba79e27c859f09752dc18a7e84aed",
+            "command": "rustc --test, original product sources and Cargo-built dependencies on macOS arm64",
+            "observed": "26 passed",
+            "output_sha256": "afc05b7937abe87afa3def287b0642172cee295f3d1113fef66eea8a8c4136b2"
+          },
+          {
+            "id": "COS03-session-key-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "Session registry sha256 369123fe7be825f77628808692a9138f79cfb777a1ad42725ee412739ad9c4bc",
+            "command": "rustc --test, held_session_leaves_independent_role_projection_available on macOS arm64",
+            "observed": "1 passed",
+            "output_sha256": "c3754d1971744393e1279df8849749fb54d529c77eeaaa6612bb3e04ac5cf58e"
+          },
+          {
+            "id": "COS03-session-key-intended-failure",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "Session registry sha256 cec8464bab77a8f43014b06c2ecb62653b5ae65bc93b3aa8d3c4978c322dc34c",
+            "command": "rustc --test, held_session_leaves_independent_role_projection_available on macOS arm64",
+            "observed": "TryLockError",
+            "output_sha256": "54f9db52cb9ef6a7a015d45e84b0c31a1182bfa0ceb6c273159ec28c15031cce"
+          },
+          {
+            "id": "COS03-session-key-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "Session registry sha256 369123fe7be825f77628808692a9138f79cfb777a1ad42725ee412739ad9c4bc",
+            "command": "rustc --test, held_session_leaves_independent_role_projection_available on macOS arm64",
+            "observed": "1 passed",
+            "output_sha256": "c3754d1971744393e1279df8849749fb54d529c77eeaaa6612bb3e04ac5cf58e"
+          },
+          {
+            "id": "COS03-shared-capacity-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "product 63a00901; shared Pool",
+            "command": "rustc --test, idle_owner_quota_reclaims_across_installations_without_evicting_live_custody",
+            "observed": "1 passed",
+            "output_sha256": "e510a996020656fb813a854cdd87e8d66dba13ed0ccec7bc7a1c18fd47da63cb"
+          },
+          {
+            "id": "COS03-shared-capacity-intended-failure",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "isolated copy of 63a00901, fresh Pool for every installation",
+            "command": "rustc --test, idle_owner_quota_reclaims_across_installations_without_evicting_live_custody",
+            "observed": "Err(OwnerError::Capacity)",
+            "output_sha256": "1180d0f305a34d0ed15e58e7c41a3c9675c1ca2397818c8db9c3b9f334371738"
+          },
+          {
+            "id": "COS03-shared-capacity-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "product 63a00901; shared Pool",
+            "command": "rustc --test, idle_owner_quota_reclaims_across_installations_without_evicting_live_custody",
+            "observed": "1 passed",
+            "output_sha256": "e510a996020656fb813a854cdd87e8d66dba13ed0ccec7bc7a1c18fd47da63cb"
+          },
+          {
+            "id": "COS03-store-artifact",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "product 7945b15c",
+            "command": "cargo test --locked --offline -p connect-store --lib artifact -- --test-threads=1",
+            "observed": "18 artifact tests passed on the Mac",
+            "output_sha256": "b9f6cbff3072cec70d263aa4dac195b969012dbab527abc9171ce4bcfeebbb2b"
+          },
+          {
+            "id": "COS03-reducer-regression",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "source_identity": "product 598fd036 reducer source",
+            "command": "cargo test --locked --offline -p connect-orchestration",
+            "observed": "35 Rust tests across four suites, including all 16 chart scenarios",
+            "output_sha256": "21f6a7f9f6de08bcaee222dacbcc9d969c6545fd8efc6d584337b6572d6fc73b"
+          },
+          {
+            "id": "COS03-completion-final-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "29 passed; 0 failed",
+            "output_sha256": "fd23385f439db125b48609318aa9360f91949c4913e4faedfa1bb1e40cc3d02e"
+          },
+          {
+            "id": "COS03-completion-final-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "owner mutation sha256 77f432fae1c8da4ebfb9b2658f2ff9a43f1914161b428388c9fa5113701b9ddf",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "B did not finish with A's publication held",
+            "output_sha256": "29fecf8a0057f6abef13b7264722bdb991909030ef88e70238a18a8d827d129c"
+          },
+          {
+            "id": "COS03-completion-final-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "29 passed; 0 failed",
+            "output_sha256": "fd23385f439db125b48609318aa9360f91949c4913e4faedfa1bb1e40cc3d02e"
+          },
+          {
+            "id": "COS03-early-release-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-early-release-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "isolated early-release perturbation of native receipt custody",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "pending Store receipt released the execution budget",
+            "output_sha256": "501cd5d4b9b8ff2b88e2d41b9d21a0794c467e4c721cf0938e0cc573b98f81a0"
+          },
+          {
+            "id": "COS03-early-release-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-forget-unknown-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-forget-unknown-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "isolated forget-unknown perturbation of native receipt custody",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "FAILED",
+            "output_sha256": "113f997f885faf2e3d1d76f85de649731f02f9f8f1630b7a0a3cad7ba7f20780"
+          },
+          {
+            "id": "COS03-forget-unknown-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "rustc --test with product modules and local Cargo-produced dependencies, macOS arm64",
+            "observed": "13 passed; 0 failed",
+            "output_sha256": "583187ba0fe08418699b6cf5f09fcf4f38374b51716e96fc8c2562d555765332"
+          },
+          {
+            "id": "COS03-Store-37",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "d0707cb5 component sources",
+            "command": "cargo test --locked --offline -p connect-store --lib -- artifact handoff_custody final_post --test-threads=1",
+            "observed": "37 passed; 0 failed",
+            "output_sha256": "e8013b0b9f7fb6b574d0abd0c199225c95c7695518033762873e0ba07e9d77c5"
+          },
+          {
+            "id": "COS03-Store-uncertain-replay",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "cargo test --locked --offline -p connect-store --lib handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
+            "observed": "Repeating uncertain settlement preserved one original attempt.",
+            "output_sha256": "b56f64ff5d0136a7e40f118b690c4d3af29678c250e688e4556abab58de6e04c"
           }
         ],
         "causal_experiments": [
@@ -8096,6 +8295,60 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
             "change": "Hold self.owner.inner.lock() across ticket.completion().await in the completion entry."
+          },
+          {
+            "attempt_ids": [
+              "COS03-final-owner-positive",
+              "COS03-final-owner-intended-failure",
+              "COS03-final-owner-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#held-handoff-proof",
+            "change": "Hold the Conversation turn across the original completion wait."
+          },
+          {
+            "attempt_ids": [
+              "COS03-session-key-positive",
+              "COS03-session-key-intended-failure",
+              "COS03-session-key-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "change": "Replace the actual Session key with one constant key."
+          },
+          {
+            "attempt_ids": [
+              "COS03-shared-capacity-positive",
+              "COS03-shared-capacity-intended-failure",
+              "COS03-shared-capacity-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#store-and-native-isolation-checks",
+            "change": "Give each new Service a fresh set of process capacity counters."
+          },
+          {
+            "attempt_ids": [
+              "COS03-completion-final-positive",
+              "COS03-completion-final-negative",
+              "COS03-completion-final-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "B did not finish with A's publication held"
+          },
+          {
+            "attempt_ids": [
+              "COS03-early-release-positive",
+              "COS03-early-release-negative",
+              "COS03-early-release-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "pending Store receipt released the execution budget"
+          },
+          {
+            "attempt_ids": [
+              "COS03-forget-unknown-positive",
+              "COS03-forget-unknown-negative",
+              "COS03-forget-unknown-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "change": "FAILED"
           }
         ],
         "review": null,
@@ -8147,5 +8400,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 held-handoff isolation, Session-key causal control, all 35 reducer checks and seven artifact tests passed locally. The native fixture and cross-installation quota review are in progress."
+  "implementation_status": "COS-03 has 29 focused owner and effect passes, five causal controls and 37 Store regression passes. Original uncertainty replay is idempotent. Linked Service and signed native verification are pending."
 }
