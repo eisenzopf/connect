@@ -11,27 +11,35 @@ async fn original_callback(
     expected: &str,
 ) -> Envelope {
     let observed = tokio::time::timeout_at(cutoff, client.receive_control()).await;
-    if let Ok(Ok(frame)) = observed {
-        assert_eq!(
-            frame.kind(),
-            expected,
-            "original SIP/native replacement callback"
-        );
-        return frame;
-    }
-    let original = db.query_row(
-        "SELECT state,revision,problem_json FROM operations WHERE record_id=?1",
-        [record],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        },
-    );
+    let receive = match observed {
+        Ok(Ok(frame)) if frame.kind() == expected => return frame,
+        Ok(Ok(frame)) => format!("unexpected signed kind {}", frame.kind()),
+        Ok(Err(_)) => "control receive failed".into(),
+        Err(_) => "original cutoff elapsed".into(),
+    };
+    let original = db
+        .query_row(
+            "SELECT state,revision,problem_json FROM operations WHERE record_id=?1",
+            [record],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .map(|(state, revision, problem)| {
+            let problem = problem.and_then(|value| serde_json::from_str::<Value>(&value).ok());
+            let code = problem
+                .as_ref()
+                .and_then(|value| value.get("code"))
+                .and_then(Value::as_str)
+                .map(|value| value.chars().take(128).collect::<String>());
+            (state, revision, code)
+        });
     panic!(
-        "original SIP/native replacement did not deliver {expected} before its existing cutoff: record={record}, original={original:?}, receive={observed:?}"
+        "original SIP/native replacement did not deliver {expected} within its existing cutoff: record={record}, original_state_revision_code={original:?}, receive={receive}"
     );
 }
 
