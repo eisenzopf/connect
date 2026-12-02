@@ -26,6 +26,7 @@
 </header>
 
 <section id="decision">
+<p class="note"><strong>December 2 owner approval:</strong> overlapping receiver handoff (VC-D03), recoverable notification of one exact publication (VC-D04), and stable authorized Artifact references (VC-D08) are approved. <a href="../decisions/018-orchestration-handoff-and-file-contracts.md">Decision 018</a> records the choices and remaining COS-01 specification work. Approval is not implementation or runtime qualification.</p>
 <h2>The decision I recommend</h2>
 <p><strong>Strategy:</strong> composed, event-driven statecharts with a bounded asynchronous executor. The Connect server hosts this reusable library; the SDK owns endpoint behavior, Rvoip owns native protocol/media execution, and Store owns journal facts and receipts. See <a href="connect-voip3-uctp-design.html#orchestration-strategy">the explicit boundary table</a> and <a href="connect-voip3-uctp-design.html#contract-improvements">all six contract improvements</a>.</p>
 <ol>
@@ -232,7 +233,7 @@ proofs: [COS-T04, COS-T06, COS-T08]</code></pre>
 <section id="review">
 <h2>Review gates and confidence</h2>
 <dl>
-<dt>Gate A — Design approval</dt><dd>Review the companion’s six nouns, verbs, native-protocol boundaries and VC-D01–08 decisions, then Conversation ownership, exact security changes, effect uncertainty and handoff overlap. Approve the exact successor release/readiness and publication receipt contracts before their implementation. Resolve contract questions before implementation resumes.</dd>
+<dt>Gate A — Design approval</dt><dd>Review the companion’s six nouns, verbs, native-protocol boundaries and VC-D01–08 decisions, then Conversation ownership, exact security changes, effect uncertainty and handoff overlap. VC-D03/04/08 directions are approved in Decision 018. Complete and independently review their exact successor release/readiness, publication receipt and Message/file specifications within that direction before dependent implementation. Reconfirm only material changes to approved semantics, not the same choices.</dd>
 <dt>Gate B — First complete slice</dt><dd>COS-05 proves the new architecture with ordinary signed Native handoff and real media under held settlement. If this fails, correct the model or execution contract before expanding it to every adapter.</dd>
 <dt>Gate C — Integrated closure</dt><dd>All lifecycle entry points and adapter profiles use declared owners; every current failure has causal and integrated proof. The source tree and dependency patches used by the server and SDK tests are identical to the readiness candidate.</dd>
 <dt>Gate D — Owner-authorized matrix</dt><dd>Present exact completed evidence and residual risks, then request the separate matrix go-ahead. A green unit suite does not satisfy this gate.</dd>

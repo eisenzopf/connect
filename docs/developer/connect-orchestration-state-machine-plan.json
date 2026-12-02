@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 7,
-  "status": "documentation-prepared-implementation-paused",
+  "revision": 8,
+  "status": "recommended-contract-directions-approved-specifications-pending",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "576e05c1c217070e07b654ae00d66577bed61b36efe7df7eab71813b3d642164",
+  "html_sha256": "62634d681da521ed3ea8f42d0638a7e2102236bf89b72fdb0aee1f0d5a0686bf",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -37,7 +37,17 @@
     "message_and_file_scope": "Full MIME/encoding/attachment/reply/receipt/history semantics; supporting Artifact subchart and bounded independent bulk effects; review U6-REQ-0152/0154 profile differences before conformance closure",
     "strategy": "Composed event-driven statecharts with a bounded asynchronous executor; no separate general-purpose DAG as canonical runtime model",
     "single_authored_transition": "Contracts define obligations; stable-ID YAML statecharts author Connect executable transition policy once; generated lifecycle references/diagrams/tables derive from it; contracts/model conflicts require reviewed resolution",
-    "server_hosting": "Connect server hosts the reusable orchestration library and Rvoip runtime; ingress dispatch, SDK local endpoint behavior, Core physical authority and Store journal authority remain explicit separate boundaries"
+    "server_hosting": "Connect server hosts the reusable orchestration library and Rvoip runtime; ingress dispatch, SDK local endpoint behavior, Core physical authority and Store journal authority remain explicit separate boundaries",
+    "owner_approved_contract_directions": {
+      "date": "2026-12-02",
+      "ids": [
+        "VC-D03",
+        "VC-D04",
+        "VC-D08"
+      ],
+      "reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+      "scope": "Recommended direction approved; exact specifications pending COS-01; no runtime implementation authorization inferred."
+    }
   },
   "progress": {
     "tasks": 10,
@@ -800,7 +810,7 @@
   "design_artifacts": [
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "52602088d303aa5574704d23fda0dab24d298190c38af93d55c00511f778e5d4"
+      "sha256": "84439cd7aef3b0f08774de1d8016dbb9d274cb97b3eff318c2f1dff75625eebe"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
@@ -1657,7 +1667,8 @@
         "title": "Reconcile upstream URL semantics with protected references",
         "design_section": "messaging-files",
         "contract_refs": [
-          "contracts/uctp-gate-6-requirements.json"
+          "contracts/uctp-gate-6-requirements.json",
+          "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
         ],
         "tasks": [
           "COS-01",
@@ -2461,7 +2472,8 @@
         "title": "Exact candidate readiness before authorized activation",
         "design_section": "handoff",
         "contract_refs": [
-          "contracts/connect-uctp.md"
+          "contracts/connect-uctp.md",
+          "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
         ],
         "tasks": [
           "COS-05",
@@ -2538,7 +2550,8 @@
         "title": "Bounded old receive-only drain installed at publication",
         "design_section": "handoff",
         "contract_refs": [
-          "contracts/connect-uctp.md"
+          "contracts/connect-uctp.md",
+          "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
         ],
         "tasks": [
           "COS-05",
@@ -2616,7 +2629,8 @@
         "title": "Generation-based frontier and versioned release semantics",
         "design_section": "handoff",
         "contract_refs": [
-          "contracts/schemas/uctp-envelope-2.schema.json"
+          "contracts/schemas/uctp-envelope-2.schema.json",
+          "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
         ],
         "tasks": [
           "COS-01",
@@ -2655,7 +2669,8 @@
         "title": "Publication receipt recovery independent of terminal SQL",
         "design_section": "handoff",
         "contract_refs": [
-          "contracts/connect-uctp.md"
+          "contracts/connect-uctp.md",
+          "docs/decisions/018-orchestration-handoff-and-file-contracts.md"
         ],
         "tasks": [
           "COS-03",
@@ -3386,7 +3401,7 @@
       },
       {
         "section": "messaging-files",
-        "sha256": "01e3cb900bbb84d772a2c9d09ec172537542939c8d0a44fa283d449ffdab5573",
+        "sha256": "3005ebf04b75d46448a9887c0aaa8a4d4095018b0c3f835ff1fea2a9943d5585",
         "requirements": [
           "CO-R015",
           "CO-R016",
@@ -3481,7 +3496,7 @@
       },
       {
         "section": "contract-coverage",
-        "sha256": "18b8dd27de91f15879f5aa39211ff971243a208dfab655033c895cadf97c1bc6",
+        "sha256": "9fb9999ee7709df61d891a51bec6daec5048eede89fcc7b016f06b1badd61cd6",
         "requirements": [
           "CO-R054",
           "CO-R055",
@@ -3495,7 +3510,7 @@
       },
       {
         "section": "decisions",
-        "sha256": "89b313a725fb3a0fec3b114bdca07c0d7c1f38eac40d4231d868f7a310f0ddcf",
+        "sha256": "5de08cd249c57f3696baec7a93c0d8fee9d62041ff5a3fd549b6997b0087d2e3",
         "requirements": [
           "CO-R060",
           "CO-R061"
@@ -3525,18 +3540,42 @@
     "readiness_decisions": [
       {
         "id": "VC-D03",
-        "status": "open-contract-review",
-        "reason": "Version exact readiness/release and bounded receive-drain profile."
+        "status": "approved",
+        "reason": "Keep the incumbent playing while an authorized replacement prepares and privately decodes the required media. Use exact connection/stream generations for readiness, one current-authority/publication boundary, and a bounded old receive-only drain installed at publication. Preserve one selected public source owner, privacy and immediate revocation. Version the changed profile; native adapters report only evidence they actually possess.",
+        "approved_at": "2026-12-02",
+        "approved_by": "owner",
+        "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+        "approval_statement": "lets go with your recommendations and record them in our docs",
+        "specification_status": "pending-cos-01",
+        "specification_reference": null,
+        "specification_review": null,
+        "remaining_specification": "COS-01 still specifies exact profiles/fields, adapter readiness evidence, overlap bounds and failure outcomes; no numeric limit is selected here."
       },
       {
         "id": "VC-D04",
-        "status": "open-contract-review",
-        "reason": "Specify typed publication receipt, outbox and uncertainty recovery."
+        "status": "approved",
+        "reason": "Reserve a bounded original-operation runtime outbox before publication. Recover notification of the same exact route switch with an explicitly negotiated, correlated receipt and duplicate handling. Separate route selection, notification receipt and presentation. Recovery and media must continue under held terminal SQL; stale/revoked targets cannot recover permission.",
+        "approved_at": "2026-12-02",
+        "approved_by": "owner",
+        "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+        "approval_statement": "lets go with your recommendations and record them in our docs",
+        "specification_status": "pending-cos-01",
+        "specification_reference": null,
+        "specification_review": null,
+        "remaining_specification": "COS-01 still specifies receipt/schema negotiation, identity/correlation, retry lifetime/capacity, expiry and durable recovery; notification loss must never trigger a second switch."
       },
       {
         "id": "VC-D08",
-        "status": "open-contract-review",
-        "reason": "Resolve Message/file URL vs protected-ID semantics and typed SDK contract."
+        "status": "approved",
+        "reason": "Retain stable Artifact references and separately authorized retrieval in full typed Messages. Verify uploaded bytes before reference; preserve distinct Message/file audiences, lifetimes, replies, history and receipts across SDKs. Bulk I/O stays outside media/control decision workers.",
+        "approved_at": "2026-12-02",
+        "approved_by": "owner",
+        "approval_reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+        "approval_statement": "lets go with your recommendations and record them in our docs",
+        "specification_status": "pending-cos-01",
+        "specification_reference": null,
+        "specification_review": null,
+        "remaining_specification": "COS-01 records the U6-REQ-0152/0154 profile resolution and specifies wire fields, history flag meaning, byte endpoints, access and SDK projections. Literal upstream URL compliance is not claimed."
       }
     ],
     "gate_impact": [

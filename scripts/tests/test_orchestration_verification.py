@@ -152,7 +152,22 @@ class VerificationChecks(unittest.TestCase):
     def test_open_contract_decision_cannot_be_verified(self):
         r, _ = self.seed_verified_fixture()
         r['decision_dependency'] = 'VC-D03'
+        self.data['verification']['readiness_decisions'][0]['status'] = 'open-contract-review'
         self.assert_rejected('Open contract decision')
+
+    def test_owner_approval_does_not_complete_specification(self):
+        r, _ = self.seed_verified_fixture()
+        r['decision_dependency'] = 'VC-D03'
+        self.assert_rejected('Contract specification incomplete')
+
+    def test_approval_requires_owner_record(self):
+        self.data['verification']['readiness_decisions'][0]['approval_reference'] = None
+        self.assert_rejected('Approved decision lacks owner record')
+
+    def test_specification_completion_requires_review_and_reference(self):
+        self.data['verification']['readiness_decisions'][0]['specification_status'] = 'complete'
+        self.assert_rejected('Missing specification reference')
+        self.assert_rejected('Missing independent specification review')
 
     def test_orphan_evidence_rejected(self):
         r, _ = self.seed_verified_fixture()

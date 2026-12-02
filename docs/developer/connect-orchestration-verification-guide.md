@@ -11,7 +11,10 @@ Do not create another independently edited status tracker.
 The design is proposed implementation policy under the approved Connect UCTP v2
 contract. Documentation preparation does not authorize product implementation,
 product tests, provider calls or the full matrix. Dependent implementation must
-first resolve VC-D03, VC-D04 and VC-D08 and the COS-01 coverage review. Existing
+complete the exact VC-D03, VC-D04 and VC-D08 specifications and the COS-01 coverage
+review. Their recommended directions were approved by the owner on December 2,
+2026 in [Decision 018](../decisions/018-orchestration-handoff-and-file-contracts.md);
+do not ask for the same strategy approval again. Existing
 owner-assigned tasks remain assigned; this document does not start agents.
 
 ## What is tracked
@@ -127,8 +130,8 @@ production ingress or replace the future model compiler/wiring checker.
 changes the implementation strategy; it does not reset its task IDs, erase its
 failures, approve new wire semantics or reduce its acceptance criteria. G6-058
 matrix qualification and G6-094 independent conformance retain their existing
-scope and dependencies. Proposed readiness/release and file-profile changes need
-explicit contract resolution before their implementation.
+scope and dependencies. The approved readiness/release, receipt recovery and file-reference directions
+need exact contract specifications and independent review before their implementation.
 
 **Review all gates for impact, then requalify affected behavior.** Preserve Gates
 1–5 evidence for the exact versions/platforms/profiles it tested. Do not transfer
@@ -176,3 +179,9 @@ execution direction; see [GitHub's documented skip semantics](https://docs.githu
 No merge or release is implied. Future implementation and test authorization
 must follow the current owner instruction, with the full matrix separately
 approved.
+
+Decision status and specification status are separate: `approved` records the owner
+choice and its `approval_reference`; `specification_status` remains `pending-cos-01`
+until the exact contract is written. Marking it `complete` requires a repository
+`specification_reference` and an accepted independent `specification_review` naming
+its author, reviewer and review date. Neither milestone supplies runtime evidence.
