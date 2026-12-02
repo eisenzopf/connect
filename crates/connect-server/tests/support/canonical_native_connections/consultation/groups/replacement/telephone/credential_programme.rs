@@ -18,7 +18,7 @@ async fn production_moved_sip_programme_refuses_credential_before_begin_then_ref
 }
 
 pub(super) struct Prepared {
-    pause: ReplacementProjectionPause,
+    hold: Option<(String, ReplacementProjectionPause)>,
     previous: String,
     next_id: String,
     next_token: String,
@@ -26,11 +26,7 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn new(
-        f: &Fixture,
-        command: &TransitionCommand,
-        source: &CanonicalClientConfig,
-    ) -> Self {
+    pub(super) fn new(f: &Fixture, source: &CanonicalClientConfig) -> Self {
         let store = &f.server.store;
         let previous = store.authenticate(&source.credential).unwrap();
         let next = store
@@ -47,16 +43,25 @@ impl Prepared {
             "bind-retained-sip-programme-refresh",
         );
         Self {
-            pause: f
-                .server
-                .service
-                .pause_canonical_telephone_programme_enrollment_for_test(&command.operation_id)
-                .unwrap(),
+            hold: None,
             previous: previous.credential_id,
             next_id: next.id,
             next_token: next.token,
             original_stream_revision: stream_revision(f, "codec-source"),
         }
+    }
+
+    pub(super) fn arm(&mut self, f: &Fixture, record: &str) {
+        assert!(
+            self.hold.is_none(),
+            "original programme proof is armed once"
+        );
+        let pause = f
+            .server
+            .service
+            .pause_canonical_telephone_programme_enrollment_for_test(record)
+            .unwrap();
+        self.hold = Some((record.to_owned(), pause));
     }
 
     pub(super) async fn while_unenrolled(
@@ -67,26 +72,26 @@ impl Prepared {
         native: &mut Peer,
         command: &TransitionCommand,
     ) {
+        let (record, pause) = self
+            .hold
+            .as_ref()
+            .expect("accepted programme's original durable record");
         let proof = AssertUnwindSafe(async {
-            let marker = time::timeout(Duration::from_secs(3), self.pause.entered()).await;
+            let marker = time::timeout(Duration::from_secs(3), pause.entered()).await;
             if marker.is_err() {
                 let original: rusqlite::Result<Option<(String, String, bool, u64)>> = sql.query_row(
                     "SELECT o.record_id,o.state,o.result_json IS NOT NULL,
                        (SELECT count(*) FROM telephone_route_publications p WHERE p.operation_record_id=o.record_id)
-                     FROM operations o WHERE o.operation_id=?1 AND o.conversation_id=?2 AND o.command_type='connection.replace'",
-                    [&command.operation_id, &command.conversation_id],
+                     FROM operations o WHERE o.record_id=?1 AND o.operation_id=?2 AND o.conversation_id=?3 AND o.command_type='connection.replace'",
+                    [record, &command.operation_id, &command.conversation_id],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 ).optional();
                 eprintln!("SIP credential programme phase=awaiting-original-enrollment operation={} original_record_state_result_publications={original:?}", command.operation_id);
             }
             marker.expect("actual durable programme has not reached ordinary enrollment");
-            let record: String = sql.query_row(
-                "SELECT record_id FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",
-                [&command.operation_id], |r| r.get(0),
-            ).unwrap();
-            assert!(f.server.service.original_sip_cut_observation_for_test(&record).unwrap().committed());
+            assert!(f.server.service.original_sip_cut_observation_for_test(record).unwrap().committed());
             assert_eq!(stream_revision(f, "codec-source"), self.original_stream_revision + 1);
-            let pending = movement(sql, &record);
+            let pending = movement(sql, record);
             assert!(pending.1.is_none(), "the original move cannot finish before enrollment");
             assert_eq!(pending.2, 1, "one original durable programme publication");
             assert_eq!(refresh_rows(sql), 0);
@@ -111,17 +116,17 @@ impl Prepared {
                 Err(ClientError::Application(problem)) if problem.code == "storage-unavailable"),
                 "the actual correlated signed refresh must report retryable refusal");
             assert_eq!(refresh_rows(sql), 0, "preflight refusal must not reserve or begin a credential effect");
-            assert_eq!(movement(sql, &record), pending, "the paused original move did not settle or restart");
+            assert_eq!(movement(sql, record), pending, "the paused original move did not settle or restart");
             assert!(f.server.store.revalidate(&self.previous).is_ok());
             assert!(f.server.store.authenticate(&self.next_token).is_ok());
             duplex(phone, &mut packets, *handle, sequence, *clock, [8, 32]).await;
             assert_eq!(refresh_rows(sql), 0);
-            assert_eq!(movement(sql, &record), pending);
+            assert_eq!(movement(sql, record), pending);
             assert_eq!(phone.unique(), 1);
             assert!(!phone.methods.lock().unwrap().contains(&Method::Bye));
         }).catch_unwind().await;
-        self.pause.release();
-        let left = time::timeout(Duration::from_secs(2), self.pause.left()).await;
+        pause.release();
+        let left = time::timeout(Duration::from_secs(2), pause.left()).await;
         if let Err(failure) = proof {
             panic::resume_unwind(failure);
         }
@@ -137,6 +142,7 @@ impl Prepared {
         command: &TransitionCommand,
         record: &str,
     ) {
+        assert_eq!(self.hold.as_ref().unwrap().0, record);
         let original = movement(sql, record);
         assert_eq!(original.0, "completed");
         assert!(original.1.is_some());

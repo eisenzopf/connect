@@ -983,8 +983,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         payload_extensions: Default::default(),
     };
     #[cfg(feature = "test-support")]
-    let credential_programme = matches!(stop, Stop::CredentialProgramme)
-        .then(|| credential_programme::Prepared::new(&f, &command, retained_config.as_ref().unwrap()));
+    let mut credential_programme = matches!(stop, Stop::CredentialProgramme)
+        .then(|| credential_programme::Prepared::new(&f, retained_config.as_ref().unwrap()));
     // Keep a real request socket unread until the actual callback proves
     // admission; then discard that physical reply and recover the logical ID.
     let unread_reply = if matches!(stop, Stop::LostReply) {
@@ -992,9 +992,25 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     } else {
         #[cfg(feature = "test-support")]
         if matches!(stop, Stop::EarlyPrivateProgramme) {
-            programme_playout::early::through_private_activation(&f, &mut controller, &command, &mut peers).await;
+            programme_playout::early::through_private_activation(
+                &f,
+                &mut controller,
+                &command,
+                &mut peers,
+            )
+            .await;
         } else {
-            controller.transition(command.clone()).await.unwrap();
+            let accepted = controller.transition(command.clone()).await.unwrap();
+            if let Some(proof) = &mut credential_programme {
+                assert_eq!(accepted.operation_id, command.operation_id);
+                let record = accepted
+                    .record_id
+                    .as_deref()
+                    .expect("original signed SIP programme record");
+                // The private DTMF confirmation has not been sent. Arm the
+                // physical cut marker with the original accepted record now.
+                proof.arm(&f, record);
+            }
         }
         #[cfg(not(feature = "test-support"))]
         controller.transition(command.clone()).await.unwrap();
