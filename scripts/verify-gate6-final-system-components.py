@@ -241,7 +241,7 @@ def fully_joined(custody, drained):
             and custody['original_workers_joined'] and not custody['forced'])
 
 
-def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, root):
+def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, root, *, nested_owner=False):
     scratch.mkdir(mode=0o700)
     output.mkdir(mode=0o700)
     environment = {key: value for key, value in env.items() if key not in FORBIDDEN_ENV}
@@ -267,9 +267,16 @@ def run_case(binary, identity, exact, ignored, output, scratch, timeout, env, ro
         interrupted = True
         # This test has a distinct child PGID and an original 60s join
         # boundary. Keep that Rust owner live through its original cleanup.
-        if firefox or exact.endswith('::' + DIAGNOSTIC):
-            remaining = max(0, entered + timeout - time.monotonic())
-            exit_code, timed_out = wait_case(owner, remaining)
+        if nested_owner or firefox or exact.endswith('::' + DIAGNOSTIC):
+            while True:
+                remaining = max(0, entered + timeout - time.monotonic())
+                try:
+                    exit_code, timed_out = wait_case(owner, remaining)
+                    break
+                except KeyboardInterrupt:
+                    # Keep the original Rust owner available for its own
+                    # separate group cleanup, under the original outer bound.
+                    continue
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         fault = type(error).__name__
     finally:
