@@ -82,7 +82,13 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         payload_extensions: Default::default(),
     };
     let root = controller.transition(command.clone()).await.unwrap();
+    let root_record = root
+        .record_id
+        .as_ref()
+        .expect("the accepted SIP/native replacement must carry its original record ID")
+        .as_str();
     let prepared = wait_prepared(f, &key.id, &command.operation_id).await;
+    assert_eq!(prepared.record_id.as_str(), root_record);
     let cutoff = decoded_readiness::original_cutoff(&prepared);
     let candidate: String = db
         .query_row(
@@ -129,7 +135,7 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     let pause = f
         .server
         .service
-        .pause_canonical_replacement_projection_for_test(&root.record_id)
+        .pause_canonical_replacement_projection_for_test(root_record)
         .unwrap();
     first_sip_markers(phone, old, 8, 32).await;
     decoded_readiness::confirm(
@@ -190,7 +196,7 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     })
     .await
     .unwrap();
-    assert_eq!(completed.record_id, root.record_id);
+    assert_eq!(completed.record_id.as_str(), root_record);
     assert_eq!(
         completed.result.as_ref().unwrap()["connection_id"],
         candidate
