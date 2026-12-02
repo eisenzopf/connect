@@ -200,6 +200,10 @@ impl std::fmt::Debug for NativeHandoffApplied {
     }
 }
 impl NativeHandoffApplied {
+    pub fn attempt_binding(&self) -> (&str, &str, &str) {
+        (&self.record, &self.attempt, &self.effect)
+    }
+
     pub fn record_id(&self) -> &str {
         &self.record
     }
@@ -889,7 +893,12 @@ impl Store {
     /// An engine error after attempt admission is uncertainty, never permission
     /// to call Core again. The caller drops its bounded IO readers first.
     pub fn native_handoff_uncertain(&self, attempt: NativeHandoffAttempt) -> Result<()> {
-        let lease = attempt.lease;
+        self.record_native_handoff_uncertain(&attempt)
+    }
+
+    /// Recording-only retry of the original unknown attempt. Never enters Core.
+    pub fn record_native_handoff_uncertain(&self, attempt: &NativeHandoffAttempt) -> Result<()> {
+        let lease = &attempt.lease;
         let owner = self.require_runtime_owner()?;
         let origin = &lease.selection.origin;
         if origin.runtime != self.runtime_epoch()

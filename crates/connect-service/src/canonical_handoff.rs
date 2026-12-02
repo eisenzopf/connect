@@ -26,6 +26,7 @@ use std::{
     time::Duration,
 };
 pub(crate) struct AppliedHandoff {
+    result_capacity: crate::orchestration_owner::effects::HandoffReceipt,
     receipt: Arc<connect_store::NativeHandoffApplied>,
     handle: AudioHandoffHandle,
     session: String,
@@ -148,6 +149,149 @@ impl Runtime {
             }
         });
     }
+    // These upstream cold planning APIs take synchronous model/scene locks.
+    // Run this entire read-only operation in the scoped blocking worker.
+    fn read_handoff_plan(
+        &self,
+        credential: &str,
+        origin: &connect_store::NativeHandoffOrigin,
+        command: &TransitionCommand,
+        record: &str,
+        previous: Option<AudioAudienceHandle>,
+    ) -> Result<(
+        connect_store::NativeHandoffRead,
+        rvoip_core::orchestrator::participant_control::ManagedAudioHandoffPlan,
+        rvoip_core::AuthenticatedPrincipal,
+    )> {
+        let sid = SessionId::from_string(command.session_id.clone());
+        let sources = self
+            .media
+            .scene_origins(&command.session_id)
+            .map_err(denied)?;
+        let store = &self.media.store;
+        let read = store.try_native_handoff_read(origin, &sources)?;
+        let actor = read.caller().actor.identity_id.clone();
+        let ctx = read.context().clone();
+        let source = sources
+            .iter()
+            .find(|s| Some(s.connection_id()) == ctx.source_connection_id.as_deref())
+            .ok_or_else(Error::forbidden)?;
+        let incoming = sources
+            .iter()
+            .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
+            .ok_or_else(Error::forbidden)?;
+        let remote = sources
+            .iter()
+            .find(|s| s.connection_id() == ctx.retained_connection_id)
+            .ok_or_else(Error::forbidden)?;
+        let desired = read
+            .media(source.connection_id(), None)
+            .ok_or_else(Error::forbidden)?
+            .target()
+            .presence_role
+            .clone();
+        let independent = read
+            .media(incoming.connection_id(), None)
+            .ok_or_else(Error::forbidden)?
+            .target()
+            .handoff_preparation;
+        let selection = read.into_selection()?;
+        if self.stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        // Select only the actual committed audience containing this source.
+        // Receiver pins include quarantined ports and are not membership.
+        // Core rechecks the opaque handle's scene, group and incarnations;
+        // this metadata never supplies authority or restores an old route.
+        let previous = if previous.is_some() {
+            previous
+        } else {
+            self.handoffs
+                .lock()
+                .map_err(|_| Error::storage())?
+                .values()
+                .filter(|a| {
+                    a.session == command.session_id
+                        && a.members.contains(&ConnectionId::from_string(
+                            source.runtime_connection_id().to_owned(),
+                        ))
+                })
+                .max_by_key(|a| a.audience_revision)
+                .map(|a| a.handle.audience().clone())
+        };
+        let request = AudioHandoffRequest {
+            operation_id: record.to_owned(),
+            expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
+            old: ConnectionId::from_string(source.runtime_connection_id().to_owned()),
+            retained: ConnectionId::from_string(remote.runtime_connection_id().to_owned()),
+            admitted: ConnectionId::from_string(incoming.runtime_connection_id().to_owned()),
+            old_disposition: if ctx.outgoing == OutgoingDisposition::Observe {
+                OldHandoffDisposition::Observer
+            } else {
+                OldHandoffDisposition::Leave
+            },
+        };
+        let revision = self
+            .core
+            .try_participant_revision(&sid)
+            .map_err(crate::canonical_runtime::participant_observation_error)?;
+        let role = crate::canonical_runtime::participant_role(&desired);
+        let plan = if independent {
+            let preparation = self
+                .media
+                .entry(&request.admitted)
+                .map_err(denied)?
+                .preparation()
+                .map_err(|_| Error::new("not-ready", "Incoming native preparation is not ready"))?;
+            self.core.plan_staged_prepared_audio_handoff(
+                &sid,
+                revision,
+                record.to_owned(),
+                role,
+                preparation.audience(),
+                previous.as_ref(),
+                request,
+            )
+        } else {
+            let previous = previous.as_ref().ok_or_else(|| {
+                Error::new(
+                    "unsupported-media-profile",
+                    "Native handoff requires its own target preparation",
+                )
+            })?;
+            self.core.plan_staged_audio_handoff(
+                &sid,
+                revision,
+                record.to_owned(),
+                role,
+                previous,
+                request,
+            )
+        }
+        .map_err(plan_error)?;
+        // Re-read the same original selection after grant-free Core planning.
+        // A changed role, preparation mode, actor or operation invalidates this plan.
+        let principal =
+            canonical_principal(&store.credential_metadata(credential)?).map_err(denied)?;
+        let fresh = selection.read(store)?;
+        let same_role = fresh
+            .media(source.connection_id(), None)
+            .is_some_and(|view| view.target().presence_role == desired);
+        let same_mode = fresh
+            .media(incoming.connection_id(), None)
+            .is_some_and(|view| view.target().handoff_preparation == independent);
+        if self.stop.is_cancelled()
+            || fresh.context() != &ctx
+            || !same_role
+            || !same_mode
+            || actor != principal.subject
+            || fresh.caller().actor.identity_id != principal.subject
+        {
+            return Err(Error::forbidden());
+        }
+        Ok((fresh, plan, principal))
+    }
+
     async fn apply_handoff(
         self: &Arc<Self>,
         credential: String,
@@ -159,9 +303,9 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::storage())?
             .get(&record)
-            .map(|a| a.receipt.clone());
-        if let Some(receipt) = saved {
-            return self.settle_handoff(receipt).await;
+            .map(|a| (a.receipt.clone(), a.result_capacity.clone()));
+        if let Some((receipt, result_capacity)) = saved {
+            return self.settle_handoff(receipt, result_capacity).await;
         }
         let (origin, context) = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
@@ -195,128 +339,44 @@ impl Runtime {
             _ = self.stop.cancelled() => return Err(Error::forbidden()),
             role = role_projection.lock() => drop(role),
         }
+        let permit = self
+            .control_owners
+            .try_reserve_handoff(origin.tenant(), &context.conversation_id, &record)
+            .map_err(|_| {
+                Error::new(
+                    "capacity-exceeded",
+                    "Native handoff worker capacity exhausted before preparation",
+                )
+            })?;
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
-            let sources = self
-                .media
-                .scene_origins(&command.session_id)
-                .map_err(denied)?;
-            let store = self.media.store.clone();
+            let runtime = self.clone();
+            let pin = permit.worker_pin();
             let credential = credential.clone();
             let origin = origin.clone();
-            let ((sources, read, principal), _roles) = snapshot_after_read(
+            let command = command.clone();
+            let record = record.clone();
+            let previous = previous.clone();
+            let ((read, plan, principal), _role) = snapshot_after_read(
                 &role_projection,
                 store_call(move || {
-                    // Canonical credential metadata revalidates the actor and delegation.
-                    // Resolve it before acquiring the selection's authority reader.
-                    let principal = canonical_principal(&store.credential_metadata(&credential)?)
-                        .map_err(denied)?;
-                    let read = store.try_native_handoff_read(&origin, &sources)?;
-                    Ok((sources, read, principal))
+                    let _pin = pin;
+                    runtime.read_handoff_plan(&credential, &origin, &command, &record, previous)
                 }),
             )
             .await?;
             if self.stop.is_cancelled() || !read.current() {
                 return Err(Error::forbidden());
             }
-            if principal.subject != read.caller().actor.identity_id {
-                return Err(Error::forbidden());
-            }
-            let ctx = read.context();
-            let source = sources
-                .iter()
-                .find(|s| Some(s.connection_id()) == ctx.source_connection_id.as_deref())
-                .ok_or_else(Error::forbidden)?;
-            let incoming = sources
-                .iter()
-                .find(|s| Some(s.connection_id()) == ctx.target_connection_id.as_deref())
-                .ok_or_else(Error::forbidden)?;
-            let remote = sources
-                .iter()
-                .find(|s| s.connection_id() == ctx.retained_connection_id)
-                .ok_or_else(Error::forbidden)?;
-            // Select only the actual committed audience containing this source.
-            // Receiver pins include quarantined ports and are not membership.
-            // Core rechecks the opaque handle's scene, group and incarnations;
-            // this metadata never supplies authority or restores an old route.
-            let previous: Option<AudioAudienceHandle> = if previous.is_some() {
-                previous.clone()
-            } else {
-                self.handoffs
-                    .lock()
-                    .map_err(|_| Error::storage())?
-                    .values()
-                    .filter(|a| {
-                        a.session == command.session_id
-                            && a.members.contains(&ConnectionId::from_string(
-                                source.runtime_connection_id().to_owned(),
-                            ))
-                    })
-                    .max_by_key(|a| a.audience_revision)
-                    .map(|a| a.handle.audience().clone())
-            };
-            let desired = read
-                .media(source.connection_id(), None)
-                .ok_or_else(Error::forbidden)?
-                .target()
-                .presence_role
-                .clone();
-            let request = AudioHandoffRequest {
-                operation_id: record.clone(),
-                expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
-                old: ConnectionId::from_string(source.runtime_connection_id().to_owned()),
-                retained: ConnectionId::from_string(remote.runtime_connection_id().to_owned()),
-                admitted: ConnectionId::from_string(incoming.runtime_connection_id().to_owned()),
-                old_disposition: if ctx.outgoing == OutgoingDisposition::Observe {
-                    OldHandoffDisposition::Observer
-                } else {
-                    OldHandoffDisposition::Leave
-                },
-            };
             let revision = self
                 .core
                 .try_participant_revision(&sid)
                 .map_err(crate::canonical_runtime::participant_observation_error)?;
-            let role = crate::canonical_runtime::participant_role(&desired);
-            let independent = read
-                .media(incoming.connection_id(), None)
-                .ok_or_else(Error::forbidden)?
-                .target()
-                .handoff_preparation;
-            let plan = if independent {
-                let preparation = self
-                    .media
-                    .entry(&request.admitted)
-                    .map_err(denied)?
-                    .preparation()
-                    .map_err(|_| {
-                        Error::new("not-ready", "Incoming native preparation is not ready")
-                    })?;
-                self.core.plan_staged_prepared_audio_handoff(
-                    &sid,
-                    revision,
-                    record.clone(),
-                    role,
-                    preparation.audience(),
-                    previous.as_ref(),
-                    request,
-                )
-            } else {
-                let previous = previous.as_ref().ok_or_else(|| {
-                    Error::new(
-                        "unsupported-media-profile",
-                        "Native handoff requires its own target preparation",
-                    )
-                })?;
-                self.core.plan_staged_audio_handoff(
-                    &sid,
-                    revision,
-                    record.clone(),
-                    role,
-                    previous,
-                    request,
-                )
+            if revision != plan.expected_participant_revision() {
+                return Err(Error::new(
+                    "authority-busy",
+                    "Handoff model changed during planning",
+                ));
             }
-            .map_err(plan_error)?;
             Ok((read, plan, principal))
         })
         .await?;
@@ -331,10 +391,12 @@ impl Runtime {
             .clone();
         let request = plan.media().request();
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
-        let permit = self.control_owners.try_reserve_handoff(origin.tenant(), &context.conversation_id, &record)
-            .map_err(|_| Error::new("capacity-exceeded", "Native handoff worker capacity exhausted before preparation"))?;
         let store = self.media.store.clone();
-        let Some(lease) = store_call(move || store.prepare_native_handoff(read, intent)).await?
+        let pin = permit.worker_pin();
+        let Some(lease) = store_call(move || {
+            let _pin = pin;
+            store.prepare_native_handoff(read, intent)
+        }).await?
         else {
             return Ok(());
         };
@@ -342,13 +404,20 @@ impl Runtime {
             &record,
             tokio::time::Instant::now() + Duration::from_secs(5),
         )?;
-        let (attempt, outcome, handle, observed_custody, cleanup) = match permit
-            .run(lease, until, |lease, until| self.commit_prepared_handoff(&sid, principal, plan, lease, until))
-            .await?
-        {
+        let pin = permit.worker_pin();
+        let (physical, result_capacity) = permit.run(lease, until, |lease, until| {
+            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin)
+        }).await?;
+        let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::Uncertain { attempt, error } => {
                 let store = self.media.store.clone();
-                store_call(move || store.native_handoff_uncertain(attempt)).await?;
+                let attempt = Arc::new(attempt);
+                let bound_attempt = attempt.clone();
+                result_capacity.settle(bound_attempt.attempt_binding(), retry_metadata(&self.stop, || {
+                    let store = store.clone();
+                    let attempt = attempt.clone();
+                    store_call(move || store.record_native_handoff_uncertain(&attempt))
+                })).await?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
                 return Err(Error::new(
                     "reconciliation-required",
@@ -386,6 +455,7 @@ impl Runtime {
         self.handoffs.lock().map_err(|_| Error::storage())?.insert(
             record,
             AppliedHandoff {
+                result_capacity: result_capacity.clone(),
                 receipt: receipt.clone(),
                 handle,
                 session: command.session_id.clone(),
@@ -401,7 +471,7 @@ impl Runtime {
             tokio::time::Instant::now() + Duration::from_secs(25),
             &self.stop,
         ).await?;
-        self.settle_handoff(receipt).await?;
+        self.settle_handoff(receipt, result_capacity).await?;
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",
@@ -413,7 +483,12 @@ impl Runtime {
     async fn settle_handoff(
         &self,
         receipt: Arc<connect_store::NativeHandoffApplied>,
+        result_capacity: crate::orchestration_owner::effects::HandoffReceipt,
     ) -> Result<()> {
+        result_capacity.settle(receipt.attempt_binding(), self.settle_original_handoff(&receipt)).await
+    }
+
+    async fn settle_original_handoff(&self, receipt: &Arc<connect_store::NativeHandoffApplied>) -> Result<()> {
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();

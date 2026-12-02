@@ -209,7 +209,7 @@ impl ControlOwners {
     }
 
     pub async fn drain_effects_until(&self, deadline: Instant) -> bool {
-        self.effects.drain_until(deadline).await
+        self.effects.drain_until(deadline).await && self.effects.retire_native_receipts()
     }
 
     pub fn conversation(

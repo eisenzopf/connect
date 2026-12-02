@@ -311,3 +311,55 @@ fn settled_handoff_adopts_only_its_applied_same_device_credential() {
     assert!(!installed.packet_epoch().current());
     assert!(unaffected.packet_epoch().current());
 }
+
+#[test]
+fn busy_route_sealing_releases_writer_and_reuses_exact_started_handoff() {
+    use std::{sync::mpsc, time::Duration};
+    let (f, sources, origin) = fixture(OutgoingDisposition::Leave);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Leave);
+    let read = f.store.native_handoff_attempt_read(&lease).unwrap();
+    let (original, cut) = f.store.begin_native_handoff(lease, read).unwrap();
+    let admission = original.admission();
+    let store = &f.store;
+    std::thread::scope(|scope| {
+        let (locked, ready) = mpsc::channel();
+        let (release, done) = mpsc::channel();
+        scope.spawn(move || {
+            let sql = store.connection().unwrap();
+            locked.send(()).unwrap();
+            let _ = done.recv_timeout(Duration::from_secs(3));
+            drop(sql);
+        });
+        ready.recv().unwrap();
+        let refusal = store.stage_native_handoff_rtp_cut(
+            &admission,
+            &cut,
+            vec![request(&sources, 1, Some(2))],
+        );
+        drop(cut);
+        let _ = release.send(());
+        assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    });
+
+    let wait = crate::AuthorityWait::new(Duration::from_secs(2));
+    let same = store
+        .try_native_handoff_started_scene_write(&admission, &wait)
+        .unwrap();
+    let permit = store
+        .stage_native_handoff_rtp_cut(&admission, &same, vec![request(&sources, 1, Some(2))])
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(
+        permit.facts().target().runtime_connection_id,
+        sources[1].runtime_connection_id()
+    );
+    drop(same);
+    let record = status(&f, &origin);
+    assert_eq!(record.record_id, original.attempt_binding().0);
+    assert_eq!(record.effects.len(), 1);
+    assert_eq!(record.effects[0].id, original.attempt_binding().2);
+    assert_eq!(record.effects[0].attempt, 1);
+    assert_eq!(record.effects[0].state, EffectState::Submitting);
+}

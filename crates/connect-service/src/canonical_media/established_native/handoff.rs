@@ -1,16 +1,28 @@
 //! Public handoff routes staged beside the incumbent, on the same Core release.
 use super::*;
 
+type RouteKey = (ConnectionId, Option<ConnectionId>, EstablishedRtpFootprint);
+
+pub(crate) struct SelectedHandoffRoutes {
+    grouped: BTreeMap<RouteKey, RtpRouteSelection>,
+    requests: Vec<NativeEstablishedRouteRequest>,
+}
+
+pub(crate) struct SealedHandoffRoutes {
+    routes: Vec<(
+        RouteKey,
+        RtpRouteSelection,
+        connect_store::NativeEstablishedReplacementPermit,
+    )>,
+}
+
 impl Policy {
-    pub(crate) fn stage_public_handoff_rtp(
+    pub(crate) fn select_public_handoff_routes(
         &self,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,
         edges: &[SelectedRtpEdge],
         publishers: &[SelectedRtpPort],
-        attempt: &connect_store::NativeHandoffAdmission,
-        read: &connect_store::NativeHandoffRead,
-        publication: PeerCutPublication,
-    ) -> connect_protocol::Result<NativeQuicCut> {
+    ) -> connect_protocol::Result<SelectedHandoffRoutes> {
         let mut selections = Vec::new();
         for edge in edges {
             selections.push((
@@ -70,9 +82,41 @@ impl Policy {
                 })
             })
             .collect::<connect_protocol::Result<_>>()?;
-        let permits = self
-            .store
-            .stage_native_handoff_rtp_cut(attempt, read, requests)?;
+        Ok(SelectedHandoffRoutes { grouped, requests })
+    }
+}
+
+impl SelectedHandoffRoutes {
+    // Seal the chosen physical ports inside the same Store worker that
+    // acquired the original Writer. No Session role is held by that worker.
+    pub(crate) fn seal(
+        self,
+        store: &connect_store::Store,
+        attempt: &connect_store::NativeHandoffAdmission,
+        read: &connect_store::NativeHandoffRead,
+    ) -> connect_protocol::Result<SealedHandoffRoutes> {
+        let permits = store.stage_native_handoff_rtp_cut(attempt, read, self.requests)?;
+        if self.grouped.len() != permits.len() {
+            return Err(connect_protocol::Error::storage());
+        }
+        let routes = self
+            .grouped
+            .into_iter()
+            .zip(permits)
+            .map(|((key, selection), permit)| (key, selection, permit))
+            .collect();
+        Ok(SealedHandoffRoutes { routes })
+    }
+}
+
+impl SealedHandoffRoutes {
+    // The Session cut can only bind ports from the retained, sealed selection.
+    // This side has no Store accessor.
+    pub(crate) fn stage(
+        self,
+        entries: &BTreeMap<ConnectionId, Arc<Connection>>,
+        publication: PeerCutPublication,
+    ) -> connect_protocol::Result<NativeQuicCut> {
         let mut cut = NativeQuicCut {
             visibility: Arc::new(CutVisibility {
                 publication,
@@ -81,7 +125,7 @@ impl Policy {
             routes: Vec::new(),
             sip: Vec::new(),
         };
-        for (((target_id, source_id, _), selection), permit) in grouped.into_iter().zip(permits) {
+        for ((target_id, source_id, _), selection, permit) in self.routes {
             let target_entry = entries
                 .get(&target_id)
                 .ok_or_else(connect_protocol::Error::forbidden)?;

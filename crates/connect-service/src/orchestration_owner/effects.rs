@@ -3,11 +3,12 @@
 //! completion slot across a cancelled waiter and never resubmits physical work.
 use connect_orchestration::{Effect, EffectOutcomeKind};
 use std::{
+    collections::HashMap,
     fmt,
     future::Future,
     sync::{
         atomic::{AtomicU8, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex, Weak,
     },
 };
 use tokio::{
@@ -143,6 +144,7 @@ impl Drop for WorkerLifetime {
 #[derive(Clone, Debug)]
 pub struct EffectExecutor {
     workers: Arc<ActiveWorkers>,
+    native_receipts: Arc<NativeReceipts>,
     stop_ordinary: CancellationToken,
     ordinary: Arc<Semaphore>,
     bulk: Arc<Semaphore>,
@@ -155,6 +157,7 @@ impl EffectExecutor {
     pub fn new(ordinary: usize, bulk: usize, restrictive: usize) -> Self {
         Self {
             workers: Arc::new(ActiveWorkers::default()),
+            native_receipts: Arc::default(),
             stop_ordinary: CancellationToken::new(),
             ordinary: Arc::new(Semaphore::new(ordinary)),
             bulk: Arc::new(Semaphore::new(bulk)),
@@ -175,6 +178,22 @@ impl EffectExecutor {
     pub async fn drain_until(&self, deadline: Instant) -> bool {
         self.begin_shutdown();
         self.workers.drain_until(deadline).await
+    }
+
+    /// The Service has joined its native jobs and sealed physical entry. Any
+    /// remaining result is an explicit unresolved original on retired custody.
+    pub(super) fn retire_native_receipts(&self) -> bool {
+        let pending = std::mem::take(
+            &mut *self
+                .native_receipts
+                .0
+                .lock()
+                .expect("native receipt registry poisoned"),
+        );
+        for (original, _) in pending.values() {
+            tracing::error!(target: "connect_service::canonical_runtime_drain", record = %original.record_id(), attempt = %original.attempt_id(), effect = %original.effect_id(), "Retired native handoff result missed durable settlement");
+        }
+        pending.is_empty()
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -219,6 +238,7 @@ impl EffectExecutor {
             .map_err(|_| EffectBusy)?;
         Ok(EffectPermit {
             workers: self.workers.clone(),
+            native_receipts: Arc::downgrade(&self.native_receipts),
             cancel,
             effect,
             _permit: permit,
@@ -232,6 +252,7 @@ impl EffectExecutor {
 #[derive(Debug)]
 pub struct EffectPermit {
     workers: Arc<ActiveWorkers>,
+    native_receipts: Weak<NativeReceipts>,
     cancel: CancellationToken,
     effect: Effect,
     _permit: OwnedSemaphorePermit,
@@ -272,39 +293,140 @@ impl EffectPermit {
             return None;
         }
         Some(HandoffPermit {
-            _worker: self.workers.enter()?,
+            worker: self.workers.enter()?,
+            receipts: self.native_receipts.upgrade()?,
             record_id: record_id.to_owned(),
-            permit: self,
+            capacity: Arc::new(self),
         })
     }
 }
 
-/// The managed Core cut already owns its typed publication witness, uncertainty
-/// handle and cancellation boundary. Keep it in its existing supervised task.
+#[derive(Debug, Default)]
+struct NativeReceipts(Mutex<HashMap<String, (OriginalEffect, Arc<EffectPermit>)>>);
+
+/// Durable-result custody survives a dropped waiter and never dispatches a cut.
+#[derive(Clone, Debug)]
+pub(crate) struct HandoffReceipt {
+    original: OriginalEffect,
+    receipts: Arc<NativeReceipts>,
+}
+
+impl HandoffReceipt {
+    /// Store and Core use (record, attempt, effect) in native bindings.
+    fn original(binding: (&str, &str, &str)) -> OriginalEffect {
+        OriginalEffect::new(binding.0, binding.2, binding.1)
+    }
+
+    fn release(&self) {
+        let mut receipts = self
+            .receipts
+            .0
+            .lock()
+            .expect("native receipt registry poisoned");
+        if receipts
+            .get(self.original.record_id())
+            .is_some_and(|(owner, _)| owner == &self.original)
+        {
+            receipts.remove(self.original.record_id());
+        }
+    }
+
+    pub(crate) async fn settle<T>(
+        &self,
+        binding: (&str, &str, &str),
+        settle: impl Future<Output = connect_protocol::Result<T>>,
+    ) -> connect_protocol::Result<T> {
+        if Self::original(binding) != self.original {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let result = settle.await?;
+        self.release();
+        Ok(result)
+    }
+}
+
+/// A Store blocking worker may outlive cancellation of its async observer.
+#[derive(Clone, Debug)]
+pub(crate) struct HandoffWorkerPin {
+    _worker: Arc<WorkerLifetime>,
+    _capacity: Arc<EffectPermit>,
+}
+
 #[derive(Debug)]
 pub struct HandoffPermit {
-    _worker: Arc<WorkerLifetime>,
+    worker: Arc<WorkerLifetime>,
+    receipts: Arc<NativeReceipts>,
     record_id: String,
-    permit: EffectPermit,
+    capacity: Arc<EffectPermit>,
 }
 
 impl HandoffPermit {
-    pub async fn run<F, Fut, T>(
+    pub(crate) fn worker_pin(&self) -> HandoffWorkerPin {
+        HandoffWorkerPin {
+            _worker: self.worker.clone(),
+            _capacity: self.capacity.clone(),
+        }
+    }
+
+    async fn run_original<T>(
+        self,
+        original: OriginalEffect,
+        invoke: impl Future<Output = connect_protocol::Result<T>>,
+    ) -> connect_protocol::Result<(T, HandoffReceipt)> {
+        if original.record_id() != self.record_id {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let receipt = HandoffReceipt {
+            original,
+            receipts: self.receipts.clone(),
+        };
+        {
+            use std::collections::hash_map::Entry;
+            let mut pending = self
+                .receipts
+                .0
+                .lock()
+                .expect("native receipt registry poisoned");
+            match pending.entry(self.record_id.clone()) {
+                Entry::Occupied(_) => {
+                    return Err(connect_protocol::Error::new(
+                        "reconciliation-required",
+                        "Existing native handoff result still owns this original",
+                    ))
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert((receipt.original.clone(), self.capacity.clone()));
+                }
+            }
+        }
+        match invoke.await {
+            Ok(outcome) => Ok((outcome, receipt)),
+            Err(error) => {
+                // The managed boundary returns an explicit Uncertain outcome after
+                // Begin, or this error when Begin itself could not be confirmed.
+                if error.code != "reconciliation-required" {
+                    receipt.release();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) async fn run<F, Fut, T>(
         self,
         lease: connect_store::NativeHandoffLease,
         original_cutoff: Instant,
         invoke: F,
-    ) -> connect_protocol::Result<T>
+    ) -> connect_protocol::Result<(T, HandoffReceipt)>
     where
         F: FnOnce(Arc<connect_store::NativeHandoffLease>, Instant) -> Fut,
         Fut: Future<Output = connect_protocol::Result<T>>,
     {
-        if lease.record_id() != self.record_id {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        let result = invoke(Arc::new(lease), original_cutoff).await;
-        drop(self.permit);
-        result
+        let original = HandoffReceipt::original(lease.attempt_binding());
+        self.run_original(original, async move {
+            invoke(Arc::new(lease), original_cutoff).await
+        })
+        .await
     }
 }
 
@@ -565,6 +687,91 @@ mod tests {
 
     fn deadline() -> Instant {
         Instant::now() + Duration::from_secs(10)
+    }
+
+    #[tokio::test]
+    async fn native_applied_and_unknown_keep_charged_slots_until_original_is_recorded() {
+        for outcome in ["applied", "unknown"] {
+            let executor = EffectExecutor::new(1, 0, 0);
+            let scope = Arc::new(Semaphore::new(1));
+            let permit = executor
+                .try_reserve(CUT)
+                .unwrap()
+                .with_scope_permits(vec![scope.clone().try_acquire_owned().unwrap()])
+                .into_handoff("record-1")
+                .unwrap();
+            let (observed, receipt) = permit
+                .run_original(identity(), async { Ok(outcome) })
+                .await
+                .unwrap();
+            assert_eq!(observed, outcome);
+            assert_eq!(executor.workers.state.load(Ordering::Acquire), 0);
+            let original = ("record-1", "attempt-2", "effect-7");
+            let error: connect_protocol::Result<()> = receipt
+                .settle(("record-1", "foreign", "effect-7"), async {
+                    panic!("foreign original reached the Store")
+                })
+                .await;
+            assert_eq!(error.unwrap_err().code, "forbidden");
+            let refused = receipt
+                .settle(original, async {
+                    Err::<(), _>(connect_protocol::Error::storage())
+                })
+                .await;
+            assert!(refused.is_err());
+            let (entered, waiting) = oneshot::channel();
+            let (release, next) = oneshot::channel();
+            let writer = receipt.clone();
+            let job = tokio::spawn(async move {
+                writer
+                    .settle(original, async move {
+                        entered.send(()).unwrap();
+                        next.await.unwrap();
+                        Ok(())
+                    })
+                    .await
+            });
+            waiting.await.unwrap();
+            assert!(
+                executor.try_reserve(CUT).is_err(),
+                "pending Store receipt released the execution budget"
+            );
+            assert_eq!(scope.available_permits(), 0);
+            release.send(()).unwrap();
+            job.await.unwrap().unwrap();
+            assert!(executor.try_reserve(CUT).is_ok());
+            assert_eq!(scope.available_permits(), 1);
+            assert!(executor.retire_native_receipts());
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_native_waiter_keeps_receipt_and_detached_worker_has_its_own_lifetime() {
+        let executor = EffectExecutor::new(1, 0, 0);
+        let permit = executor
+            .try_reserve(CUT)
+            .unwrap()
+            .into_handoff("record-1")
+            .unwrap();
+        let detached = permit.worker_pin();
+        let (entered, waiting) = oneshot::channel();
+        let observer = tokio::spawn(permit.run_original(identity(), async move {
+            entered.send(()).unwrap();
+            pending::<connect_protocol::Result<()>>().await
+        }));
+        waiting.await.unwrap();
+        observer.abort();
+        assert!(observer.await.unwrap_err().is_cancelled());
+        assert!(!executor.drain_until(Instant::now()).await);
+        drop(detached);
+        assert!(executor.drain_until(deadline()).await);
+        assert_eq!(executor.ordinary.available_permits(), 0);
+        assert!(
+            !executor.retire_native_receipts(),
+            "unsettled original must be reported on retirement"
+        );
+        assert_eq!(executor.ordinary.available_permits(), 1);
+        assert!(executor.retire_native_receipts());
     }
 
     #[tokio::test]

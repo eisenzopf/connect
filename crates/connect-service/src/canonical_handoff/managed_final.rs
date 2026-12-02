@@ -148,6 +148,7 @@ enum Turn {
         outcome: AudioHandoffOutcome,
         handle: AudioHandoffHandle,
         observed: ObservationCustody,
+        private_exit: Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
     },
     Terminal(Error),
 }
@@ -207,6 +208,7 @@ impl Runtime {
         plan: ManagedAudioHandoffPlan,
         lease: Arc<connect_store::NativeHandoffLease>,
         until: tokio::time::Instant,
+        worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
     ) -> Result<Outcome> {
         let role_projection = self.role_scopes.session(sid.as_str())?;
         let until_epoch = lease.expires_at().min(
@@ -226,10 +228,17 @@ impl Runtime {
                 let lease = lease.clone();
                 let (read, roles) = snapshot_after_read(
                     &role_projection,
-                    store_call(move || store.native_handoff_attempt_read_until(&lease, until_epoch)),
+                    store_call({
+                        let worker_pin = worker_pin.clone();
+                        move || {
+                            let _pin = worker_pin;
+                            store.native_handoff_attempt_read_until(&lease, until_epoch)
+                        }
+                    }),
                 )
                 .await?;
-                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current() {
+                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current()
+                {
                     return Err(Error::forbidden());
                 }
                 let i = HandoffInvocation {
@@ -326,8 +335,11 @@ impl Runtime {
                 // Exact outer owners survive all callback and Writer aliases.
                 phase = "final-resource-bank";
                 let entries = self.media.scene_entries(sid.as_str()).map_err(denied)?;
-                let selected_edges = requirements.replacement_rtp_edges.clone();
-                let selected_publishers = requirements.replacement_rtp_publishers.clone();
+                let routes = self.media.select_public_handoff_routes(
+                    &entries,
+                    &requirements.replacement_rtp_edges,
+                    &requirements.replacement_rtp_publishers,
+                )?;
                 let bank = FinalResourceBank::capture(requirements, |id| {
                     let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
                     Ok(FinalResourceOwner::Canonical {
@@ -357,19 +369,26 @@ impl Runtime {
                     until.saturating_duration_since(tokio::time::Instant::now()),
                 );
                 let _cancel_wait = wait.cancel_on_drop();
-                let read = if let Some(original) = attempt.as_ref() {
+                let (read, sealed) = if let Some(original) = attempt.as_ref() {
                     phase = "started-scene-writer";
                     let admission = original.admission();
                     let store = self.media.store.clone();
+                    let pin = worker_pin.clone();
                     store_call(move || {
-                        store.try_native_handoff_started_scene_write(&admission, &wait)
+                        let _pin = pin;
+                        let read =
+                            store.try_native_handoff_started_scene_write(&admission, &wait)?;
+                        let sealed = routes.seal(&store, &admission, &read);
+                        Ok((read, sealed))
                     })
                     .await?
                 } else {
                     phase = "pre-begin-scene-read";
                     let store = self.media.store.clone();
                     let source_lease = lease.clone();
+                    let pin = worker_pin.clone();
                     let read = store_call(move || {
+                        let _pin = pin;
                         store.native_handoff_attempt_read_until(&source_lease, until_epoch)
                     })
                     .await?;
@@ -382,29 +401,45 @@ impl Runtime {
                     drop(try_role_turn(&role_projection)?);
                     let dispatch = post.begin_dispatch();
                     let begin_cancel = cancel.clone();
+                    let pin = worker_pin.clone();
                     let result = store_call(move || {
-                        store.try_begin_native_handoff_with_dispatch(
-                            &lease, read, until_epoch, &wait, || {
-                                if begin_cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                        let _pin = pin;
+                        let began = store.try_begin_native_handoff_with_dispatch(
+                            &lease,
+                            read,
+                            until_epoch,
+                            &wait,
+                            || {
+                                if begin_cancel.is_cancelled()
+                                    || tokio::time::Instant::now() >= until
+                                {
                                     return Err(Error::forbidden());
                                 }
                                 dispatch.issue()
                             },
-                        )
+                        )?;
+                        Ok(began.map(|(original, read)| {
+                            // Preserve a successful Begin even if sealing reports contention.
+                            let sealed = routes.seal(&store, &original.admission(), &read);
+                            (original, read, sealed)
+                        }))
                     })
                     .await?;
                     post.begin_returned_definite();
-                    let Some((original, read)) = result else {
+                    let Some((original, read, sealed)) = result else {
                         return Ok(Turn::BeforeEntryBusy);
                     };
                     attempt = Some(original);
-                    read
+                    (read, sealed)
                 };
+                phase = "seal-public-rtp";
+                let sealed = sealed?;
                 // From here through Core's synchronous compare-and-publish we
                 // need both authorities. If roles changed during Store admission,
                 // release the Writer immediately and retry only this original.
                 phase = "final-role-owner";
-                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current() {
+                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current()
+                {
                     return Err(Error::forbidden());
                 }
                 let roles = try_role_turn(&role_projection)?;
@@ -455,15 +490,8 @@ impl Runtime {
                     .map(|exit| exit.publication())
                     .unwrap_or_default();
                 phase = "stage-public-rtp";
-                let public_rtp = self.media.stage_public_handoff_rtp(
-                    entries,
-                    &selected_edges,
-                    &selected_publishers,
-                    &attempt.as_ref().expect("same original attempt").admission(),
-                    &i.read,
-                    release,
-                )?;
-                let current = Current {
+                let public_rtp = sealed.stage(entries, release)?;
+                let mut current = Current {
                     i: &i,
                     binding,
                     bank,
@@ -513,6 +541,7 @@ impl Runtime {
                             outcome,
                             handle,
                             observed,
+                            private_exit: current.private_exit.take(),
                         }
                     }
                     ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
@@ -572,10 +601,27 @@ impl Runtime {
                     outcome,
                     handle,
                     observed,
+                    private_exit,
                 }) => {
                     let observer = post.release();
                     drop(turn_resources.take());
-                    let cleanup = observer.wait().await;
+                    // Core already switched visibility. Retire the old private
+                    // registry entry after releasing the Writer and Session role.
+                    let retired = if let Some(exit) = private_exit {
+                        let pin = worker_pin.clone();
+                        crate::runtime_retention::spawn_blocking(
+                            crate::runtime_retention::Kind::NativeRetirement,
+                            move || {
+                                let _pin = pin;
+                                drop(exit);
+                            },
+                        )
+                        .await
+                        .map_err(|_| Error::storage())
+                    } else {
+                        Ok(())
+                    };
+                    let cleanup = observer.wait().await.and(retired);
                     return Ok(Outcome::Published {
                         attempt: attempt.take().expect("actual published handoff"),
                         outcome,
