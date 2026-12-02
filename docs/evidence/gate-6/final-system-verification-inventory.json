@@ -1,7 +1,7 @@
 {
   "task": "G6-058",
   "architecture_plan": "docs/developer/g6-058-architecture-assessment.html#fix-order",
-  "reviewed_source": "d53100866d7fe6bec6549e6bba5afcffb0108e20",
+  "reviewed_source": "224fe33b4783c685eacb8a56777c7b43e8c16b8b",
   "reviewed_fixture_additions": [
     "d0912182",
     "c39c3c23"
@@ -180,6 +180,28 @@
       ],
       "selection": "Resolve the exact unique libtest name from the sealed binary --list; no substring test execution.",
       "evidence": "Actual installed Firefox receives the signed published floor while first Completed/Activated remain pending under matching Writer and SQL. Require fresh public pixels and audible PCM, no hidden preview audio, exact credential revocation and continuing disjoint media."
+    },
+    {
+      "plan_items": [
+        "RA-02",
+        "RA-03",
+        "RA-04"
+      ],
+      "failure_patterns": [
+        "A1",
+        "A2",
+        "A3"
+      ],
+      "target": "gate6_canonical_runtime",
+      "cases": [
+        "canonical_native_connections::credential_refresh_av::production_native_credential_rotation_keeps_exact_duplex_av_under_original_writer_and_sql",
+        "canonical_native_connections::credential_refresh_av::production_native_credential_rotation_reduces_only_the_current_subscription_right",
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_preserves_decoded_duplex_under_sql",
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_revokes_only_native_subscription",
+        "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_begin_busy_keeps_the_original_media",
+        "canonical_native_connections::consultation::groups::credential_refresh::production_private_credential_rotation_preserves_pair_return_and_exact_revocation"
+      ],
+      "evidence": "Same original signed credential rotation and physical Core owner. Fresh independently decoded A/V while the actual Applied write reports Busy under matching Writer and SQL, exact subscription reduction, unchanged SIP Port, private Return, pre-effect refusal keeping original media and actual credential revocation."
     }
   ],
   "mac_prequalification": {
@@ -238,8 +260,9 @@
     "browser_transport_selection": "scripts/lib/browser_matrix_selection.mjs checks authorized WSS fallback from unavailable WebTransport and explicit both-path refusal before any command, then recovers the same original operation. The cell verifier requires the four observed physical attempts and original owner joins for each cycle."
   },
   "unclosed_proofs": [
+    "Credential-rotation ordinary/private/SIP batch is implemented and source-reviewed, but component and actual signed runtime results remain pending. Preserve exact original physical cut, original deadline and narrow SQL Busy classification.",
     "Exact integrated build and system test results for the final source, including diagnostic sink pressure and restored private hold/revoke fixtures.",
-    "Signed published browser release is wired in Service/UCTP, public SDK and observation fixture. Synthetic SDK and observer controls pass. Bounded delivery pressure fix, integrated Rust and actual held-first-completion Firefox evidence remain pending.",
+    "Signed published browser release is wired in Service/UCTP, public SDK and observation fixture. Synthetic SDK and observer controls pass. The bounded delivery pressure fix passes eight UCTP and three Service controls; the actual held-first-completion Firefox evidence remains pending.",
     "The historical three missing Firefox RTP sequences still need capture attribution if the same sender-switch failure reproduces.",
     "The eight fresh Mac-local verdicts remain pending. Mac remote-profile and Linux ARM rows require separate authorizations and real evidence. Full exit remains 32 original passing cells and 432 passing checks."
   ]

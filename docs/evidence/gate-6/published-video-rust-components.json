@@ -1,0 +1,158 @@
+{
+  "format": "connect/g6-058-published-video-rust-components/1",
+  "source": "a3b04c1742178e934da935b440dd8c139d081b75",
+  "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
+  "scope": "Local Mac controlled Rust components only. Actual signed browser and system verification remain pending. No matrix result.",
+  "uctp": {
+    "source": "a3b04c1742178e934da935b440dd8c139d081b75",
+    "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
+    "prepared_marker_sha256": "b1f95342b0220bf52319b64e6b409692780b2fa8ab5d702ddca7e6a10793265b",
+    "prepared_patch_count": 734,
+    "receiver_video_patch_sha256": "8707e0a5708ae286c8f92419ea2767e1f754ec9ea2506a8d78ac6a3d11f946d9",
+    "build_command": [
+      "cargo",
+      "test",
+      "--manifest-path",
+      ".deps/rvoip/Cargo.toml",
+      "-p",
+      "rvoip-uctp",
+      "--lib",
+      "--no-run",
+      "--offline",
+      "--locked"
+    ],
+    "target": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target",
+    "build_log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-tests-734.log",
+    "compilation_exit": 0,
+    "tests": [
+      "v2::auth_dispatch::receiver_video_release::tests::expired_or_retired_original_cannot_queue_a_release",
+      "v2::auth_dispatch::receiver_video_release::tests::publication_outlives_its_ready_reader_but_never_the_original_or_credential",
+      "v2::auth_dispatch::receiver_video_release::tests::revocation_distinguishes_ready_wait_from_a_possible_submission",
+      "v2::auth_dispatch::receiver_video_release::tests::signed_ready_scope_cannot_describe_a_private_or_foreign_release",
+      "v2::auth_peer::exchange::tests::receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue",
+      "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_cancellation_expiry_and_revocation_never_restore_reply_authority",
+      "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_rejects_wrong_kind_reconversion_and_foreign_fresh_instance",
+      "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_releases_both_readers_and_reauthorizes_only_original_failed_receipt"
+    ],
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "emitted_binary": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/rvoip_uctp-1536d2a7ca8be08d",
+    "binary": "/private/tmp/g6058-uctp-734-ge5sldor/rvoip_uctp-1536d2a7ca8be08d",
+    "sha256": "c8e728287d5581fa6082b32949b6a80818603194be16433964ab90972e3e7ae4",
+    "test_env": {
+      "RUST_MIN_STACK": "8388608"
+    },
+    "test_threads": 1,
+    "compiled_test_count": 239,
+    "list_log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/exact-list.log",
+    "results": [
+      {
+        "test": "v2::auth_dispatch::receiver_video_release::tests::expired_or_retired_original_cannot_queue_a_release",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.014,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/expired_or_retired_original_cannot_queue_a_release.log"
+      },
+      {
+        "test": "v2::auth_dispatch::receiver_video_release::tests::publication_outlives_its_ready_reader_but_never_the_original_or_credential",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.013,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/publication_outlives_its_ready_reader_but_never_the_original_or_credential.log"
+      },
+      {
+        "test": "v2::auth_dispatch::receiver_video_release::tests::revocation_distinguishes_ready_wait_from_a_possible_submission",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.025,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/revocation_distinguishes_ready_wait_from_a_possible_submission.log"
+      },
+      {
+        "test": "v2::auth_dispatch::receiver_video_release::tests::signed_ready_scope_cannot_describe_a_private_or_foreign_release",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.013,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/signed_ready_scope_cannot_describe_a_private_or_foreign_release.log"
+      },
+      {
+        "test": "v2::auth_peer::exchange::tests::receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.013,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue.log"
+      },
+      {
+        "test": "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_cancellation_expiry_and_revocation_never_restore_reply_authority",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.025,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/refusal_wait_cancellation_expiry_and_revocation_never_restore_reply_authority.log"
+      },
+      {
+        "test": "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_rejects_wrong_kind_reconversion_and_foreign_fresh_instance",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.025,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/refusal_wait_rejects_wrong_kind_reconversion_and_foreign_fresh_instance.log"
+      },
+      {
+        "test": "v2::auth_dispatch::resource_preparation::subscription_tests::refusal_wait::refusal_wait_releases_both_readers_and_reauthorizes_only_original_failed_receipt",
+        "exit": 0,
+        "passed": true,
+        "joined": true,
+        "duration_seconds": 0.025,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/final-uctp-release-proof-734/refusal_wait_releases_both_readers_and_reauthorizes_only_original_failed_receipt.log"
+      }
+    ]
+  },
+  "service": {
+    "source": "a3b04c1742178e934da935b440dd8c139d081b75",
+    "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
+    "compiler_artifact": "/Volumes/LaCie/Connect-G6-058/ephemeral-runtime-target/debug/deps/connect_service-99ea19079cce8cdf",
+    "archive": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/service-publication-proof-734/connect_service",
+    "binary_sha256": "ab2972b5480c3d4d6c7e75ce6ea2b32802204302b976c601046f3d753cf45bc7",
+    "sealed_internal": "/private/tmp/g6058-service-publication-734-e2x0joiq/connect_service",
+    "cases": [
+      {
+        "test": "canonical_receiver_video_release::tests::saturation_refuses_preparation_and_dropping_one_reservation_releases_capacity",
+        "pid": 25647,
+        "pgid": 25647,
+        "exit": 0,
+        "joined": true,
+        "forced": false,
+        "passed": true,
+        "wall_seconds": 0.014459541998803616,
+        "log_sha256": "4b60fa492886917fb63edd6f9e5b60e2afafd73e7385406986c8aed519c0cd39"
+      },
+      {
+        "test": "canonical_media::published::tests::readers_use_complete_published_map_while_writer_prepares_next_state",
+        "pid": 25648,
+        "pgid": 25648,
+        "exit": 0,
+        "joined": true,
+        "forced": false,
+        "passed": true,
+        "wall_seconds": 0.013604625011794269,
+        "log_sha256": "c52ddb42b1cfdc4181826ef8c7880c6b257561e58fae3737b1bae50a45481611"
+      },
+      {
+        "test": "canonical_media::published::tests::writer_poison_never_publishes_partial_state_or_serves_old_metadata",
+        "pid": 25649,
+        "pgid": 25649,
+        "exit": 0,
+        "joined": true,
+        "forced": false,
+        "passed": true,
+        "wall_seconds": 0.013573833974078298,
+        "log_sha256": "341b91107b0c819d8d8f2f73ec6604cd56806e772961254dc5732f433349bfe3"
+      }
+    ],
+    "internal_copy_removed_after_join": true
+  }
+}
