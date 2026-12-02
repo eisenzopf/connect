@@ -143,7 +143,7 @@ pub(super) enum Outcome {
 }
 enum Turn {
     BeforeEntryBusy,
-    Still(rvoip_core::orchestrator::participant_control::PreparedManagedCut),
+    Still(rvoip_core::orchestrator::participant_control::StillUnpublishedManagedCut),
     Published {
         outcome: AudioHandoffOutcome,
         handle: AudioHandoffHandle,
@@ -157,6 +157,48 @@ fn temporary(error: &Error) -> bool {
         "authority-busy" | "storage-unavailable"
     )
 }
+
+struct CutTiming {
+    entered: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    sql_deadline_epoch_s: i64,
+    last_wait: Option<(&'static str, &'static str, u64)>,
+}
+
+impl CutTiming {
+    fn note_wait(&mut self, phase: &'static str, reason: &'static str) {
+        let remaining_ms = self
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_millis() as u64;
+        self.last_wait = Some((phase, reason, remaining_ms));
+    }
+
+    fn report(
+        &self,
+        attempt: &connect_store::NativeHandoffAttempt,
+        phase: &'static str,
+        error: &Error,
+        core_failure: Option<(&'static str, Option<&'static str>, ParticipantControlError)>,
+        cleanup_confirmed: bool,
+    ) {
+        let (record, attempt_id, effect) = attempt.attempt_binding();
+        let (wait_phase, wait_reason, wait_remaining_ms) = self
+            .last_wait
+            .map_or((None, None, None), |(phase, reason, remaining)| {
+                (Some(phase), Some(reason), Some(remaining))
+            });
+        tracing::debug!(
+            target: "connect_service::canonical_handoff",
+            record, attempt = attempt_id, effect, phase, code = %error.code, detail = %error.message,
+            final_turn_elapsed_ms = self.entered.elapsed().as_millis() as u64,
+            sql_deadline_epoch_s = self.sql_deadline_epoch_s,
+            ?wait_phase, ?wait_reason, ?wait_remaining_ms, ?core_failure, cleanup_confirmed,
+            "Original native handoff returned without a published cut"
+        );
+    }
+}
+
 impl Runtime {
     pub(super) async fn commit_prepared_handoff(
         self: &Arc<Self>,
@@ -235,7 +277,15 @@ impl Runtime {
         let mut prepared = Some(cut);
         let mut after_unpublished = false;
         let mut attempt: Option<connect_store::NativeHandoffAttempt> = None;
+        let mut timing = CutTiming {
+            entered: tokio::time::Instant::now(),
+            deadline: until,
+            sql_deadline_epoch_s: until_epoch,
+            last_wait: None,
+        };
         loop {
+            let mut phase = "final-cutoff";
+            let mut core_failure = None;
             let step: Result<Turn> = async {
                 if self.stop.is_cancelled()
                     || cancel.is_cancelled()
@@ -244,12 +294,14 @@ impl Runtime {
                     return Err(Error::forbidden());
                 }
                 if after_unpublished {
+                    phase = "retry-model-observation";
                     // Availability only, AFTER a genuine same-token Still return.
                     // No grant/role/Writer/bank exists here; full final fences
                     // still decide permission and commit after this hint.
                     let observed = self.observe_managed_retry_model(sid);
                     observed?;
                 }
+                phase = "selected-rtp-requirements";
                 let requirements = prepared
                     .as_ref()
                     .expect("same linear handoff cut")
@@ -265,6 +317,7 @@ impl Runtime {
                         }
                     })?;
                 // Exact outer owners survive all callback and Writer aliases.
+                phase = "final-resource-bank";
                 let entries = self.media.scene_entries(sid.as_str()).map_err(denied)?;
                 let selected_edges = requirements.replacement_rtp_edges.clone();
                 let selected_publishers = requirements.replacement_rtp_publishers.clone();
@@ -289,6 +342,7 @@ impl Runtime {
                 let resources = turn_resources.as_ref().expect("outer exact turn owners");
                 let bank = &resources.bank;
                 let entries = &resources.entries;
+                phase = "final-role-owner";
                 let roles = tokio::select! {biased;
                     _=self.stop.cancelled()=>return Err(Error::forbidden()),
                     _=cancel.cancelled()=>return Err(Error::forbidden()),
@@ -300,6 +354,7 @@ impl Runtime {
                 );
                 let _cancel_wait = wait.cancel_on_drop();
                 let read = if let Some(original) = attempt.as_ref() {
+                    phase = "started-scene-writer";
                     let admission = original.admission();
                     let store = self.media.store.clone();
                     store_call(move || {
@@ -307,6 +362,7 @@ impl Runtime {
                     })
                     .await?
                 } else {
+                    phase = "pre-begin-scene-read";
                     let store = self.media.store.clone();
                     let source_lease = lease.clone();
                     let read = store_call(move || {
@@ -315,6 +371,7 @@ impl Runtime {
                     .await?;
                     let store = self.media.store.clone();
                     let lease = lease.clone();
+                    phase = "begin-scene-writer";
                     post.begin_issued();
                     let result = store_call(move || {
                         store.try_begin_native_handoff_with_wait(&lease, read, until_epoch, &wait)
@@ -328,6 +385,7 @@ impl Runtime {
                     attempt = Some(original);
                     read
                 };
+                phase = "final-activation-owners";
                 let i = HandoffInvocation {
                     policy: self.media.clone(),
                     plan: plan.clone(),
@@ -361,6 +419,7 @@ impl Runtime {
                     );
                     principals.insert(id.clone(), entry.principal.clone());
                 }
+                phase = "stage-private-exit";
                 let private_exit = self.media.stage_private_handoff_exit(&i).map_err(|error| {
                     if matches!(error, StreamControlError::MetadataBusy) {
                         Error::new("authority-busy", "Private handoff exit metadata busy")
@@ -372,6 +431,7 @@ impl Runtime {
                     .as_ref()
                     .map(|exit| exit.publication())
                     .unwrap_or_default();
+                phase = "stage-public-rtp";
                 let public_rtp = self.media.stage_public_handoff_rtp(
                     entries,
                     &selected_edges,
@@ -397,7 +457,9 @@ impl Runtime {
                     principal: &principal,
                     plan: &plan,
                 };
+                phase = "final-role-grant";
                 let authority = i.current(&scope).map_err(plan_error)?;
+                phase = "core-managed-cut";
                 let result = match self.core.try_commit_prepared_managed_cut(
                     prepared.take().expect("one linear handoff cut"),
                     FinalControlGrant::Handoff {
@@ -413,7 +475,7 @@ impl Runtime {
                         deadline: until,
                     },
                 ) {
-                    ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same.into_prepared()),
+                    ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
                     ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                         outcome,
                         handle,
@@ -440,11 +502,19 @@ impl Runtime {
                         Turn::Terminal(Error::storage())
                     }
                     ManagedCutAttempt::Refused {
-                        post: obligation, ..
-                    }
-                    | ManagedCutAttempt::EffectPossible {
-                        post: obligation, ..
+                        error,
+                        post: obligation,
                     } => {
+                        core_failure = Some(("refused", obligation.failure_boundary(), error));
+                        post.install(obligation);
+                        Turn::Terminal(Error::forbidden())
+                    }
+                    ManagedCutAttempt::EffectPossible {
+                        error,
+                        post: obligation,
+                    } => {
+                        core_failure =
+                            Some(("effect-possible", obligation.failure_boundary(), error));
                         post.install(obligation);
                         Turn::Terminal(Error::forbidden())
                     }
@@ -465,10 +535,16 @@ impl Runtime {
             }
             match step {
                 Ok(Turn::Still(same)) => {
-                    prepared = Some(same);
+                    let reason = match same.reason() {
+                        StreamControlError::MetadataBusy => "metadata-busy",
+                        StreamControlError::Backpressure => "backpressure",
+                        _ => "unexpected-unpublished-reason",
+                    };
+                    timing.note_wait(phase, reason);
+                    prepared = Some(same.into_prepared());
                     after_unpublished = true;
                 }
-                Ok(Turn::BeforeEntryBusy) => {}
+                Ok(Turn::BeforeEntryBusy) => timing.note_wait(phase, "authority-busy"),
                 Ok(Turn::Published {
                     outcome,
                     handle,
@@ -495,6 +571,14 @@ impl Runtime {
                     } else {
                         error
                     };
+                    if temporary(&error) {
+                        let code = if error.code == "authority-busy" {
+                            "authority-busy"
+                        } else {
+                            "storage-unavailable"
+                        };
+                        timing.note_wait(phase, code);
+                    }
                     if !begin_unknown
                         && temporary(&error)
                         && prepared.is_some()
@@ -507,20 +591,28 @@ impl Runtime {
                     }
                     let observer = post.release();
                     drop(turn_resources.take());
-                    let _cleanup = observer.wait().await;
+                    let cleanup_confirmed = observer.wait().await.is_ok();
                     let Some(attempt) = attempt.take() else {
                         return Err(error);
                     };
+                    timing.report(&attempt, phase, &error, core_failure, cleanup_confirmed);
                     return Ok(Outcome::Uncertain { attempt, error });
                 }
             }
             if let Err(error) = self.managed_cut_metadata_pause(until, &cancel).await {
                 let observer = post.release();
                 drop(turn_resources.take());
-                let _cleanup = observer.wait().await;
+                let cleanup_confirmed = observer.wait().await.is_ok();
                 let Some(attempt) = attempt.take() else {
                     return Err(error);
                 };
+                timing.report(
+                    &attempt,
+                    "retry-cutoff",
+                    &error,
+                    core_failure,
+                    cleanup_confirmed,
+                );
                 return Ok(Outcome::Uncertain { attempt, error });
             }
         }
