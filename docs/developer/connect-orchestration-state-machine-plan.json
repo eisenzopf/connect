@@ -6029,7 +6029,7 @@
         },
         "gap": "93-item porting map reviewed. Execution and current-interface qualification follow implementation.",
         "acceptance_source": "docs/gate-6-acceptance.json",
-        "acceptance_source_sha256": "fdfb370d1a23b70b716f793ae54d094d5569a6b2376caf6b0871e12e83921add",
+        "acceptance_source_sha256": "3da90419c4091872be6ed76959f1a390701e83cbad9b469259cb42f48ceaaaa1",
         "acceptance_items": [
           {
             "id": "A6-01",
@@ -7155,7 +7155,9 @@
             },
             "planned_port": "docs/developer/orchestration-readiness/gate-porting.json"
           }
-        ]
+        ],
+        "design_baseline_acceptance_sha256": "fdfb370d1a23b70b716f793ae54d094d5569a6b2376caf6b0871e12e83921add",
+        "source_reconciliation": "Compared 25a623d9 with product baseline 725b8a5e. All 28 acceptance IDs, criteria and mappings match. The product report updates the date and ten implementation-evidence and observation fields. Existing qualification decisions retain their scope."
       }
     ],
     "carrier_readiness": {
