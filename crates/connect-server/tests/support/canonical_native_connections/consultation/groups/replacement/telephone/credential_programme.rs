@@ -25,9 +25,13 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn new(f: &Fixture, command: &TransitionCommand) -> Self {
+    pub(super) fn new(
+        f: &Fixture,
+        command: &TransitionCommand,
+        source: &CanonicalClientConfig,
+    ) -> Self {
         let store = &f.server.store;
-        let previous = store.authenticate(&f.peer.credential).unwrap();
+        let previous = store.authenticate(&source.credential).unwrap();
         let next = store
             .issue(
                 &previous.identity_id,
@@ -37,7 +41,7 @@ impl Prepared {
             .unwrap();
         crate::canonical_native_connections::dtmf::bind_fixture_successor(
             f,
-            &f.peer,
+            source,
             &next.id,
             "bind-retained-sip-programme-refresh",
         );

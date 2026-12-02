@@ -852,6 +852,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             },
         )
     };
+    #[cfg(feature = "test-support")]
+    let mut retained_config = None;
     let (
         codecs::Running {
             f,
@@ -876,6 +878,15 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             codecs::setup_with_telephone(configure).await
         }
     } else {
+        #[cfg(feature = "test-support")]
+        if matches!(stop, Stop::CredentialProgramme) {
+            let (running, host, source) = codecs::setup_with_host_and_source(|f| configure(f).0).await;
+            retained_config = Some(source);
+            (running, host)
+        } else {
+            codecs::setup_with_host(|f| configure(f).0).await
+        }
+        #[cfg(not(feature = "test-support"))]
         codecs::setup_with_host(|f| configure(f).0).await
     };
     *peer.ledger.lock().unwrap() = Some(f.config.database.clone());
@@ -972,7 +983,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     };
     #[cfg(feature = "test-support")]
     let credential_programme = matches!(stop, Stop::CredentialProgramme)
-        .then(|| credential_programme::Prepared::new(&f, &command));
+        .then(|| credential_programme::Prepared::new(&f, &command, retained_config.as_ref().unwrap()));
     // Keep a real request socket unread until the actual callback proves
     // admission; then discard that physical reply and recover the logical ID.
     let unread_reply = if matches!(stop, Stop::LostReply) {

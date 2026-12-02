@@ -38,6 +38,17 @@ async fn setup_operations(target_operation: &str, source_operation: &str) -> Run
 pub(super) async fn setup_with_host<T>(configure: impl FnOnce(&Fixture) -> T) -> (Running, T) {
     setup_configured("codec-target-offer", "codec-source-offer", configure).await
 }
+#[cfg(feature = "test-support")]
+pub(super) async fn setup_with_host_and_source<T>(
+    configure: impl FnOnce(&Fixture) -> T,
+) -> (Running, T, CanonicalClientConfig) {
+    let f = Fixture::with_native_end_scope("EdDSA", 12).await;
+    let host = configure(&f);
+    setup_started_session_profile_with_source(
+        f, host, "codec-target-offer", "codec-source-offer", capabilities(), None,
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    ).await
+}
 pub(super) async fn setup_with_telephone<T>(
     configure: impl FnOnce(
         &Fixture,
@@ -216,6 +227,22 @@ async fn setup_started_session_profile<T>(
     source_scope: Option<Scope>,
     session_capabilities: Value,
 ) -> (Running, T) {
+    let (running, host, _) = setup_started_session_profile_with_source(
+        f, host, target_operation, source_operation, target_capabilities, source_scope,
+        session_capabilities,
+    ).await;
+    (running, host)
+}
+
+async fn setup_started_session_profile_with_source<T>(
+    f: Fixture,
+    host: T,
+    target_operation: &str,
+    source_operation: &str,
+    target_capabilities: Value,
+    source_scope: Option<Scope>,
+    session_capabilities: Value,
+) -> (Running, T, CanonicalClientConfig) {
     ready_endpoint(&f).await;
     let config = match source_scope {
         Some(scope) => party_with_scope(&f, &f.peer.identity_id, 99, vec!["audio".into()], scope),
@@ -291,6 +318,7 @@ async fn setup_started_session_profile<T>(
                 .unwrap() as u16,
         },
         host,
+        config,
     )
 }
 async fn checked_control(
