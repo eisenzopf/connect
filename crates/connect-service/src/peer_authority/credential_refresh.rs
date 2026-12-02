@@ -551,7 +551,10 @@ mod tests {
             &wait,
             std::future::ready(()),
         ));
-        let held = futures_util::poll!(&mut waiting);
+        let held = std::future::poll_fn(|context| {
+            std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), context))
+        })
+        .await;
         release.send(()).unwrap();
         assert!(held.is_pending());
         assert!(matches!(waiting.await, Err(DispatchError::Closed)));

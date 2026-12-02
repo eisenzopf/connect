@@ -1138,7 +1138,6 @@ fn private_route(
     let lease = Arc::new(Lease {
         owner: facts.owner.clone(),
         epoch: Arc::new(Epoch {
-            credential: Default::default(),
             store: authority.packet_epoch(),
             target: alive.clone(),
             source: None,
