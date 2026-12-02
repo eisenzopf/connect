@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · COS-03 is in progress.** The Mac Studio passed all 33 Store regression checks for the status-reader and handoff-worker fixes. A previous linked Service run passed 33 checks, including two handoffs sharing a Conversation. The updated 36-check linked Service suite and the four-case signed native audio fixture are pending verification on the corrected code.
+**December 2, 2026 · COS-03 is in progress.** The Mac Studio reproduced contention in two additional Store reads while a signed client held the original handoff status open. The corrected reads returned the original and its context in 1.65 ms and 1.42 ms. All 53 linked Store checks passed. The linked Service suite passed 36 checks, including two disjoint handoffs sharing a Conversation. The final four-case signed native audio fixture is pending.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -59,16 +59,17 @@ A focused reproduction held the source code, live audio and original fixture sce
 | --- | --- | --- |
 | A fresh handoff's status read acquired identity and Conversation write authority and opened an immediate SQLite transaction. The caller polled every 20 ms while the cold planner needed those resources. | Both signed and legacy Get now use read authority and a deferred snapshot for a fresh, unclaimed Accepted handoff with zero effects. If expiry crosses during observation, recovery must acquire a fresh writer. | Two Store tests held the real status grant, admitted the planner, verified an independent SQL writer could proceed, and forced expiry between admission and the read. Both passed. |
 | The worker exited on transient preflight contention and could leave the original Accepted with no result or effect. | The supervisor retries read-only work within one 30-second scheduling deadline. A failed Prepare can re-enter only after an authenticated read confirms the same record is still Accepted, uncancelled and has zero effects. A scheduling timeout records `preflight-timeout` only on an exact, currently authorized, unclaimed original with no effect. Existing publication and settlement custody handles a possibly submitted effect. | Four Store preflight tests passed, including the client-visible timeout and protection of prepared, begun and uncertain originals. Three supervisor tests passed. Restoring the old one-shot Prepare behavior failed two checks. Restoring the fix passed all three again. |
+| Native origin and context lookups both acquired broad write authority to read the original handoff. A signed status reader could still stall these two stages after the status and supervisor fixes. | Both lookups now acquire shared read authority scoped to the original. Each verifies its current credential, operation, unmodified command and expiry. Prepare, publication, cancellation and settlement retain their mutating grants. | Holding the same signed status read made each lookup return `authority-busy` after 2.00 seconds on the old code. The corrected origin read returned the same record ID in 1.65 ms and the context matched in 1.42 ms. Wrong or revoked credentials, a changed command, a different original, cancellation and expiry were refused. All three focused tests passed. |
 
-The 33-check Store run includes those six checks and also exercised signed peer-operation scopes and native return recovery. Tests that read the public operation record checked its original ID, effect count and expiry. The scheduling cutoff does not change the stored operation expiry.
+The previous 33-check Store run includes the two status and four preflight checks and also exercised signed peer-operation scopes and native return recovery. Tests that read the public operation record checked its original ID, effect count and expiry. The scheduling cutoff does not change the stored operation expiry.
 
 ## Current verification on the Mac Studio
 
 | Entry | Result | Scope |
 | --- | --- | --- |
-| Store control regressions | 33 of 33 passed | Includes the two status-read and four preflight checks above. |
-| Linked Connect Service | Previous suite passed 33 of 33. Updated 36-check suite pending. | Previous suite included two Service installations, two held-handoff scenarios and a stalled Store read while the Session role remained available. |
+| Store control regressions | 53 of 53 passed on `3f5c06eb` in 89.49 seconds | Includes the 3 new native metadata tests, current and stale signed Get, original preflight, custody and peer-operation controls. In this run the original and context reads completed in 1.67 ms and 1.43 ms under the held reader. |
+| Linked Connect Service | 36 of 36 passed on `c488fa41` | Includes two Service installations, two held-handoff scenarios, a stalled Store read with the Session role still available, and three supervisor tests. The subsequent read-grant change is confined to Store. |
 | Server file APIs | Four of four passed on the previous linked libraries | Two Gate 4 resume, authorization and deletion cases, one Gate 6 single-use attachment link and one signed UCTP/2 named Task upload with same-ID replay and byte read. |
 | Signed native handoffs | Updated four-case fixture pending | Exercise Session and Conversation scope with Observe and Leave on immediate status polling. Verify decoded post-cut audio, original receipt, one effect and cleanup. |
 
-Product commit `c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7` contains both fixes. The tracker lists an output digest for each Store and supervisor challenge result. These are focused COS-03 checks. G6-058 remains paused.
+Product commit `c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7` contains the status-reader and preflight-supervision fixes. Commit `3f5c06ebe516d15f1bed4006926931bad403dd89` adds the native origin and context fix. The tracker lists an output digest for each Store and supervisor challenge result. These are focused COS-03 checks. G6-058 remains paused.

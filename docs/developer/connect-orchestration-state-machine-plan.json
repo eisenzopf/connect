@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 15,
+  "revision": 16,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "ba5daf697d8da62720fb3d815f36b8ef5dbc6dbc1fb50010a1afb785e669b99c",
+  "html_sha256": "d39b409ab0e4d5d06a361dd52dbf487acc219f864b6ca315f56e4d532dcd1063",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -128,7 +128,9 @@
         "RA-F03",
         "RA-F07"
       ],
-      "evidence": [],
+      "evidence": [
+        "docs/developer/cos-03-progress.md"
+      ],
       "review_status": "pending-implementation",
       "vision_requirements": [
         "Reserve immutable file generation and bounded bulk effect capacity; hashing/publication and storage work cannot monopolize decision/media workers"
@@ -8046,15 +8048,15 @@
           "docs/developer/orchestration-readiness/model.yaml"
         ],
         "profile": "local Mac Studio scoped service controls",
-        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. The signed handoff exposed two more causes: a fresh status Get obtained writer authority and a pre-effect worker exited after a transient refusal.",
-        "production_path": "Signed and legacy handoff status Get in Store, native handoff queue and preflight supervisor in Connect Service, scoped effect ownership and role projection, original Core publication and Store settlement.",
+        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. In the signed handoff, fresh status Get requested a writer, the preflight worker exited on transient refusal, and the origin and context metadata lookups separately requested broad writers under a signed reader.",
+        "production_path": "Store signed and legacy status Get, Store native handoff origin and context reads, Service preflight supervisor, scoped effect ownership and role projection, Core route publication and Store settlement.",
         "scope_files": [
           "crates/connect-service",
           "crates/connect-store",
           "crates/connect-orchestration",
           "crates/connect-server/tests"
         ],
-        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow scene planning and an independent SQL writer. Retry verified original preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt.",
+        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow native planning, both original metadata reads and an independent SQL writer. Wrong or revoked credentials, altered commands, cancellation and expiry must still refuse metadata. Retry verified preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt.",
         "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
         "attempts": [
@@ -8395,6 +8397,38 @@
             "observed": "Restored production behavior passed all three supervisor checks.",
             "output_sha256": "a2d327be7264288b65e26523763af800cb5c569ab65b3231b520cd88ee8a74f7",
             "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-origin-context-broad-writer",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "product c488fa41 in isolated Store test with held signed Get, Mac Studio",
+            "observed": "Both metadata reads returned authority-busy after 2.00 seconds with the same signed status reader held. The expected success assertion failed.",
+            "output_sha256": "b0db5ee0c8f76d9dbb21a11f77414a85d2fcfaa6d97e6d82824d32b3838b6624"
+          },
+          {
+            "id": "COS03-origin-context-read-controls",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "isolated Store with native typed read grants, Mac Studio",
+            "observed": "Three of three passed. Identical origin/context under the held grant in 1.65/1.42 ms. Wrong original, intent, credential, revoked credential, cancellation and expiry were refused.",
+            "output_sha256": "333b723b98649bfd58e6617923ba15c3fcaba2cef4d95b591aef2132b2b6b013"
+          },
+          {
+            "id": "COS03-service-linked-36",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#current-verification-on-the-mac-studio",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64 Cargo-linked Service tests",
+            "observed": "36 of 36 passed, including two Service installations, same- and different-Conversation handoff isolation, scoped Session role and preflight-supervisor cases.",
+            "output_sha256": "365efed1a2f58650a0b49fd533b99fd026595c49296627e0b06ddae4bef9e0d3"
+          },
+          {
+            "id": "COS03-native-metadata-store-cohort",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#current-verification-on-the-mac-studio",
+            "source_identity": "product 3f5c06ebe516d15f1bed4006926931bad403dd89, local macOS arm64 Cargo-linked Store tests",
+            "observed": "53 of 53 passed in 89.49s, including three new native metadata checks, signed Get, preflight, native custody and peer-operation boundaries. Same-guard original/context reads took 1.67/1.43 ms.",
+            "output_sha256": "06ee712b1a88995b2ce1674e6c7ea369699adaf3098d2ef753dd48e7bfd9346b"
           }
         ],
         "causal_experiments": [
@@ -8472,7 +8506,7 @@
           }
         ],
         "review": null,
-        "next_action": "Await the updated 36-check linked Service run and the four signed Session/Conversation Observe/Leave cases with immediate status polling, then review the exact outputs before changing COS-03 status."
+        "next_action": "Await the four signed Session and Conversation Observe/Leave cases under immediate status polling, then independently review the current native result before updating COS-03."
       }
     ],
     "work_packet_fields": [
@@ -8520,5 +8554,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. The corrected Store passed 33/33 control regressions, including two status reads and four preflight checks. The prior linked Service suite passed 33/33 and four file API tests passed. The updated linked Service 36 and unchanged four-case signed native handoff fixture remain pending."
+  "implementation_status": "COS-03 in progress. The Mac Studio passed 53/53 Store checks on the scoped native metadata change, 36/36 linked Service controls and four linked file API cases. The final four-case signed native fixture remains pending."
 }
