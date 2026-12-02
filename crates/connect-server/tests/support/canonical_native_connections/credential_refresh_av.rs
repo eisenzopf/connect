@@ -480,6 +480,11 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
         .service
         .pause_canonical_native_credential_refresh_projection_for_test(CHANGING)
         .unwrap();
+    let recorder_busy = f
+        .server
+        .service
+        .pause_canonical_native_credential_refresh_applied_busy_for_test(CHANGING)
+        .unwrap();
     let mut signing = local.client;
     let credential = next.token.clone();
     let refresh = tokio::spawn(async move {
@@ -524,6 +529,10 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
                 store.try_primary_sql_read_for_test().is_err(),
                 "actual Store SQL is held"
             );
+            pause.release();
+            time::timeout(Duration::from_secs(1), recorder_busy.entered())
+                .await
+                .expect("held SQLite actually refused the original Applied writer");
             let publisher = || {
                 f.server.service.canonical_native_publisher_credential_epochs_for_test(CHANGING)
                     .unwrap()
@@ -591,6 +600,7 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
         let _ = release.send(());
         if observation.is_err() {
             pause.release();
+            recorder_busy.release();
         }
         let joined = holder.await;
         let recorded = observation.unwrap_or_else(|failure| panic::resume_unwind(failure));
@@ -600,11 +610,14 @@ async fn exercise(f: &Fixture, remove_subscription: bool) {
     .catch_unwind()
     .await;
     pause.release();
+    recorder_busy.release();
     let (signing, authentication) = refresh.await.unwrap();
     let mut pending = pending.unwrap_or_else(|failure| panic::resume_unwind(failure));
-    time::timeout(Duration::from_secs(1), pause.left())
-        .await
-        .unwrap();
+    time::timeout(Duration::from_secs(1), async {
+        tokio::join!(pause.left(), recorder_busy.left())
+    })
+    .await
+    .unwrap();
     assert_eq!(authentication.unwrap().identity_id, old.identity_id);
     pending.state = "applied".into();
     pending.core_revision = Some(2);
