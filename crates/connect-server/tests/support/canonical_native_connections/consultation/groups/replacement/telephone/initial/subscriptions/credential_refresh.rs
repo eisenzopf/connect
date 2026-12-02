@@ -89,6 +89,7 @@ pub(in super::super) async fn exercise(
     phone: &PeerSip,
     native: &mut Peer,
     conversation: &str,
+    phone_credential: &str,
     remove_subscription: bool,
 ) {
     let sql = rusqlite::Connection::open_with_flags(
@@ -187,7 +188,12 @@ pub(in super::super) async fn exercise(
                     *handle,
                     sequence,
                     *clock,
-                    remove_subscription,
+                    [8, 32],
+                    if remove_subscription {
+                        Playback::NativeSendOnly
+                    } else {
+                        Playback::Duplex
+                    },
                 )
                 .await;
                 assert_eq!(phone.unique(), 1, "no redial or second SIP physical leg");
@@ -250,6 +256,56 @@ pub(in super::super) async fn exercise(
         .unwrap(),
         1
     );
+    if !remove_subscription {
+        // Reclaim only the same physical IO now owned by the signed successor.
+        drop(packets);
+        let mut packets = client.claim_native_datagrams().unwrap();
+        observe(
+            phone,
+            &mut packets,
+            *handle,
+            sequence,
+            *clock,
+            [4, 16],
+            Playback::Duplex,
+        )
+        .await;
+        let admin = store.authenticate(&f.admin).unwrap();
+        store.revoke(&admin, &next.id).unwrap();
+        assert!(store.authenticate(&next.token).is_err());
+        assert!(store.revalidate(&old.credential_id).is_ok());
+        assert!(store.revalidate(phone_credential).is_ok());
+        observe(
+            phone,
+            &mut packets,
+            *handle,
+            sequence,
+            *clock,
+            [8, 32],
+            Playback::Revoked,
+        )
+        .await;
+        let connected: bool = sql
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM initial_telephone_answers a
+             JOIN initial_telephone_operations o ON o.operation_record_id=a.operation_record_id
+             WHERE o.runtime_connection_id=?1 AND a.accepted=1
+               AND a.connected_at IS NOT NULL AND a.retired_at IS NULL)",
+                [&phone_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            connected,
+            "exact native revoke keeps the independently admitted SIP leg"
+        );
+        assert_eq!(phone.unique(), 1);
+        assert!(!phone.methods.lock().unwrap().contains(&Method::Bye));
+        assert_eq!(
+            receipt(&sql, &old.credential_id, &next.id),
+            expected_receipt
+        );
+    }
 }
 
 pub(in super::super) async fn begin_busy(f: &Fixture, phone: &PeerSip, native: &mut Peer) {
@@ -305,7 +361,7 @@ pub(in super::super) async fn begin_busy(f: &Fixture, phone: &PeerSip, native: &
                 pause.release();
                 assert!(time::timeout(Duration::from_secs(1), reply_seen).await.unwrap().unwrap(),
                     "normal signed refresh reported a definite refusal without retiring the original peer");
-                observe(phone, &mut packets, *handle, sequence, *clock, false).await;
+                observe(phone, &mut packets, *handle, sequence, *clock, [8, 32], Playback::Duplex).await;
                 assert!(store.try_primary_sql_read_for_test().is_err());
                 assert_eq!(receipt(&sql, &old.credential_id, &next.id), expected);
                 expected
@@ -338,23 +394,60 @@ pub(in super::super) async fn begin_busy(f: &Fixture, phone: &PeerSip, native: &
     assert_eq!(phone.unique(), 1);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Playback {
+    Duplex,
+    NativeSendOnly,
+    Revoked,
+}
+
+fn marker(period: usize) -> Vec<u8> {
+    (0..160)
+        .map(|index| {
+            if index % period < period / 2 {
+                0x80
+            } else {
+                0x00
+            }
+        })
+        .collect()
+}
+
+fn native_wire(handle: u16, sequence: u32, clock: Instant, marker: &[u8]) -> Vec<u8> {
+    pack_rtp_datagram(&RtpDatagram {
+        flags: 0,
+        stream_local_id: handle,
+        seq: sequence,
+        rtp: RtpMediaPayload {
+            payload: marker.to_vec().into(),
+            payload_type: 0,
+            sequence_number: sequence as u16,
+            timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
+            ssrc: 0x4736_8000,
+        },
+    })
+    .unwrap()
+    .to_vec()
+}
+
 async fn observe(
     phone: &PeerSip,
     packets: &mut NativeDatagrams,
     handle: u16,
     sequence: &mut u32,
     clock: Instant,
-    remove_subscription: bool,
+    [to_native, to_phone]: [usize; 2],
+    expected: Playback,
 ) {
     let until = Instant::now() + Duration::from_millis(820);
-    let phone_source = phone.rtp_pattern(0, 8);
+    let phone_source = phone.rtp_pattern(0, to_native);
     let phone_sink = async {
         let mut buffer = [0; 4096];
         let mut count = 0;
         while let Ok(packet) = time::timeout_at(until, phone.media.recv_from(&mut buffer)).await {
             let (n, _) = packet.unwrap();
             if sip_rtp_payload(&buffer[..n], 0)
-                .is_some_and(|audio| pcmu_marker::payload_has_tone(audio, 32))
+                .is_some_and(|audio| pcmu_marker::payload_has_tone(audio, to_phone))
             {
                 count += 1;
             }
@@ -365,54 +458,53 @@ async fn observe(
         let mut tick = time::interval(Duration::from_millis(20));
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut count = 0;
-        let marker = (0..160)
-            .map(|index| if index % 32 < 16 { 0x80 } else { 0x00 })
-            .collect::<Vec<_>>();
+        let marker = marker(to_phone);
         loop {
             tokio::select! {
                 biased;
                 _ = time::sleep_until(until) => break,
                 _ = tick.tick() => {
                     *sequence += 1;
-                    let wire = pack_rtp_datagram(&RtpDatagram {
-                        flags: 0,
-                        stream_local_id: handle,
-                        seq: *sequence,
-                        rtp: RtpMediaPayload {
-                            payload: marker.clone().into(),
-                            payload_type: 0,
-                            sequence_number: *sequence as u16,
-                            timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
-                            ssrc: 0x4736_8000,
-                        },
-                    }).unwrap();
-                    packets.send(&wire).unwrap();
-                },
-                next = packets.receive() => {
-                    let bytes = next.unwrap();
-                    if pcmu_marker::tone_decoded(&bytes, handle, 8) {
-                        count += 1;
+                    match packets.send(&native_wire(handle, *sequence, clock, &marker)) {
+                        Ok(()) => {},
+                        Err(ClientError::Authentication | ClientError::Transport) if expected == Playback::Revoked => break,
+                        Err(error) => panic!("unexpected native send error: {error:?}"),
                     }
+                },
+                next = packets.receive() => match next {
+                    Ok(bytes) => {
+                        if pcmu_marker::tone_decoded(&bytes, handle, to_native) {
+                            count += 1;
+                        }
+                    },
+                    Err(ClientError::Authentication | ClientError::Transport) if expected == Playback::Revoked => break,
+                    Err(error) => panic!("unexpected native receive error: {error:?}"),
                 }
             }
         }
         count
     };
     let (_, at_phone, at_native) = tokio::join!(phone_source, phone_sink, native);
-    eprintln!("signed native credential cut decoded RTP: Native→SIP={at_phone}, SIP→Native={at_native}, removed_subscription={remove_subscription}");
-    assert!(
-        at_phone >= 3,
-        "same SIP peer receives successor's fresh decode"
-    );
-    if remove_subscription {
-        assert_eq!(
-            at_native, 0,
-            "reduced credential cannot receive on the original route"
-        );
-    } else {
-        assert!(
-            at_native >= 3,
-            "same signed peer receives fresh SIP audio before durable Applied"
-        );
+    eprintln!("signed native credential cut decoded RTP: Native→SIP={at_phone}, SIP→Native={at_native}, expected={expected:?}");
+    match expected {
+        Playback::Duplex => assert!(
+            at_phone >= 3 && at_native >= 3,
+            "same physical pair must decode both fresh sources"
+        ),
+        Playback::NativeSendOnly => {
+            assert!(
+                at_phone >= 3,
+                "the successor's unaffected send right still carries fresh decoded audio"
+            );
+            assert_eq!(
+                at_native, 0,
+                "reduced credential cannot receive on the original route"
+            );
+        }
+        Playback::Revoked => assert_eq!(
+            (at_phone, at_native),
+            (0, 0),
+            "revoked successor must neither send to nor receive from the original phone"
+        ),
     }
 }

@@ -622,6 +622,7 @@ async fn initial_selected_signal_case(
                     &peer,
                     &mut native[0],
                     &room.id,
+                    &phone_credential,
                     signal == Some("mixed-credential-reduced"),
                 )
                 .await;
