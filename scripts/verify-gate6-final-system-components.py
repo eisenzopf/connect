@@ -148,6 +148,10 @@ def group_drained(group):
             os.killpg(group, 0)
         except ProcessLookupError:
             return True
+        except PermissionError:
+            # An inaccessible, exiting or reused identity is no proof of
+            # absence. Observe only; this runner never signals this group.
+            pass
         if time.monotonic() >= until:
             return False
         time.sleep(.02)
