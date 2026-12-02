@@ -2,20 +2,20 @@
 use rvoip_uctp::v2::Envelope;
 use serde_json::Value;
 
-pub(super) struct Completion {
+pub(in super::super) struct Completion {
     operation: String,
     record: Option<String>,
     last: Option<Value>,
 }
 impl Completion {
-    pub(super) fn new(operation: &str) -> Self {
+    pub(in super::super) fn new(operation: &str) -> Self {
         Self {
             operation: operation.into(),
             record: None,
             last: None,
         }
     }
-    pub(super) fn observe(&mut self, frame: &Envelope, reply: &str) {
+    pub(in super::super) fn observe(&mut self, frame: &Envelope, reply: &str) {
         assert_eq!(frame.kind(), "operation.updated");
         assert_eq!(
             frame.original()["in_reply_to"],
@@ -72,7 +72,7 @@ impl Completion {
         }
         self.last = Some(value);
     }
-    pub(super) fn completed(&self) -> Option<Value> {
+    pub(in super::super) fn completed(&self) -> Option<Value> {
         self.last
             .as_ref()
             .filter(|value| value["state"] == "completed")

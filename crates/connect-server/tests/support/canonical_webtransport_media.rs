@@ -12,7 +12,7 @@ pub(super) use pcmu_marker::{tone_decoded, tone_packet};
 mod identities;
 pub(super) use identities::*;
 #[path = "media_operation_completion.rs"]
-mod operation_completion;
+pub(super) mod operation_completion;
 fn scopes(frame: &mut Value, cid: &str, operation: &str, connection: &str) {
     frame["cid"] = json!(cid);
     frame["sid"] = json!("http3-media-session");

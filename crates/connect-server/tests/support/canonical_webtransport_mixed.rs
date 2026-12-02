@@ -1,5 +1,7 @@
 //! Public native SDK and independent HTTP3 media on the same production Core.
-use super::canonical_webtransport_media::{tone_decoded, tone_packet};
+use super::canonical_webtransport_media::{
+    operation_completion::Completion, tone_decoded, tone_packet,
+};
 use super::*;
 use connect_client::canonical::CommandScope;
 fn caps() -> Value {
@@ -89,33 +91,72 @@ async fn offer(client: &mut CanonicalClient, cid: &str) -> u16 {
     }
 }
 async fn subscribe(client: &mut CanonicalClient, cid: &str, source: &str, mut handle: u16) -> u16 {
-    let root = scope(cid, "mixed-native-subscribe", Some(1));
-    let id = client
-        .send_value(
+    let operation = "mixed-native-subscribe";
+    let root = scope(cid, operation, Some(1));
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let id = tokio::time::timeout_at(
+        until,
+        client.send_value(
             "stream.subscribe",
             json!({"subscriptions":[{"from_participant":source,"kinds":["audio"]}]}),
             root.clone(),
-        )
-        .await
-        .unwrap();
-    let mut completed = false;
+        ),
+    )
+    .await
+    .expect("mixed Native subscription submission exceeded its original control cutoff")
+    .unwrap();
+    let mut reply = id.clone();
+    let mut completion = Completion::new(operation);
+    let mut reply_observed = false;
     for _ in 0..128 {
-        let frame = next(client).await;
+        let frame = tokio::time::timeout_at(until, next(client))
+            .await
+            .expect("mixed Native subscription exceeded its original control cutoff");
         assert_ne!(frame.kind(), "error", "{:?}", frame.original());
         if frame.kind() == "connection.offer" {
-            handle = answer(client, &frame, &root, &id).await;
-        } else if frame.original()["in_reply_to"] == id {
-            if frame.kind() == "operation.updated" {
-                assert_eq!(frame.original()["payload"]["state"], "completed");
-                completed = true;
-            }
-            if frame.kind() == "ack" {
-                assert!(completed);
-                return handle;
+            handle = tokio::time::timeout_at(until, answer(client, &frame, &root, &id))
+                .await
+                .expect("the original signed Native subscription offer was not answered in time");
+        } else if frame.original()["in_reply_to"] == reply {
+            match frame.kind() {
+                "operation.updated" => {
+                    completion.observe(&frame, &reply);
+                    reply_observed = true;
+                }
+                "ack" => {
+                    assert!(
+                        reply_observed,
+                        "signed Native ACK omitted its operation observation"
+                    );
+                    if completion.completed().is_some() {
+                        return handle;
+                    }
+                    // Observe the same durable operation while servicing its
+                    // signed offer. Send the subscription mutation only once.
+                    let wake = (tokio::time::Instant::now() + Duration::from_millis(10)).min(until);
+                    tokio::time::sleep_until(wake).await;
+                    assert!(
+                        tokio::time::Instant::now() < until,
+                        "original Native subscription did not complete within its control cutoff"
+                    );
+                    reply = tokio::time::timeout_at(
+                        until,
+                        client.send_value(
+                            "operation.get",
+                            json!({"operation_id":operation}),
+                            scope(cid, operation, None),
+                        ),
+                    )
+                    .await
+                    .expect("same-operation Native subscription observation exceeded its original control cutoff")
+                    .unwrap();
+                    reply_observed = false;
+                }
+                _ => {}
             }
         }
     }
-    panic!("bounded native signed subscription reply count");
+    panic!("bounded Native signed subscription reply did not complete");
 }
 async fn wt_to_native(
     wt: &Http3Peer,
