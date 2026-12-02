@@ -33,6 +33,18 @@ impl Drop for ReceiptSlot {
         }
     }
 }
+struct WorkerProgress {
+    phase: &'static str,
+    store_code: Option<String>,
+}
+
+impl WorkerProgress {
+    fn refusal(&mut self, error: connect_protocol::Error) -> DispatchError {
+        self.store_code = Some(error.code.clone());
+        store_error(error)
+    }
+}
+
 pub(super) async fn refresh(
     policy: &StorePeerAuthority,
     refresh: Arc<VerifiedCredentialRefresh>,
@@ -143,6 +155,15 @@ pub(super) async fn refresh(
         let runtime = runtime.clone();
         work.spawn(async move {
             let mut reply = Some(tx);
+            let mut progress = WorkerProgress {
+                phase: "admit-original-writer",
+                store_code: None,
+            };
+            let original_records = entries.len();
+            let original_record = entries
+                .first()
+                .filter(|_| original_records == 1)
+                .map(|entry| entry.origin.offer_record_id().to_owned());
             let result = worker(
                 runtime,
                 physical,
@@ -153,13 +174,22 @@ pub(super) async fn refresh(
                 policy_id,
                 stop,
                 &mut reply,
+                &mut progress,
             )
             .await;
-            let succeeded = result.is_ok();
+            let refused = result.as_ref().err().copied();
             if let Some(reply) = reply {
-                if reply.send(result).is_err() && succeeded {
+                if reply.send(result).is_err() && refused.is_none() {
                     refresh.retire_physical();
                 }
+            }
+            if let Some(error) = refused {
+                // The original worker has returned its signed reply and
+                // released its temporary control owners. Log once here.
+                tracing::debug!(target:"connect_service::peer_authority::credential_refresh",
+                    refresh = refresh.refresh_id(), ?original_record, original_records,
+                    phase = progress.phase, code = ?progress.store_code, ?error,
+                    "Original native credential refresh worker refused or ended");
             }
         });
     }
@@ -192,6 +222,7 @@ async fn worker(
     policy: String,
     stop: CancellationToken,
     reply: &mut Option<tokio::sync::oneshot::Sender<Result<AuthorityLease, DispatchError>>>,
+    progress: &mut WorkerProgress,
 ) -> Result<AuthorityLease, DispatchError> {
     let remaining = refresh
         .deadline()
@@ -213,6 +244,7 @@ async fn worker(
         }
     })
     .await?;
+    progress.phase = "bind-original-controller";
     let expiry = refresh
         .previous()
         .principal
@@ -297,10 +329,12 @@ async fn worker(
     if !lease.current() {
         return Err(DispatchError::Authority);
     }
+    progress.phase = "selected-mixed-rtp-preflight";
     let selected_rtp = runtime
         .media
         .prepare_credential_rtp_selection(&runtime.core, &rtp_owners)
-        .map_err(store_error)?;
+        .map_err(|error| progress.refusal(error))?;
+    progress.phase = "reserve-result-custody";
     let mut receipt_slot = {
         let mut receipts = runtime
             .credential_refresh_receipts
@@ -318,12 +352,14 @@ async fn worker(
             retained: false,
         }
     };
+    progress.phase = "record-prepared";
     let attempt = runtime
         .media
         .store
         .prepare_native_credential_refresh(&plan, &grant.proof, refresh.refresh_id())
-        .map_err(store_error)?;
+        .map_err(|error| progress.refusal(error))?;
     let staged = (|| {
+        progress.phase = "stage-selected-ordinary-rtp";
         let public = runtime
             .media
             .stage_credential_rtp(
@@ -334,11 +370,13 @@ async fn worker(
                 &rtp_owners,
                 selected_rtp,
             )
-            .map_err(store_error)?;
+            .map_err(|error| progress.refusal(error))?;
+        progress.phase = "stage-selected-private-rtp";
         let private = runtime
             .media
             .stage_private_credential_routes(&rtp_owners, &plan, &attempt, &grant.proof)
             .map_err(|_| DispatchError::Authority)?;
+        progress.phase = "verify-staged-rtp";
         if !public.is_ready() || !private.is_ready() {
             return Err(DispatchError::Authority);
         }
@@ -357,6 +395,7 @@ async fn worker(
     };
     #[cfg(feature = "test-support")]
     for (_, next) in &pairs {
+        progress.phase = "before-durable-begin";
         runtime
             .media
             .await_replacement_projection_for_test(
@@ -366,15 +405,16 @@ async fn worker(
                 &runtime.stop,
             )
             .await
-            .map_err(store_error)?;
+            .map_err(|error| progress.refusal(error))?;
     }
+    progress.phase = "durable-begin";
     if let Err(error) =
         runtime
             .media
             .store
             .try_begin_native_credential_refresh(&attempt, &plan, &grant.proof)
     {
-        let failure = store_error(error);
+        let failure = progress.refusal(error);
         // The overlay and the privately staged successors can be dropped
         // before a definite refusal. No Core operation has started.
         drop(staged_rtp);
@@ -400,6 +440,7 @@ async fn worker(
     }
     // A refused journal Begin has not invoked any Core controller. Keep the
     // old credential/media installed through a definite pre-effect failure.
+    progress.phase = "publish-core-credential";
     refresh.mark_media_transition_started();
     let mut fence = PhysicalFence {
         refresh: refresh.clone(),
@@ -443,7 +484,12 @@ async fn worker(
             }
         }
     }
-    let receipt = Arc::new(attempt.applied(revisions).map_err(store_error)?);
+    progress.phase = "stage-applied-receipt";
+    let receipt = Arc::new(
+        attempt
+            .applied(revisions)
+            .map_err(|error| progress.refusal(error))?,
+    );
     runtime
         .credential_refresh_receipts
         .lock()
@@ -452,6 +498,7 @@ async fn worker(
     receipt_slot.retained = true;
     #[cfg(feature = "test-support")]
     for (_, next) in &pairs {
+        progress.phase = "before-applied-recorder";
         runtime
             .media
             .await_replacement_projection_for_test(
@@ -461,8 +508,9 @@ async fn worker(
                 &runtime.stop,
             )
             .await
-            .map_err(store_error)?;
+            .map_err(|error| progress.refusal(error))?;
     }
+    progress.phase = "record-applied";
     let cutoff = refresh.deadline();
     let refresh_cancel = refresh.cancellation();
     loop {
@@ -479,7 +527,7 @@ async fn worker(
         match recorded {
             Ok(()) => break,
             Err(error) if error.code == "authority-busy" => {}
-            Err(error) => return Err(store_error(error)),
+            Err(error) => return Err(progress.refusal(error)),
         }
         #[cfg(feature = "test-support")]
         for (_, next) in &pairs {
@@ -504,6 +552,7 @@ async fn worker(
             _ = tokio::time::sleep(Duration::from_millis(10)) => {}
         }
     }
+    progress.phase = "install-observed-successors";
     receipt_slot.retained = false;
     runtime
         .credential_refresh_receipts
