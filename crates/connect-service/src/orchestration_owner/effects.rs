@@ -6,12 +6,12 @@ use std::{
     fmt,
     future::Future,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
         Arc,
     },
 };
 use tokio::{
-    sync::{watch, OwnedSemaphorePermit, Semaphore},
+    sync::{watch, Notify, OwnedSemaphorePermit, Semaphore},
     time::{sleep_until, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -87,10 +87,62 @@ impl fmt::Display for EffectBusy {
 
 impl std::error::Error for EffectBusy {}
 
+/// A single atomic boundary seals first entries and counts outstanding physical
+/// workers. Completed tickets retain receipt capacity without keeping drain open.
+#[derive(Debug, Default)]
+struct ActiveWorkers {
+    state: AtomicUsize,
+    idle: Notify,
+}
+
+impl ActiveWorkers {
+    const SEALED: usize = 1 << (usize::BITS - 1);
+
+    fn enter(self: &Arc<Self>) -> Option<Arc<WorkerLifetime>> {
+        self.state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state < Self::SEALED - 1).then(|| state + 1)
+            })
+            .ok()?;
+        Some(Arc::new(WorkerLifetime(self.clone())))
+    }
+
+    fn sealed(&self) -> bool {
+        self.state.load(Ordering::Acquire) & Self::SEALED != 0
+    }
+
+    async fn drain_until(&self, deadline: Instant) -> bool {
+        self.state.fetch_or(Self::SEALED, Ordering::AcqRel);
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.state.load(Ordering::Acquire) == Self::SEALED {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, idle).await.is_err() {
+                return self.state.load(Ordering::Acquire) == Self::SEALED;
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct WorkerLifetime(Arc<ActiveWorkers>);
+
+impl Drop for WorkerLifetime {
+    fn drop(&mut self) {
+        if self.0.state.fetch_sub(1, Ordering::AcqRel) == ActiveWorkers::SEALED + 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
 /// One installation shares these capacities. Each admitted effect reserves an
 /// execution slot and space for its one terminal observation in the same step.
 #[derive(Clone, Debug)]
 pub struct EffectExecutor {
+    workers: Arc<ActiveWorkers>,
     stop_ordinary: CancellationToken,
     ordinary: Arc<Semaphore>,
     bulk: Arc<Semaphore>,
@@ -102,6 +154,7 @@ pub struct EffectExecutor {
 impl EffectExecutor {
     pub fn new(ordinary: usize, bulk: usize, restrictive: usize) -> Self {
         Self {
+            workers: Arc::new(ActiveWorkers::default()),
             stop_ordinary: CancellationToken::new(),
             ordinary: Arc::new(Semaphore::new(ordinary)),
             bulk: Arc::new(Semaphore::new(bulk)),
@@ -117,6 +170,13 @@ impl EffectExecutor {
         self.stop_ordinary.cancel();
     }
 
+    /// After cleanup has been scheduled, seal all new first entries and wait
+    /// for physical jobs on the supplied original shutdown budget.
+    pub async fn drain_until(&self, deadline: Instant) -> bool {
+        self.begin_shutdown();
+        self.workers.drain_until(deadline).await
+    }
+
     pub fn is_shutting_down(&self) -> bool {
         self.stop_ordinary.is_cancelled()
     }
@@ -130,7 +190,7 @@ impl EffectExecutor {
         } else {
             &self.ordinary
         };
-        Self::reserve(effect, capacity, self.stop_ordinary.child_token())
+        self.reserve(effect, capacity, self.stop_ordinary.child_token())
     }
 
     /// Used only for restrictive chart turns. A held ordinary worker or file
@@ -141,23 +201,29 @@ impl EffectExecutor {
             "bulk" => &self.restrictive_bulk,
             _ => &self.restrictive_cleanup,
         };
-        Self::reserve(effect, capacity, CancellationToken::new())
+        self.reserve(effect, capacity, CancellationToken::new())
     }
 
     fn reserve(
+        &self,
         effect: Effect,
         capacity: &Arc<Semaphore>,
         cancel: CancellationToken,
     ) -> Result<EffectPermit, EffectBusy> {
+        if self.workers.sealed() {
+            return Err(EffectBusy);
+        }
         let permit = capacity
             .clone()
             .try_acquire_owned()
             .map_err(|_| EffectBusy)?;
         Ok(EffectPermit {
+            workers: self.workers.clone(),
             cancel,
             effect,
             _permit: permit,
             scope_permits: Vec::new(),
+            owner_slots: None,
             bulk_workers: None,
         })
     }
@@ -165,10 +231,12 @@ impl EffectExecutor {
 
 #[derive(Debug)]
 pub struct EffectPermit {
+    workers: Arc<ActiveWorkers>,
     cancel: CancellationToken,
     effect: Effect,
     _permit: OwnedSemaphorePermit,
     scope_permits: Vec<OwnedSemaphorePermit>,
+    owner_slots: Option<Arc<[OwnedSemaphorePermit; 2]>>,
     bulk_workers: Option<BulkWorkers>,
 }
 
@@ -186,6 +254,12 @@ impl EffectPermit {
         self
     }
 
+    /// A worker or unread receipt may outlive the owner registry that issued it.
+    pub fn with_owner_slots(mut self, slots: Arc<[OwnedSemaphorePermit; 2]>) -> Self {
+        self.owner_slots = Some(slots);
+        self
+    }
+
     /// A queue reservation permits the turn to commit and dispatch its fence
     /// while a file worker is occupied. Worker concurrency applies at actual I/O.
     pub fn with_bulk_workers(mut self, process: Arc<Semaphore>, tenant: Arc<Semaphore>) -> Self {
@@ -194,7 +268,11 @@ impl EffectPermit {
     }
 
     pub fn into_handoff(self, record_id: &str) -> Option<HandoffPermit> {
-        (self.effect == Effect::CoreCompareAndPublishOriginal).then(|| HandoffPermit {
+        if self.effect != Effect::CoreCompareAndPublishOriginal {
+            return None;
+        }
+        Some(HandoffPermit {
+            _worker: self.workers.enter()?,
             record_id: record_id.to_owned(),
             permit: self,
         })
@@ -205,6 +283,7 @@ impl EffectPermit {
 /// handle and cancellation boundary. Keep it in its existing supervised task.
 #[derive(Debug)]
 pub struct HandoffPermit {
+    _worker: Arc<WorkerLifetime>,
     record_id: String,
     permit: EffectPermit,
 }
@@ -268,12 +347,13 @@ impl Issuance {
 }
 
 struct RunningEffect {
+    _lifetime: Arc<WorkerLifetime>,
     issuance: Arc<Issuance>,
     _workers: Option<[OwnedSemaphorePermit; 2]>,
 }
 
 impl RunningEffect {
-    async fn admit(issuance: Arc<Issuance>) -> Option<Self> {
+    async fn admit(issuance: Arc<Issuance>, lifetime: Arc<WorkerLifetime>) -> Option<Self> {
         // Wait for the narrower tenant resource first. A tenant's queued work
         // cannot occupy installation workers before its own worker is available.
         let workers = match &issuance._permit.bulk_workers {
@@ -287,6 +367,7 @@ impl RunningEffect {
         Some(Self {
             issuance,
             _workers: workers,
+            _lifetime: lifetime,
         })
     }
 }
@@ -423,6 +504,7 @@ impl EffectPermit {
         F: FnOnce(RunningEffect) -> Fut + Send + 'static,
         Fut: Future<Output = EffectOutcome> + Send + 'static,
     {
+        let lifetime = self.workers.enter();
         let issuance = Arc::new(Issuance {
             entry: AtomicU8::new(RESERVED),
             original,
@@ -434,6 +516,10 @@ impl EffectPermit {
         let mut delivery = Delivery {
             sender: Some(sender),
             issuance: issuance.clone(),
+        };
+        let Some(lifetime) = lifetime else {
+            delivery.finish(EffectOutcome::NotApplied("installation drained".into()));
+            return EffectTicket { issuance, result };
         };
         let worker = issuance.clone();
         tokio::spawn(async move {
@@ -450,7 +536,7 @@ impl EffectPermit {
                 _ = worker.cancel.cancelled() => Err("cancelled"),
                 _ = sleep_until(deadline) => Err("deadline elapsed"),
                 outcome = async {
-                    match RunningEffect::admit(worker.clone()).await {
+                    match RunningEffect::admit(worker.clone(), lifetime.clone()).await {
                         Some(running) => work(running).await,
                         None => EffectOutcome::NotApplied("bulk execution closed".into()),
                     }
@@ -458,6 +544,7 @@ impl EffectPermit {
             };
             let outcome = result.unwrap_or_else(|reason| worker.interrupt(reason));
             delivery.finish(outcome);
+            drop(lifetime);
         });
         EffectTicket { issuance, result }
     }
@@ -569,6 +656,50 @@ mod tests {
         assert_eq!(
             fence.completion().await.outcome.kind(),
             EffectOutcomeKind::Applied
+        );
+    }
+
+    #[tokio::test]
+    async fn final_drain_waits_for_blocking_io_and_ignores_completed_receipt_readers() {
+        let executor = EffectExecutor::new(0, 1, 1);
+        let unused = executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .unwrap();
+        let (start, entered) = oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let ticket = executor.try_reserve(BULK).unwrap().dispatch_blocking(
+            identity(),
+            deadline(),
+            move |_| {
+                start.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).unwrap();
+                EffectOutcome::Applied("durable-digest".into())
+            },
+        );
+        entered.await.unwrap();
+        assert!(
+            !executor.drain_until(Instant::now()).await,
+            "original I/O still running"
+        );
+        assert_eq!(
+            ticket.completion().await.outcome.kind(),
+            EffectOutcomeKind::Unknown
+        );
+        let no_entry = unused.dispatch(identity(), deadline(), |_| async {
+            panic!("entered after sealed drain")
+        });
+        assert_eq!(
+            no_entry.completion().await.outcome.kind(),
+            EffectOutcomeKind::NotApplied
+        );
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_err());
+        release.send(()).unwrap();
+        assert!(executor.drain_until(deadline()).await);
+        assert_eq!(
+            ticket.completion().await.outcome.kind(),
+            EffectOutcomeKind::Unknown
         );
     }
 

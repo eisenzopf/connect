@@ -219,13 +219,19 @@ impl Runtime {
         // Same original plan and lease survive every effect-free planning retry.
         let facts = loop {
             let result: Result<_> = async {
-                let roles = role_projection.lock().await;
+                if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                    return Err(Error::forbidden());
+                }
                 let store = self.media.store.clone();
                 let lease = lease.clone();
-                let read = store_call(move || {
-                    store.native_handoff_attempt_read_until(&lease, until_epoch)
-                })
+                let (read, roles) = snapshot_after_read(
+                    &role_projection,
+                    store_call(move || store.native_handoff_attempt_read_until(&lease, until_epoch)),
+                )
                 .await?;
+                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current() {
+                    return Err(Error::forbidden());
+                }
                 let i = HandoffInvocation {
                     policy: self.media.clone(),
                     plan: plan.clone(),
@@ -343,13 +349,10 @@ impl Runtime {
                 let resources = turn_resources.as_ref().expect("outer exact turn owners");
                 let bank = &resources.bank;
                 let entries = &resources.entries;
-                phase = "final-role-owner";
-                let roles = tokio::select! {biased;
-                    _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                    _=cancel.cancelled()=>return Err(Error::forbidden()),
-                    _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                    roles=role_projection.lock()=>roles,
-                };
+                // Avoid a durable Begin if the Session role is already busy. The
+                // ephemeral guard is never carried across a Store call.
+                phase = "preflight-role-owner";
+                drop(try_role_turn(&role_projection)?);
                 let wait = connect_store::AuthorityWait::new(
                     until.saturating_duration_since(tokio::time::Instant::now()),
                 );
@@ -373,6 +376,10 @@ impl Runtime {
                     let store = self.media.store.clone();
                     let lease = lease.clone();
                     phase = "begin-scene-writer";
+                    if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                        return Err(Error::forbidden());
+                    }
+                    drop(try_role_turn(&role_projection)?);
                     post.begin_issued();
                     let result = store_call(move || {
                         store.try_begin_native_handoff_with_wait(&lease, read, until_epoch, &wait)
@@ -380,12 +387,19 @@ impl Runtime {
                     .await?;
                     post.begin_returned_definite();
                     let Some((original, read)) = result else {
-                        drop(roles);
                         return Ok(Turn::BeforeEntryBusy);
                     };
                     attempt = Some(original);
                     read
                 };
+                // From here through Core's synchronous compare-and-publish we
+                // need both authorities. If roles changed during Store admission,
+                // release the Writer immediately and retry only this original.
+                phase = "final-role-owner";
+                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current() {
+                    return Err(Error::forbidden());
+                }
+                let roles = try_role_turn(&role_projection)?;
                 phase = "final-activation-owners";
                 let i = HandoffInvocation {
                     policy: self.media.clone(),

@@ -286,10 +286,18 @@ impl Runtime {
         let _ = self.try_reconcile_connection_role(id).await;
     }
     async fn try_reconcile_connection_role(&self, id: &ConnectionId) -> bool {
-        let lock_session = |session: &str| self.role_scopes.session(session).ok()?.try_lock_owned().ok();
+        let lock_session = |session: &str| {
+            self.role_scopes
+                .session(session)
+                .ok()?
+                .try_lock_owned()
+                .ok()
+        };
         // Pin the exact source's Session before observing the role or mutating its scene.
         let (_serial, probe) = if let Ok(entry) = self.media.entry(id) {
-            let Some(serial) = lock_session(entry.origin.session_id()) else { return false; };
+            let Some(serial) = lock_session(entry.origin.session_id()) else {
+                return false;
+            };
             match self.media.unchanged_native_role_hint(&entry, &self.core) {
                 Ok(true) => return true,
                 Ok(false) => {}
@@ -298,14 +306,26 @@ impl Runtime {
             let Ok(read) = self.media.store.try_native_media_read(&entry.origin, None) else {
                 return false;
             };
-            if !read.current() { return false; }
+            if !read.current() {
+                return false;
+            }
             (serial, native_facts(read.target()))
         } else {
-            let Ok(Some(entry)) = self.media.telephone_target(id) else { return false; };
-            let Some(origin) = entry.established_origin() else { return false; };
-            let Some(serial) = lock_session(&origin.snapshot().session_id) else { return false; };
-            let Ok(read) = self.media.store.try_telephone_media_read(origin) else { return false; };
-            if !read.current() { return false; }
+            let Ok(Some(entry)) = self.media.telephone_target(id) else {
+                return false;
+            };
+            let Some(origin) = entry.established_origin() else {
+                return false;
+            };
+            let Some(serial) = lock_session(&origin.snapshot().session_id) else {
+                return false;
+            };
+            let Ok(read) = self.media.store.try_telephone_media_read(origin) else {
+                return false;
+            };
+            if !read.current() {
+                return false;
+            }
             (serial, phone_facts(&read))
         };
         let sid = SessionId::from_string(probe.session.clone());

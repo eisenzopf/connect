@@ -67,8 +67,8 @@ mod consultation_init;
 pub use consultation_init::{ConsultationInitialization, ConsultationInitializer};
 mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
-pub(crate) mod orchestration_owner;
 mod canonical_invitations;
+pub(crate) mod orchestration_owner;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;
@@ -205,7 +205,10 @@ impl Service {
                 "Canonical runtime is already installed",
             ));
         }
-        let runtime = canonical_runtime::Runtime::with_control_owners(self.store.clone(), self.control_owners.clone())?;
+        let runtime = canonical_runtime::Runtime::with_control_owners(
+            self.store.clone(),
+            self.control_owners.clone(),
+        )?;
         self.canonical_runtime
             .set(runtime.clone())
             .map_err(|_| Error::new("conflict", "Canonical runtime is already installed"))?;
@@ -355,7 +358,10 @@ impl Service {
     /// Hold only the actual role coordinator for an isolated scheduler-delay
     /// fixture. This grants no authority and does not hold a packet IO fence.
     #[cfg(feature = "test-support")]
-    pub async fn hold_canonical_roles_for_test(&self, session: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    pub async fn hold_canonical_roles_for_test(
+        &self,
+        session: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
         Ok(runtime.role_scopes.session(session)?.lock_owned().await)
     }
@@ -881,9 +887,9 @@ impl Service {
         self.control_owners.begin_shutdown();
         let mut incomplete = self.drain_session_initialization().await.is_err();
         incomplete |= self.drain_consultation_initialization().await.is_err();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         if let Some(runtime) = self.canonical_runtime.get() {
             runtime.stop.cancel();
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
             // Stop publication and join the independently owned watcher before
             // reporting cleanup. This mutex is taken only during teardown.
             let watcher = runtime
@@ -1107,6 +1113,7 @@ impl Service {
                 tracing::debug!(target: "connect_service::canonical_runtime_drain", stage = "packet-observers", "Original observer retirement remains incomplete");
             }
         }
+        incomplete |= !self.control_owners.drain_effects_until(deadline).await;
         if incomplete {
             Err(Error::new(
                 "shutdown-incomplete",
@@ -1487,6 +1494,7 @@ mod tests {
         let service = Arc::new(Service {
             assurance_policy: std::sync::OnceLock::new(),
             store,
+            control_owners: Default::default(),
             canonical_runtime: std::sync::OnceLock::new(),
             record_references: std::sync::OnceLock::new(),
             changed: tokio::sync::Notify::new(),

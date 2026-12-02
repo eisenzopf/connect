@@ -35,6 +35,7 @@ async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hin
         let release = Arc::new(tokio::sync::Barrier::new(2));
         let service = Arc::new(Service {
             assurance_policy: Default::default(),
+            control_owners: Default::default(),
             canonical_runtime: Default::default(),
             record_references: Default::default(),
             store: store.clone(),
@@ -131,6 +132,7 @@ async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     let release = Arc::new(tokio::sync::Barrier::new(2));
     let service = Arc::new(Service {
         assurance_policy: Default::default(),
+        control_owners: Default::default(),
         canonical_runtime: Default::default(),
         record_references: Default::default(),
         store: store.clone(),
@@ -291,5 +293,111 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
             .unwrap();
         let response: Response = result.decode_payload().unwrap();
         assert_eq!(response.result.unwrap_err().code, "cancelled");
+    }
+}
+
+#[tokio::test]
+async fn service_installations_share_tenant_capacity_and_keep_owners_and_drains_local() {
+    use crate::orchestration_owner::{
+        effects::{EffectOutcome, OriginalEffect},
+        Footprint, OwnerError,
+    };
+    use connect_orchestration::{production_model, Effect, EventId, Value};
+    use tokio::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let installation = |name: &str| {
+        Service::new(Arc::new(
+            Store::initialize(&dir.path().join(name), Limits::default()).unwrap(),
+        ))
+    };
+    let first = installation("first.sqlite3");
+    let second = installation("second.sqlite3");
+    let tenant = uuid::Uuid::new_v4().to_string();
+    let left = first
+        .control_owners
+        .conversation(&tenant, "same-conversation")
+        .unwrap();
+    let right = second
+        .control_owners
+        .conversation(&tenant, "same-conversation")
+        .unwrap();
+    let state = production_model()
+        .state_with([("Session.engagement".into(), "active".into())].into())
+        .unwrap();
+    let scope = || Footprint::new().write("Session.engagement", "same-session");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _a = left
+        .reserve("same-record", scope(), state.clone(), deadline)
+        .await
+        .unwrap();
+    assert!(matches!(
+        right.recover("same-record").await,
+        Err(OwnerError::Stale)
+    ));
+    let b = right
+        .reserve("same-record", scope(), state, deadline)
+        .await
+        .unwrap();
+
+    let mut permits = Vec::new();
+    for service in [&first, &second] {
+        for i in 0..28 {
+            permits.push(
+                service
+                    .control_owners
+                    .try_reserve_handoff(&tenant, "same-conversation", &format!("op-{i}"))
+                    .unwrap(),
+            );
+        }
+    }
+    for i in 0..4 {
+        permits.push(
+            first
+                .control_owners
+                .try_reserve_handoff(&tenant, "another", &format!("op-{i}"))
+                .unwrap(),
+        );
+    }
+    // The tenant has 60 ordinary effects split across three independent owners.
+    assert!(matches!(
+        second
+            .control_owners
+            .try_reserve_handoff(&tenant, "new", "next"),
+        Err(OwnerError::Capacity)
+    ));
+    first.control_owners.begin_shutdown();
+    drop(permits);
+    assert!(first
+        .control_owners
+        .try_reserve_handoff(&tenant, "same-conversation", "next")
+        .is_err());
+    assert!(second
+        .control_owners
+        .try_reserve_handoff(&tenant, "same-conversation", "next")
+        .is_ok());
+    let args = [("revision".into(), Value::U64(1))].into();
+    let facts = [
+        ("revision".into(), Value::U64(1)),
+        ("currentAuthority".into(), Value::Bool(true)),
+    ]
+    .into();
+    let planned = [Effect::AuthorityFenceSession, Effect::ExecutorJoinSession]
+        .map(|e| (e, OriginalEffect::new("same-record", e.id(), "a1")));
+    let turn = b
+        .turn(
+            EventId::parse("session.end").unwrap(),
+            &args,
+            &facts,
+            &planned,
+            |_, id| async move { EffectOutcome::Applied(id.effect_id().to_owned()) },
+        )
+        .await
+        .unwrap();
+    for ticket in turn.tickets {
+        assert!(matches!(
+            b.settle(&ticket).await.unwrap().outcome,
+            EffectOutcome::Applied(_)
+        ));
     }
 }

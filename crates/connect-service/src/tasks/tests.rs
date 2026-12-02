@@ -79,6 +79,7 @@ impl Fixture {
         let release = Arc::new(tokio::sync::Barrier::new(2));
         let service = Arc::new(Service {
             assurance_policy: Default::default(),
+            control_owners: Default::default(),
             canonical_runtime: Default::default(),
             record_references: Default::default(),
             store,

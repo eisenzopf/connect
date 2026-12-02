@@ -1,7 +1,7 @@
 //! Owned native handoff: actual opaque Core plan, one attempt and captured facts.
 mod managed_final;
 use crate::{
-    authentication::StoreValidator,
+    authentication::canonical_principal,
     canonical_consultation::{descriptor, retry_metadata, store_call},
     canonical_media::handoff::HandoffInvocation,
     canonical_runtime::Runtime,
@@ -49,6 +49,20 @@ impl Drop for Job {
 fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
+// Snapshot and publication guards never wait while a Store reader or cut Writer is held.
+fn try_role_turn(role: &tokio::sync::Mutex<()>) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    role.try_lock()
+        .map_err(|_| Error::new("authority-busy", "Handoff Session role is in use"))
+}
+
+async fn snapshot_after_read<T>(
+    role: &tokio::sync::Mutex<()>,
+    read: impl std::future::Future<Output = Result<T>>,
+) -> Result<(T, tokio::sync::MutexGuard<'_, ()>)> {
+    let snapshot = read.await?;
+    Ok((snapshot, try_role_turn(role)?))
+}
+
 fn plan_error(error: ParticipantControlError) -> Error {
     match error {
         ParticipantControlError::Media(StreamControlError::NotReady) => Error::new(
@@ -149,14 +163,17 @@ impl Runtime {
         if let Some(receipt) = saved {
             return self.settle_handoff(receipt).await;
         }
-        let origin = retry_metadata(&self.stop, || {
+        let (origin, context) = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let key = credential.clone();
             let c = command.clone();
-            store_call(move || store.native_handoff_origin(&key, c))
+            store_call(move || {
+                let origin = store.native_handoff_origin(&key, c)?;
+                let context = store.native_handoff_context(&origin)?;
+                Ok((origin, context))
+            })
         })
         .await?;
-        let context = self.media.store.native_handoff_context(&origin)?;
         let previous = if let Some(parent) = context.consultation_record_id.as_ref() {
             let audiences = self
                 .consultation_audiences
@@ -172,20 +189,35 @@ impl Runtime {
         };
         let sid = SessionId::from_string(command.session_id.clone());
         let role_projection = self.role_scopes.session(&command.session_id)?;
-        let roles = role_projection.lock().await;
+        // A Session already changing roles may remain pending before preparation.
+        // Hold no snapshot or database connection during that wait.
+        tokio::select! { biased;
+            _ = self.stop.cancelled() => return Err(Error::forbidden()),
+            role = role_projection.lock() => drop(role),
+        }
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
             let sources = self
                 .media
                 .scene_origins(&command.session_id)
                 .map_err(denied)?;
-            let read = self
-                .media
-                .store
-                .try_native_handoff_read(&origin, &sources)?;
-            let actor = self.media.store.revalidate(&credential)?;
-            let principal = StoreValidator::canonical(self.media.store.clone())
-                .principal(actor)
-                .map_err(denied)?;
+            let store = self.media.store.clone();
+            let credential = credential.clone();
+            let origin = origin.clone();
+            let ((sources, read, principal), _roles) = snapshot_after_read(
+                &role_projection,
+                store_call(move || {
+                    // Canonical credential metadata revalidates the actor and delegation.
+                    // Resolve it before acquiring the selection's authority reader.
+                    let principal = canonical_principal(&store.credential_metadata(&credential)?)
+                        .map_err(denied)?;
+                    let read = store.try_native_handoff_read(&origin, &sources)?;
+                    Ok((sources, read, principal))
+                }),
+            )
+            .await?;
+            if self.stop.is_cancelled() || !read.current() {
+                return Err(Error::forbidden());
+            }
             if principal.subject != read.caller().actor.identity_id {
                 return Err(Error::forbidden());
             }
@@ -290,7 +322,6 @@ impl Runtime {
         .await?;
         // Store validates the captured selection again under its own authority.
         // The native commit reacquires the Session scope and checks the Core revision.
-        drop(roles);
         let mut intent = descriptor(plan.media().audience())?;
         let members = plan
             .media()
@@ -413,5 +444,44 @@ impl Runtime {
                 .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pending_store_read_leaves_role_free_and_busy_role_releases_snapshot() {
+        let role = Arc::new(tokio::sync::Mutex::new(()));
+        let writer = Arc::new(tokio::sync::Semaphore::new(1));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (return_tx, return_rx) = std::sync::mpsc::channel();
+        let selected_role = role.clone();
+        let selected_writer = writer.clone();
+        let planning = tokio::spawn(async move {
+            let read = store_call(move || {
+                let held = selected_writer.try_acquire_owned().unwrap();
+                entered_tx.send(()).unwrap();
+                return_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(held)
+            });
+            snapshot_after_read(&selected_role, read).await.map(|_| ())
+        });
+        entered_rx.await.unwrap();
+        let role_change = role
+            .try_lock()
+            .expect("waiting for Store must leave the Session role available");
+        assert_eq!(writer.available_permits(), 0);
+        return_tx.send(()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), planning)
+            .await
+            .expect("a Store snapshot must never wait for the Session role")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, "authority-busy");
+        assert_eq!(writer.available_permits(), 1);
+        drop(role_change);
+        assert!(try_role_turn(&role).is_ok());
     }
 }

@@ -268,13 +268,19 @@ async fn independent_handoffs(second_conversation: &str) {
     // Poll the normal completion entry through its first Pending before B begins.
     // Keeping this waiter alive catches an owner lock retained across an await.
     let mut waiting = Box::pin(a.turn_after(
-        a_ticket, event, &publication_args, &a_facts, &notices, applied,
+        a_ticket,
+        event,
+        &publication_args,
+        &a_facts,
+        &notices,
+        applied,
     ));
     std::future::poll_fn(|cx| {
         use std::future::Future;
         assert!(waiting.as_mut().poll(cx).is_pending());
         std::task::Poll::Ready(())
-    }).await;
+    })
+    .await;
 
     // This future must finish while the sole sender of A's release is here.
     // No relative sleeps or scheduler timing choose the successful ordering.
@@ -340,6 +346,28 @@ async fn independent_handoffs(second_conversation: &str) {
     assert_eq!(receipt.effect, cut);
     assert_eq!(receipt.outcome, EffectOutcome::Applied("physical-a".into()));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let mut wrong_facts = a_facts.clone();
+    let mut wrong_args = event_input("physical-publication", &a_inputs);
+    let foreign = Value::Token("foreign-route/decoder".into());
+    wrong_args.insert("binding".into(), foreign.clone());
+    wrong_facts.insert("binding".into(), foreign);
+    let notices = [
+        Effect::NotifyOriginalPublication,
+        Effect::JournalSettleOriginalCut,
+    ]
+    .map(|effect| (effect, original("move-a", effect)));
+    assert!(matches!(
+        a.turn_after(
+            a_ticket,
+            EventId::parse("physical-publication").unwrap(),
+            &wrong_args,
+            &wrong_facts,
+            &notices,
+            applied
+        )
+        .await,
+        Err(OwnerError::Stale)
+    ));
     finish_presentation(&a, a_ticket, "move-a", &a_facts, &a_inputs).await;
     a.finish().await.unwrap();
     assert!(

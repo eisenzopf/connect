@@ -108,3 +108,54 @@ pub(super) fn verify(
     }
     Ok(())
 }
+
+/// Correlation facts verified by the accepted physical publication request.
+/// Subsequent callbacks must still belong to that exact original receiver.
+#[derive(Debug)]
+pub(super) struct PublicationInputs {
+    custody: String,
+    binding: String,
+    tracks: Vec<String>,
+}
+impl PublicationInputs {
+    pub(super) fn capture(facts: &connect_orchestration::Values) -> Result<Self, OwnerError> {
+        use connect_orchestration::Value;
+        match (
+            facts.get("custody"),
+            facts.get("binding"),
+            facts.get("requiredTracks"),
+        ) {
+            (
+                Some(Value::Token(custody)),
+                Some(Value::Token(binding)),
+                Some(Value::TokenSet(tracks)),
+            ) => Ok(Self {
+                custody: custody.clone(),
+                binding: binding.clone(),
+                tracks: tracks.clone(),
+            }),
+            _ => Err(OwnerError::WitnessRequired),
+        }
+    }
+    pub(super) fn check(
+        &self,
+        args: &connect_orchestration::Values,
+        facts: &connect_orchestration::Values,
+    ) -> Result<(), OwnerError> {
+        use connect_orchestration::Value;
+        for (key, frozen) in [("custody", &self.custody), ("binding", &self.binding)] {
+            if args.contains_key(key)
+                && !matches!(facts.get(key),Some(Value::Token(value)) if value==frozen)
+            {
+                return Err(OwnerError::Stale);
+            }
+        }
+        if args.contains_key("readyTracks")
+            && !matches!(facts.get("requiredTracks"),Some(Value::TokenSet(tracks))
+            if tracks.len()==self.tracks.len() && self.tracks.iter().all(|t|tracks.contains(t)))
+        {
+            return Err(OwnerError::Stale);
+        }
+        Ok(())
+    }
+}

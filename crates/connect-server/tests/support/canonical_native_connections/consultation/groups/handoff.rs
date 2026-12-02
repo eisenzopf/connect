@@ -293,7 +293,13 @@ async fn handoff_case_with_control(
     // native handoff and the subsequent decoded audio probes.
     #[cfg(feature = "test-support")]
     let _held_other_session = if sdk_algorithm.is_none() && !initial_activation {
-        Some(f.server.service.hold_canonical_roles_for_test("cos03-held-other-session").await.unwrap())
+        Some(
+            f.server
+                .service
+                .hold_canonical_roles_for_test("cos03-held-other-session")
+                .await
+                .unwrap(),
+        )
     } else {
         None
     };

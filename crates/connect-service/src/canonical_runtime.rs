@@ -1,8 +1,8 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
 mod control_work;
-mod role_scopes;
 mod guarded_media;
+mod role_scopes;
 #[cfg(test)]
 mod packet_observers;
 use crate::StoreInvocationAuthority;
@@ -263,9 +263,15 @@ impl Runtime {
     }
     #[cfg(test)]
     pub(crate) fn new(store: Arc<connect_store::Store>) -> Result<Arc<Self>> {
-        Self::with_control_owners(store, Arc::new(crate::orchestration_owner::ControlOwners::default()))
+        Self::with_control_owners(
+            store,
+            Arc::new(crate::orchestration_owner::ControlOwners::default()),
+        )
     }
-    pub(crate) fn with_control_owners(store: Arc<connect_store::Store>, control_owners: Arc<crate::orchestration_owner::ControlOwners>) -> Result<Arc<Self>> {
+    pub(crate) fn with_control_owners(
+        store: Arc<connect_store::Store>,
+        control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+    ) -> Result<Arc<Self>> {
         let limits = store.limits();
         if limits.participants > 256 || limits.connections > 512 {
             return Err(Error::new(
@@ -337,8 +343,10 @@ impl Runtime {
             }
         }
         let stop = tokio_util::sync::CancellationToken::new();
-        let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> =
-            Arc::new(Retirement { stop: stop.clone(), owners: Arc::downgrade(&control_owners) });
+        let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> = Arc::new(Retirement {
+            stop: stop.clone(),
+            owners: Arc::downgrade(&control_owners),
+        });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {

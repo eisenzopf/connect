@@ -28,7 +28,7 @@ async fn applied(_: Effect, original: OriginalEffect) -> EffectOutcome {
 
 #[test]
 fn tenant_and_process_owner_limits_preserve_distinct_live_owners() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let mut held = Vec::new();
     for t in 0..4 {
         for c in 0..64 {
@@ -58,7 +58,7 @@ fn tenant_and_process_owner_limits_preserve_distinct_live_owners() {
 
 #[test]
 fn scope_slots_include_original_native_handoffs_and_keep_fence_headroom() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let normal = Effect::CoreCompareAndPublishOriginal;
     let a = registry.conversation("t", "a").unwrap();
     let b = registry.conversation("t", "b").unwrap();
@@ -93,7 +93,7 @@ fn scope_slots_include_original_native_handoffs_and_keep_fence_headroom() {
 
 #[tokio::test]
 async fn await_snapshot_without_blocking_and_refuse_if_the_same_resource_changed() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let owner = registry.conversation("tenant", "conversation").unwrap();
     let suspended = owner.clone();
     let (entered, started) = oneshot::channel();
@@ -135,7 +135,7 @@ async fn await_snapshot_without_blocking_and_refuse_if_the_same_resource_changed
 
 #[tokio::test]
 async fn shutdown_after_original_deadline_can_still_fence_and_join() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let owner = registry.conversation("t", "c").unwrap();
     let record = owner
         .reserve("op", session("s"), session_state(), deadline())
@@ -165,7 +165,7 @@ async fn shutdown_after_original_deadline_can_still_fence_and_join() {
 
 #[tokio::test]
 async fn outbox_is_bounded_by_owner_tenant_and_process_before_any_worker_runs() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let mut live = Vec::new();
     let reserve = async |owner: Arc<ConversationOwner>, id: String| {
         owner
@@ -209,7 +209,7 @@ async fn outbox_is_bounded_by_owner_tenant_and_process_before_any_worker_runs() 
 
 #[tokio::test]
 async fn drain_wakes_snapshot_and_original_worker_but_preserves_scoped_fence() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let owner = registry.conversation("t", "c").unwrap();
     let record = owner
         .reserve("ending", session("s"), session_state(), deadline())
@@ -270,7 +270,7 @@ async fn drain_wakes_snapshot_and_original_worker_but_preserves_scoped_fence() {
 
 #[tokio::test]
 async fn changed_attempt_cannot_reissue_an_existing_effect_id() {
-    let registry = ControlOwners::default();
+    let registry = ControlOwners::isolated();
     let owner = registry.conversation("t", "c").unwrap();
     let initial = production_model()
         .state_with([("Artifact.content".into(), "ready".into())].into())
@@ -324,4 +324,130 @@ fn oversize_normalized_command_refused_before_owner_admission() {
     let values: Values = [("x".into(), Value::Token("x".repeat(65536)))].into();
     assert!(!bounded_values(&values, &Values::new()));
     assert!(bounded_values(&close_args(), &close_args()));
+}
+
+fn store_record(
+    record: &str,
+    conversation: &str,
+    state: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    serde_json::from_value(serde_json::json!({
+        "operation_id":"logical","record_id":record,"command_type":"session.handoff",
+        "conversation_id":conversation,"session_id":"a","connection_id":"b","expected_revision":1,
+        "state":state,"revision":1,"created_at":1,"updated_at":1,"cancel_requested":false,
+        "effects":[],"causal_event_ids":[],"events_omitted":0
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn fresh_admission_and_release_require_original_journal_state() {
+    let registry = ControlOwners::isolated();
+    let owner = registry.conversation("t", "c").unwrap();
+    for (cid, id, state, error) in [
+        ("x", "original", "accepted", OwnerError::Stale),
+        ("c", "other", "accepted", OwnerError::Stale),
+        ("c", "original", "unknown", OwnerError::Pending),
+        ("c", "original", "completed", OwnerError::Pending),
+    ] {
+        let result = owner
+            .reserve_original("original", session("s"), deadline(), || async {
+                Ok((store_record(id, cid, state), session_state()))
+            })
+            .await;
+        assert!(matches!(result,Err(observed) if observed==error));
+    }
+    let record = owner
+        .reserve_original("original", session("s"), deadline(), || async {
+            Ok((store_record("original", "c", "accepted"), session_state()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        record
+            .finish_with_record(&store_record("other", "c", "completed"))
+            .await,
+        Err(OwnerError::Stale)
+    );
+    assert_eq!(
+        record
+            .finish_with_record(&store_record("original", "c", "unknown"))
+            .await,
+        Err(OwnerError::Pending)
+    );
+    record
+        .finish_with_record(&store_record("original", "c", "completed"))
+        .await
+        .unwrap();
+    assert_eq!(record.state().await.unwrap_err(), OwnerError::Stale);
+}
+
+#[test]
+fn idle_owner_quota_reclaims_across_installations_without_evicting_live_custody() {
+    let pool = Arc::new(Pool::new(1));
+    let first = ControlOwners::with_pool(pool.clone(), 128, EffectExecutor::new(256, 6, 32));
+    let second = ControlOwners::with_pool(pool, 128, EffectExecutor::new(256, 6, 32));
+    let old = first.conversation("tenant", "first").unwrap();
+    assert!(matches!(
+        second.conversation("tenant", "second"),
+        Err(OwnerError::Capacity)
+    ));
+    drop(old);
+    let current = second.conversation("tenant", "second").unwrap();
+    let receipt = current
+        .effect(Effect::CoreCompareAndPublishOriginal, false)
+        .unwrap();
+    drop(current);
+    drop(second);
+    // Even after the installation itself drops, original custody owns its slots.
+    assert!(matches!(
+        first.conversation("tenant", "third"),
+        Err(OwnerError::Capacity)
+    ));
+    drop(receipt);
+    assert!(first.conversation("tenant", "third").is_ok());
+}
+
+#[test]
+fn bulk_queue_and_workers_are_shared_by_installations_in_the_same_process() {
+    let pool = Arc::new(Pool::new(16));
+    let install = || ControlOwners::with_pool(pool.clone(), 128, EffectExecutor::new(256, 6, 32));
+    let a = install();
+    let b = install();
+    let left = a.conversation("tenant", "c").unwrap();
+    let right = b.conversation("tenant", "c").unwrap();
+    assert!(!Arc::ptr_eq(&left, &right));
+    assert!(Arc::ptr_eq(
+        &left.pool.budget.bulk_workers(),
+        &right.pool.budget.bulk_workers()
+    ));
+    assert!(Arc::ptr_eq(
+        &left.tenant.budget.bulk_workers(),
+        &right.tenant.budget.bulk_workers()
+    ));
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(left.effect(Effect::BulkAppendOwnedChunk, false).unwrap());
+        held.push(right.effect(Effect::BulkAppendOwnedChunk, false).unwrap());
+    }
+    assert!(matches!(
+        right.effect(Effect::BulkAppendOwnedChunk, false),
+        Err(OwnerError::Capacity)
+    ));
+    held.push(
+        left.effect(Effect::BulkDiscardOwnedGeneration, true)
+            .unwrap(),
+    );
+    held.push(
+        right
+            .effect(Effect::BulkDiscardOwnedGeneration, true)
+            .unwrap(),
+    );
+    assert!(matches!(
+        left.effect(Effect::BulkDiscardOwnedGeneration, true),
+        Err(OwnerError::Capacity)
+    ));
+    a.begin_shutdown();
+    drop(held);
+    assert!(right.effect(Effect::BulkAppendOwnedChunk, false).is_ok());
 }

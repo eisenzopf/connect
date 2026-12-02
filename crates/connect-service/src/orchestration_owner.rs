@@ -4,7 +4,7 @@
 
 mod capacity;
 pub mod effects;
-use capacity::{Budget, Tenant};
+use capacity::{Budget, Pool, Tenant};
 #[cfg(test)]
 mod effect_capacity_tests;
 #[cfg(test)]
@@ -152,43 +152,55 @@ impl Footprint {
 }
 
 type OwnerTable = SyncMutex<HashMap<(String, String), Arc<ConversationOwner>>>;
-type TenantTable = SyncMutex<HashMap<String, std::sync::Weak<Tenant>>>;
-
 #[derive(Debug)]
 pub struct ControlOwners {
-    shards: Vec<OwnerTable>,
-    tenants: Vec<TenantTable>,
+    shards: Arc<Vec<OwnerTable>>,
     hash: RandomState,
-    slots: Arc<Semaphore>,
+    pool: Arc<Pool>,
     drain: tokio_util::sync::CancellationToken,
     per_conversation: usize,
     effects: EffectExecutor,
-    process: Arc<Budget>,
 }
 impl Default for ControlOwners {
     fn default() -> Self {
-        Self::new(
-            capacity::PROCESS_OWNERS,
+        Self::with_pool(
+            Pool::production(),
             capacity::MAILBOX,
             EffectExecutor::new(256, 6, 32),
         )
     }
 }
 impl ControlOwners {
-    pub fn new(max_conversations: usize, per_conversation: usize, effects: EffectExecutor) -> Self {
+    #[cfg(test)]
+    fn new(max_conversations: usize, per_conversation: usize, effects: EffectExecutor) -> Self {
+        Self::with_pool(
+            Arc::new(Pool::new(max_conversations)),
+            per_conversation,
+            effects,
+        )
+    }
+    #[cfg(test)]
+    fn isolated() -> Self {
+        Self::new(
+            capacity::PROCESS_OWNERS,
+            capacity::MAILBOX,
+            EffectExecutor::new(256, 6, 32),
+        )
+    }
+    fn with_pool(pool: Arc<Pool>, per_conversation: usize, effects: EffectExecutor) -> Self {
+        let shards = Arc::new(
+            (0..SHARDS)
+                .map(|_| SyncMutex::new(HashMap::new()))
+                .collect(),
+        );
+        pool.register(&shards);
         Self {
-            shards: (0..SHARDS)
-                .map(|_| SyncMutex::new(HashMap::new()))
-                .collect(),
-            tenants: (0..SHARDS)
-                .map(|_| SyncMutex::new(HashMap::new()))
-                .collect(),
+            shards,
             hash: RandomState::new(),
-            slots: Arc::new(Semaphore::new(max_conversations)),
+            pool,
             drain: tokio_util::sync::CancellationToken::new(),
             per_conversation,
             effects,
-            process: Arc::new(Budget::process()),
         }
     }
     pub fn begin_shutdown(&self) {
@@ -196,18 +208,10 @@ impl ControlOwners {
         self.effects.begin_shutdown();
     }
 
-    fn tenant(&self, id: &str) -> Arc<Tenant> {
-        let mut entries = self.tenants[self.hash.hash_one(id) as usize % SHARDS]
-            .lock()
-            .expect("tenant registry poisoned");
-        if let Some(tenant) = entries.get(id).and_then(std::sync::Weak::upgrade) {
-            return tenant;
-        }
-        entries.retain(|_, entry| entry.strong_count() != 0);
-        let tenant = Arc::new(Tenant::new());
-        entries.insert(id.to_owned(), Arc::downgrade(&tenant));
-        tenant
+    pub async fn drain_effects_until(&self, deadline: Instant) -> bool {
+        self.effects.drain_until(deadline).await
     }
+
     pub fn conversation(
         &self,
         tenant_id: &str,
@@ -218,15 +222,18 @@ impl ControlOwners {
         }
         let key = (tenant_id.to_owned(), id.to_owned());
         let shard = &self.shards[self.hash.hash_one(&key) as usize % SHARDS];
-        let tenant = self.tenant(tenant_id);
+        let tenant = self.pool.tenant(tenant_id);
         for attempt in 0..2 {
             {
                 let mut owners = shard.lock().expect("owner registry poisoned");
                 if let Some(owner) = owners.get(&key) {
                     return Ok(owner.clone());
                 }
+                if self.drain.is_cancelled() {
+                    return Err(OwnerError::ShuttingDown);
+                }
                 if let (Ok(process_slot), Ok(tenant_slot)) = (
-                    self.slots.clone().try_acquire_owned(),
+                    self.pool.owners.clone().try_acquire_owned(),
                     tenant.owners.clone().try_acquire_owned(),
                 ) {
                     let owner = Arc::new(ConversationOwner::new(
@@ -234,7 +241,7 @@ impl ControlOwners {
                         self.per_conversation,
                         self.effects.clone(),
                         [process_slot, tenant_slot],
-                        self.process.clone(),
+                        self.pool.clone(),
                         tenant,
                         self.drain.clone(),
                     ));
@@ -243,16 +250,7 @@ impl ControlOwners {
                 }
             }
             if attempt == 0 {
-                for shard in &self.shards {
-                    shard
-                        .lock()
-                        .expect("owner registry poisoned")
-                        .retain(|_, owner| {
-                            Arc::strong_count(owner) > 1
-                                || owner.active.load(Ordering::Acquire) != 0
-                                || !owner.budget.idle()
-                        });
-                }
+                self.pool.reclaim_idle();
             }
         }
         Err(OwnerError::Capacity)
@@ -277,9 +275,9 @@ impl ControlOwners {
 #[derive(Debug)]
 pub struct ConversationOwner {
     conversation_id: String,
-    _slots: [OwnedSemaphorePermit; 2],
+    slots: Arc<[OwnedSemaphorePermit; 2]>,
     drain: tokio_util::sync::CancellationToken,
-    process: Arc<Budget>,
+    pool: Arc<Pool>,
     tenant: Arc<Tenant>,
     budget: Budget,
     limit: usize,
@@ -308,6 +306,7 @@ struct Record {
     _notice: Vec<OwnedSemaphorePermit>,
     started: bool,
     cut_settled: bool,
+    publication_inputs: Option<witnesses::PublicationInputs>,
 }
 
 impl ConversationOwner {
@@ -316,15 +315,15 @@ impl ConversationOwner {
         limit: usize,
         effects: EffectExecutor,
         slots: [OwnedSemaphorePermit; 2],
-        process: Arc<Budget>,
+        pool: Arc<Pool>,
         tenant: Arc<Tenant>,
         drain: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
             conversation_id,
-            _slots: slots,
+            slots: Arc::new(slots),
             drain,
-            process,
+            pool,
             tenant,
             budget: Budget::owner(),
             limit,
@@ -342,8 +341,11 @@ impl ConversationOwner {
         restrictive: bool,
     ) -> Result<effects::EffectPermit, OwnerError> {
         let mut held = Vec::with_capacity(9);
-        for budget in [&self.process, &self.tenant.budget, &self.budget] {
+        for budget in [&self.pool.budget, &self.tenant.budget, &self.budget] {
             budget.effect(restrictive, &mut held)?;
+        }
+        if effect.owner() == "bulk" {
+            held.push(self.pool.bulk_admission(restrictive)?);
         }
         let worker = if restrictive {
             self.effects.try_reserve_restrictive(effect)
@@ -352,10 +354,11 @@ impl ConversationOwner {
         };
         let permit = worker
             .map_err(|_| OwnerError::Capacity)?
-            .with_scope_permits(held);
+            .with_scope_permits(held)
+            .with_owner_slots(self.slots.clone());
         if effect.owner() == "bulk" {
             return Ok(permit.with_bulk_workers(
-                self.process.bulk_workers(),
+                self.pool.budget.bulk_workers(),
                 self.tenant.budget.bulk_workers(),
             ));
         }
@@ -526,7 +529,7 @@ impl ConversationOwner {
             .get("Operation.notice")
             .is_some_and(|(_, write)| *write)
         {
-            for budget in [&self.process, &self.tenant.budget, &self.budget] {
+            for budget in [&self.pool.budget, &self.tenant.budget, &self.budget] {
                 notice.push(budget.notice()?);
             }
         }
@@ -550,6 +553,7 @@ impl ConversationOwner {
                 _notice: notice,
                 started: false,
                 cut_settled: false,
+                publication_inputs: None,
             },
         );
         self.active.store(owner.records.len(), Ordering::Release);
@@ -725,6 +729,9 @@ impl ControlOperation {
             }
         }
         witnesses::verify(event, prior.map(|(_, completion)| completion))?;
+        if let Some(frozen) = &record.publication_inputs {
+            frozen.check(args, facts)?;
+        }
         let decision = production_model().decide_typed(&record.state, event, args, facts)?;
         if !matches!(decision.outcome, Outcome::Transition(_)) {
             return Ok(ControlTurn {
@@ -769,6 +776,13 @@ impl ControlOperation {
         }
         // All capacities and identities have been reserved, or the old state
         // is intact. Worker submission is synchronous; work runs on the worker.
+        if decision
+            .effects
+            .contains(&Effect::CoreCompareAndPublishOriginal)
+        {
+            // Freeze only inputs the compiled publication row just validated.
+            record.publication_inputs = Some(witnesses::PublicationInputs::capture(facts)?);
+        }
         record.state = decision.state.clone();
         record.started = true;
         if let Some((ticket, _)) = prior {
@@ -900,14 +914,26 @@ impl ControlOperation {
             .records
             .remove(&self.record_id)
             .expect("validated original");
-        for (&region, (key, _)) in &completed.footprint.bindings {
-            // A resolved record's private region is addressable only by that original.
-            if region.starts_with("Operation.") || region == "Connection.selection" {
-                owner.regions.remove(&(region, key.clone()));
+        for (&region, (id, write)) in &completed.footprint.bindings {
+            let key = (region, id.clone());
+            if *write {
+                // A snapshot started after the reducer turn but before the
+                // journal settlement could still have read the old Store fact.
+                if let Some(readers) = owner.readers.remove(&key) {
+                    for reader in readers.into_iter().filter_map(|weak| weak.upgrade()) {
+                        reader.store(true, Ordering::Release);
+                    }
+                }
             }
-        }
-        if owner.records.is_empty() {
-            owner.regions.clear();
+            if !owner.records.values().any(|other| {
+                other
+                    .footprint
+                    .bindings
+                    .get(region)
+                    .is_some_and(|(other_id, _)| other_id == id)
+            }) {
+                owner.regions.remove(&key);
+            }
         }
         self.owner
             .active

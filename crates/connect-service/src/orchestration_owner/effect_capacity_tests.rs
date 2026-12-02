@@ -9,7 +9,7 @@ use tokio::{sync::oneshot, time::Instant};
 
 #[test]
 fn installation_caps_all_effect_classes_at_256_with_space_for_withdrawal() {
-    let owners = ControlOwners::default();
+    let owners = ControlOwners::isolated();
     let mut held = Vec::new();
     // Spread reservations across owners and tenants so only the installation
     // limit can stop the next request.
@@ -73,7 +73,7 @@ fn reserve_blocking_upload(
 
 #[tokio::test]
 async fn eight_bulk_reservations_share_two_physical_workers_with_one_per_tenant() {
-    let owners = ControlOwners::default();
+    let owners = ControlOwners::isolated();
     let a = owners.conversation("a", "one").unwrap();
     let b = owners.conversation("b", "one").unwrap();
     let (first, a_entered, release_a) = reserve_blocking_upload(&a, "a");
@@ -82,7 +82,7 @@ async fn eight_bulk_reservations_share_two_physical_workers_with_one_per_tenant(
     let (queued, mut queued_entry, release_queued) = reserve_blocking_upload(&a, "a2");
     let (second, b_entered, release_b) = reserve_blocking_upload(&b, "b");
     b_entered.await.unwrap();
-    assert_eq!(a.process.bulk_workers().available_permits(), 0);
+    assert_eq!(a.pool.budget.bulk_workers().available_permits(), 0);
     assert_eq!(a.tenant.budget.bulk_workers().available_permits(), 0);
     assert_eq!(b.tenant.budget.bulk_workers().available_permits(), 0);
     let mut reserved = Vec::new();
@@ -127,7 +127,7 @@ async fn eight_bulk_reservations_share_two_physical_workers_with_one_per_tenant(
         second.completion().await.outcome.kind(),
         EffectOutcomeKind::Applied
     );
-    assert_eq!(a.process.bulk_workers().available_permits(), 2);
+    assert_eq!(a.pool.budget.bulk_workers().available_permits(), 2);
     assert_eq!(a.tenant.budget.bulk_workers().available_permits(), 1);
     assert_eq!(b.tenant.budget.bulk_workers().available_permits(), 1);
 }
