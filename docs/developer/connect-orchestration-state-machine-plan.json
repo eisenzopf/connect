@@ -8099,7 +8099,7 @@
           }
         ],
         "review": null,
-        "next_action": "Build and challenge the scoped service paths locally."
+        "next_action": "Verify the normal native path, physical drain and shared process counters, then complete independent component review."
       }
     ],
     "work_packet_fields": [
@@ -8147,5 +8147,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 owner isolation passed locally. With A held at publication, B completed in the same Conversation. Reintroducing the owner lock across the wait made B time out. Native audio and Store checks are in progress."
+  "implementation_status": "COS-03 held-handoff isolation, Session-key causal control, all 35 reducer checks and seven artifact tests passed locally. The native fixture and cross-installation quota review are in progress."
 }
