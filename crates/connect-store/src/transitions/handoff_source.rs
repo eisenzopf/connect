@@ -4,6 +4,7 @@ use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct NativeHandoffOrigin {
+    tenant: String,
     pub(crate) owner: Weak<crate::InstallationOwnership>,
     pub(crate) runtime: String,
     pub(crate) record: String,
@@ -56,6 +57,9 @@ fn reference(request: &TransitionRequest, name: &str, required: bool) -> Result<
     Ok(Some(value.to_owned()))
 }
 impl NativeHandoffOrigin {
+    /// Authenticated tenant that owns the original journal operation.
+    pub fn tenant(&self) -> &str { &self.tenant }
+
     pub fn record_id(&self) -> &str {
         &self.record
     }
@@ -110,6 +114,7 @@ impl Store {
             || !matches!(
                 code,
                 "unsupported-media-profile"
+                    | "capacity-exceeded"
                     | "private-context-required"
                     | "invalid-request"
                     | "forbidden"
@@ -183,9 +188,10 @@ impl Store {
         )?;
         let c = self.connection()?;
         let actor = actor_from_connection(&c, credential)?;
+        let tenant = authority::tenant(&c, &actor)?;
         let row = rows::find(
             &c,
-            &authority::tenant(&c, &actor)?,
+            &tenant,
             &actor.identity_id,
             &command.operation_id,
         )?
@@ -198,6 +204,7 @@ impl Store {
         let consultation = reference(&request, "consultation_record_id", false)?;
         let owner = self.require_runtime_owner()?;
         let origin = NativeHandoffOrigin {
+            tenant,
             owner: Arc::downgrade(&owner),
             runtime: self.runtime_epoch().into(),
             record: row.record.record_id,

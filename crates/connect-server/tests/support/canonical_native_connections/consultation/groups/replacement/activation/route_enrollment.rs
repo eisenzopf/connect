@@ -61,7 +61,7 @@ pub(in super::super) async fn paused(
     let current = status(f, credential, &command.operation_id).await;
     let roles_available = match tokio::time::timeout(
         Duration::from_millis(100),
-        f.server.service.hold_canonical_roles_for_test(),
+        f.server.service.hold_canonical_roles_for_test(&command.session_id),
     )
     .await
     {

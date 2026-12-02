@@ -114,7 +114,7 @@ impl Runtime {
             let expected_revision = started.controller.revision();
             let cancellation = root.handle.cancellation();
             prepare(
-                &self.role_projection,
+                &root.role_projection,
                 &self.stop,
                 &cancellation,
                 until,

@@ -110,7 +110,7 @@ impl Runtime {
             // No allocation effect or physical owner exists yet. Release BOTH
             // application aliases before waiting; only this unique signed command,
             // original root/cutoff, reply correlation and cancellation remain.
-            let (a, _roles) = match self.role_projection.try_lock() {
+            let (a, _roles) = match saved.role_projection.try_lock() {
                 Ok(roles) if !deferred_sql => (a, roles),
                 roles => {
                     // A pre-SQL deferral is effect-free. Release the coordinator
@@ -159,7 +159,7 @@ impl Runtime {
                         _ = root_cancel.cancelled() => return Err(Error::forbidden()),
                         _ = invocation_cancel.cancelled() => return Err(Error::forbidden()),
                         _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                        roles = self.role_projection.lock() => roles,
+                        roles = saved.role_projection.lock() => roles,
                     };
                     let fresh = loop {
                         if self.stop.is_cancelled()

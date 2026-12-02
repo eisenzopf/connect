@@ -110,6 +110,7 @@ impl Runtime {
                 if matches!(
                     error.code.as_str(),
                     "unsupported-media-profile"
+                        | "capacity-exceeded"
                         | "private-context-required"
                         | "invalid-request"
                         | "forbidden"
@@ -139,7 +140,6 @@ impl Runtime {
         command: TransitionCommand,
         record: String,
     ) -> Result<()> {
-        let roles = self.role_projection.lock().await;
         let saved = self
             .handoffs
             .lock()
@@ -171,6 +171,8 @@ impl Runtime {
             None
         };
         let sid = SessionId::from_string(command.session_id.clone());
+        let role_projection = self.role_scopes.session(&command.session_id)?;
+        let roles = role_projection.lock().await;
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
             let sources = self
                 .media
@@ -286,6 +288,9 @@ impl Runtime {
             Ok((read, plan, principal))
         })
         .await?;
+        // Store validates the captured selection again under its own authority.
+        // The native commit reacquires the Session scope and checks the Core revision.
+        drop(roles);
         let mut intent = descriptor(plan.media().audience())?;
         let members = plan
             .media()
@@ -295,6 +300,8 @@ impl Runtime {
             .clone();
         let request = plan.media().request();
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
+        let permit = self.control_owners.try_reserve_handoff(origin.tenant(), &context.conversation_id, &record)
+            .map_err(|_| Error::new("capacity-exceeded", "Native handoff worker capacity exhausted before preparation"))?;
         let store = self.media.store.clone();
         let Some(lease) = store_call(move || store.prepare_native_handoff(read, intent)).await?
         else {
@@ -304,9 +311,8 @@ impl Runtime {
             &record,
             tokio::time::Instant::now() + Duration::from_secs(5),
         )?;
-        drop(roles);
-        let (attempt, outcome, handle, observed_custody, cleanup) = match self
-            .commit_prepared_handoff(&sid, principal, plan, Arc::new(lease), until)
+        let (attempt, outcome, handle, observed_custody, cleanup) = match permit
+            .run(lease, until, |lease, until| self.commit_prepared_handoff(&sid, principal, plan, lease, until))
             .await?
         {
             managed_final::Outcome::Uncertain { attempt, error } => {

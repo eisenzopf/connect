@@ -176,6 +176,22 @@ impl Model {
         Ok(state)
     }
 
+    /// Aggregate read/write regions for every branch of a normalized event.
+    /// Control owners use these declarations to verify the resolved footprint
+    /// before applying a decision. Write access includes read access.
+    pub fn event_regions(&self, event: EventId) -> BTreeMap<&'static str, bool> {
+        let mut regions = BTreeMap::new();
+        for row in event.definition().rows {
+            for source in row.from {
+                regions.entry(source.region).or_insert(false);
+            }
+            for assignment in row.assign {
+                regions.insert(assignment.region, true);
+            }
+        }
+        regions
+    }
+
     pub fn event_fields(&self, event: &str) -> Option<impl Iterator<Item = &'static str>> {
         Some(
             EventId::parse(event)?

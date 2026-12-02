@@ -222,7 +222,7 @@ impl Runtime {
                     _=self.stop.cancelled()=>return Err(Error::forbidden()),
                     _=cancel.cancelled()=>return Err(Error::forbidden()),
                     _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                    roles=self.role_projection.lock()=>roles,
+                    roles=root.role_projection.lock()=>roles,
                 };
                 #[cfg(feature = "test-support")]
                 if let Some(probe) = &control_probe {

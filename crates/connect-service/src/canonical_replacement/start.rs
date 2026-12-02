@@ -297,7 +297,7 @@ impl Runtime {
                     return Err(Error::forbidden());
                 }
                 // Never wait for the scene coordinator with a domain guard.
-                if let Ok(roles) = self.role_projection.try_lock() {
+                if let Ok(roles) = saved.role_projection.try_lock() {
                     let runtime = self.clone();
                     let current = admission.clone();
                     let receipt = allocated.receipt.clone();

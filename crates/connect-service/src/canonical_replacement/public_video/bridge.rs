@@ -62,7 +62,7 @@ impl Runtime {
         let until = *bridge
             .deadline
             .get_or_init(|| root.deadline.min(Instant::now() + Duration::from_secs(5)));
-        let (roles, scope) = projection::read(&self.role_projection, &self.stop, until, || async {
+        let (roles, scope) = projection::read(&root.role_projection, &self.stop, until, || async {
             if root.handle.cancellation().is_cancelled() {
                 return Err(Error::forbidden());
             }

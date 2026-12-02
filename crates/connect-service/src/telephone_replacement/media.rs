@@ -527,7 +527,7 @@ impl Runtime {
         leg: &Arc<allocation::Allocated>,
         submitted: Arc<connect_store::TelephoneReplacementSubmitted>,
     ) -> Result<()> {
-        let _roles = self.role_projection.lock().await;
+        let _roles = root.role_projection.lock().await;
         let previous = { leg.resources.lock().map_err(|_| Error::storage())?.clone() };
         if let Some(previous) = previous {
             return self.record_telephone_resources(&previous).await;

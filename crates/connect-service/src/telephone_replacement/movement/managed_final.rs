@@ -280,7 +280,7 @@ impl Runtime {
                     _=self.stop.cancelled()=>return Err(Error::forbidden()),
                     _=cancel.cancelled()=>return Err(Error::forbidden()),
                     _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                    roles=self.role_projection.lock()=>roles,
+                    roles=root.role_projection.lock()=>roles,
                 };
                 let store = self.media.store.clone();
                 let prepared_routes = programme.clone();

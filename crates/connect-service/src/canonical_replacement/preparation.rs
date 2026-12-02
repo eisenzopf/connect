@@ -444,13 +444,13 @@ impl Runtime {
         result?;
         Ok(())
     }
-    async fn muted_activation_read(
+    async fn muted_activation_read<'a>(
         &self,
-        root: &Arc<PreparedReplacement>,
+        root: &'a Arc<PreparedReplacement>,
         started: &Arc<StartedReplacement>,
         until: tokio::time::Instant,
-    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Invocation)> {
-        super::projection::read(&self.role_projection, &self.stop, until, || async {
+    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Invocation)> {
+        super::projection::read(&root.role_projection, &self.stop, until, || async {
             let plan = self
                 .core
                 .plan_staged_device_replacement_muted_activation(&root.handle)
@@ -486,7 +486,7 @@ impl Runtime {
                 .deadline
                 .min(tokio::time::Instant::now() + Duration::from_secs(5));
             let (roles, i) =
-                super::projection::read(&self.role_projection, &self.stop, until, || {
+                super::projection::read(&root.role_projection, &self.stop, until, || {
                     self.continuation_read_once(root, started, Phase::Attach)
                 })
                 .await?;
@@ -501,7 +501,7 @@ impl Runtime {
             drop(roles);
             *diagnostic_stage = "attach-current-admission";
             let admission =
-                super::projection::read(&self.role_projection, &self.stop, until, || {
+                super::projection::read(&root.role_projection, &self.stop, until, || {
                     self.continuation_read_once(root, started, Phase::Attach)
                 })
                 .await;
@@ -1005,7 +1005,7 @@ impl Runtime {
             *diagnostic_stage = "duplex-signal-record";
 
             let (roles, mut recording) =
-                super::projection::read(&self.role_projection, &self.stop, until, || {
+                super::projection::read(&root.role_projection, &self.stop, until, || {
                     self.continuation_read_once(
                         root,
                         started,

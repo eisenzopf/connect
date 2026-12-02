@@ -208,6 +208,7 @@ impl Runtime {
         lease: Arc<connect_store::NativeHandoffLease>,
         until: tokio::time::Instant,
     ) -> Result<Outcome> {
+        let role_projection = self.role_scopes.session(sid.as_str())?;
         let until_epoch = lease.expires_at().min(
             chrono::Utc::now().timestamp()
                 + until
@@ -218,7 +219,7 @@ impl Runtime {
         // Same original plan and lease survive every effect-free planning retry.
         let facts = loop {
             let result: Result<_> = async {
-                let roles = self.role_projection.lock().await;
+                let roles = role_projection.lock().await;
                 let store = self.media.store.clone();
                 let lease = lease.clone();
                 let read = store_call(move || {
@@ -347,7 +348,7 @@ impl Runtime {
                     _=self.stop.cancelled()=>return Err(Error::forbidden()),
                     _=cancel.cancelled()=>return Err(Error::forbidden()),
                     _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                    roles=self.role_projection.lock()=>roles,
+                    roles=role_projection.lock()=>roles,
                 };
                 let wait = connect_store::AuthorityWait::new(
                     until.saturating_duration_since(tokio::time::Instant::now()),

@@ -182,7 +182,7 @@ impl Runtime {
         started: &Arc<media::Started>,
     ) -> Result<()> {
         {
-            let _roles = self.role_projection.lock().await;
+            let _roles = root.role_projection.lock().await;
             let (attempt, i) = self
                 .begin_telephone_phase(root, started, Phase::Attach, Step::Attach)
                 .await?;
@@ -200,7 +200,7 @@ impl Runtime {
             result.map_err(|e| { tracing::debug!(target:"connect_service::telephone_replacement",?e,"Private SIP attach refused"); Error::forbidden() })?;
         }
         let context = {
-            let _roles = self.role_projection.lock().await;
+            let _roles = root.role_projection.lock().await;
             let plan = self
                 .core
                 .plan_staged_device_replacement_muted_activation(&root.handle)

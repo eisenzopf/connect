@@ -96,7 +96,7 @@ impl Runtime {
                     let original_metadata = original_metadata.clone();
                     let plan = plan.clone();
                     Box::pin(async move {
-                        let roles = self.role_projection.lock().await;
+                        let roles = root.role_projection.lock().await;
                         let mut i = self
                             .continuation_read_for_commit_preparation(root, started, plan)
                             .await.map_err(|error| {

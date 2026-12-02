@@ -872,7 +872,7 @@ async fn exercise_replacement_with_av_transfer(
                     // by an unrelated Session's preparation or projection.
                     let roles = tokio::time::timeout(
                         Duration::from_secs(1),
-                        f.server.service.hold_canonical_roles_for_test(),
+                        f.server.service.hold_canonical_roles_for_test(&command.session_id),
                     )
                     .await
                     .expect("pending native negotiation held the global role coordinator")

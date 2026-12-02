@@ -51,7 +51,7 @@ impl Runtime {
                 None
             } else {
                 let (roles, invocation) = super::super::projection::read(
-                    &self.role_projection,
+                    &root.role_projection,
                     &self.stop,
                     until,
                     || async {

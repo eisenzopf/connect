@@ -67,6 +67,7 @@ mod consultation_init;
 pub use consultation_init::{ConsultationInitialization, ConsultationInitializer};
 mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
+pub(crate) mod orchestration_owner;
 mod canonical_invitations;
 #[cfg(test)]
 mod canonical_session_decisions;
@@ -147,6 +148,7 @@ impl CanonicalReplacementAudioObserverForTest {
 }
 
 pub struct Service {
+    control_owners: Arc<orchestration_owner::ControlOwners>,
     pub(crate) assurance_policy: std::sync::OnceLock<Arc<canonical_assurance::Policy>>,
     /// Process-local readiness; no credentials or message contents.
     pub readiness: Arc<readiness::OperationalReadiness>,
@@ -181,6 +183,7 @@ impl Service {
     ) -> Arc<Self> {
         store.install_record_context_projector(Arc::new(record_context::CanonicalRecordContext));
         Arc::new(Self {
+            control_owners: Arc::new(orchestration_owner::ControlOwners::default()),
             assurance_policy: std::sync::OnceLock::new(),
             runtime,
             store,
@@ -202,7 +205,7 @@ impl Service {
                 "Canonical runtime is already installed",
             ));
         }
-        let runtime = canonical_runtime::Runtime::new(self.store.clone())?;
+        let runtime = canonical_runtime::Runtime::with_control_owners(self.store.clone(), self.control_owners.clone())?;
         self.canonical_runtime
             .set(runtime.clone())
             .map_err(|_| Error::new("conflict", "Canonical runtime is already installed"))?;
@@ -352,9 +355,9 @@ impl Service {
     /// Hold only the actual role coordinator for an isolated scheduler-delay
     /// fixture. This grants no authority and does not hold a packet IO fence.
     #[cfg(feature = "test-support")]
-    pub async fn hold_canonical_roles_for_test(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    pub async fn hold_canonical_roles_for_test(&self, session: &str) -> Result<tokio::sync::OwnedMutexGuard<()>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        Ok(runtime.role_projection.lock().await)
+        Ok(runtime.role_scopes.session(session)?.lock_owned().await)
     }
     /// Observe exact registry retirement only. This grants no resource authority.
     #[cfg(feature = "test-support")]
@@ -402,6 +405,7 @@ impl Service {
     #[cfg(feature = "test-support")]
     pub async fn with_canonical_replacement_coordinator_for_test<F, P, T>(
         &self,
+        sessions: &[&str],
         hold: F,
     ) -> Result<T>
     where
@@ -409,7 +413,10 @@ impl Service {
         P: std::future::Future<Output = T>,
     {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        let _roles = runtime.role_projection.lock().await;
+        let mut roles = Vec::new();
+        for session in sessions.iter().collect::<std::collections::BTreeSet<_>>() {
+            roles.push(runtime.role_scopes.session(session)?.lock_owned().await);
+        }
         Ok(hold().await)
     }
 
@@ -871,6 +878,7 @@ impl Service {
     /// Use one bounded deadline across worker groups and report any
     /// refused or unjoined retirement; physical closure alone is not completion.
     pub async fn drain_canonical_runtime(&self) -> Result<()> {
+        self.control_owners.begin_shutdown();
         let mut incomplete = self.drain_session_initialization().await.is_err();
         incomplete |= self.drain_consultation_initialization().await.is_err();
         if let Some(runtime) = self.canonical_runtime.get() {

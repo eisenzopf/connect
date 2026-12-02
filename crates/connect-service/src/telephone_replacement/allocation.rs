@@ -70,7 +70,7 @@ impl Runtime {
             })
             .await,
         )?;
-        let _roles = self.role_projection.lock().await;
+        let _roles = root.role_projection.lock().await;
         let previous = { root.telephone.lock().map_err(|_| Error::storage())?.clone() };
         if let Some(previous) = previous {
             allocation_stage(

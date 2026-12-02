@@ -48,6 +48,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) struct PreparedReplacement {
+    pub(crate) role_projection: Arc<tokio::sync::Mutex<()>>,
     pub handle: Arc<DeviceReplacementPreparation>,
     pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub(crate) operator: rvoip_core::AuthenticatedPrincipal,
@@ -293,6 +294,7 @@ impl Runtime {
         }
         // The Core revision is an optimistic input, checked again by its
         // once-only preparation. No coordinator may span fresh Store admission.
+        let role_projection = self.role_scopes.session(&command.session_id)?;
         let sid = SessionId::from_string(command.session_id.clone());
         let candidate = match &command.intent {
             TransitionIntent::Replace {
@@ -350,7 +352,7 @@ impl Runtime {
                 biased;
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
                 _ = tokio::time::sleep_until(begin_deadline) => return Err(Error::new("authority-busy", "Original replacement begin cutoff expired")),
-                roles = self.role_projection.lock() => roles,
+                roles = role_projection.lock() => roles,
             };
             // These current SQL/credential lookups can wait on the primary
             // connection. Keep that wait off the async executor so packet and
@@ -533,6 +535,7 @@ impl Runtime {
         };
         let receipt = Arc::new(attempt.prepared(observation)?);
         let saved = Arc::new(PreparedReplacement {
+            role_projection: role_projection.clone(),
             packet_cancellation: packet_cancellation::PreparedPacketCancellation::new(
                 handle.cancellation(),
             ),

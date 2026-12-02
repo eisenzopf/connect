@@ -1,0 +1,787 @@
+//! Bounded execution and completion delivery for one already authorized chart effect.
+//! Store owns the original reservation and durable outcome. A ticket retains its local
+//! completion slot across a cancelled waiter and never resubmits physical work.
+use connect_orchestration::{Effect, EffectOutcomeKind};
+use std::{
+    fmt,
+    future::Future,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
+};
+use tokio::{
+    sync::{watch, OwnedSemaphorePermit, Semaphore},
+    time::{sleep_until, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+/// Stable IDs from the original durable operation, effect and worker attempt.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct OriginalEffect {
+    record_id: String,
+    effect_id: String,
+    attempt_id: String,
+}
+
+impl OriginalEffect {
+    pub fn new(
+        record_id: impl Into<String>,
+        effect_id: impl Into<String>,
+        attempt_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            record_id: record_id.into(),
+            effect_id: effect_id.into(),
+            attempt_id: attempt_id.into(),
+        }
+    }
+
+    pub fn record_id(&self) -> &str {
+        &self.record_id
+    }
+
+    pub fn effect_id(&self) -> &str {
+        &self.effect_id
+    }
+
+    pub fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
+}
+
+/// Applied carries a witness reference supplied by the physical effect owner.
+/// Unknown retains the original binding so recovery can query the same attempt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EffectOutcome {
+    Applied(String),
+    NotApplied(String),
+    Unknown(String),
+}
+
+impl EffectOutcome {
+    pub fn kind(&self) -> EffectOutcomeKind {
+        match self {
+            Self::Applied(_) => EffectOutcomeKind::Applied,
+            Self::NotApplied(_) => EffectOutcomeKind::NotApplied,
+            Self::Unknown(_) => EffectOutcomeKind::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EffectCompletion {
+    pub original: OriginalEffect,
+    pub effect: Effect,
+    pub outcome: EffectOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EffectBusy;
+
+impl fmt::Display for EffectBusy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("effect execution and completion capacity exhausted")
+    }
+}
+
+impl std::error::Error for EffectBusy {}
+
+/// One installation shares these capacities. Each admitted effect reserves an
+/// execution slot and space for its one terminal observation in the same step.
+#[derive(Clone, Debug)]
+pub struct EffectExecutor {
+    stop_ordinary: CancellationToken,
+    ordinary: Arc<Semaphore>,
+    bulk: Arc<Semaphore>,
+    restrictive_fences: Arc<Semaphore>,
+    restrictive_cleanup: Arc<Semaphore>,
+    restrictive_bulk: Arc<Semaphore>,
+}
+
+impl EffectExecutor {
+    pub fn new(ordinary: usize, bulk: usize, restrictive: usize) -> Self {
+        Self {
+            stop_ordinary: CancellationToken::new(),
+            ordinary: Arc::new(Semaphore::new(ordinary)),
+            bulk: Arc::new(Semaphore::new(bulk)),
+            restrictive_fences: Arc::new(Semaphore::new(restrictive)),
+            restrictive_cleanup: Arc::new(Semaphore::new(restrictive)),
+            restrictive_bulk: Arc::new(Semaphore::new(restrictive.min(2))),
+        }
+    }
+
+    /// Stop ordinary first effects and retain the independent restrictive lane
+    /// for local withdrawal and cleanup during drain.
+    pub fn begin_shutdown(&self) {
+        self.stop_ordinary.cancel();
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.stop_ordinary.is_cancelled()
+    }
+
+    pub fn try_reserve(&self, effect: Effect) -> Result<EffectPermit, EffectBusy> {
+        if self.is_shutting_down() {
+            return Err(EffectBusy);
+        }
+        let capacity = if effect.owner() == "bulk" {
+            &self.bulk
+        } else {
+            &self.ordinary
+        };
+        Self::reserve(effect, capacity, self.stop_ordinary.child_token())
+    }
+
+    /// Used only for restrictive chart turns. A held ordinary worker or file
+    /// transfer cannot use these slots. Bulk cleanup and fence work are isolated.
+    pub fn try_reserve_restrictive(&self, effect: Effect) -> Result<EffectPermit, EffectBusy> {
+        let capacity = match effect.owner() {
+            "authority" => &self.restrictive_fences,
+            "bulk" => &self.restrictive_bulk,
+            _ => &self.restrictive_cleanup,
+        };
+        Self::reserve(effect, capacity, CancellationToken::new())
+    }
+
+    fn reserve(
+        effect: Effect,
+        capacity: &Arc<Semaphore>,
+        cancel: CancellationToken,
+    ) -> Result<EffectPermit, EffectBusy> {
+        let permit = capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| EffectBusy)?;
+        Ok(EffectPermit {
+            cancel,
+            effect,
+            _permit: permit,
+            scope_permits: Vec::new(),
+            bulk_workers: None,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct EffectPermit {
+    cancel: CancellationToken,
+    effect: Effect,
+    _permit: OwnedSemaphorePermit,
+    scope_permits: Vec<OwnedSemaphorePermit>,
+    bulk_workers: Option<BulkWorkers>,
+}
+
+#[derive(Debug)]
+struct BulkWorkers {
+    process: Arc<Semaphore>,
+    tenant: Arc<Semaphore>,
+}
+
+impl EffectPermit {
+    /// Keep process, tenant and resource reservations through physical execution
+    /// and consumption of its reserved completion.
+    pub fn with_scope_permits(mut self, permits: Vec<OwnedSemaphorePermit>) -> Self {
+        self.scope_permits.extend(permits);
+        self
+    }
+
+    /// A queue reservation permits the turn to commit and dispatch its fence
+    /// while a file worker is occupied. Worker concurrency applies at actual I/O.
+    pub fn with_bulk_workers(mut self, process: Arc<Semaphore>, tenant: Arc<Semaphore>) -> Self {
+        self.bulk_workers = Some(BulkWorkers { process, tenant });
+        self
+    }
+
+    pub fn into_handoff(self, record_id: &str) -> Option<HandoffPermit> {
+        (self.effect == Effect::CoreCompareAndPublishOriginal).then(|| HandoffPermit {
+            record_id: record_id.to_owned(),
+            permit: self,
+        })
+    }
+}
+
+/// The managed Core cut already owns its typed publication witness, uncertainty
+/// handle and cancellation boundary. Keep it in its existing supervised task.
+#[derive(Debug)]
+pub struct HandoffPermit {
+    record_id: String,
+    permit: EffectPermit,
+}
+
+impl HandoffPermit {
+    pub async fn run<F, Fut, T>(
+        self,
+        lease: connect_store::NativeHandoffLease,
+        original_cutoff: Instant,
+        invoke: F,
+    ) -> connect_protocol::Result<T>
+    where
+        F: FnOnce(Arc<connect_store::NativeHandoffLease>, Instant) -> Fut,
+        Fut: Future<Output = connect_protocol::Result<T>>,
+    {
+        if lease.record_id() != self.record_id {
+            return Err(connect_protocol::Error::forbidden());
+        }
+        let result = invoke(Arc::new(lease), original_cutoff).await;
+        drop(self.permit);
+        result
+    }
+}
+
+const RESERVED: u8 = 0;
+const ENTERED: u8 = 1;
+const STOPPED: u8 = 2;
+
+#[derive(Debug)]
+struct Issuance {
+    entry: AtomicU8,
+    original: OriginalEffect,
+    effect: Effect,
+    cancel: CancellationToken,
+    // Both the worker and the readers hold this reservation. A waiter dropping
+    // its future cannot free a live worker slot or discard another reader's result.
+    _permit: EffectPermit,
+}
+
+impl Issuance {
+    fn enter(&self, deadline: Instant) -> bool {
+        if self.cancel.is_cancelled() || Instant::now() >= deadline {
+            return false;
+        }
+        self.entry
+            .compare_exchange(RESERVED, ENTERED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn interrupt(&self, reason: &str) -> EffectOutcome {
+        // The waiter and a queued blocking thread compete at this one boundary.
+        // A NotApplied result permanently prevents subsequent physical entry.
+        match self
+            .entry
+            .compare_exchange(RESERVED, STOPPED, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Err(ENTERED) => EffectOutcome::Unknown(reason.into()),
+            _ => EffectOutcome::NotApplied(reason.into()),
+        }
+    }
+}
+
+struct RunningEffect {
+    issuance: Arc<Issuance>,
+    _workers: Option<[OwnedSemaphorePermit; 2]>,
+}
+
+impl RunningEffect {
+    async fn admit(issuance: Arc<Issuance>) -> Option<Self> {
+        // Wait for the narrower tenant resource first. A tenant's queued work
+        // cannot occupy installation workers before its own worker is available.
+        let workers = match &issuance._permit.bulk_workers {
+            Some(gates) => {
+                let tenant = gates.tenant.clone().acquire_owned().await.ok()?;
+                let process = gates.process.clone().acquire_owned().await.ok()?;
+                Some([tenant, process])
+            }
+            None => None,
+        };
+        Some(Self {
+            issuance,
+            _workers: workers,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EffectTicket {
+    issuance: Arc<Issuance>,
+    result: watch::Receiver<Option<EffectOutcome>>,
+}
+
+impl EffectTicket {
+    pub fn original(&self) -> &OriginalEffect {
+        &self.issuance.original
+    }
+
+    pub fn effect(&self) -> Effect {
+        self.issuance.effect
+    }
+
+    pub fn same_issue(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.issuance, &other.issuance)
+    }
+
+    pub fn cancel(&self) {
+        self.issuance.cancel.cancel();
+    }
+
+    pub async fn completion(&self) -> EffectCompletion {
+        let mut result = self.result.clone();
+        let observed = result.wait_for(Option::is_some).await;
+        let outcome = match observed {
+            Ok(ready) => ready
+                .as_ref()
+                .expect("filtered populated completion")
+                .clone(),
+            Err(_) => EffectOutcome::Unknown("completion worker lost".into()),
+        };
+        EffectCompletion {
+            original: self.original().clone(),
+            effect: self.effect(),
+            outcome,
+        }
+    }
+}
+
+// The delivery guard lives in the spawned future even before its first poll.
+// Runtime shutdown or a native handler panic resolves the original ticket.
+struct Delivery {
+    sender: Option<watch::Sender<Option<EffectOutcome>>>,
+    issuance: Arc<Issuance>,
+}
+
+impl Delivery {
+    fn finish(&mut self, outcome: EffectOutcome) {
+        if let Some(sender) = self.sender.take() {
+            // Outcomes hold references to authoritative evidence. An absent or
+            // oversized reference cannot establish physical application.
+            let valid_reference = |s: &str| !s.is_empty() && s.len() <= 128;
+            let outcome = match outcome {
+                EffectOutcome::Applied(id) if !valid_reference(&id) => {
+                    EffectOutcome::Unknown("invalid physical witness reference".into())
+                }
+                EffectOutcome::NotApplied(reason) if !valid_reference(&reason) => {
+                    EffectOutcome::NotApplied("invalid refusal reason".into())
+                }
+                EffectOutcome::Unknown(reason) if !valid_reference(&reason) => {
+                    EffectOutcome::Unknown("invalid uncertainty reason".into())
+                }
+                valid => valid,
+            };
+            sender.send_replace(Some(outcome));
+        }
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if self.sender.is_some() {
+            self.finish(self.issuance.interrupt("worker stopped"));
+        }
+    }
+}
+
+impl EffectPermit {
+    pub fn dispatch<F, Fut>(
+        self,
+        original: OriginalEffect,
+        deadline: Instant,
+        work: F,
+    ) -> EffectTicket
+    where
+        F: FnOnce(OriginalEffect) -> Fut + Send + 'static,
+        Fut: Future<Output = EffectOutcome> + Send + 'static,
+    {
+        self.start(original, deadline, move |issue| async move {
+            if !issue.issuance.enter(deadline) {
+                return EffectOutcome::NotApplied("stopped before worker entry".into());
+            }
+            let result = work(issue.issuance.original.clone()).await;
+            drop(issue);
+            result
+        })
+    }
+
+    /// Holds the execution slot through a synchronous Store or file call, even
+    /// when its async waiter times out. A running blocking task cannot be aborted.
+    pub fn dispatch_blocking<F>(
+        self,
+        original: OriginalEffect,
+        deadline: Instant,
+        work: F,
+    ) -> EffectTicket
+    where
+        F: FnOnce(OriginalEffect) -> EffectOutcome + Send + 'static,
+    {
+        self.start(original, deadline, move |issue| async move {
+            tokio::task::spawn_blocking(move || {
+                // A queued blocking job might receive its thread after the
+                // original deadline. Prevent first physical entry in that case.
+                if !issue.issuance.enter(deadline) {
+                    return EffectOutcome::NotApplied("stopped before blocking entry".into());
+                }
+                let result = work(issue.issuance.original.clone());
+                drop(issue);
+                result
+            })
+            .await
+            .unwrap_or_else(|_| EffectOutcome::Unknown("blocking worker stopped".into()))
+        })
+    }
+
+    fn start<F, Fut>(self, original: OriginalEffect, deadline: Instant, work: F) -> EffectTicket
+    where
+        F: FnOnce(RunningEffect) -> Fut + Send + 'static,
+        Fut: Future<Output = EffectOutcome> + Send + 'static,
+    {
+        let issuance = Arc::new(Issuance {
+            entry: AtomicU8::new(RESERVED),
+            original,
+            effect: self.effect,
+            cancel: self.cancel.clone(),
+            _permit: self,
+        });
+        let (sender, result) = watch::channel(None);
+        let mut delivery = Delivery {
+            sender: Some(sender),
+            issuance: issuance.clone(),
+        };
+        let worker = issuance.clone();
+        tokio::spawn(async move {
+            // Explicit preflight also covers deadlines that expired before the
+            // task's first poll. Timers may only wake on the next clock tick.
+            if worker.cancel.is_cancelled() || Instant::now() >= deadline {
+                delivery.finish(EffectOutcome::NotApplied(
+                    "stopped before worker entry".into(),
+                ));
+                return;
+            }
+            let result = tokio::select! {
+                biased;
+                _ = worker.cancel.cancelled() => Err("cancelled"),
+                _ = sleep_until(deadline) => Err("deadline elapsed"),
+                outcome = async {
+                    match RunningEffect::admit(worker.clone()).await {
+                        Some(running) => work(running).await,
+                        None => EffectOutcome::NotApplied("bulk execution closed".into()),
+                    }
+                } => Ok(outcome),
+            };
+            let outcome = result.unwrap_or_else(|reason| worker.interrupt(reason));
+            delivery.finish(outcome);
+        });
+        EffectTicket { issuance, result }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::pending, sync::atomic::AtomicBool, time::Duration};
+    use tokio::sync::oneshot;
+
+    const CUT: Effect = Effect::CoreCompareAndPublishOriginal;
+    const BULK: Effect = Effect::BulkVerifyReservedGeneration;
+
+    fn identity() -> OriginalEffect {
+        OriginalEffect::new("record-1", "effect-7", "attempt-2")
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    #[tokio::test]
+    async fn expired_or_cancelled_before_entry_cannot_call_worker() {
+        let executor = EffectExecutor::new(2, 0, 0);
+        for expired in [true, false] {
+            let called = Arc::new(AtomicBool::new(false));
+            let observed = called.clone();
+            let at = if expired { Instant::now() } else { deadline() };
+            let ticket =
+                executor
+                    .try_reserve(CUT)
+                    .unwrap()
+                    .dispatch(identity(), at, move |_| async move {
+                        observed.store(true, Ordering::Release);
+                        EffectOutcome::Applied("cut".into())
+                    });
+            if !expired {
+                ticket.cancel();
+            }
+            let result = ticket.completion().await;
+            assert_eq!(result.outcome.kind(), EffectOutcomeKind::NotApplied);
+            assert_eq!(result.original, identity());
+            assert_eq!(result.effect, CUT);
+            assert!(!called.load(Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_waiter_can_rejoin_an_original_uncertain_completion() {
+        let executor = EffectExecutor::new(1, 0, 0);
+        let (entered, entry) = oneshot::channel();
+        let permit = executor.try_reserve(CUT).unwrap();
+        let ticket = permit.dispatch(identity(), deadline(), move |original| async move {
+            assert_eq!(original, identity());
+            entered.send(()).unwrap();
+            pending().await
+        });
+        entry.await.unwrap();
+        let reader = ticket.clone();
+        let waiter = tokio::spawn(async move { reader.completion().await });
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        ticket.cancel();
+        let completed = ticket.completion().await;
+        assert_eq!(completed.outcome.kind(), EffectOutcomeKind::Unknown);
+        assert_eq!(ticket.completion().await, completed);
+        assert!(
+            executor.try_reserve(CUT).is_err(),
+            "receipt still occupies its reserved slot"
+        );
+        drop(ticket);
+        assert!(executor.try_reserve(CUT).is_ok());
+    }
+
+    #[tokio::test]
+    async fn shutdown_settles_original_workers_and_allows_restriction() {
+        let executor = EffectExecutor::new(2, 0, 1);
+        let before_entry = executor.try_reserve(CUT).unwrap();
+        let (started, entered) = oneshot::channel();
+        let active = executor.try_reserve(CUT).unwrap().dispatch(
+            identity(),
+            deadline(),
+            move |_| async move {
+                started.send(()).unwrap();
+                pending().await
+            },
+        );
+        entered.await.unwrap();
+        executor.begin_shutdown();
+        let refused = before_entry.dispatch(identity(), deadline(), |_| async {
+            panic!("ordinary work started during shutdown")
+        });
+        assert!(executor.try_reserve(CUT).is_err());
+        assert_eq!(
+            active.completion().await.outcome.kind(),
+            EffectOutcomeKind::Unknown
+        );
+        assert_eq!(
+            refused.completion().await.outcome.kind(),
+            EffectOutcomeKind::NotApplied
+        );
+        let fence = executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .unwrap()
+            .dispatch(identity(), deadline(), |_| async {
+                EffectOutcome::Applied("fenced".into())
+            });
+        assert_eq!(
+            fence.completion().await.outcome.kind(),
+            EffectOutcomeKind::Applied
+        );
+    }
+
+    #[tokio::test]
+    async fn evidence_must_reference_an_actual_witness() {
+        let executor = EffectExecutor::new(1, 0, 0);
+        for id in [String::new(), "x".repeat(129)] {
+            let ticket = executor.try_reserve(CUT).unwrap().dispatch(
+                identity(),
+                deadline(),
+                move |_| async move { EffectOutcome::Applied(id) },
+            );
+            assert_eq!(
+                ticket.completion().await.outcome.kind(),
+                EffectOutcomeKind::Unknown
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_panic_after_entry_leaves_a_correlated_unknown() {
+        let executor = EffectExecutor::new(1, 0, 0);
+        let ticket =
+            executor
+                .try_reserve(CUT)
+                .unwrap()
+                .dispatch(identity(), deadline(), |_| async {
+                    panic!("intentional worker loss after native entry")
+                });
+        let result = ticket.completion().await;
+        assert_eq!(result.original, identity());
+        assert_eq!(result.outcome.kind(), EffectOutcomeKind::Unknown);
+    }
+
+    #[tokio::test]
+    async fn bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts() {
+        let executor = EffectExecutor::new(1, 1, 1);
+        let ordinary = executor.try_reserve(CUT).unwrap();
+        let bulk = executor.try_reserve(BULK).unwrap();
+        assert!(executor.try_reserve(CUT).is_err());
+        assert!(executor.try_reserve(BULK).is_err());
+        let cleanup = executor
+            .try_reserve_restrictive(Effect::ExecutorJoinSession)
+            .unwrap();
+        let bulk_cleanup = executor
+            .try_reserve_restrictive(Effect::BulkDiscardOwnedGeneration)
+            .unwrap();
+        let fence = executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .unwrap();
+        let ticket = fence.dispatch(identity(), deadline(), |_| async {
+            EffectOutcome::Applied("fenced".into())
+        });
+        assert_eq!(
+            ticket.completion().await.outcome,
+            EffectOutcome::Applied("fenced".into())
+        );
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_err());
+        drop((ordinary, bulk, cleanup, bulk_cleanup, ticket));
+        assert!(executor
+            .try_reserve_restrictive(Effect::AuthorityFenceSession)
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run() {
+        let executor = EffectExecutor::new(1, 6, 2);
+        let process = Arc::new(Semaphore::new(2));
+        let tenant = Arc::new(Semaphore::new(1));
+        let other = Arc::new(Semaphore::new(1));
+        let (started, entered) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let upload = executor
+            .try_reserve(BULK)
+            .unwrap()
+            .with_bulk_workers(process.clone(), tenant.clone())
+            .dispatch(identity(), deadline(), move |_| async move {
+                started.send(()).unwrap();
+                held.await.unwrap();
+                EffectOutcome::Applied("digest".into())
+            });
+        entered.await.unwrap();
+        let (cleanup_started, mut cleanup_entered) = oneshot::channel();
+        let cleanup = executor
+            .try_reserve_restrictive(Effect::BulkDiscardOwnedGeneration)
+            .unwrap()
+            .with_bulk_workers(process.clone(), tenant.clone())
+            .dispatch(identity(), deadline(), move |_| async move {
+                cleanup_started.send(()).unwrap();
+                EffectOutcome::Applied("original-generation-discarded".into())
+            });
+        let fence = executor
+            .try_reserve_restrictive(Effect::AuthorityFenceArtifact)
+            .unwrap()
+            .dispatch(identity(), deadline(), |_| async {
+                EffectOutcome::Applied("withdrawn".into())
+            });
+        assert_eq!(
+            fence.completion().await.outcome.kind(),
+            EffectOutcomeKind::Applied
+        );
+        let other_upload = executor
+            .try_reserve(BULK)
+            .unwrap()
+            .with_bulk_workers(process.clone(), other.clone())
+            .dispatch(identity(), deadline(), |_| async {
+                EffectOutcome::Applied("other-digest".into())
+            });
+        assert_eq!(
+            other_upload.completion().await.outcome.kind(),
+            EffectOutcomeKind::Applied
+        );
+        assert_eq!(tenant.available_permits(), 0);
+        assert_eq!(process.available_permits(), 1);
+        assert!(matches!(
+            cleanup_entered.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        release.send(()).unwrap();
+        assert_eq!(
+            upload.completion().await.outcome.kind(),
+            EffectOutcomeKind::Applied
+        );
+        cleanup_entered.await.unwrap();
+        assert_eq!(
+            cleanup.completion().await.outcome.kind(),
+            EffectOutcomeKind::Applied
+        );
+        assert_eq!(tenant.available_permits(), 1);
+        assert_eq!(process.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_blocking_io_keeps_its_physical_slot_until_the_call_returns() {
+        let executor = EffectExecutor::new(0, 1, 0);
+        let (entered, entry) = oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let quota = Arc::new(Semaphore::new(1));
+        let permit = executor
+            .try_reserve(BULK)
+            .unwrap()
+            .with_scope_permits(vec![quota.clone().try_acquire_owned().unwrap()]);
+        let ticket = permit.dispatch_blocking(identity(), deadline(), move |_| {
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            EffectOutcome::Applied("original-upload-digest".into())
+        });
+        entry.await.unwrap();
+        ticket.cancel();
+        assert_eq!(
+            ticket.completion().await.outcome.kind(),
+            EffectOutcomeKind::Unknown
+        );
+        drop(ticket);
+        assert!(executor.try_reserve(BULK).is_err());
+        assert_eq!(
+            quota.available_permits(),
+            0,
+            "active physical worker retained tenant quota"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if executor.try_reserve(BULK).is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("original blocking slot released on worker exit");
+        assert_eq!(quota.available_permits(), 1);
+    }
+
+    #[test]
+    fn cancelled_blocking_job_waiting_for_a_thread_is_definitely_unsubmitted() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, held) = std::sync::mpsc::channel();
+            let (started, parked) = oneshot::channel();
+            let held_thread = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+            parked.await.unwrap();
+            let executor = EffectExecutor::new(0, 1, 0);
+            let physical = Arc::new(AtomicBool::new(false));
+            let called = physical.clone();
+            let ticket = executor.try_reserve(BULK).unwrap().dispatch_blocking(
+                identity(),
+                deadline(),
+                move |_| {
+                    called.store(true, Ordering::Release);
+                    EffectOutcome::Applied("unexpected".into())
+                },
+            );
+            tokio::task::yield_now().await;
+            ticket.cancel();
+            assert_eq!(
+                ticket.completion().await.outcome.kind(),
+                EffectOutcomeKind::NotApplied
+            );
+            release.send(()).unwrap();
+            held_thread.await.unwrap();
+            // Queue a sentinel behind the cancelled blocking job.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert!(!physical.load(Ordering::Acquire));
+        });
+    }
+}

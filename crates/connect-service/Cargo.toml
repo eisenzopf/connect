@@ -12,6 +12,7 @@ memory-diagnostics = ["test-support", "dep:rvoip-infra-common", "rvoip-infra-com
 test-support = ["connect-store/test-support", "rvoip-core/test-support", "rvoip-uctp/test-support", "rvoip-sip/test-hooks"]
 
 [dependencies]
+connect-orchestration = { path = "../connect-orchestration" }
 arc-swap.workspace = true
 rvoip-infra-common = { path = "../../.deps/rvoip/crates/foundation/infra-common", optional = true }
 connect-protocol.workspace = true

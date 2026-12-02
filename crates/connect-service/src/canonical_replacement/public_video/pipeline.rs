@@ -218,7 +218,7 @@ impl Runtime {
                 p.pre_cut_bridge_plan()?.clone()
             } else {
                 let (roles, plan) = super::super::projection::read(
-                    &self.role_projection,
+                    &root.role_projection,
                     &self.stop,
                     until,
                     || async {
@@ -262,7 +262,7 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     let (roles, i) = super::super::projection::read(
-                        &self.role_projection,
+                        &root.role_projection,
                         &self.stop,
                         until,
                         || async {
@@ -311,7 +311,7 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     let (roles, i) = super::super::projection::read(
-                        &self.role_projection,
+                        &root.role_projection,
                         &self.stop,
                         until,
                         || async {
@@ -397,7 +397,7 @@ impl Runtime {
                 return Err(Error::forbidden());
             }
             let (roles, ()) = super::super::projection::read(
-                &self.role_projection,
+                &root.role_projection,
                 &self.stop,
                 until,
                 || async {
@@ -558,7 +558,7 @@ impl Runtime {
                         let (roles, authority) = tokio::select! { biased;
                             _ = cancel.cancelled() => return Err(Error::forbidden()),
                             read = super::super::projection::read(
-                                &self.role_projection, &self.stop, root.deadline,
+                                &root.role_projection, &self.stop, root.deadline,
                                 || self.continuation_read_once(root, started, Phase::FreezeVideo(plan.clone())),
                             ) => read?,
                         };

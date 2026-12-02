@@ -1,6 +1,7 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
 mod control_work;
+mod role_scopes;
 mod guarded_media;
 #[cfg(test)]
 mod packet_observers;
@@ -61,6 +62,7 @@ pub struct CanonicalRuntimeSnapshot {
     pub replacement_preparations: usize,
 }
 pub(crate) struct Runtime {
+    pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
     // Lifecycle custody only; media readers never take this mutex.
     pub(crate) media_authorization_watcher: Mutex<Option<connect_store::MediaAuthorizationWatcher>>,
     pub(crate) native_egress: Mutex<Option<NativeMediaExecutor>>,
@@ -106,7 +108,7 @@ pub(crate) struct Runtime {
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
     pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
     pub(crate) media: Arc<crate::canonical_media::Policy>,
-    pub(crate) role_projection: tokio::sync::Mutex<()>,
+    pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
     pub(crate) consultation_returns: Mutex<
         std::collections::BTreeMap<String, Arc<connect_store::NativeConsultationReturnApplied>>,
@@ -123,10 +125,16 @@ pub(crate) struct Runtime {
     pub(crate) consultation_audiences:
         Mutex<std::collections::BTreeMap<String, crate::canonical_consultation::AppliedAudience>>,
 }
-struct Retirement(tokio_util::sync::CancellationToken);
+struct Retirement {
+    stop: tokio_util::sync::CancellationToken,
+    owners: Weak<crate::orchestration_owner::ControlOwners>,
+}
 impl connect_store::RuntimeRetirementSignal for Retirement {
     fn retire(&self) {
-        self.0.cancel();
+        if let Some(owners) = self.owners.upgrade() {
+            owners.begin_shutdown();
+        }
+        self.stop.cancel();
     }
 }
 impl Runtime {
@@ -253,7 +261,11 @@ impl Runtime {
                 .get()
                 .is_some_and(|host| host.adapter().is_connection_live(id))
     }
+    #[cfg(test)]
     pub(crate) fn new(store: Arc<connect_store::Store>) -> Result<Arc<Self>> {
+        Self::with_control_owners(store, Arc::new(crate::orchestration_owner::ControlOwners::default()))
+    }
+    pub(crate) fn with_control_owners(store: Arc<connect_store::Store>, control_owners: Arc<crate::orchestration_owner::ControlOwners>) -> Result<Arc<Self>> {
         let limits = store.limits();
         if limits.participants > 256 || limits.connections > 512 {
             return Err(Error::new(
@@ -326,10 +338,11 @@ impl Runtime {
         }
         let stop = tokio_util::sync::CancellationToken::new();
         let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> =
-            Arc::new(Retirement(stop.clone()));
+            Arc::new(Retirement { stop: stop.clone(), owners: Arc::downgrade(&control_owners) });
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {
+            control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),
             guarded_media,
@@ -359,7 +372,7 @@ impl Runtime {
             media: crate::canonical_media::Policy::new(store.clone(), limits.connections),
             physical: Mutex::new(vec![]),
             capacity: limits.connections,
-            role_projection: tokio::sync::Mutex::new(()),
+            role_scopes: role_scopes::RoleScopes::new(limits.connections),
             role_projections: std::sync::atomic::AtomicUsize::new(0),
             consultation_returns: Mutex::new(Default::default()),
             handoffs: Mutex::new(Default::default()),

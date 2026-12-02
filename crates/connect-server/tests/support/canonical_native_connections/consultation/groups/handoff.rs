@@ -289,6 +289,14 @@ async fn handoff_case_with_control(
         sh,
         th,
     } = running;
+    // Hold the actual projection mutex of a disjoint Session through the direct
+    // native handoff and the subsequent decoded audio probes.
+    #[cfg(feature = "test-support")]
+    let _held_other_session = if sdk_algorithm.is_none() && !initial_activation {
+        Some(f.server.service.hold_canonical_roles_for_test("cos03-held-other-session").await.unwrap())
+    } else {
+        None
+    };
     let mut browser_control = if let Some(setup) = browser_setup {
         Some(browser_recovery::Worker::start(&f, setup).await)
     } else {
@@ -645,7 +653,7 @@ async fn handoff_case_with_control(
         let roles = f
             .server
             .service
-            .hold_canonical_roles_for_test()
+            .hold_canonical_roles_for_test(&command.session_id)
             .await
             .unwrap();
         let mut probe =

@@ -184,12 +184,9 @@ impl ParticipantControlLease for Projection {
 impl Policy {
     fn unchanged_native_role_hint(
         &self,
-        id: &ConnectionId,
+        entry: &Connection,
         core: &rvoip_core::Orchestrator,
     ) -> ParticipantResult<bool> {
-        let Ok(entry) = self.entry(id) else {
-            return Ok(false);
-        };
         let Ok(Some(role)) = self.store.try_native_session_role_hint(&entry.origin) else {
             return Ok(false);
         };
@@ -289,37 +286,27 @@ impl Runtime {
         let _ = self.try_reconcile_connection_role(id).await;
     }
     async fn try_reconcile_connection_role(&self, id: &ConnectionId) -> bool {
-        let Ok(_serial) = self.role_projection.try_lock() else {
-            return false;
-        };
-        match self.media.unchanged_native_role_hint(id, &self.core) {
-            Ok(true) => return true,
-            Ok(false) => {}
-            Err(_) => return false, // Busy cannot complete this observed generation.
-        }
-        // The unchanged-role poll needs only the actual current source's read.
-        let probe = if let Ok(entry) = self.media.entry(id) {
+        let lock_session = |session: &str| self.role_scopes.session(session).ok()?.try_lock_owned().ok();
+        // Pin the exact source's Session before observing the role or mutating its scene.
+        let (_serial, probe) = if let Ok(entry) = self.media.entry(id) {
+            let Some(serial) = lock_session(entry.origin.session_id()) else { return false; };
+            match self.media.unchanged_native_role_hint(&entry, &self.core) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(_) => return false,
+            }
             let Ok(read) = self.media.store.try_native_media_read(&entry.origin, None) else {
                 return false;
             };
-            if !read.current() {
-                return false;
-            }
-            native_facts(read.target())
+            if !read.current() { return false; }
+            (serial, native_facts(read.target()))
         } else {
-            let Ok(Some(entry)) = self.media.telephone_target(id) else {
-                return false;
-            };
-            let Some(origin) = entry.established_origin() else {
-                return false;
-            };
-            let Ok(read) = self.media.store.try_telephone_media_read(origin) else {
-                return false;
-            };
-            if !read.current() {
-                return false;
-            }
-            phone_facts(&read)
+            let Ok(Some(entry)) = self.media.telephone_target(id) else { return false; };
+            let Some(origin) = entry.established_origin() else { return false; };
+            let Some(serial) = lock_session(&origin.snapshot().session_id) else { return false; };
+            let Ok(read) = self.media.store.try_telephone_media_read(origin) else { return false; };
+            if !read.current() { return false; }
+            (serial, phone_facts(&read))
         };
         let sid = SessionId::from_string(probe.session.clone());
         let pid = ParticipantId::from_string(probe.participant.clone());

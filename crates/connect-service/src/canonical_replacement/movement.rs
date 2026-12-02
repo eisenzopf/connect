@@ -457,7 +457,7 @@ impl Runtime {
                 } else {
                     root.deadline.min(until)
                 };
-                super::projection::read(&self.role_projection, &self.stop, until, || async {
+                super::projection::read(&root.role_projection, &self.stop, until, || async {
                     if let Some(projection) = &successor_projection {
                         adoption
                             .capture_committed_projection(projection.clone(), prefer_pending_unary)

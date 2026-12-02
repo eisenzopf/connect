@@ -2418,7 +2418,7 @@ async fn representative_with_algorithm(
                     let probes=records.iter().map(|record|f.server.service.arm_canonical_preparation_registry_probe_for_test(
                         &format!("allocation-wait:{record}")).unwrap()).collect::<Vec<_>>();
                     let entered=CancellationToken::new();
-                    let held=timeout_at(move_cutoff,f.server.service.with_canonical_replacement_coordinator_for_test(|| async {
+                    let held=timeout_at(move_cutoff,f.server.service.with_canonical_replacement_coordinator_for_test(&[sessions[0].id().as_str(),sessions[1].id().as_str()],|| async {
                         phase_timing("coordinator-held",began,Some(round),None);
                         entered.cancel();
                         timeout_at(move_cutoff,async {
