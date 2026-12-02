@@ -202,3 +202,18 @@ choice and its `approval_reference`; `specification_status` remains `pending-cos
 until the exact contract is written. Marking it `complete` requires a repository
 `specification_reference` and an accepted independent `specification_review` naming
 its author, reviewer and review date. Neither milestone supplies runtime evidence.
+
+
+## Contract investigation and detailed implementation
+
+The [contract audit](connect-orchestration-contract-audit.html) fingerprints all 168 audited contract artifacts and preserves all 207 UCTP clause IDs. The [implementation specification](connect-orchestration-implementation-details.html) records proposed transition rules, wire-profile drafts, native boundaries, source modules, implementation tasks and failure injections. These are source/design records, not runtime qualification. Broad prose-section candidate mappings are labelled; independent rule/writer review remains explicit.
+
+Regenerate and check these documentation artifacts locally:
+
+```sh
+python3 scripts/render-orchestration-contract-audit.py
+python3 scripts/check-orchestration-contract-audit.py
+python3 -m unittest discover -s scripts/tests -p 'test_orchestration*.py'
+```
+
+Use `--source /absolute/path/to/audited-worktree` on the audit checker to recheck receipt hashes and excerpts against the frozen implementation source. It does not build or run product tests. The source worktree and documentation main baseline intentionally differ; the 32 contract deltas require explicit reconciliation before runtime migration.

@@ -126,7 +126,11 @@ def validate(root, data):
             need(bool(d.get('approval_reference')) and bool(d.get('approved_at')) and d.get('approved_by') == 'owner', 'Approved decision lacks owner record: ' + d['id'])
             if d.get('approval_reference'):
                 safe_file(root, d['approval_reference'])
-        need(d.get('specification_status') in ('pending-cos-01', 'complete'), 'Invalid specification status: ' + d['id'])
+        need(d.get('specification_status') in ('pending-cos-01', 'drafted-awaiting-review', 'complete'), 'Invalid specification status: ' + d['id'])
+        if d.get('specification_status') == 'drafted-awaiting-review':
+            need(bool(d.get('specification_reference')), 'Missing drafted specification: ' + d['id'])
+            if d.get('specification_reference'):
+                safe_file(root, d['specification_reference'])
         if d.get('specification_status') == 'complete':
             review = d.get('specification_review') or {}
             need(bool(d.get('specification_reference')), 'Missing specification reference: ' + d['id'])

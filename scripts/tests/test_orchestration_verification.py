@@ -166,8 +166,13 @@ class VerificationChecks(unittest.TestCase):
 
     def test_specification_completion_requires_review_and_reference(self):
         self.data['verification']['readiness_decisions'][0]['specification_status'] = 'complete'
+        self.data['verification']['readiness_decisions'][0]['specification_reference'] = None
         self.assert_rejected('Missing specification reference')
         self.assert_rejected('Missing independent specification review')
+
+    def test_draft_requires_real_specification(self):
+        self.data['verification']['readiness_decisions'][0]['specification_reference'] = None
+        self.assert_rejected('Missing drafted specification')
 
     def test_orphan_evidence_rejected(self):
         r, _ = self.seed_verified_fixture()

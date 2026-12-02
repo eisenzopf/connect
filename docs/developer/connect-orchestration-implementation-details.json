@@ -1,0 +1,1219 @@
+{
+  "format": "connect/orchestration-implementation-details/1",
+  "status": "draft-for-contract-review-not-runtime-implementation",
+  "audited_product_commit": "725b8a5ea266bdc562a82aa018902c515758689c",
+  "design": "connect-voip3-uctp-design.html",
+  "audit": "connect-orchestration-contract-audit.json",
+  "tracker": "connect-orchestration-state-machine-plan.json",
+  "approved_decisions": [
+    "VC-D03",
+    "VC-D04",
+    "VC-D08"
+  ],
+  "architecture": {
+    "owner": "One semantic owner per tenant/Conversation incarnation, serialized short decision turns. Session and Connection work uses scoped conflict footprints within that owner; independent Conversations may execute in parallel. This is a logical authority boundary, not one global mutex.",
+    "reducer": "Versioned composed statechart consumes typed Command/Event and immutable current model; returns NextState + bounded EffectSpecs. No await, SQL, network, codecs, filesystem, packet inspection or unbounded collection walk in a decision turn.",
+    "executor": "Bounded asynchronous workers hold original effect custody; they return Applied(witness), NotApplied(reason), or Unknown(recovery_handle). The executor does not make business decisions. Native protocol submachines stay in adapters.",
+    "media": "Adapters/Core process frames, packets, clock mapping, jitter, feedback and pacing on installed media handles. Local epoch/expiry checks may reject revoked work; they never wait for an owner mailbox, Store, journal, notifier or global registry. Publication is a bounded physical synchronization boundary.",
+    "statechart": "Reviewable YAML declares states, regions, event and guard/effect symbol IDs, transitions, timeouts, conflict footprints and contract references. Typed Rust guard/effect implementations and schema validation are still required. No arbitrary scripts/SQL in YAML. Model hash and version are pinned for operation lifetime.",
+    "durability": "Journal is authoritative for logical intent and settled outcomes. Reserved runtime witness owns facts between physical publication and journal settlement. Neither lost metadata nor a timeout permits inventing a second operation or pretending an unknown physical effect failed. Ephemeral process loss has an explicit ended/unknown scope; durable cross-host recovery is separate."
+  },
+  "typed_interfaces": [
+    {
+      "type": "CommandContext",
+      "fields": [
+        "tenant_id",
+        "principal_id + authenticated ingress identity",
+        "conversation_id / owner_incarnation",
+        "operation_id + normalized_intent_digest",
+        "expected resource revisions",
+        "current credential/grant context",
+        "model_version + model_digest"
+      ],
+      "rule": "Participant IDs, provider metadata and model-generated actions never supply authority. Envelope ID changes on retry; logical operation ID does not."
+    },
+    {
+      "type": "ResourceFootprint",
+      "fields": [
+        "Conversation lifecycle",
+        "Participant membership epoch / role scope",
+        "Session topology revision",
+        "Connection incarnation / generation",
+        "Stream revision / codec binding",
+        "Artifact upload generation",
+        "specific capability dependencies"
+      ],
+      "rule": "Read-set and write-set are explicit. No blanket Session revision invalidates unchanged media. Two effects with conflicting physical resources serialize or return conflict; nonconflicting effects proceed independently."
+    },
+    {
+      "type": "EffectSpec",
+      "fields": [
+        "effect_id derived from original operation + stable slot",
+        "attempt_id",
+        "kind and immutable typed arguments",
+        "prerequisite witness IDs",
+        "absolute deadline",
+        "capacity reservation",
+        "cancellation token",
+        "exact authority/publication generation",
+        "reconciliation method"
+      ],
+      "rule": "Reserve capacity before irreversible work. Backpressure refuses/defer new work before submission; it never drops a completion needed to recover a published effect."
+    },
+    {
+      "type": "EffectOutcome",
+      "fields": [
+        "effect_id / attempt_id / owner_incarnation",
+        "Applied + exact native witness OR NotApplied + reason OR Unknown + custody handle",
+        "source generation / sequence for native callback",
+        "observed_at monotonic local runtime time"
+      ],
+      "rule": "Duplicate outcomes are idempotent. Stale completion may trigger cleanup of its own resources but cannot mutate current ownership. A timeout after submission is Unknown unless the adapter proves NotApplied."
+    },
+    {
+      "type": "MediaBinding",
+      "fields": [
+        "exact source and receiver incarnations",
+        "selected source generation",
+        "stream/codec revision",
+        "immutable permitted audience",
+        "local revocation/expiry handles",
+        "native writer and receiver ownership",
+        "clock mapping provenance"
+      ],
+      "rule": "Install complete bindings before selecting them. No lazy SQL enrollment on first packet. Currentness checks are nonblocking and tied to actual affected permissions."
+    }
+  ],
+  "contract_profiles": [
+    {
+      "id": "VC-D03",
+      "proposed_profile": "connect-receiver-overlap/2 (new profile name proposed, not installed)",
+      "scope": "Authorized replacement/handoff; not a mandate that SIP expose browser decoder evidence.",
+      "fields": {
+        "Preparation": [
+          "operation_id",
+          "candidate_connection_id",
+          "source_connection_id",
+          "source_generation",
+          "target_generation",
+          "required_tracks[{stream_id,stream_revision,medium,codec_binding}]",
+          "challenge_nonce",
+          "expires_at",
+          "overlap_policy_id"
+        ],
+        "Readiness": [
+          "original operation and challenge",
+          "exact candidate/native incarnation",
+          "per-track observation kind",
+          "decoded audio samples / decoded video keyframe where endpoint supports that evidence",
+          "observed stream generation and codec binding"
+        ],
+        "PublicationWitness": [
+          "effect_id",
+          "publication_id",
+          "owner_incarnation",
+          "old/new exact graph revisions",
+          "selected_source_generation",
+          "installed receiving set",
+          "actual monotonic published_at",
+          "old_receive_drain_deadline"
+        ]
+      },
+      "rules": [
+        "Negotiation and codec preparation are asynchronous; keep old permitted route active. Preparation alone never grants new audience access.",
+        "Current policy must explicitly authorize the private candidate receive edge before any predecode media is delivered. Quarantine candidate output until publication.",
+        "Required audio and video are separate predicates. A video-only handoff does not require invented audio, and an A/V handoff cannot silently skip audio.",
+        "An instrumented browser can prove decoded PCM and a keyframe. SIP can prove negotiated usable flow/attributed native feedback; it cannot claim remote decoded output absent an explicit endpoint mechanism. The test observer must measure what the adapter cannot. Unsupported readiness profiles are rejected before old route disruption.",
+        "After readiness, revalidate exact changed authority/revisions at one bounded native publication boundary. Atomically select the new source and install authorized old receive-only drain.",
+        "Drain lifetime starts at actual physical publication, never at request creation, SQLite Completed or receipt arrival. Earlier revocation/End wins; expiration never extends itself on duplicate notice.",
+        "Remove the old final-ordinal/post-F readiness requirement from the successor profile. Preserve stream lineage and source-clock mapping, not equality of clocks across machines.",
+        "After a possible cut, reconcile original witness. Never rollback by resurrecting stale old permissions. Before-cut failure leaves old usable route intact."
+      ],
+      "bounds": "Policy must declare finite preparation, readiness, receive-drain and reconciliation deadlines plus maximum simultaneous candidates; values are resolved into the run manifest before dispatch. Start with existing operation deadlines/capacity ceilings. New drain numeric default needs profile review; no inherited 5-second pre-cut bridge timer is silently reused.",
+      "replaces": [
+        "contracts/webrtc-public-video.md: activated/final-old-ordinal dependency",
+        "contracts/webrtc-public-video-precut-bridge.md: optional predecode as sole exception",
+        "contracts/device-replacement.md: conflicting final-cut sections"
+      ],
+      "validation": [
+        "ORCH-CONNECTION-PREPARE",
+        "ORCH-CONNECTION-CONFIRM",
+        "ORCH-REPLACE",
+        "ORCH-HANDOFF",
+        "ORCH-RETURN"
+      ]
+    },
+    {
+      "id": "VC-D04",
+      "proposed_profile": "connect-publication-receipt/1 (new explicitly negotiated payload profile)",
+      "scope": "Runtime notification recovery, separate from logical operation completion and receiver presentation.",
+      "fields": {
+        "Notice": [
+          "profile discriminator",
+          "operation_id",
+          "effect_id",
+          "publication_id",
+          "candidate_connection_id",
+          "target_generation",
+          "stream_revision_set_digest",
+          "notice_id",
+          "absolute_expiry"
+        ],
+        "Receipt": [
+          "profile discriminator",
+          "notice_id",
+          "publication_id",
+          "operation_id",
+          "target_generation",
+          "status=received"
+        ]
+      },
+      "rules": [
+        "Negotiate support through the capability/profile registry before reserving a publication. Do not silently reinterpret generic ack or every connection.ready. Proposed carrier: distinct typed payload variant on the existing authenticated readiness/notification exchange, reviewed with schemas and vectors.",
+        "Reserve original outbox slot and completion custody before physical cut. Capacity refusal is pre-cut and leaves old route.",
+        "Once applied, publish the exact witness and retrievable notice to runtime custody without awaiting terminal SQL. Same publication ID on retransmission; fresh signed envelope IDs.",
+        "Receipt validates authenticated original target, generation, expiry and current local permission. It acknowledges receipt only; a separate observation proves decoded/presented media.",
+        "Lost notice/receipt yields bounded retransmission or explicit expiry. Neither state invokes cut again nor restarts drain time.",
+        "Outbox overflow after a cut cannot discard the only witness; reservation guarantees settlement capacity. New operations get backpressure while recovery remains serviceable.",
+        "Reconciliation reads original custody; permission withdrawal denies recovery and fences affected edges. Terminal SQL lag stays pending/unknown metadata, not a media stop.",
+        "In-memory outbox is process-lifetime only. Durable crash recovery requires persisted original intent/fencing and native resource reconciliation; ephemeral deployments report loss honestly."
+      ],
+      "bounds": "notice expiry cannot exceed original operation/recovery policy; retry interval and jitter bounded by resolved profile; maximum pending notices and completion slots reserved per owner and tenant. Missing finite configuration is startup/profile validation failure.",
+      "replaces": [
+        "contracts/webrtc-public-video.md: final release only in Completed transaction",
+        "uncorrelated receiver_video_release interpreted as generalized publication acknowledgement"
+      ],
+      "validation": [
+        "ORCH-NOTIFY",
+        "ORCH-OPERATION",
+        "ORCH-REPLACE"
+      ]
+    },
+    {
+      "id": "VC-D08",
+      "proposed_profile": "Connect typed Message + authorized Artifact-reference profile",
+      "scope": "Messages, files, history, replies, audience, bytes and receipts across all SDKs.",
+      "fields": {
+        "MessageDraft": [
+          "msg_id optional",
+          "to",
+          "content_type",
+          "body",
+          "body_encoding",
+          "label",
+          "attachments as stable Artifact IDs",
+          "in_reply_to_msg optional"
+        ],
+        "Artifact metadata": [
+          "artifact_id",
+          "immutable declared size and SHA-256",
+          "content_type / filename per existing schema",
+          "upload generation and received offset",
+          "state",
+          "frozen audience and separate access/expiry policy"
+        ],
+        "History projection": [
+          "message fields under current/send-time audience",
+          "include_attachments=false: stable reference summaries (ID/type/size where authorized)",
+          "include_attachments=true: authorized expanded reference metadata; no embedded bytes or permanent public URLs",
+          "unavailable/forbidden reference status without leaking hidden file metadata"
+        ]
+      },
+      "rules": [
+        "U6-REQ-0154 URL delivery is explicitly resolved to stable Artifact references plus authenticated retrieval; do not claim literal URL-form compliance. U6-REQ-0152 include_attachments=false preserves authorized reference summaries; true expands authorized metadata, not bytes or inline content URLs. Preserve enough lawful reference identity to render an unavailable attachment.",
+        "Existing named begin/append/finish/delete/inspect/upload-link/download-link/link-append/link-get HTTP application operations remain explicit; do not invent a new UCTP envelope per chunk. Update exact OpenAPI contracts and SDK shape fixtures together.",
+        "Begin reserves capacity and freezes audience. Chunk retries preserve logical mutation and expected offset; conflicting bytes/metadata fail.",
+        "Finish reserves immutable upload generation, verifies exact size/hash off decision/SQL owner, then publishes Ready only if generation and current authority remain valid. Stale success disposes only its own temporary content.",
+        "Message acceptance checks all references Ready and accessible to allowed recipients; Message history visibility does not grant file retrieval, and file shares do not widen Message history.",
+        "Deletion/expiry/revocation during verification or download never resurrects Ready/access. Streaming download rechecks explicit local revocation/expiry boundaries without consulting media owners.",
+        "Plain text send is a convenience over the same full typed draft. Rust/TS/Python high-level Conversation APIs must expose typed messages and files, not only low-level legacy helpers.",
+        "Provider delivered/read evidence is per recipient/channel; read preference remains opt-in. Reply parent access is checked independently."
+      ],
+      "bounds": "Retain current defaults unless separately changed: 16 KiB message, 16 MiB file, 32 KiB chunk, 256 MiB aggregate artifact content (connect-protocol/src/lib.rs). All deployment overrides advertised and enforced consistently; bulk worker concurrency/memory also finite.",
+      "replaces": [
+        "unqualified literal upstream URL/history attachment interpretation"
+      ],
+      "validation": [
+        "ORCH-MESSAGE",
+        "ORCH-RECEIPT",
+        "ORCH-FILE-BEGIN",
+        "ORCH-FILE-CHUNK",
+        "ORCH-FILE-FINISH",
+        "ORCH-FILE-RETIRE"
+      ]
+    }
+  ],
+  "implementation_slices": [
+    {
+      "task_id": "COS-01",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical.rs",
+          "sha256": "efc2586345d41e1cbc6b237dd83829fb0d5151d56fe966c9370183f6c8d419b1"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_http.rs",
+          "sha256": "9a795124a1c295d690ddafdabf27bf7bfc73089cde10ff1be4f9fd625d8733c8"
+        },
+        {
+          "path": "crates/connect-protocol/src/application_api.rs",
+          "sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        },
+        {
+          "path": "crates/connect-server/src/canonical.rs",
+          "sha256": "3ca6a9f1cd346be5d128b6e4405073eb9c7475fd0ce934fe0c21652f6f24f152"
+        },
+        {
+          "path": "crates/connect-store/src/authority_writer_boundary.rs",
+          "sha256": "bc238cda422d0ba76837b885a4133b5b140b99229c92c37c7a00518a0b545dcf"
+        },
+        {
+          "path": "crates/connect-service/src/peer_authority.rs",
+          "sha256": "f8f6fb5cb6cc4361dd2fb82f8a274f7c4b0d26ba88c1ed99618025db5f206b6c"
+        },
+        {
+          "path": "crates/connect-store/src/authority_fences.rs",
+          "sha256": "727d686f24890790223bbb50ddbab4ad576290a3d941ccca4ab47c55034dc3c5"
+        }
+      ],
+      "proposed_changes": [
+        "Resolve CA-01\u201312 and each baseline delta in a contract manifest; distinguish normative requirements from historical evidence.",
+        "Replace schema34 ownership inventories with current source-bound command/event/writer registration.",
+        "Finalize D03/D04/D08 field schemas, discriminants, negotiated profile IDs and finite run configuration; reject unspecified bounds.",
+        "Freeze requirement\u2192transition/boundary\u2192production entry\u2192test assertion mapping, including tasks, record, expiry and admin exceptions."
+      ],
+      "retire_or_preserve": [
+        "Preserve source U6/G6/CO-R IDs; no renumbering to hide omissions."
+      ],
+      "focused_verification": [
+        "Schema/vector accept/refuse; reject missing owner, duplicate writer, unregistered event, unsupported profile and ambiguous clause resolution."
+      ],
+      "depends_on": [],
+      "status": "specified-not-implemented",
+      "owner": "/root",
+      "reviewer": "/root/integration_audit",
+      "title": "COS-01 \u00b7 Freeze the contract and complete wiring inventory"
+    },
+    {
+      "task_id": "COS-02",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_operations.rs",
+          "sha256": "a2b85f6152dce36bfb9a7d1457e0778f4f9d73ef3d8f9fa84053f058eac34c48"
+        },
+        {
+          "path": "crates/connect-store/src/operations/mod.rs",
+          "sha256": "76bc663752775445e8e33f4469403376d55d9bcbdefa0235141a70af92c61b43"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_sessions.rs",
+          "sha256": "4e2a48f9f1c9b581c4be3bec599f5f323f5807b2605c044f3de31d3fdbc2f901"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_handoff.rs",
+          "sha256": "406589a3a381721e2057c5be70d629a11617274f23f4edbf1050082796746f44"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation.rs",
+          "sha256": "0ea488ccc9a6fd694d05b4c4e6d59c730d490acde2d21ce3c4feeec7e6bbfe5a"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation_return.rs",
+          "sha256": "074c049b329665977698063d4238f1381ddbc7548a322efecfe221ffed7eb1e2"
+        },
+        {
+          "path": "crates/connect-store/src/session_lifecycle.rs",
+          "sha256": "1f408743159248169c12bc8b52e377f0aa08019d523ae4154275b4f2354a26ee"
+        }
+      ],
+      "proposed_changes": [
+        "Add typed reducer/model module to connect-service (or a dedicated internal crate only after dependency review); keep protocol types in connect-protocol.",
+        "Add reviewed YAML statecharts and symbol registry; compile/validate guard/effect references, state determinism, reachability, bounded effects and version hash.",
+        "Generate diagrams and transition/proof indices from the same model."
+      ],
+      "retire_or_preserve": [
+        "Existing pure validators remain reusable; semantic if/phase policy moves into reducer."
+      ],
+      "focused_verification": [
+        "Table-driven every legal transition; illegal/reordered/duplicate/stale events; deterministic replay; model/schema version mismatch."
+      ],
+      "depends_on": [
+        "COS-01"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/integration_audit",
+      "reviewer": "/root/ephemeral_store",
+      "title": "COS-02 \u00b7 Build the typed model and generated review artifacts"
+    },
+    {
+      "task_id": "COS-03",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_operations.rs",
+          "sha256": "a2b85f6152dce36bfb9a7d1457e0778f4f9d73ef3d8f9fa84053f058eac34c48"
+        },
+        {
+          "path": "crates/connect-store/src/operations/mod.rs",
+          "sha256": "76bc663752775445e8e33f4469403376d55d9bcbdefa0235141a70af92c61b43"
+        },
+        {
+          "path": "crates/connect-service/src/canonical.rs",
+          "sha256": "efc2586345d41e1cbc6b237dd83829fb0d5151d56fe966c9370183f6c8d419b1"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_http.rs",
+          "sha256": "9a795124a1c295d690ddafdabf27bf7bfc73089cde10ff1be4f9fd625d8733c8"
+        },
+        {
+          "path": "crates/connect-protocol/src/application_api.rs",
+          "sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        },
+        {
+          "path": "crates/connect-server/src/canonical.rs",
+          "sha256": "3ca6a9f1cd346be5d128b6e4405073eb9c7475fd0ce934fe0c21652f6f24f152"
+        }
+      ],
+      "proposed_changes": [
+        "Install bounded per-Conversation owner mailbox with fair independent owner scheduling.",
+        "Reserve conflict footprints and effect/outcome capacity; executor returns Applied/NotApplied/Unknown.",
+        "Make admission, cancellation, expiry, original-operation reconciliation and shutdown explicit events; no awaiting workers inside owner turn."
+      ],
+      "retire_or_preserve": [
+        "No global owner registry lock on packet path; registry creation/eviction off media."
+      ],
+      "focused_verification": [
+        "Hold SQL, network worker, codec prep and one owner; prove other Conversations progress and existing media continues. Saturate mailbox; prove bounded memory and completion/revocation still processed."
+      ],
+      "depends_on": [
+        "COS-02"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/ephemeral_store",
+      "reviewer": "/root/integration_audit",
+      "title": "COS-03 \u00b7 Install scoped control owners and asynchronous effect custody"
+    },
+    {
+      "task_id": "COS-04",
+      "current_files": [
+        {
+          "path": "crates/connect-store/src/authority_writer_boundary.rs",
+          "sha256": "bc238cda422d0ba76837b885a4133b5b140b99229c92c37c7a00518a0b545dcf"
+        },
+        {
+          "path": "crates/connect-service/src/peer_authority.rs",
+          "sha256": "f8f6fb5cb6cc4361dd2fb82f8a274f7c4b0d26ba88c1ed99618025db5f206b6c"
+        },
+        {
+          "path": "crates/connect-store/src/authority_fences.rs",
+          "sha256": "727d686f24890790223bbb50ddbab4ad576290a3d941ccca4ab47c55034dc3c5"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native_streams.rs",
+          "sha256": "c029dde524bc350f37c9c3e7964e0c9380ac9235f7545dbe9e5e3843534bf7b0"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native_subscriptions.rs",
+          "sha256": "9b0e4ce864066bda3abc43bec9931ddcc11ba3f4f0d0dfd227824fb9c019bb61"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media/packets.rs",
+          "sha256": "39fdb10d126bcbb0a9afb1e28dd4bdd5cfe4b4bae14de15ca7a9232465bbac86"
+        }
+      ],
+      "proposed_changes": [
+        "Build exact writer field-delta/invalidation table, including triggers, endpoint changes, grant expiry, task authority and administration.",
+        "Keep local route handles hot; preinstall every permitted route before use; restrict new authority validation to admission/state change.",
+        "Replace blanket suspend-and-reconcile for harmless/gain-only writes; retain immediate exact revocation/tightening fences.",
+        "Separate physical graph publication synchronization from durable metadata settlement."
+      ],
+      "retire_or_preserve": [
+        "Keep fail-closed current authorization; never solve contention by optimistic unauthorized media."
+      ],
+      "focused_verification": [
+        "Actual production writer barrier: bookkeeping/receipt/phase updates leave marked audio/video flowing; revocation stops only affected routes; rollback and re-add cannot resurrect epoch."
+      ],
+      "depends_on": [
+        "COS-01",
+        "COS-03"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/ephemeral_store",
+      "reviewer": "/root/mac_fixture_readiness",
+      "title": "COS-04 \u00b7 Make authority changes exact and independent of packet processing"
+    },
+    {
+      "task_id": "COS-05",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_sessions.rs",
+          "sha256": "4e2a48f9f1c9b581c4be3bec599f5f323f5807b2605c044f3de31d3fdbc2f901"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_handoff.rs",
+          "sha256": "406589a3a381721e2057c5be70d629a11617274f23f4edbf1050082796746f44"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation.rs",
+          "sha256": "0ea488ccc9a6fd694d05b4c4e6d59c730d490acde2d21ce3c4feeec7e6bbfe5a"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation_return.rs",
+          "sha256": "074c049b329665977698063d4238f1381ddbc7548a322efecfe221ffed7eb1e2"
+        },
+        {
+          "path": "crates/connect-store/src/session_lifecycle.rs",
+          "sha256": "1f408743159248169c12bc8b52e377f0aa08019d523ae4154275b4f2354a26ee"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement.rs",
+          "sha256": "4c35473ca72004746561a6ebb764e046ad72e1e62af5c654cf529f037dde90d2"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+          "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd"
+        },
+        {
+          "path": "crates/connect-service/src/telephone_replacement/continuation.rs",
+          "sha256": "455627dd6fb1a6e7ae34f918dc762730cf3cb086a03e2fcb8d739e368c6b510b"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native.rs",
+          "sha256": "4c50d0ae0ac92b5c4e988f4ac9d27ab6fe9e6f917dcc695fd686c5ceec416904"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_webrtc.rs",
+          "sha256": "967bd1619610d42a3967ee6439c2105b71499fa479b79edffe126835bfa87cde"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native_streams.rs",
+          "sha256": "c029dde524bc350f37c9c3e7964e0c9380ac9235f7545dbe9e5e3843534bf7b0"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native_subscriptions.rs",
+          "sha256": "9b0e4ce864066bda3abc43bec9931ddcc11ba3f4f0d0dfd227824fb9c019bb61"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media/packets.rs",
+          "sha256": "39fdb10d126bcbb0a9afb1e28dd4bdd5cfe4b4bae14de15ca7a9232465bbac86"
+        }
+      ],
+      "proposed_changes": [
+        "Implement one ordinary Native replacement/handoff through server public entry, new owner, executor, Rvoip staged resources and publication.",
+        "Use typed old/new bindings, actual per-track readiness and runtime notice recovery.",
+        "Wire public client polling/event projection without introducing a fixture-only control branch."
+      ],
+      "retire_or_preserve": [
+        "Old route remains during prepare; one selected public source after cut; exact old receive-only drain."
+      ],
+      "focused_verification": [
+        "Positive; held signaling/SQL; dropped publication notice; stale readiness; revoke before/after cut; original recovery; decoded receiver continuity and cleanup."
+      ],
+      "depends_on": [
+        "COS-02",
+        "COS-03",
+        "COS-04",
+        "COS-07A"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/integration_audit",
+      "reviewer": "/root/mac_fixture_readiness",
+      "title": "COS-05 \u00b7 Prove one complete Native handoff through the new owner"
+    },
+    {
+      "task_id": "COS-06",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_sessions.rs",
+          "sha256": "4e2a48f9f1c9b581c4be3bec599f5f323f5807b2605c044f3de31d3fdbc2f901"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_handoff.rs",
+          "sha256": "406589a3a381721e2057c5be70d629a11617274f23f4edbf1050082796746f44"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation.rs",
+          "sha256": "0ea488ccc9a6fd694d05b4c4e6d59c730d490acde2d21ce3c4feeec7e6bbfe5a"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_consultation_return.rs",
+          "sha256": "074c049b329665977698063d4238f1381ddbc7548a322efecfe221ffed7eb1e2"
+        },
+        {
+          "path": "crates/connect-store/src/session_lifecycle.rs",
+          "sha256": "1f408743159248169c12bc8b52e377f0aa08019d523ae4154275b4f2354a26ee"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement.rs",
+          "sha256": "4c35473ca72004746561a6ebb764e046ad72e1e62af5c654cf529f037dde90d2"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+          "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd"
+        },
+        {
+          "path": "crates/connect-service/src/telephone_replacement/continuation.rs",
+          "sha256": "455627dd6fb1a6e7ae34f918dc762730cf3cb086a03e2fcb8d739e368c6b510b"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native.rs",
+          "sha256": "4c50d0ae0ac92b5c4e988f4ac9d27ab6fe9e6f917dcc695fd686c5ceec416904"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_webrtc.rs",
+          "sha256": "967bd1619610d42a3967ee6439c2105b71499fa479b79edffe126835bfa87cde"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_membership.rs",
+          "sha256": "1f73e879f8ac130e37c1b2cc3fa82c76f9b4a78fd25d693cddf3d827e1f731dd"
+        },
+        {
+          "path": "crates/connect-store/src/membership.rs",
+          "sha256": "9b24934934dedb9590087aaa93471f2d7f24953e975c88b3fa3137a2cd9c2a53"
+        },
+        {
+          "path": "crates/connect-service/src/messages.rs",
+          "sha256": "9bb020772c9e90b46b99f32d8564214a4cc983a50e5ef21b64502f00ccc41c22"
+        },
+        {
+          "path": "crates/connect-store/src/messages.rs",
+          "sha256": "1ac20b068ed3faf296480b4c5526305649ccc475ad2805aa9ee979f211fdea93"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receipts.rs",
+          "sha256": "2d3255125b01fe55fbf9024b7b271da63447d52df62508ec2ec518aa3a6fe6fb"
+        },
+        {
+          "path": "crates/connect-store/src/artifacts.rs",
+          "sha256": "5aa4ce2552383e12cf677c76864293761ef101a600d60597d0d359211be49a62"
+        },
+        {
+          "path": "crates/connect-store/src/artifact_links.rs",
+          "sha256": "ccab3d55edbf11e99c431237f295b78f265c9ba9a3cf3900f55e481672bd0f07"
+        },
+        {
+          "path": "crates/connect-server/src/transports/artifact_http.rs",
+          "sha256": "e542d22e45a459635f0fa90e26428e8043c82abb3eb40241263cbc4d499c4bc6"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_records.rs",
+          "sha256": "db961fea64e0c95394d2dcdd2dccf0ecea5862f4755a1b7c9010eb8c515cf675"
+        },
+        {
+          "path": "crates/connect-service/src/record_context.rs",
+          "sha256": "7d3e79bc218fcc131baf8a8c20a455b58c43ecaa28e2b67047f43cda8c4a6390"
+        },
+        {
+          "path": "crates/connect-service/src/tasks.rs",
+          "sha256": "46459a571a3062ad231281e0d3398424741a0709b5f35c85a4d4d6c31def4739"
+        },
+        {
+          "path": "crates/connect-store/src/tasks/mod.rs",
+          "sha256": "a8f756519c371df03ebe44d093edda6705b7cf57bbe18b4722a5c9a41e7214fe"
+        }
+      ],
+      "proposed_changes": [
+        "Move replacement, participant handoff, consult/return, invitation, role/leave, upgrade/renegotiate, grace and End into composed rows.",
+        "Replace canonical_replacement, managed_final and telephone continuation business phase decisions with executor/native effect adapters.",
+        "Normalize callbacks with incarnation/generation; ensure new physical Connection is not a new logical Participant.",
+        "Implement typed message and Artifact lifecycle rows, exact provider effect custody and audience/receipt/reply rules.",
+        "Split hash/blob I/O from Store mutation; reserve immutable upload generation and compare-and-publish Ready.",
+        "Treat record/context/task work as bounded supporting effects with explicit authorization, not another communication owner."
+      ],
+      "retire_or_preserve": [
+        "SIP dialog and WebRTC negotiation submachines stay adapter-native; no duplicate Connect business policy there.",
+        "Retain current application extensions and default limits; ephemeral vs durable behavior explicit."
+      ],
+      "focused_verification": [
+        "Every action success/refusal/cancel/unknown; mixed media; private audience leakage probes; multiple devices; remote hangup; both race orders with original effects.",
+        "Duplicate chunk/finish, altered bytes, delete/revoke during hash, unavailable history references, slow blob and provider work while A/V flows; original uncertain provider action never resubmitted."
+      ],
+      "depends_on": [
+        "COS-05"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/integration_audit",
+      "reviewer": "/root/ephemeral_store",
+      "title": "COS-06 \u00b7 Migrate replacement, consult/return and the full lifecycle"
+    },
+    {
+      "task_id": "COS-07A",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_replacement.rs",
+          "sha256": "4c35473ca72004746561a6ebb764e046ad72e1e62af5c654cf529f037dde90d2"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+          "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd"
+        },
+        {
+          "path": "crates/connect-service/src/telephone_replacement/continuation.rs",
+          "sha256": "455627dd6fb1a6e7ae34f918dc762730cf3cb086a03e2fcb8d739e368c6b510b"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native.rs",
+          "sha256": "4c50d0ae0ac92b5c4e988f4ac9d27ab6fe9e6f917dcc695fd686c5ceec416904"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_webrtc.rs",
+          "sha256": "967bd1619610d42a3967ee6439c2105b71499fa479b79edffe126835bfa87cde"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media.rs",
+          "sha256": "6742df4fc1927c04ef806c02e1be352faa8530aa8d67f8b60153f7c3a9288616"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "sha256": "4afdc7f9a828468e381a649965a26afffb08b5776eecd1cc1f2190daa8c99a0e"
+        }
+      ],
+      "proposed_changes": [
+        "Specify readiness capability matrix for Native QUIC, WT, WebRTC and SIP.",
+        "Implement versioned receiver-overlap and publication-receipt adapter primitives plus local current fences.",
+        "Patch Rvoip through registered patches and source-lock digests; prepare transport/codecs off control owner."
+      ],
+      "retire_or_preserve": [
+        "RTP/RTCP/ICE/DTLS/SIP pacing/repair remain native; no fabricated decoded SIP proof."
+      ],
+      "focused_verification": [
+        "Hold actual adapter control lock while A/V and clock/feedback flow; native readiness failures; staged setup cancellation; sender and receiver generation mismatch; exact retirement."
+      ],
+      "depends_on": [
+        "COS-01",
+        "COS-03"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/mac_fixture_readiness",
+      "reviewer": "/root/integration_audit",
+      "title": "Minimum Core/Native receive-drain and publication primitives"
+    },
+    {
+      "task_id": "COS-07B",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_replacement.rs",
+          "sha256": "4c35473ca72004746561a6ebb764e046ad72e1e62af5c654cf529f037dde90d2"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+          "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd"
+        },
+        {
+          "path": "crates/connect-service/src/telephone_replacement/continuation.rs",
+          "sha256": "455627dd6fb1a6e7ae34f918dc762730cf3cb086a03e2fcb8d739e368c6b510b"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native.rs",
+          "sha256": "4c50d0ae0ac92b5c4e988f4ac9d27ab6fe9e6f917dcc695fd686c5ceec416904"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_webrtc.rs",
+          "sha256": "967bd1619610d42a3967ee6439c2105b71499fa479b79edffe126835bfa87cde"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media.rs",
+          "sha256": "6742df4fc1927c04ef806c02e1be352faa8530aa8d67f8b60153f7c3a9288616"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "sha256": "4afdc7f9a828468e381a649965a26afffb08b5776eecd1cc1f2190daa8c99a0e"
+        }
+      ],
+      "proposed_changes": [
+        "Extend the proven Core/Native primitives to WebRTC, WebTransport and SIP while preserving each native negotiation and feedback protocol.",
+        "Replace old final-ordinal video policy with exact generation/keyframe readiness and receiver overlap; update decoder startup and source clock lineage handling.",
+        "Audit all incoming/outgoing and feedback/repair paths for control waits, stale-route restoration and unbounded buffering; keep one selected source."
+      ],
+      "retire_or_preserve": [
+        "Remove duplicate adapter-level Connect lifecycle decisions; preserve codec/ICE/DTLS/SIP/RTP native state and honest transport-specific readiness evidence."
+      ],
+      "focused_verification": [
+        "Browser keyframe/audio proof, Native/WT/SIP flow proof as capabilities permit; delayed/missing track and repair during held signaling; source clock reset/generation/reorder; old receiver plays until readiness and exact bounded retirement."
+      ],
+      "depends_on": [
+        "COS-05",
+        "COS-07A"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/mac_fixture_readiness",
+      "reviewer": "/root/integration_audit",
+      "title": "Adapter parity, video frontier redesign and media repair"
+    },
+    {
+      "task_id": "COS-07",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical_replacement.rs",
+          "sha256": "4c35473ca72004746561a6ebb764e046ad72e1e62af5c654cf529f037dde90d2"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_replacement/continuation.rs",
+          "sha256": "1d821b27aa1f6a2501c8b9c9fdf6ddba34dbeec4c49516b27acb5f6a9aeda1fd"
+        },
+        {
+          "path": "crates/connect-service/src/telephone_replacement/continuation.rs",
+          "sha256": "455627dd6fb1a6e7ae34f918dc762730cf3cb086a03e2fcb8d739e368c6b510b"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_native.rs",
+          "sha256": "4c50d0ae0ac92b5c4e988f4ac9d27ab6fe9e6f917dcc695fd686c5ceec416904"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_webrtc.rs",
+          "sha256": "967bd1619610d42a3967ee6439c2105b71499fa479b79edffe126835bfa87cde"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media.rs",
+          "sha256": "6742df4fc1927c04ef806c02e1be352faa8530aa8d67f8b60153f7c3a9288616"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "sha256": "4afdc7f9a828468e381a649965a26afffb08b5776eecd1cc1f2190daa8c99a0e"
+        },
+        {
+          "path": "crates/connect-service/src/messages.rs",
+          "sha256": "9bb020772c9e90b46b99f32d8564214a4cc983a50e5ef21b64502f00ccc41c22"
+        },
+        {
+          "path": "crates/connect-store/src/messages.rs",
+          "sha256": "1ac20b068ed3faf296480b4c5526305649ccc475ad2805aa9ee979f211fdea93"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receipts.rs",
+          "sha256": "2d3255125b01fe55fbf9024b7b271da63447d52df62508ec2ec518aa3a6fe6fb"
+        },
+        {
+          "path": "crates/connect-store/src/artifacts.rs",
+          "sha256": "5aa4ce2552383e12cf677c76864293761ef101a600d60597d0d359211be49a62"
+        },
+        {
+          "path": "crates/connect-store/src/artifact_links.rs",
+          "sha256": "ccab3d55edbf11e99c431237f295b78f265c9ba9a3cf3900f55e481672bd0f07"
+        },
+        {
+          "path": "crates/connect-server/src/transports/artifact_http.rs",
+          "sha256": "e542d22e45a459635f0fa90e26428e8043c82abb3eb40241263cbc4d499c4bc6"
+        }
+      ],
+      "proposed_changes": [
+        "Integrate adapter and rich-message/file subtask contracts with common operation/outcome handling.",
+        "Verify media/clock/native signal lane and control lifecycle lane share only bounded installed publication/fences."
+      ],
+      "retire_or_preserve": [
+        "Do not unify different protocols by discarding their native negotiation rules."
+      ],
+      "focused_verification": [
+        "Cross-boundary round trips, real decoder observations and encoded identity; no adapter bypass of semantic owner or hotpath fallback to Store."
+      ],
+      "depends_on": [
+        "COS-07A",
+        "COS-07B"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/mac_fixture_readiness",
+      "reviewer": "/root/integration_audit",
+      "title": "COS-07 \u00b7 Complete adapter and media-lane contracts"
+    },
+    {
+      "task_id": "COS-08",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical.rs",
+          "sha256": "efc2586345d41e1cbc6b237dd83829fb0d5151d56fe966c9370183f6c8d419b1"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_http.rs",
+          "sha256": "9a795124a1c295d690ddafdabf27bf7bfc73089cde10ff1be4f9fd625d8733c8"
+        },
+        {
+          "path": "crates/connect-protocol/src/application_api.rs",
+          "sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        },
+        {
+          "path": "crates/connect-server/src/canonical.rs",
+          "sha256": "3ca6a9f1cd346be5d128b6e4405073eb9c7475fd0ce934fe0c21652f6f24f152"
+        },
+        {
+          "path": "crates/connect-service/src/tasks.rs",
+          "sha256": "46459a571a3062ad231281e0d3398424741a0709b5f35c85a4d4d6c31def4739"
+        },
+        {
+          "path": "crates/connect-store/src/tasks/mod.rs",
+          "sha256": "a8f756519c371df03ebe44d093edda6705b7cf57bbe18b4722a5c9a41e7214fe"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_enrollment.rs",
+          "sha256": "4ac41d5685e908ccbd403640c248ef519133f5407f98dfe4805ecba881c02c09"
+        },
+        {
+          "path": "crates/connect-service/src/credential_binding.rs",
+          "sha256": "123b40600b299ea0c87fb06028b992d4434644f08744428a13a0e838434f727a"
+        },
+        {
+          "path": "crates/connect-client/src/sdk/conversations.rs",
+          "sha256": "04068777d5b4e80dafb80bf21a3e654f4bad7f5f2cd3d16734860b9a3246c39a"
+        },
+        {
+          "path": "crates/connect-client/src/canonical/calls.rs",
+          "sha256": "3ddcf1d6f6105da09bad41e6b27f903168f32b48d4625977893af492de009755"
+        },
+        {
+          "path": "crates/connect-client/src/sdk/movements.rs",
+          "sha256": "729e562e376bd3c4c912f828822a32d4bf5dde337d2650624e51722de958fa8c"
+        },
+        {
+          "path": "crates/connect-client/src/sdk/connections.rs",
+          "sha256": "f5995f3d13615fc9f24f8358158b550975d88b9c5879d48d4c03996953988397"
+        },
+        {
+          "path": "sdk/typescript/src/browser_sdk_messages.ts",
+          "sha256": "7093099b8ee9faf604c73504b5cd1f2c95da30be99a8d40f2996b86147dd3eb8"
+        },
+        {
+          "path": "sdk/typescript/src/node_sdk.ts",
+          "sha256": "ee1be44be5a10ce26020da226135d2a5c60f14701752fb00f82d00e9a59e04e1"
+        },
+        {
+          "path": "sdk/typescript/src/browser_webrtc_replacement.ts",
+          "sha256": "b6522e8bfebcb9cdb6701363e5c0c15fbeb0005fbad99351677d56ace7a6a7cd"
+        },
+        {
+          "path": "sdk/typescript/src/browser_receiver_video_release.ts",
+          "sha256": "ad2990b9c1ba9d35f20f823c809257549e32a293b73921ddf4e34b5599c41229"
+        },
+        {
+          "path": "sdk/python/connect_sdk/client.py",
+          "sha256": "c12de5bee7e9f0ed9eda87ad1f2bbde9b53b3e8f6eb85521bdcab89f6ecfb6f3"
+        },
+        {
+          "path": "sdk/python/connect_sdk/sdk_movements.py",
+          "sha256": "6ba80f89c438a36a0f32f75f8f756d1c7e8456cafab20fb65a8184b3704b42a7"
+        },
+        {
+          "path": "sdk/python/connect_sdk/_sdk_http_worker.py",
+          "sha256": "de6c7f54cd27feda4c4571962bccc8b79d7d119bbae63406175ef5e0be675b10"
+        }
+      ],
+      "proposed_changes": [
+        "Wire 67 envelope families, 37 documented HTTP operations, 85 application cases, native peer paths and MCP to registered owners/boundaries.",
+        "Update connect-client and TypeScript/Python high-level APIs, canonical HTTP/OpenAPI, schema vectors and generated fixtures.",
+        "Ensure maintenance/expiry/provider/native callbacks enter the same event registry; full typed payloads preserved across SDKs."
+      ],
+      "retire_or_preserve": [
+        "Explicit unsupported cases stay refusals; no generic HTTP workaround for native physical peer requirements."
+      ],
+      "focused_verification": [
+        "Normal-entry black-box cases from all SDKs; invalid/auth/stale/profile mismatch; verify model transition/effect IDs in traces; old semantic path intentionally disabled."
+      ],
+      "depends_on": [
+        "COS-05",
+        "COS-06",
+        "COS-07"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root/mac_fixture_readiness",
+      "reviewer": "/root/ephemeral_store",
+      "title": "COS-08 \u00b7 Wire server, SDKs and fixtures to the same contract"
+    },
+    {
+      "task_id": "COS-09",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical.rs",
+          "sha256": "efc2586345d41e1cbc6b237dd83829fb0d5151d56fe966c9370183f6c8d419b1"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_http.rs",
+          "sha256": "9a795124a1c295d690ddafdabf27bf7bfc73089cde10ff1be4f9fd625d8733c8"
+        },
+        {
+          "path": "crates/connect-protocol/src/application_api.rs",
+          "sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        },
+        {
+          "path": "crates/connect-server/src/canonical.rs",
+          "sha256": "3ca6a9f1cd346be5d128b6e4405073eb9c7475fd0ce934fe0c21652f6f24f152"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_media.rs",
+          "sha256": "6742df4fc1927c04ef806c02e1be352faa8530aa8d67f8b60153f7c3a9288616"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_receiver_video_release.rs",
+          "sha256": "4afdc7f9a828468e381a649965a26afffb08b5776eecd1cc1f2190daa8c99a0e"
+        },
+        {
+          "path": "crates/connect-service/tests/gate6_canonical_dispatch.rs",
+          "sha256": "eee6a211d9a0915fec5c10c35d9bc661688fe11ea174568e49b940270ab08756"
+        },
+        {
+          "path": "crates/connect-service/tests/gate6_store_peer_authority.rs",
+          "sha256": "31861c477a0dde51eba4c71a97834dc2f547cbbc07e44459a92f6e81ed1106f9"
+        },
+        {
+          "path": "crates/connect-server/tests/gate6_canonical_operations.rs",
+          "sha256": "363eb566d2d157ebbf0d1f7871e6ad356e0fdca4ec08e7ad7b822b9793cc9c1c"
+        },
+        {
+          "path": "crates/connect-server/tests/support/canonical_webrtc_browser/replacement_roundtrip.rs",
+          "sha256": "47f6cceb658724220d20a1c6f81a4868e0dd0da1608e4f7accc61af3087af279"
+        },
+        {
+          "path": "crates/connect-server/tests/support/canonical_webrtc_browser/public_video_roundtrip.rs",
+          "sha256": "29c00cae5219d9e6a5f03f265e298ab8b43c4724d050c4cdfde5ba810ae42485"
+        },
+        {
+          "path": "crates/connect-server/tests/support/media_operation_completion.rs",
+          "sha256": "a6b90df973b4728cd1535efa151c4450ff043132bce0a5c3d9139b31c6986bd5"
+        },
+        {
+          "path": "sdk/tests/browser_sdk_conversation.test.mjs",
+          "sha256": "17a733b081d3515388dec524ab398e113404b7625361502338f0686c81f001d6"
+        },
+        {
+          "path": "sdk/tests/browser_webrtc_public_video_readiness.test.mjs",
+          "sha256": "4bf88b572b8391285280ff2291b92e35ab3193b103abe44bc87b02ea13739dc6"
+        },
+        {
+          "path": "sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs",
+          "sha256": "9583352ada8120d044450ddb729c0c1f0b31c975144e71dc833ec4c0677c2942"
+        },
+        {
+          "path": "sdk/tests/browser_sdk_webrtc_replacement.test.mjs",
+          "sha256": "f62eb9e795ca11d05136d4ed4466bcda992ff9661891879bf1334925f9e7f8a4"
+        },
+        {
+          "path": "sdk/tests/test_conversations.py",
+          "sha256": "34af66e5671022d2efdda5f6a8a7e2bbb4e457de52fb03011c2d85ae4cc89f7e"
+        },
+        {
+          "path": "sdk/tests/conversations.test.mjs",
+          "sha256": "e830facd5a0acffd8388915f4d4ae55dda490c12f61be77ca328f15362cbd3e5"
+        }
+      ],
+      "proposed_changes": [
+        "Map every historical RA failure and all affected gate requirements to exact integrated assertions.",
+        "Implement immutable positive/counterexample/restored-positive cohorts and derived-build identity validation.",
+        "Record source/model/dependency/build/profile hashes and every attempt; one failure cannot be masked by retry."
+      ],
+      "retire_or_preserve": [
+        "Fixture changes must preserve approved measurable quality, privacy, cleanup and budget acceptance."
+      ],
+      "focused_verification": [
+        "Focused Mac local system/E2E, live browser handoff; actual control barriers; test false witnesses, poisoned old path and drift so tests demonstrate causal detection. No full matrix."
+      ],
+      "depends_on": [
+        "COS-04",
+        "COS-05",
+        "COS-06",
+        "COS-07",
+        "COS-08"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root",
+      "reviewer": "/root/mac_fixture_readiness",
+      "title": "COS-09 \u00b7 Close every failure with causal and integrated evidence"
+    },
+    {
+      "task_id": "COS-10",
+      "current_files": [
+        {
+          "path": "crates/connect-service/src/canonical.rs",
+          "sha256": "efc2586345d41e1cbc6b237dd83829fb0d5151d56fe966c9370183f6c8d419b1"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_http.rs",
+          "sha256": "9a795124a1c295d690ddafdabf27bf7bfc73089cde10ff1be4f9fd625d8733c8"
+        },
+        {
+          "path": "crates/connect-protocol/src/application_api.rs",
+          "sha256": "92f9ceebc43320e807845d7b47db6a3495134444ed21f3735da0d838a57efec7"
+        },
+        {
+          "path": "crates/connect-server/src/canonical.rs",
+          "sha256": "3ca6a9f1cd346be5d128b6e4405073eb9c7475fd0ce934fe0c21652f6f24f152"
+        },
+        {
+          "path": "crates/connect-service/src/canonical_operations.rs",
+          "sha256": "a2b85f6152dce36bfb9a7d1457e0778f4f9d73ef3d8f9fa84053f058eac34c48"
+        },
+        {
+          "path": "crates/connect-store/src/operations/mod.rs",
+          "sha256": "76bc663752775445e8e33f4469403376d55d9bcbdefa0235141a70af92c61b43"
+        }
+      ],
+      "proposed_changes": [
+        "Delete duplicate orchestration authorities only after integrated equivalence/proof coverage.",
+        "Audit leftovers via independent writer/ingress/packet call-graph review; resolve all unsupported or excluded scope explicitly.",
+        "Publish readiness report with failures, evidence, gate impact and independent review; ask for matrix permission only after all required fixes verified."
+      ],
+      "retire_or_preserve": [
+        "Historical gates retain historical evidence; no carrier/HA readiness inferred from local pass."
+      ],
+      "focused_verification": [
+        "No unexplained registered surface or writer, all required proofs current, no forbidden media wait, clean source/build identities and reviewed limits."
+      ],
+      "depends_on": [
+        "COS-09"
+      ],
+      "status": "specified-not-implemented",
+      "owner": "/root",
+      "reviewer": "/root/integration_audit",
+      "title": "COS-10 \u00b7 Remove duplicate authorities and present matrix readiness"
+    }
+  ],
+  "fault_cases": [
+    {
+      "id": "OF-01",
+      "boundary": "before-prepare",
+      "injection": "Candidate transport/codec work delayed or refused",
+      "required_outcome": "Incumbent permitted route continues; candidate resources bounded/cancelled; no false readiness.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-02",
+      "boundary": "during-private-ready",
+      "injection": "Audio absent, video lacks keyframe, wrong nonce/epoch or revoked target",
+      "required_outcome": "No cut; original route remains; missing required medium explicitly fails readiness.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-03",
+      "boundary": "authority-before-cut",
+      "injection": "Revocation/role tightening wins exact publication race",
+      "required_outcome": "Affected permission denied; stale prepared effect cannot publish; unrelated media continues.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-04",
+      "boundary": "cut-before-authority",
+      "injection": "Physical publication wins then authority is withdrawn",
+      "required_outcome": "Original cut witness retained; exact local fence stops affected successor/drain; no rollback resurrection.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-05",
+      "boundary": "cut-unknown",
+      "injection": "Timeout or completion loss around native cut",
+      "required_outcome": "Reconcile original handle; neither assume NotApplied nor issue a new cut.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-06",
+      "boundary": "post-cut-sql",
+      "injection": "Hold real terminal SQL/journal writer",
+      "required_outcome": "New selected route and bounded old receive drain follow physical witness; notification recovery independent.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-07",
+      "boundary": "notice-loss",
+      "injection": "Drop first notice and/or receipt",
+      "required_outcome": "Same publication recovered with new signed envelope; one cut; drain deadline unchanged.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-08",
+      "boundary": "end-during-work",
+      "injection": "End during prepare, publish-unknown or drain",
+      "required_outcome": "Fence intended resources promptly; join or reconcile original effects; no late callback resurrection.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-09",
+      "boundary": "unrelated-write",
+      "injection": "Hold receipt/bookkeeping/history/task/file operation",
+      "required_outcome": "Admitted A/V and source-clock/repair packets continue with unchanged local authority.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-10",
+      "boundary": "overload",
+      "injection": "Exhaust owner/effect/outbox/bulk capacities",
+      "required_outcome": "Bounded pre-submit refusal; no loss of original completion or revocation; unrelated owners continue.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-11",
+      "boundary": "restart",
+      "injection": "Ephemeral process dies with pending effect",
+      "required_outcome": "Report profile-specific loss/unknown honestly; no claim of durable recovery; durable profile uses original identity and fencing.",
+      "verification": "planned-not-run"
+    },
+    {
+      "id": "OF-12",
+      "boundary": "file-race",
+      "injection": "Concurrent finish/delete/revoke/expiry or corrupt content",
+      "required_outcome": "No stale Ready publication, exact temporary resource cleanup, no history/audience expansion.",
+      "verification": "planned-not-run"
+    }
+  ],
+  "readiness_rules": [
+    "All current contract artifacts and deltas have explicit dispositions; exact current source and model digests are frozen.",
+    "No declared semantic command may bypass the owner; all native/read/unsupported exceptions are explicit.",
+    "Every required transition guard/effect and failure outcome has a production binding and positive/counterexample evidence.",
+    "Server, Rust/TypeScript/Python SDKs, native adapters and fixtures use the same approved profiles.",
+    "Independent reviewer checks exact code reachability and evidence; coordinator closes traceability gaps.",
+    "Full matrix remains prohibited until owner permission; local focused Mac tests only during implementation unless user changes scope."
+  ],
+  "remaining_design_review": [
+    {
+      "id": "CR-01",
+      "owner_task": "COS-01",
+      "item": "Independently review the frozen artifact dispositions and proposed clause/rule mapping; resolve historical-versus-normative ambiguities before executable contracts are frozen.",
+      "closure": "Signed manifest with retain/port/supersede rationale and precise transition/guard/native-boundary ID."
+    },
+    {
+      "id": "CR-02",
+      "owner_task": "COS-01",
+      "item": "Select finite overlap/outbox/mailbox/worker defaults and supported readiness capability combinations.",
+      "closure": "Versioned profile configuration and examples; no unspecified runtime limits. New acceptance thresholds remain owner-controlled."
+    },
+    {
+      "id": "CR-03",
+      "owner_task": "COS-02",
+      "item": "Finalize typed model module boundaries and executable YAML grammar with exact event/guard/effect enum variants.",
+      "closure": "Schema, generated table, state/action coverage and independent design review; no runtime policy duplicated in YAML and handwritten branches."
+    },
+    {
+      "id": "CR-04",
+      "owner_task": "COS-04",
+      "item": "Close actual writer/trigger/native callback reachability and classify each invalidation footprint.",
+      "closure": "Production-source manifest, including direct SQL/admin/expiry paths, plus explicit harmless/tightening/gain-only/physical-cut categories."
+    }
+  ],
+  "implementation_protocol": [
+    {
+      "boundary": "Admission and durable intent",
+      "rule": "Parse and authenticate at ingress without retaining signaling/SQL locks across mailbox waits. Owner enters an explicit pending-intent state; asynchronous journal acceptance must succeed before submitting a new irreversible effect. Preparation that is safe and provisional may run independently under bounded cleanup custody. No packet re-enters admission."
+    },
+    {
+      "boundary": "Decision turn and scheduling",
+      "rule": "Bound every owner turn by declared work/collection limits. Use finite admission queues and reserved completion/revocation capacity. Never drop terminal/unknown outcomes. Coalesce only explicitly replaceable telemetry; do not coalesce membership or operation outcomes. Schedule owners fairly; one slow worker cannot hold the decision turn."
+    },
+    {
+      "boundary": "Execution pools",
+      "rule": "Separate blocking SQL/hash/filesystem/codec preparation from media executors. An async API does not make blocking work safe. Native packet and feedback workers must not share a blocking worker or held guard with signaling; verify real scheduler isolation under deliberate stalled workers."
+    },
+    {
+      "boundary": "Commit authority",
+      "rule": "Evaluate exact current guard footprint immediately before bounded physical publication; obtain the required native compare-and-publish witness. For privacy tightening/revocation, fence the exact permission before externally exposing the new authority state. Gain-only or harmless metadata updates cannot revoke incumbent grants as an intermediate state."
+    },
+    {
+      "boundary": "Metadata after physical effect",
+      "rule": "Applied witness enters reserved runtime custody immediately. SQL settlement and notifications independently retry the original effect identity. Model reports pending/unknown settlement honestly, while locally permitted media follows physical publication."
+    },
+    {
+      "boundary": "Timers and cancellation",
+      "rule": "Use monotonic deadlines inside an owner incarnation; wire expiry remains validated against its appropriate authority clock. Timer includes original operation and generation. Cancellation before proven submission can be NotApplied; after possible submission it requires original reconciliation. Request disconnect never destroys effect custody."
+    },
+    {
+      "boundary": "Unsupported capability",
+      "rule": "Fail before disruption when a required native readiness/publish primitive is absent. Do not fall back to teardown-first, pretend remote decoding was observed, or interpret a generic ACK as success."
+    },
+    {
+      "boundary": "Migration",
+      "rule": "Migrate complete vertical slices using one authoritative dispatch selection per operation/model version. Old code may be compared in isolated counterfactual tests, but production must never run two orchestration writers for the same effect. Delete old authority only when exact normal-entry parity is proved."
+    }
+  ]
+}
