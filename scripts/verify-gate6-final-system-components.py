@@ -177,9 +177,13 @@ def archive_diagnostic(log, scratch, output, binary_sha256):
 def firefox_group_joined(output):
     fixture = output / 'fixture'
     capture = json.loads((fixture / 'capture.json').read_text())
-    if not capture['complete'] or capture['stage'] != 'after-original-cleanup-attempts':
+    if (capture['profile'] != 'connect/private-public-b-evidence-archive/1'
+            or capture['complete'] is not True or capture['closure_claim'] is not False
+            or capture['stage'] != 'after-original-cleanup-attempts'):
         return False
     entries = {entry['name']: entry for entry in capture['files']}
+    if len(entries) != len(capture['files']):
+        return False
     names = ('original-browser-owner.json', 'original-browser-closure.json')
     for name in names:
         path = fixture / name

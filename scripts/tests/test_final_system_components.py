@@ -48,6 +48,33 @@ class FinalComponentRunnerTests(unittest.TestCase):
             runner.scheduled_cases({'serial_system_checks': groups + [
                 {'target': 'unreviewed', 'cases': ['x']}]})
 
+    def test_firefox_needs_matching_exact_natural_group_evidence(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            fixture = root / 'fixture'
+            fixture.mkdir()
+            owner = dict(profile='connect/original-firefox-owner/1', pid=4242, pgid=4242,
+                         observed_while_original_child_live=True, pgid_inferred=False)
+            closure = dict(profile='connect/original-firefox-closure/1', pid=4242, pgid=4242,
+                           separate_from_rust_group=True, original_cleanup_seconds=5,
+                           deadline_renewed=False, qualified=True, child_wait_returned=True,
+                           owning_drop_disarmed_at_reap=True, exit_success=True, exit_code=0,
+                           forced=False, group_absent=True, absence_observed_within_original_cutoff=True)
+            entries = []
+            for name, row in (('original-browser-owner.json', owner),
+                              ('original-browser-closure.json', closure)):
+                file = fixture / name
+                file.write_text(json.dumps(row))
+                entries.append(dict(name=name, bytes=file.stat().st_size, sha256=runner.digest(file)))
+            receipt = dict(profile='connect/private-public-b-evidence-archive/1', complete=True,
+                           stage='after-original-cleanup-attempts', closure_claim=False, files=entries)
+            (fixture / 'capture.json').write_text(json.dumps(receipt))
+            with patch.object(runner, 'group_drained', return_value=True) as drained:
+                self.assertTrue(runner.firefox_group_joined(root))
+                drained.assert_called_once_with(4242)
+                (fixture / 'original-browser-closure.json').write_text(json.dumps(dict(closure, forced=True)))
+                self.assertFalse(runner.firefox_group_joined(root))
+
     def test_selector_listing_has_exact_owned_child_receipt(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
