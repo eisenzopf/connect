@@ -450,6 +450,38 @@ impl Service {
             )
     }
 
+    /// Pause an exact refresh after staging but before its durable Begin.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_native_credential_refresh_begin_for_test(
+        &self,
+        connection_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("credential-refresh-begin:{connection_id}"),
+                false,
+            )
+    }
+
+    /// Enter only after the original attempted Applied write returns Busy.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_native_credential_refresh_applied_busy_for_test(
+        &self,
+        connection_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("credential-refresh-write-busy:{connection_id}"),
+                false,
+            )
+    }
+
     /// Observe the exact old and new installed route epochs in Native→SIP,
     /// SIP→Native order. This exposes no packet authority or new admission.
     #[cfg(feature = "test-support")]

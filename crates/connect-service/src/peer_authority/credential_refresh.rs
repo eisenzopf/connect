@@ -142,6 +142,7 @@ pub(super) async fn refresh(
         }
         let runtime = runtime.clone();
         work.spawn(async move {
+            let mut reply = Some(tx);
             let result = worker(
                 runtime,
                 physical,
@@ -151,11 +152,14 @@ pub(super) async fn refresh(
                 binding,
                 policy_id,
                 stop,
+                &mut reply,
             )
             .await;
             let succeeded = result.is_ok();
-            if tx.send(result).is_err() && succeeded {
-                refresh.retire_physical();
+            if let Some(reply) = reply {
+                if reply.send(result).is_err() && succeeded {
+                    refresh.retire_physical();
+                }
             }
         });
     }
@@ -170,6 +174,7 @@ async fn worker(
     binding: crate::StoreCredentialBinding,
     policy: String,
     stop: CancellationToken,
+    reply: &mut Option<tokio::sync::oneshot::Sender<Result<AuthorityLease, DispatchError>>>,
 ) -> Result<AuthorityLease, DispatchError> {
     let remaining = refresh
         .deadline()
@@ -320,23 +325,56 @@ async fn worker(
             return Err(error);
         }
     };
+    #[cfg(feature = "test-support")]
+    for (_, next) in &pairs {
+        runtime
+            .media
+            .await_replacement_projection_for_test(
+                &format!("credential-refresh-begin:{}", next.origin.connection_id()),
+                false,
+                refresh.deadline(),
+                &runtime.stop,
+            )
+            .await
+            .map_err(store_error)?;
+    }
+    if let Err(error) =
+        runtime
+            .media
+            .store
+            .try_begin_native_credential_refresh(&attempt, &plan, &grant.proof)
+    {
+        let failure = store_error(error);
+        // The overlay and the privately staged successors can be dropped
+        // before a definite refusal. No Core operation has started.
+        drop(staged_rtp);
+        drop(staged_private);
+        if failure == DispatchError::AuthorityBusy {
+            if let Some(reply) = reply.take() {
+                let _ = reply.send(Err(failure));
+            }
+        }
+        // Keep this exact refusal in the original owned worker after a Busy
+        // reply, so SQL exclusion cannot turn it into an ambiguous client
+        // timeout. The old physical peer remains valid throughout cleanup.
+        let store = runtime.media.store.clone();
+        let recording = tokio::task::spawn_blocking(move || {
+            let _original = grant;
+            store.record_native_credential_refresh_stopped(&attempt, false)
+        })
+        .await;
+        if !matches!(recording, Ok(Ok(()))) {
+            tracing::debug!("Original pre-effect credential refusal has no durable observation");
+        }
+        return Err(failure);
+    }
+    // A refused journal Begin has not invoked any Core controller. Keep the
+    // old credential/media installed through a definite pre-effect failure.
     refresh.mark_media_transition_started();
     let mut fence = PhysicalFence {
         refresh: refresh.clone(),
         armed: true,
     };
-    if let Err(error) =
-        runtime
-            .media
-            .store
-            .begin_native_credential_refresh(&attempt, &plan, &grant.proof)
-    {
-        let _ = runtime
-            .media
-            .store
-            .record_native_credential_refresh_stopped(&attempt, false);
-        return Err(store_error(error));
-    }
     let mut results = Vec::new();
     let mut revisions = BTreeMap::new();
     for invocation in &invocations {
@@ -395,11 +433,47 @@ async fn worker(
             .await
             .map_err(store_error)?;
     }
-    let store = runtime.media.store.clone();
-    tokio::task::spawn_blocking(move || store.record_native_credential_refresh_applied(&receipt))
+    let cutoff = refresh.deadline();
+    let refresh_cancel = refresh.cancellation();
+    loop {
+        if !refresh.current() || !lease.current() || runtime.stop.is_cancelled() {
+            return Err(DispatchError::Closed);
+        }
+        let store = runtime.media.store.clone();
+        let observed = receipt.clone();
+        let recorded = tokio::task::spawn_blocking(move || {
+            store.try_record_native_credential_refresh_applied(&observed)
+        })
         .await
-        .map_err(|_| DispatchError::StorageUnavailable)?
-        .map_err(store_error)?;
+        .map_err(|_| DispatchError::StorageUnavailable)?;
+        match recorded {
+            Ok(()) => break,
+            Err(error) if error.code == "authority-busy" => {}
+            Err(error) => return Err(store_error(error)),
+        }
+        #[cfg(feature = "test-support")]
+        for (_, next) in &pairs {
+            runtime
+                .media
+                .await_replacement_projection_for_test(
+                    &format!(
+                        "credential-refresh-write-busy:{}",
+                        next.origin.connection_id()
+                    ),
+                    false,
+                    cutoff,
+                    &runtime.stop,
+                )
+                .await
+                .map_err(store_error)?;
+        }
+        tokio::select! { biased;
+            _ = runtime.stop.cancelled() => return Err(DispatchError::Closed),
+            _ = refresh_cancel.cancelled() => return Err(DispatchError::Closed),
+            _ = tokio::time::sleep_until(cutoff) => return Err(DispatchError::Closed),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
     receipt_slot.retained = false;
     runtime
         .credential_refresh_receipts

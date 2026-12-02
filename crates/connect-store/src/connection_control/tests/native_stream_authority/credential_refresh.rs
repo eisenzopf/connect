@@ -112,6 +112,25 @@ fn installed_rtp_credential_publication_survives_its_exact_applied_sql_interval(
     assert!(staged.expires_at() > plan.expires_at());
     assert!(previous.packet_epoch().current());
     assert!(store.try_native_media_read(&renewed, None).is_err());
+    {
+        let sql = store.connection().unwrap();
+        assert_eq!(
+            store
+                .try_begin_native_credential_refresh(&attempt, &plan, &proof)
+                .unwrap_err()
+                .code,
+            "authority-busy",
+        );
+        assert!(previous.packet_epoch().current());
+        let started: bool = sql
+            .query_row(
+                "SELECT started FROM native_media_credential_bindings WHERE parent_record_id=?1",
+                [original.offer_record_id()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!started);
+    }
     store
         .begin_native_credential_refresh(&attempt, &plan, &proof)
         .unwrap();
@@ -121,6 +140,25 @@ fn installed_rtp_credential_publication_survives_its_exact_applied_sql_interval(
     let receipt = attempt
         .applied(BTreeMap::from([(original.offer_record_id().into(), 2)]))
         .unwrap();
+    {
+        let sql = store.connection().unwrap();
+        assert_eq!(
+            store
+                .try_record_native_credential_refresh_applied(&receipt)
+                .unwrap_err()
+                .code,
+            "authority-busy",
+        );
+        assert!(staged.packet_epoch().current());
+        let state: String = sql
+            .query_row(
+                "SELECT state FROM native_media_credential_bindings WHERE parent_record_id=?1",
+                [original.offer_record_id()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "prepared");
+    }
     store
         .record_native_credential_refresh_applied_observing(&receipt, || {
             // This runs before the original SQL Unit may reconcile its suspended

@@ -268,6 +268,15 @@ impl NativeCredentialRefreshAttempt {
         Ok(NativeCredentialRefreshApplied(self))
     }
 }
+fn nonwaiting_sql_error(error: rusqlite::Error) -> Error {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            Error::new("authority-busy", "Credential refresh recording is busy")
+        }
+        _ => Error::storage(),
+    }
+}
+
 impl Store {
     /// Fresh union admission. The host must release any earlier Binding-only
     /// lease before entering here, never nest readers behind its queued writer.
@@ -440,6 +449,25 @@ impl Store {
         plan: &NativeCredentialRefreshPlan,
         proof: &PeerAuthorityGuard,
     ) -> Result<()> {
+        self.begin_credential_refresh(attempt, plan, proof, false)
+    }
+
+    pub fn try_begin_native_credential_refresh(
+        &self,
+        attempt: &NativeCredentialRefreshAttempt,
+        plan: &NativeCredentialRefreshPlan,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
+        self.begin_credential_refresh(attempt, plan, proof, true)
+    }
+
+    fn begin_credential_refresh(
+        &self,
+        attempt: &NativeCredentialRefreshAttempt,
+        plan: &NativeCredentialRefreshPlan,
+        proof: &PeerAuthorityGuard,
+        immediate: bool,
+    ) -> Result<()> {
         owner(self, &attempt.owner, &attempt.runtime)?;
         if !proof.current()
             || !plan.current()
@@ -459,11 +487,22 @@ impl Store {
             .iter()
             .map(|t| t.original.clone())
             .collect::<Vec<_>>();
-        let mut c = self.connection()?;
+        let mut c = if immediate {
+            self.try_connection()?
+        } else {
+            self.connection()?
+        };
         c.bind_available_mutation_authority(self, &proof._scopes)?;
+        let write_error = |error| {
+            if immediate {
+                nonwaiting_sql_error(error)
+            } else {
+                Error::storage()
+            }
+        };
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+            .map_err(write_error)?;
         let (_, _, scopes, _, _) = derive(self, &tx, &plan.binding, &origins)?;
         if proof.request.credentials != plan.binding.credentials
             || !self.authority_covers(
@@ -491,12 +530,12 @@ impl Store {
                 "UPDATE native_media_credential_bindings SET started=1 WHERE id=?1",
                 [&row.id],
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(write_error)?;
         }
         if !proof.current() || !plan.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())
+        tx.commit().map_err(write_error)
     }
     pub fn record_native_credential_refresh_applied(
         &self,
@@ -510,21 +549,49 @@ impl Store {
         receipt: &NativeCredentialRefreshApplied,
         committed: impl FnOnce(),
     ) -> Result<()> {
+        self.record_credential_refresh_applied(receipt, false, committed)
+    }
+
+    /// A definite Busy result never changes the original observed row.
+    pub fn try_record_native_credential_refresh_applied(
+        &self,
+        receipt: &NativeCredentialRefreshApplied,
+    ) -> Result<()> {
+        self.record_credential_refresh_applied(receipt, true, || {})
+    }
+
+    fn record_credential_refresh_applied(
+        &self,
+        receipt: &NativeCredentialRefreshApplied,
+        immediate: bool,
+        committed: impl FnOnce(),
+    ) -> Result<()> {
         let a = &receipt.0;
         owner(self, &a.owner, &a.runtime)?;
         let _writer = recording_writer(self, a)?;
-        let mut c = self.connection()?;
+        let mut c = if immediate {
+            self.try_connection()?
+        } else {
+            self.connection()?
+        };
         c.bind_available_mutation_authority(self, &_writer)?;
+        let write_error = |error| {
+            if immediate {
+                nonwaiting_sql_error(error)
+            } else {
+                Error::storage()
+            }
+        };
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+            .map_err(write_error)?;
         for row in &a.rows {
             match exact(&tx, a, row)? {
                 (state, true) if state == "applied" => (),
                 (state, true) if state == "prepared" || state == "uncertain" => {
                     // Uncertain rows cannot be overwritten: only this original
                     // captured result may resolve them, not a reconstructed map.
-                    tx.execute("UPDATE native_media_credential_bindings SET state='applied',core_credential_revision=?2,observed_at=?3 WHERE id=?1",params![row.id,row.epoch+1,crate::now()]).map_err(|_|Error::storage())?;
+                    tx.execute("UPDATE native_media_credential_bindings SET state='applied',core_credential_revision=?2,observed_at=?3 WHERE id=?1",params![row.id,row.epoch+1,crate::now()]).map_err(write_error)?;
                 }
                 _ => {
                     return Err(Error::new(
@@ -534,7 +601,7 @@ impl Store {
                 }
             }
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit().map_err(write_error)?;
         committed();
         Ok(())
     }
