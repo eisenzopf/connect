@@ -251,6 +251,17 @@ impl Service {
             .private_audio_endpoints_for_test()
     }
 
+    /// Observe the installed private route epochs without acquiring authority
+    /// or retaining their owners. Called only between fixture control steps.
+    #[cfg(feature = "test-support")]
+    pub fn private_audio_routes_for_test(&self, connection: &str) -> Result<serde_json::Value> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .private_audio_routes_for_test(connection)
+    }
+
     /// Bounded observations from this installed Core, for trusted server
     /// composition. The counter source retains no route or permission grant.
     pub fn canonical_runtime_media_diagnostics(

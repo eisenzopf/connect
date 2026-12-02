@@ -87,6 +87,27 @@ enum PrivateRoute {
 }
 
 impl PrivateRoute {
+    #[cfg(feature = "test-support")]
+    fn epoch_observation_for_test(&self) -> serde_json::Value {
+        match self {
+            Self::Signed(route) => serde_json::json!({
+                "kind": "native",
+                "store_current": route.lease.epoch.store.current(),
+                "store_terminal": route.authority.is_terminal(),
+                "lease_current": route.lease.epoch.current(),
+                "lease_expires_at": route.lease.expires_at.timestamp(),
+                "port_retired": route.selection.is_retired(),
+                "live": route.lease.epoch.live(),
+                "visible": route.lease.epoch.visible(),
+            }),
+            Self::Sip(route) => route.packet.epoch_observation_for_test(),
+            Self::Credentials(routes) => serde_json::json!({
+                "kind": "credential-alternatives",
+                "routes": routes.iter().map(Self::epoch_observation_for_test).collect::<Vec<_>>(),
+            }),
+        }
+    }
+
     fn ready(&self) -> bool {
         match self {
             Self::Signed(route) => {
@@ -1004,6 +1025,62 @@ impl Policy {
             });
             !choices.is_empty()
         });
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn private_audio_routes_for_test(
+        &self,
+        connection: &str,
+    ) -> connect_protocol::Result<serde_json::Value> {
+        let entries = self
+            .entries
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let mut matching = entries
+            .values()
+            .filter(|entry| entry.origin.connection_id() == connection);
+        let entry = matching
+            .next()
+            .ok_or_else(connect_protocol::Error::forbidden)?;
+        if matching.next().is_some() {
+            return Err(connect_protocol::Error::new(
+                "conflict",
+                "Ambiguous diagnostic incarnation",
+            ));
+        }
+        let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
+        let groups = self
+            .private_rtp
+            .snapshot()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let observations = groups
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|group| {
+                let current = group.routes.snapshot().map_err(|_| connect_protocol::Error::storage())?;
+                let observe = |routes: &BTreeMap<Pair, PrivateRoute>| {
+                    routes.iter().map(|((target, source), route)| serde_json::json!({
+                        "target": target.as_str(),
+                        "source": source.as_ref().map(ConnectionId::as_str),
+                        "epoch": route.epoch_observation_for_test(),
+                    })).collect::<Vec<_>>()
+                };
+                Ok(serde_json::json!({
+                    "record": group.record,
+                    "selected": group.selected(),
+                    "alive": group.alive.load(Ordering::Acquire),
+                    "members_registered": group.members.iter().all(|(id, member)| member.registered(self, id)),
+                    "routes": observe(current.as_ref()),
+                    "previous": group.previous.get().map(|routes| observe(routes)),
+                }))
+            })
+            .collect::<connect_protocol::Result<Vec<_>>>()?;
+        Ok(serde_json::json!({
+            "observed_at_ms":chrono::Utc::now().timestamp_millis(),
+            "runtime_connection":id.as_str(),
+            "groups":observations,
+        }))
     }
 
     pub(crate) fn current_private_rtp_packet(

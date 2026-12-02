@@ -76,6 +76,51 @@ async fn quiet(peers: &mut [Peer]) {
         "withdrawn private signal permission leaked a frame"
     );
 }
+
+#[cfg(feature = "test-support")]
+fn route_observation(f: &Fixture, connection: &str) -> Value {
+    f.server
+        .service
+        .private_audio_routes_for_test(connection)
+        .unwrap_or_else(|error| json!({"error":error.code,"connection":connection}))
+}
+
+// The original SIP observation loop and cutoff, with bounded wire metadata.
+// Counts distinguish no datagrams from silence; neither count grants readiness.
+async fn observed_sip_audio(peer: &PeerSip) -> (usize, Value) {
+    let expected_source = *peer.media_target.lock().unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_millis(2600);
+    let mut bytes = [0; 4096];
+    let mut marked = 0;
+    let mut datagrams = 0usize;
+    let mut rtp_packets = 0usize;
+    let mut first = None;
+    let mut last = None;
+    while let Ok(Ok((n, source))) =
+        tokio::time::timeout_at(until, peer.media.recv_from(&mut bytes)).await
+    {
+        datagrams += 1;
+        let Some(data) = sip_rtp_payload(&bytes[..n], 0) else {
+            continue;
+        };
+        rtp_packets += 1;
+        if data.iter().any(|b| !matches!(*b, 0xff | 0x7f)) {
+            marked += 1;
+        }
+        let stamp = (
+            source,
+            u16::from_be_bytes([bytes[2], bytes[3]]),
+            u32::from_be_bytes(bytes[4..8].try_into().unwrap()),
+            u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
+        );
+        first.get_or_insert(stamp);
+        last = Some(stamp);
+    }
+    (
+        marked,
+        json!({"expected_source":expected_source,"datagrams":datagrams,"rtp_packets":rtp_packets,"marked":marked,"first":first,"last":last}),
+    )
+}
 async fn recovered(
     peer: &PeerSip,
     peers: &mut [Peer],
@@ -127,6 +172,19 @@ pub(in super::super) async fn exercise(
         native_operations.iter().any(|p| p == "dtmf.receive")
             && !native_operations.iter().any(|p| p == "*")
     );
+    #[cfg(feature = "test-support")]
+    let before_epochs = route_observation(f, &peers[1].id);
+    #[cfg(feature = "test-support")]
+    let held_epochs = route_observation(f, &peers[0].id);
+    #[cfg(feature = "test-support")]
+    let audio_diagnostic = before_epochs["runtime_connection"]
+        .as_str()
+        .zip(held_epochs["runtime_connection"].as_str())
+        .map(|(primary, held)| {
+            f.server
+                .service
+                .canonical_paused_audio_diagnostic_for_test(primary, held)
+        });
     let before = count(&db);
     set_credential_operations(
         f,
@@ -139,6 +197,8 @@ pub(in super::super) async fn exercise(
             .collect(),
     )
     .await;
+    #[cfg(feature = "test-support")]
+    let after_edit_epochs = route_observation(f, &peers[1].id);
     let (blocked, address) = send_info(peer).await;
     let receive_denied_ack = response(peer, &blocked).await;
     let until = tokio::time::Instant::now() + Duration::from_secs(4);
@@ -162,13 +222,50 @@ pub(in super::super) async fn exercise(
     quiet(peers).await;
     // Media rights did not change when the independent signal receive grant did.
     let media_counts = super::sip_to_native(peer, peers).await;
+    #[cfg(feature = "test-support")]
+    let after_reverse_epochs = route_observation(f, &peers[1].id);
+    #[cfg(feature = "test-support")]
+    eprintln!(
+        "PRIVATE_SIGNAL_RIGHT_AUDIO_EPOCHS {}",
+        json!({
+            "before_edit":before_epochs,
+            "after_edit":after_edit_epochs,
+            "after_sip_to_native":after_reverse_epochs,
+            "sip_to_native_marked":media_counts,
+        })
+    );
     assert_eq!(media_counts[0], 0);
     assert!(media_counts[1] > 10);
-    let (_, media_marked) = tokio::join!(
+    let source_before = (peers[1].sequence, peers[1].clock.elapsed().as_micros());
+    let (_, (media_marked, wire_observation)) = tokio::join!(
         probe(peers, 1, &[], "private-receive-right-withdrawn-media"),
-        sip_audio(peer, 0, Duration::from_millis(2600))
+        observed_sip_audio(peer)
     );
-    assert!(media_marked > 10);
+    #[cfg(feature = "test-support")]
+    eprintln!(
+        "PRIVATE_SIGNAL_RIGHT_AUDIO_EPOCHS {}",
+        json!({
+            "after_native_to_sip":route_observation(f, &peers[1].id),
+            "native_primary_and_held_audio":audio_diagnostic.as_ref().map(|result| match result {
+                Ok(diagnostic) => json!(diagnostic.snapshot()),
+                Err(error) => json!({"error":error.code}),
+            }),
+        })
+    );
+    eprintln!(
+        "PRIVATE_SIGNAL_RIGHT_AUDIO_WIRE {}",
+        json!({
+            "source_before":source_before,
+            "source_after":(peers[1].sequence,peers[1].clock.elapsed().as_micros()),
+            "sip":wire_observation,
+        })
+    );
+    #[cfg(feature = "test-support")]
+    drop(audio_diagnostic);
+    assert!(
+        media_marked > 10,
+        "authorized Native-to-SIP audio stopped after only dtmf.receive withdrawal: {media_marked}"
+    );
     set_credential_operations(f, &native_identity, &key, native_operations.clone()).await;
     peer.socket
         .send_to(blocked.as_bytes(), address)

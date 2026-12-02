@@ -611,6 +611,21 @@ impl Installed {
         self.lease.epoch.ready()
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn epoch_observation_for_test(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "sip",
+            "store_current": self.lease.epoch.authority.current(),
+            "store_terminal": self.permit.is_terminal(),
+            "lease_current": self.lease.epoch.current(),
+            "lease_expires_at": self.lease.expires.timestamp(),
+            "port_retired": self.port_retired(),
+            "stop_cancelled": self.lease.epoch.stop.is_cancelled(),
+            "cut_current": self.lease.epoch.cut.as_ref().is_none_or(Visibility::published),
+            "credential_current": self.lease.epoch.credential.current(),
+        })
+    }
+
     pub(super) fn retire(&self) {
         self.permit.retire();
     }
