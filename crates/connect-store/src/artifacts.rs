@@ -1,14 +1,13 @@
 //! Durable artifact metadata, upload publication and logical deletion.
 mod read;
 mod retention;
+pub(crate) mod verification;
 pub(crate) use read::get_chunk;
 
 use crate::{conversations::capacity, conversations::insert_artifact_event, now, Actor, Store};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use connect_protocol::{Artifact, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
-use std::io::Write;
 
 pub(crate) struct BeginRequest<'a> {
     pub conversation_id: &'a str,
@@ -188,25 +187,15 @@ pub(crate) fn finish(
     if artifact.state != "uploading" || artifact.received != artifact.size {
         return Err(conflict("Artifact is incomplete"));
     }
-    let content: Vec<u8> = c
+    let current_revision = c
         .query_row(
-            "SELECT content FROM artifacts WHERE id=?1",
+            "SELECT state_revision FROM artifacts WHERE id=?1",
             [artifact_id],
-            |r| r.get(0),
+            |row| row.get(0),
         )
         .map_err(|_| Error::storage())?;
-    let digest = hex::encode(Sha256::digest(&content));
-    if digest != artifact.sha256 {
-        return Err(Error::new(
-            "digest-mismatch",
-            "Artifact SHA-256 does not match",
-        ));
-    }
-    let blob_name = if store.is_ephemeral() {
-        final_blob_name(artifact_id)?
-    } else {
-        write_final_blob(store, artifact_id, &content, &digest)?
-    };
+    let (blob_name, verified_revision) =
+        store.uploads.verified_blob(&artifact, current_revision)?;
     if !capacity(c, recipients.len() as u64, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
@@ -217,11 +206,16 @@ pub(crate) fn finish(
         store
             .authority_writer_boundary
             .artifact_upload(c, artifact_id, conversation_id)?;
-    c.execute(
-        "UPDATE artifacts SET state='ready',blob_name=?1,content=CASE WHEN ?4 THEN content ELSE X'' END,finalized_at=?2 WHERE id=?3",
-        params![blob_name, now(), artifact_id, store.is_ephemeral()],
+    let changed = c.execute(
+        "UPDATE artifacts SET state='ready',blob_name=?1,content=CASE WHEN ?4 THEN content ELSE X'' END,finalized_at=?2 WHERE id=?3 AND state='uploading' AND state_revision=?5",
+        params![blob_name, now(), artifact_id, store.is_ephemeral(), verified_revision],
     )
     .map_err(|_| Error::storage())?;
+    // A concurrently changed generation must reverify on a later attempt;
+    // an infrastructure retry never records a logical business rejection.
+    if changed != 1 {
+        return Err(Error::storage());
+    }
     let artifact = metadata(c, conversation_id, artifact_id)?;
     emit(c, recipients, &artifact, "artifact_ready")?;
     Ok(artifact)
@@ -292,8 +286,9 @@ fn expired(artifact: &Artifact) -> bool {
 
 pub(crate) fn valid_blob_name(name: &str) -> bool {
     name.len() == 41
-        && name.ends_with(".blob")
-        && uuid::Uuid::parse_str(&name[..36]).is_ok()
+        && name
+            .strip_suffix(".blob")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         && !name.contains(['/', '\\', '\0'])
 }
 
@@ -315,50 +310,6 @@ pub(crate) fn valid_temporary_blob_name(name: &str) -> bool {
 fn final_blob_name(artifact_id: &str) -> Result<String> {
     let name = format!("{artifact_id}.blob");
     if !valid_blob_name(&name) {
-        return Err(Error::storage());
-    }
-    Ok(name)
-}
-
-fn write_final_blob(
-    store: &Store,
-    artifact_id: &str,
-    content: &[u8],
-    expected_digest: &str,
-) -> Result<String> {
-    let name = final_blob_name(artifact_id)?;
-    let destination = store.blob_directory.join(&name);
-    if destination.exists() {
-        let metadata = std::fs::symlink_metadata(&destination).map_err(|_| Error::storage())?;
-        if !metadata.file_type().is_file() {
-            return Err(Error::storage());
-        }
-        let existing = std::fs::read(&destination).map_err(|_| Error::storage())?;
-        if hex::encode(Sha256::digest(existing)) != expected_digest {
-            return Err(Error::storage());
-        }
-        return Ok(name);
-    }
-    let temporary = store
-        .blob_directory
-        .join(format!(".{artifact_id}.{}.tmp", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary).map_err(|_| Error::storage())?;
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(content)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, &destination)?;
-        std::fs::File::open(&store.blob_directory)?.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
         return Err(Error::storage());
     }
     Ok(name)

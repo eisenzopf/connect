@@ -47,6 +47,28 @@ impl Store {
         runtime: &DiscoveryRuntime,
         clock: Clock,
     ) -> Result<TaskOutcome> {
+        let _upload = if let TaskCommand::Invoke {
+            operation, task_id, ..
+        } = &request.command
+        {
+            self.prepare_artifact_io(
+                operation,
+                Some(&crate::artifact_links::TaskLinkContext {
+                    task_id: task_id.clone(),
+                    grant_id: Some(invocation.grant_id.clone()),
+                }),
+                |c| {
+                    let now = clock.read();
+                    let (actor, task) = admission::authorize(c, invocation, request, now)?;
+                    Ok(super::super::effects::authorize_artifact_io(
+                        c, &actor, &task, request, now,
+                    )?
+                    .then_some(actor))
+                },
+            )?
+        } else {
+            None
+        };
         let authority = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {

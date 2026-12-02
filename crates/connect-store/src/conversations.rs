@@ -146,6 +146,20 @@ impl Store {
                 .list_conversations_held(credential_id, query.clone(), held, peer)
                 .map(Outcome::Conversations);
         }
+        let _upload = self.prepare_artifact_io(operation, None, |c| {
+            if let Some(peer) = peer {
+                self.require_peer_control(c, peer, credential_id, operation)?;
+            }
+            let actor = actor_from_connection(c, credential_id)?;
+            if let Some(id) = operation.request_id() {
+                crate::operations::receipts::valid_id(id)?;
+                if crate::operations::receipts::receipt(c, &actor.identity_id, id)?.is_some() {
+                    return Ok(None);
+                }
+                crate::transitions::reject_reserved_id(c, &actor, id)?;
+            }
+            Ok(Some(actor))
+        })?;
         let creation = if let Operation::Create {
             request_id,
             request,

@@ -208,7 +208,6 @@ use rand::RngCore;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -270,6 +269,7 @@ pub struct Store {
     pub(crate) limits: Limits,
     path: PathBuf,
     blob_directory: PathBuf,
+    uploads: artifacts::verification::Uploads,
     ephemeral: bool,
 }
 impl Store {
@@ -914,6 +914,7 @@ impl Store {
             limits,
             path: path.into(),
             blob_directory,
+            uploads: artifacts::verification::Uploads::new(database),
             ephemeral,
         })
     }
@@ -991,50 +992,54 @@ impl Store {
         Ok(names)
     }
 
-    /// Remove at most `limit` completed or temporary blob files which are not
-    /// referenced by a ready artifact. Holding the database mutex makes the
-    /// scan mutually exclusive with finalize, so cleanup cannot race the
-    /// database transition which publishes a blob.
+    /// Remove orphaned blob files without holding the writer during directory
+    /// scans or file I/O. A live uploading UUID protects its private candidate
+    /// and temporary files before the original SQL transaction publishes it.
     pub fn purge_orphan_artifact_blobs(&self, limit: usize) -> Result<usize> {
         if limit == 0 || self.is_ephemeral() {
             return Ok(0);
         }
-        let connection = self.connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT blob_name FROM artifacts WHERE state='ready' AND blob_name IS NOT NULL AND (expires_at IS NULL OR expires_at>strftime('%s','now'))",
-            )
-            .map_err(|_| Error::storage())?;
-        let live = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<HashSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        if live.iter().any(|name| !artifacts::valid_blob_name(name)) {
-            return Err(Error::storage());
-        }
-
         let mut removed = 0;
-        let entries = std::fs::read_dir(&self.blob_directory).map_err(|_| Error::storage())?;
-        for entry in entries {
+        for entry in std::fs::read_dir(&self.blob_directory).map_err(|_| Error::storage())? {
             if removed == limit {
                 break;
             }
             let entry = entry.map_err(|_| Error::storage())?;
-            let name = match entry.file_name().into_string() {
-                Ok(name) => name,
-                Err(_) => continue,
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
             };
-            let is_final_orphan =
-                artifacts::valid_blob_name(&name) && !live.contains(name.as_str());
-            let is_stale_temporary = artifacts::valid_temporary_blob_name(&name);
-            if !is_final_orphan && !is_stale_temporary {
+            let temporary = artifacts::valid_temporary_blob_name(&name);
+            let Some(id) = (if temporary {
+                name.get(1..)
+                    .and_then(|s| s.split_once('.').map(|(id, _)| id))
+            } else if artifacts::valid_blob_name(&name) {
+                name.strip_suffix(".blob")
+            } else {
+                None
+            }) else {
+                continue;
+            };
+            let Some(_pin) = artifacts::verification::pin_cleanup(&self.path, id)? else {
+                continue;
+            };
+            let live: bool = self.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1 AND (expires_at IS NULL OR expires_at>strftime('%s','now')) AND (state='uploading' OR (state='ready' AND NOT ?2 AND blob_name=?3)))",
+                rusqlite::params![id, temporary, name], |row| row.get(0),
+            ).map_err(|_| Error::storage())?;
+            if live {
                 continue;
             }
-            let metadata = std::fs::symlink_metadata(entry.path()).map_err(|_| Error::storage())?;
-            if metadata.file_type().is_file() {
-                std::fs::remove_file(entry.path()).map_err(|_| Error::storage())?;
-                removed += 1;
+            let file_type = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(Error::storage()),
+            };
+            if file_type.is_file() {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(Error::storage()),
+                }
             }
         }
         Ok(removed)

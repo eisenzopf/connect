@@ -29,6 +29,39 @@ pub(super) struct Execution<'a> {
     pub authority: Option<&'a crate::AuthorityGuardSet>,
 }
 
+/// Bulk preparation runs outside the resolution transaction. Apply the same
+/// task ceiling, reply binding and continuation rules before opening any bytes.
+pub(in crate::tasks) fn authorize_artifact_io(
+    c: &Connection,
+    actor: &Actor,
+    task: &TaskRecord,
+    request: &TaskRequest,
+    timestamp: i64,
+) -> Result<bool> {
+    let TaskCommand::Invoke {
+        task_id,
+        step_id,
+        request_id,
+        operation,
+        reply_to,
+        ..
+    } = &request.command
+    else {
+        return Ok(false);
+    };
+    authority::operation(c, actor, task, operation)?;
+    dispatch::authorize_reply(c, actor, task, reply_to.as_deref())?;
+    if operation.request_id().is_none() {
+        return Ok(true);
+    }
+    if rows::matching(c, task_id, step_id, request_id)?.is_some() {
+        return Ok(false);
+    }
+    authority::fanout_audience(c, actor, task, operation, None)?;
+    authority::continuation(c, &storage::load(c, task_id)?, timestamp, false)?;
+    Ok(true)
+}
+
 pub(super) fn invoke(
     execution: Execution<'_>,
     request: &TaskRequest,

@@ -62,3 +62,16 @@ fn end_of_file_is_empty_and_truncated_read_is_an_error() {
         io::ErrorKind::UnexpectedEof
     );
 }
+
+#[test]
+fn configured_large_download_window_encodes_without_whole_blob_scratch() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let data: Vec<u8> = (0..115_000).map(|n| (n % 251) as u8).collect();
+    let (offset, length) = (17u64, 99_998u64);
+    let encoded = super::encoded_window(offset, length, |at, amount| {
+        assert!(amount <= 32_768);
+        Ok(data[at as usize..at as usize + amount].to_vec())
+    })
+    .unwrap();
+    assert_eq!(STANDARD.decode(encoded).unwrap(), data[17..100_015]);
+}

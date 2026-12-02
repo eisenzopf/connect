@@ -63,6 +63,32 @@ impl Store {
         runtime: &DiscoveryRuntime,
         clock: Clock,
     ) -> Result<TaskOutcome> {
+        let _upload = if let TaskCommand::Invoke {
+            operation, task_id, ..
+        } = &request.command
+        {
+            self.prepare_artifact_io(
+                operation,
+                Some(&crate::artifact_links::TaskLinkContext {
+                    task_id: task_id.clone(),
+                    grant_id: None,
+                }),
+                |c| {
+                    let now = clock.read();
+                    request.validate(now)?;
+                    let actor = actor_from_connection_at(c, credential_id, now)?;
+                    actor.require(request.command.required_scope())?;
+                    let task = authority::task(c, &actor, task_id)?;
+                    authority::continuation(c, &task, now, true)?;
+                    Ok(
+                        effects::authorize_artifact_io(c, &actor, &task.record, request, now)?
+                            .then_some(actor),
+                    )
+                },
+            )?
+        } else {
+            None
+        };
         self.execute_task_runtime_with(
             credential_id,
             runtime,

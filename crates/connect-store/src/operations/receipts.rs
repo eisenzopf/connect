@@ -2,7 +2,7 @@
 use crate::{artifact_links::TaskLinkContext, Actor, AuthorityMode, AuthorityScope};
 use connect_protocol::{membership::ContentKind, Error, Operation, Outcome, Result};
 use rusqlite::{params, Connection, OptionalExtension};
-pub(super) fn valid_id(id: &str) -> Result<()> {
+pub(crate) fn valid_id(id: &str) -> Result<()> {
     connect_protocol::transitions::id(id)
 }
 pub(crate) struct Saved {
