@@ -14376,7 +14376,7 @@
       "format": "local-html",
       "path": "/Volumes/D2-2019/Developer/Connect/.local/gate-6/media-continuation/docs/developer/g6-058-architecture-assessment.html",
       "reason": "Owner requested local HTML instead of Google Doc",
-      "sync_status": "pending-exact-owned-file-mirror"
+      "sync_status": "HTML and three evidence documents mirrored with exact SHA readback; D2 commit aa50fca7"
     },
     "targeted_live": {
       "passed": 7,

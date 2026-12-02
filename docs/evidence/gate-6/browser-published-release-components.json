@@ -74,5 +74,63 @@
     "Actual integrated Rust typecheck and UCTP delivery tests",
     "Actual installed Firefox public A/V with first terminal receipt withheld and exact revocation",
     "Original eight Mac-local cells after targeted verification"
-  ]
+  ],
+  "integrated_verification": {
+    "source": "d6ca9eba1c25776ecc7a75cf607d5d311284d358",
+    "suites": [
+      {
+        "name": "sdk-final02",
+        "command": [
+          "node",
+          "--test",
+          "--test-timeout=15000",
+          "sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs",
+          "sdk/tests/browser_webrtc_public_video_readiness.test.mjs",
+          "sdk/tests/browser_receiver_video_release.test.mjs",
+          "sdk/tests/browser_client_public_video_ready.test.mjs",
+          "sdk/tests/browser_webrtc_signaling.test.mjs",
+          "sdk/tests/browser_webrtc_replacement.test.mjs",
+          "sdk/tests/browser_sdk_webrtc_replacement.test.mjs",
+          "sdk/tests/browser_sdk_webrtc.test.mjs",
+          "sdk/tests/browser_sdk_replacement_target.test.mjs",
+          "sdk/tests/browser_webrtc_readiness.test.mjs",
+          "sdk/tests/browser_webrtc_receive_reservation.test.mjs",
+          "sdk/tests/browser_webrtc_public_video_bridge.test.mjs",
+          "sdk/tests/browser_render_retirement.test.mjs"
+        ],
+        "pid": 14258,
+        "pgid": 14258,
+        "joined": true,
+        "forced": false,
+        "exit": 0,
+        "seconds": 5.3589189579943195,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/integrated-browser-components/sdk-final02.log",
+        "log_sha256": "6ec116d0cc43bb54299c43a1929c0ccb041850f784465a6cf94b8b31f01912c1"
+      },
+      {
+        "name": "observer-final",
+        "command": [
+          "node",
+          "--test",
+          "--test-timeout=15000",
+          "scripts/tests/browser_matrix_observation.test.mjs",
+          "scripts/tests/browser_matrix_stages.test.mjs",
+          "scripts/tests/browser_matrix_source_frame_witness.test.mjs",
+          "scripts/tests/browser_matrix_programme.test.mjs"
+        ],
+        "pid": 14293,
+        "pgid": 14293,
+        "joined": true,
+        "forced": false,
+        "exit": 0,
+        "seconds": 5.949941458064131,
+        "log": "/Volumes/LaCie/Connect-G6-058/final-route-integration/.local/integrated-browser-components/observer-final.log",
+        "log_sha256": "13ef7f85b90ffefa3f67793a5ba123ec2e48e724dee817d26853650a05789201"
+      }
+    ],
+    "typescript_build": {
+      "exit": 0,
+      "log": ".local/final-typescript-build-d6ca9eba.log"
+    }
+  }
 }
