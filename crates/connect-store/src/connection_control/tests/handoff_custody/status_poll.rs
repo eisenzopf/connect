@@ -134,3 +134,108 @@ fn accepted_handoff_get_crossing_original_expiry_requires_fresh_recovery_writer(
     assert_eq!(recovered.state, OperationState::Failed);
     assert!(recovered.effects.is_empty());
 }
+
+fn command_for(
+    original: &connect_protocol::transitions::TransitionRequest,
+) -> connect_protocol::transitions::TransitionCommand {
+    connect_protocol::transitions::TransitionCommand {
+        operation_id: original.operation_id.clone(),
+        conversation_id: original.conversation_id.clone(),
+        session_id: original.session_id.clone(),
+        connection_id: original.connection_id.clone(),
+        expected_revision: original.expected_revision,
+        intent: original.intent.clone(),
+        payload_extensions: original.payload_extensions.clone(),
+    }
+}
+
+#[test]
+fn origin_and_context_must_coexist_with_original_signed_status_reader() {
+    let (f, _, origin) = fixture(OutgoingDisposition::Observe);
+    let expected = f.store.native_handoff_context(&origin).unwrap();
+    let (claim, peer) = peer_get(&f, origin.request());
+    let started = std::time::Instant::now();
+    let actual_origin = f
+        .store
+        .native_handoff_origin(&f.keys[0], command_for(origin.request()));
+    eprintln!(
+        "original read elapsed={:?} error={:?}",
+        started.elapsed(),
+        actual_origin.as_ref().err().map(|e| &e.code)
+    );
+    let started = std::time::Instant::now();
+    let actual_context = f.store.native_handoff_context(&origin);
+    eprintln!(
+        "context read elapsed={:?} error={:?}",
+        started.elapsed(),
+        actual_context.as_ref().err().map(|e| &e.code)
+    );
+    assert!(
+        actual_origin.is_ok() && actual_context.is_ok(),
+        "original and context must both return while the original signed Get holds its Read"
+    );
+    let actual_origin = actual_origin.unwrap();
+    assert_eq!(actual_origin.record_id(), origin.record_id());
+    assert!(actual_context.unwrap() == expected);
+    assert_eq!(
+        f.store
+            .observe_operation_get(&f.keys[0], &claim, Some(&peer))
+            .unwrap()
+            .operation
+            .state,
+        OperationState::Accepted
+    );
+}
+
+#[test]
+fn narrow_metadata_reads_require_current_original_credential_and_immutable_intent() {
+    let (f, _, origin) = fixture(OutgoingDisposition::Observe);
+    let request = origin.request();
+    let mut wrong = command_for(request);
+    wrong.connection_id = Some("wrong-source".into());
+    assert!(f.store.native_handoff_origin(&f.keys[0], wrong).is_err());
+    assert!(f
+        .store
+        .native_handoff_origin(&f.keys[1], command_for(request))
+        .is_err());
+    super::cancel(&f, &origin);
+    assert!(f
+        .store
+        .native_handoff_origin(&f.keys[0], command_for(request))
+        .is_err());
+    assert!(f.store.native_handoff_context(&origin).is_err());
+    let clock = crate::test_clock::Clock::at(crate::now());
+    let mut new = request.clone();
+    new.operation_id = "short-native-source".into();
+    new.expires_at = crate::now() + 2;
+    f.store.admit_transition(&f.keys[0], new.clone()).unwrap();
+    let short = f
+        .store
+        .native_handoff_origin(&f.keys[0], command_for(&new))
+        .unwrap();
+    assert!(f.store.native_handoff_context(&short).is_ok());
+    clock.set(new.expires_at);
+    assert!(f
+        .store
+        .native_handoff_origin(&f.keys[0], command_for(&new))
+        .is_err());
+    assert!(f.store.native_handoff_context(&short).is_err());
+}
+
+#[test]
+fn retained_handoff_metadata_rechecks_its_original_after_credential_revocation() {
+    let (f, _, origin) = fixture(OutgoingDisposition::Observe);
+    let mut unknown = command_for(origin.request());
+    unknown.operation_id = "other-original".into();
+    assert!(f.store.native_handoff_origin(&f.keys[0], unknown).is_err());
+    let revoked = &f.keys[0];
+    assert!(f.store.native_handoff_context(&origin).is_ok());
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), revoked)
+        .unwrap();
+    assert!(f
+        .store
+        .native_handoff_origin(revoked, command_for(origin.request()))
+        .is_err());
+    assert!(f.store.native_handoff_context(&origin).is_err());
+}

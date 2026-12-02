@@ -55,7 +55,7 @@ pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
         && row.record.expires_at.is_some_and(|expiry| expiry > crate::now())
 }
 
-fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
+pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     let mut result = vec![AuthorityScope::identity(&row.owner, AuthorityMode::Read)?];
     if let Some(cid) = &row.record.conversation_id {
         result.push(AuthorityScope::conversation(cid, AuthorityMode::Read)?);

@@ -99,6 +99,31 @@ impl NativeHandoffOrigin {
     }
 }
 impl Store {
+    // Run metadata selection under readers derived from the authenticated original.
+    // NativeHandoffOrigin::require rechecks current execution authority at use.
+    fn native_handoff_metadata_authority(
+        &self,
+        credential: &str,
+        operation_id: &str,
+    ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
+        self.stable_authority(
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || {
+                let c = self.connection()?;
+                let actor = actor_from_connection(&c, credential)?;
+                actor.require("session.handoff")?;
+                let tenant = authority::tenant(&c, &actor)?;
+                let row = rows::find(&c, &tenant, &actor.identity_id, operation_id)?
+                    .ok_or_else(Error::forbidden)?;
+                if !row.ledger || row.record.command_type != "session.handoff" {
+                    return Err(Error::forbidden());
+                }
+                authority::read(&c, &actor, &row)?;
+                admission::owner_and_conversation_readers(&row)
+            },
+        )
+    }
+
     /// Record a definitive local refusal before any native attempt exists.
     /// This accepts no effect evidence and cannot settle prepared/unknown IO.
     /// The owner still needs a current named grant and the exact admitted intent;
@@ -182,12 +207,7 @@ impl Store {
         if !matches!(command.intent, TransitionIntent::Handoff { .. }) {
             return Err(Error::forbidden());
         }
-        let _held = self.transition_operation_authority(
-            credential,
-            &command.operation_id,
-            &["session.handoff"],
-            None,
-        )?;
+        let _held = self.native_handoff_metadata_authority(credential, &command.operation_id)?;
         let c = self.connection()?;
         let actor = actor_from_connection(&c, credential)?;
         let tenant = authority::tenant(&c, &actor)?;
@@ -226,12 +246,7 @@ impl Store {
         &self,
         origin: &NativeHandoffOrigin,
     ) -> Result<NativeHandoffContext> {
-        let _held = self.transition_operation_authority(
-            &origin.credential,
-            &origin.request.operation_id,
-            &["session.handoff"],
-            None,
-        )?;
+        let _held = self.native_handoff_metadata_authority(&origin.credential, &origin.request.operation_id)?;
         let c = self.connection()?;
         origin.require(self, &c)?;
         context(self, &c, origin)
