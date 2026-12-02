@@ -263,10 +263,8 @@ impl Drop for Temporary {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-fn temporary(store: &Store, id: &str) -> Result<Temporary> {
-    let path = store
-        .blob_directory
-        .join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4()));
+fn temporary(directory: &Path, id: &str) -> Result<Temporary> {
+    let path = directory.join(format!(".{id}.{}.tmp", uuid::Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -275,15 +273,76 @@ fn temporary(store: &Store, id: &str) -> Result<Temporary> {
         options.mode(0o600);
     }
     let file = options.open(&path).map_err(|_| Error::storage())?;
+    // Cleanup on another process may discover our unique name between create
+    // and flock. It can only win before any file bytes have been written.
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|_| Error::storage())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().map_err(|_| Error::storage())?.nlink() != 1 {
+            return Err(Error::storage());
+        }
+    }
     Ok(Temporary { path, file })
 }
+/// The random temporary name is single-use, so a process crash makes an
+/// unlocked partial immediately collectible even if the upload never expires.
+pub(crate) fn reclaim_temporary(entry: &std::fs::DirEntry) -> Result<bool> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        options.custom_flags(flags.bits() as i32);
+    }
+    match entry.file_type() {
+        Ok(kind) if !kind.is_file() => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(Error::storage()),
+        _ => (),
+    }
+    let file = match options.open(entry.path()) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(Error::storage()),
+    };
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+        Err(_) => return Err(Error::storage()),
+    }
+    if !file.metadata().map_err(|_| Error::storage())?.is_file() {
+        return Ok(false);
+    }
+    match std::fs::remove_file(entry.path()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::storage()),
+    }
+}
+
+#[cfg(test)]
+pub(in crate::artifacts) fn crash_fixture_temp(directory: &Path, id: &str, marker: &Path) -> ! {
+    use std::io::Read;
+    let mut staged = temporary(directory, id).expect("create owned crash-fixture temp");
+    staged
+        .file
+        .write_all(b"partial")
+        .expect("write crash-fixture temp");
+    std::fs::write(marker, staged.path.as_os_str().as_encoded_bytes()).expect("notify parent");
+    let mut released = [0];
+    let _ = std::io::stdin().read(&mut released);
+    std::process::exit(0); // Intentionally skip Temporary::drop, as on a crash.
+}
+
 fn verify_chunks(store: &Store, artifact: &Artifact, revision: u64) -> Result<String> {
     let name = final_blob_name(&artifact.id)?;
     let destination = store.blob_directory.join(&name);
     let mut private = if store.is_ephemeral() {
         None
     } else {
-        Some(temporary(store, &artifact.id)?)
+        Some(temporary(&store.blob_directory, &artifact.id)?)
     };
     let mut reader = store.uploads.database.reader(Duration::from_secs(2))?;
     let mut bytes = vec![0u8; CHUNK_BYTES];

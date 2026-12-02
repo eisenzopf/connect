@@ -1022,9 +1022,13 @@ impl Store {
             let Some(_pin) = artifacts::verification::pin_cleanup(&self.path, id)? else {
                 continue;
             };
+            if temporary {
+                removed += usize::from(artifacts::verification::reclaim_temporary(&entry)?);
+                continue;
+            }
             let live: bool = self.connection()?.query_row(
-                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1 AND (expires_at IS NULL OR expires_at>strftime('%s','now')) AND (state='uploading' OR (state='ready' AND NOT ?2 AND blob_name=?3)))",
-                rusqlite::params![id, temporary, name], |row| row.get(0),
+                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1 AND (expires_at IS NULL OR expires_at>strftime('%s','now')) AND (state='uploading' OR (state='ready' AND blob_name=?2)))",
+                rusqlite::params![id, name], |row| row.get(0),
             ).map_err(|_| Error::storage())?;
             if live {
                 continue;

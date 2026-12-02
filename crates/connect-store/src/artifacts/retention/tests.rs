@@ -625,3 +625,65 @@ fn foreign_delivery_cannot_consume_another_download_reservation() {
     let window = super::super::read::get_chunk(&c, &f.cid, &a.id, 1, 2, &f.store).unwrap();
     assert_eq!(STANDARD.decode(window.data).unwrap(), BYTES[1..3]);
 }
+
+#[test]
+fn restart_collects_abandoned_temporary_of_unexpired_upload_and_preserves_active_writer() {
+    use std::{
+        path::PathBuf,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "CONNECT_COS3_TEMP_CRASH_CHILD";
+    if let Some(marker) = std::env::var_os(CHILD) {
+        let directory = PathBuf::from(std::env::var_os("CONNECT_COS3_TEMP_CRASH_DIR").unwrap());
+        let id = std::env::var("CONNECT_COS3_TEMP_CRASH_ID").unwrap();
+        super::super::verification::crash_fixture_temp(&directory, &id, &PathBuf::from(marker));
+    }
+    let f = Fixture::new(false);
+    let a = f.begin("unexpired", None);
+    f.append("unexpired", &a);
+    let finish = finish_request(&f, &a);
+    let database = f.store.path().to_owned();
+    let directory = f.store.blob_directory().to_owned();
+    let marker = f._directory.path().join("child.ready");
+    let candidate = directory.join(format!("{}.blob", a.id));
+    std::fs::write(&candidate, BYTES).unwrap();
+    const SELECTOR: &str = concat!(
+        "artifacts::retention::tests::",
+        "restart_collects_abandoned_temporary_of_unexpired_upload_and_preserves_active_writer"
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", SELECTOR, "--nocapture"])
+        .env(CHILD, &marker)
+        .env("CONNECT_COS3_TEMP_CRASH_DIR", &directory)
+        .env("CONNECT_COS3_TEMP_CRASH_ID", &a.id)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let staged = loop {
+        if let Ok(name) = std::fs::read_to_string(&marker) {
+            if !name.is_empty() {
+                break PathBuf::from(name);
+            }
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child exited before holding its file lease"
+        );
+        assert!(Instant::now() < until, "child never signaled its lease");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(f.store.purge_orphan_artifact_blobs(8).unwrap(), 0);
+    assert_eq!(std::fs::read(&staged).unwrap(), b"partial");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(staged.exists());
+    drop(f.store);
+    let reopened = Store::open(&database, Default::default()).unwrap();
+    assert!(!staged.exists(), "restart retained an abandoned partial");
+    assert_eq!(std::fs::read(&candidate).unwrap(), BYTES);
+    let ready = reopened.execute(&f.credential, &finish).unwrap();
+    assert!(matches!(ready,Outcome::Artifact(ref ar) if ar.id==a.id && ar.state=="ready"));
+}
