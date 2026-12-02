@@ -91,6 +91,15 @@ class VerificationChecks(unittest.TestCase):
         self.assertTrue(all(r['status']=='specified' for r in self.data['verification']['requirements']))
         self.assertEqual(self.data['verification']['evidence_records'], [])
 
+    def test_dashboard_shows_recorded_attempt_outcomes_and_escapes_observations(self):
+        packet = self.data['delivery_loop']['work_packets'][-1]
+        packet['attempts'] = [dict(id='held-scope', outcome='intended-failure',
+                                   observed='original <scope> held')]
+        page = checker.render(self.data)
+        self.assertIn('id="results-' + packet['id'] + '"', page)
+        self.assertIn('intended-failure</strong> · original &lt;scope&gt; held', page)
+        self.assertNotIn('original <scope> held', page)
+
     def test_complete_synthetic_provenance_is_structurally_accepted(self):
         self.seed_verified_fixture()
         self.assertEqual(self.errors(), [])
