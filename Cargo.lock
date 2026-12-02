@@ -821,6 +821,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "connect-orchestration"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "connect-protocol"
 version = "0.1.0"
 dependencies = [
@@ -3983,8 +3992,8 @@ name = "rvoip-media-core"
 version = "0.3.12"
 dependencies = [
  "anyhow",
- "arc-swap",
  "apodize",
+ "arc-swap",
  "async-trait",
  "biquad",
  "bytes",
