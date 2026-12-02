@@ -12,6 +12,9 @@ pub(crate) mod consultation;
 #[cfg(unix)]
 #[path = "canonical_native_connections/crash_recovery.rs"]
 mod crash_recovery;
+#[cfg(feature = "test-support")]
+#[path = "canonical_native_connections/credential_refresh_av.rs"]
+mod credential_refresh_av;
 #[path = "canonical_native_connections/data.rs"]
 mod data;
 #[path = "canonical_native_connections/dtmf.rs"]
@@ -151,11 +154,21 @@ async fn session_with_acceptance(
     capabilities: Value,
     accepted: Value,
 ) -> String {
+    session_with_acceptance_in(f, client, "native", medium, capabilities, accepted).await
+}
+async fn session_with_acceptance_in(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    prefix: &str,
+    medium: &str,
+    capabilities: Value,
+    accepted: Value,
+) -> String {
     let mut input =
         connect_client::conversations::CreateRequest::persistent(vec![f.peer.identity_id.clone()]);
     input.tenant_id = Some("tnt_default".into());
     let room = client
-        .create_conversation("native-room", input)
+        .create_conversation(&format!("{prefix}-room"), input)
         .await
         .unwrap();
     let peer = room
@@ -167,9 +180,9 @@ async fn session_with_acceptance(
         .clone();
     client
         .session_command(Request {
-            operation_id: "native-invite".into(),
+            operation_id: format!("{prefix}-invite"),
             conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
+            session_id: format!("{prefix}-session"),
             by_participant: None,
             expected_revision: None,
             action: Action::Invite {
@@ -194,9 +207,9 @@ async fn session_with_acceptance(
     config.credential = key.token;
     let mut peer = CanonicalHttpClient::open(config).await.unwrap();
     peer.session_command(Request {
-        operation_id: "native-accept".into(),
+        operation_id: format!("{prefix}-accept"),
         conversation_id: room.id.clone(),
-        session_id: "native-session".into(),
+        session_id: format!("{prefix}-session"),
         by_participant: None,
         expected_revision: Some(0),
         action: Action::Accept {
@@ -2038,12 +2051,22 @@ pub(super) async fn negotiate_media_payload(
     connection: &str,
     offer: Value,
 ) -> Envelope {
+    negotiate_media_payload_in(client, cid, "native-session", operation, connection, offer).await
+}
+async fn negotiate_media_payload_in(
+    client: &mut CanonicalClient,
+    cid: &str,
+    session: &str,
+    operation: &str,
+    connection: &str,
+    offer: Value,
+) -> Envelope {
     let capabilities = offer["capabilities"].clone();
     let observation = std::env::var_os("CONNECT_NATIVE_OFFER_OBSERVATIONS")
         .map(|path| (std::path::PathBuf::from(path), offer.clone()));
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some("native-session".into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
