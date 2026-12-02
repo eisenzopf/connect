@@ -167,20 +167,45 @@ impl Store {
 }
 
 impl Store {
-    pub fn stage_sip_private_credential_audio(&self,
-        plan: &crate::NativeCredentialRefreshPlan, attempt: &crate::NativeCredentialRefreshAttempt,
-        proof: &crate::PeerAuthorityGuard, request: &SipPrivateRequest,
-        private: &Arc<NativePrivateConsultationSeal>, origins: &[Arc<NativeMediaOrigin>],
-    ) -> Result<SipCutPermit> {
+    pub fn stage_sip_private_credential_audio(
+        &self,
+        plan: &crate::NativeCredentialRefreshPlan,
+        attempt: &crate::NativeCredentialRefreshAttempt,
+        proof: &crate::PeerAuthorityGuard,
+        request: &SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>,
+        origins: &[Arc<NativeMediaOrigin>],
+    ) -> Result<Option<SipCutPermit>> {
         let owner = private.installation_owner()?;
         let c = self.try_connection()?;
         attempt.validate_rtp_preparation(self, &c, plan, proof)?;
+        if let Some(target) = plan
+            .targets()
+            .iter()
+            .find(|target| Arc::ptr_eq(target.next(), &request.native))
+        {
+            let mut original = request.clone();
+            original.native = target.original().clone();
+            let original = original.capture(self, &c, &owner, private)?;
+            let actor =
+                crate::identity::actor_from_connection(&c, &proof.metadata.actor.credential_id)?;
+            if !actor.permits("connection.offer")
+                || !actor.permits("stream.subscribe")
+                || !actor.permits_recipient(&original.phone.member.identity_id)
+            {
+                // This private publication is defined as one reciprocal
+                // scene. Losing a selected native side withholds its pair.
+                return Ok(None);
+            }
+        }
         let private = private.for_credential_refresh(self, &c, &owner, plan, attempt, origins)?;
         let mut request = request.clone();
         request.native = Arc::new(attempt.rtp_origin(plan, &request.native)?);
         let facts = Arc::new(request.capture(self, &c, &owner, &private)?);
-        if !self.private_sip_interval_covers(&proof._scopes, &facts)
-            || !proof.current() || !plan.current() { return Err(Error::forbidden()); }
+        if !proof.current() || !plan.current() {
+            return Err(Error::forbidden());
+        }
         self.publish_private_sip_cut(&owner, facts, &request, &private)
+            .map(Some)
     }
 }

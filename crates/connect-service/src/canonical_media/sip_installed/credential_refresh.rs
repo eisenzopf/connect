@@ -16,6 +16,14 @@ impl Installed {
         self.lease.epoch.credential.fence(source, epoch);
     }
 
+    pub(in crate::canonical_media) fn fence_credential_dependency(
+        &self,
+        id: &str,
+        epoch: Arc<dyn PacketEpoch>,
+    ) -> ControlResult<()> {
+        self.lease.epoch.credential.fence_dependency(id, epoch)
+    }
+
     pub(in crate::canonical_media) fn credential_current(&self) -> bool {
         self.lease.epoch.credential.current()
     }

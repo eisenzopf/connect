@@ -144,20 +144,37 @@ impl Selected {
 }
 
 impl Route {
-    pub(super) fn for_credential_refresh(&self, store: &Store,
-        plan: &connect_store::NativeCredentialRefreshPlan, attempt: &connect_store::NativeCredentialRefreshAttempt,
-        proof: &connect_store::PeerAuthorityGuard, private: &Arc<NativePrivateConsultationSeal>,
-        origins: &[Arc<NativeMediaOrigin>], choices: &BTreeMap<ConnectionId, Arc<Connection>>,
-    ) -> connect_protocol::Result<Self> {
+    pub(super) fn for_credential_refresh(
+        &self,
+        store: &Store,
+        plan: &connect_store::NativeCredentialRefreshPlan,
+        attempt: &connect_store::NativeCredentialRefreshAttempt,
+        proof: &connect_store::PeerAuthorityGuard,
+        private: &Arc<NativePrivateConsultationSeal>,
+        origins: &[Arc<NativeMediaOrigin>],
+        choices: &BTreeMap<ConnectionId, Arc<Connection>>,
+    ) -> connect_protocol::Result<Option<Self>> {
         let mut selected = self.selected.as_ref().clone();
-        if let Some(native) = choices.get(&ConnectionId::from_string(selected.native.origin.runtime_connection_id())) {
+        if let Some(native) = choices.get(&ConnectionId::from_string(
+            selected.native.origin.runtime_connection_id(),
+        )) {
             selected.native = native.clone();
             selected.request.native = native.origin.clone();
         }
         let selected = Arc::new(selected);
-        let permit = store.stage_sip_private_credential_audio(plan, attempt, proof, &selected.request, private, origins)?;
+        let Some(permit) = store.stage_sip_private_credential_audio(
+            plan,
+            attempt,
+            proof,
+            &selected.request,
+            private,
+            origins,
+        )?
+        else {
+            return Ok(None);
+        };
         let packet = selected.bind(permit)?;
-        Ok(Self { selected, packet })
+        Ok(Some(Self { selected, packet }))
     }
 
     pub(super) fn renew(
