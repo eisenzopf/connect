@@ -10,6 +10,9 @@ mod projection_recovery;
 #[cfg(feature = "test-support")]
 #[path = "telephone/programme_playout.rs"]
 mod programme_playout;
+#[cfg(feature = "test-support")]
+#[path = "telephone/credential_programme.rs"]
+mod credential_programme;
 #[path = "telephone/private_primary.rs"]
 mod private_primary;
 #[path = "telephone/received.rs"]
@@ -621,6 +624,7 @@ enum Stop {
     AnsweredPcmu,
     AnsweredPcma,
     ProgrammePcmu,
+    CredentialProgramme,
     ProgrammePcma,
     RevokedProgrammePcma,
     EarlyPrivateProgramme,
@@ -675,6 +679,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     let answered = match stop {
         Stop::AnsweredPcmu
         | Stop::ProgrammePcmu
+        | Stop::CredentialProgramme
         | Stop::Voicemail
         | Stop::RejectedConfirmation
         | Stop::EarlyPrivateProgramme
@@ -789,6 +794,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::AnsweredPcmu
                         | Stop::AnsweredPcma
                         | Stop::ProgrammePcmu
+                        | Stop::CredentialProgramme
                         | Stop::ProgrammePcma
                         | Stop::RevokedProgrammePcma
                         | Stop::ProjectionRecovery
@@ -964,6 +970,9 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         },
         payload_extensions: Default::default(),
     };
+    #[cfg(feature = "test-support")]
+    let credential_programme = matches!(stop, Stop::CredentialProgramme)
+        .then(|| credential_programme::Prepared::new(&f, &command));
     // Keep a real request socket unread until the actual callback proves
     // admission; then discard that physical reply and recover the logical ID.
     let unread_reply = if matches!(stop, Stop::LostReply) {
@@ -1329,6 +1338,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         });
         }
         #[cfg(feature = "test-support")]
+        if let Some(proof) = &credential_programme {
+            proof.while_unenrolled(&f, &db, &peer, &mut peers[0], &command).await;
+        }
+        #[cfg(feature = "test-support")]
         if let Some(held_ack) = held_ack {
             until(|| db.query_row("SELECT EXISTS(SELECT 1 FROM telephone_route_publications p JOIN operations o ON o.record_id=p.operation_record_id WHERE o.operation_id=?1)", [&command.operation_id], |r| r.get::<_, bool>(0)).unwrap()).await;
             let pending = status(&f, &controller_key.id, &command.operation_id).await;
@@ -1417,6 +1430,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .unwrap();
         let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
         peers[1].live = false;
+        #[cfg(feature = "test-support")]
+        if let Some(proof) = &credential_programme {
+            proof.after_settlement(&f, &db, &peer, &mut peers[0], &command, &done.record_id).await;
+        }
         #[cfg(feature = "test-support")]
         let registration = if matches!(stop, Stop::AnsweredPcmu) {
             Some(hold_sip_registration(&f, candidate.as_str().to_owned()).await)
@@ -1845,6 +1862,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .unwrap();
         }
         Stop::ProgrammePcmu
+        | Stop::CredentialProgramme
         | Stop::ProgrammePcma
         | Stop::RevokedProgrammePcma
         | Stop::ProjectionRecovery
