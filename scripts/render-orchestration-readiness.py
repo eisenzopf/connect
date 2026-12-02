@@ -24,7 +24,7 @@ def render():
     parts = ['''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect implementation entry</title><style>
 body{max-width:53rem;margin:auto;padding:1.4rem;font:1.08rem/1.55 system-ui,sans-serif;color:#142a39;background:#fbfcfd}a{color:#075a80}h1,h2,h3{line-height:1.2}h1{font-size:clamp(1.9rem,5vw,2.8rem)}h2{margin-top:2.2rem}li{margin:.6rem 0}article{padding:1rem 1.2rem;margin:1rem 0;border-left:4px solid #41788b;background:#ecf3f5}code{overflow-wrap:anywhere}summary{cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:1rem}details{margin:1.2rem 0}@media(prefers-color-scheme:dark){body{background:#14222f;color:#e5f0f3}a{color:#a3e4fe}article{background:#203546}}
 </style></head><body><main><nav><a href="connect-voip3-uctp-design.html">Architecture</a><a href="connect-orchestration-state-machine-plan.html">Task plan</a><a href="connect-orchestration-verification.html">Verification tracker</a></nav>
-<h1>Connect is ready to start COS-02</h1><p>The first coding milestone is the typed Rust reducer. Compile the reviewed statechart into the reusable orchestration library and replay its scenario traces against the Rust implementation. The audited product baseline is <code>725b8a5e</code>. The documentation branch starts at <code>d2297bd9</code>.</p>''']
+<h1>Connect orchestration implementation entry</h1><p>The COS-02 reducer has passed its local component checks. <a href="connect-orchestration-verification.html#progress">See the scenario results and current work packet.</a> The audited product baseline is <code>725b8a5e</code>. The documentation branch starts at <code>d2297bd9</code>.</p>''']
     parts.append('<p>' + link('README.md','Implementation instructions and local check commands') + '</p>')
     sections = [
         ('CR-01 · Contract coverage', 'The 168 existing artifacts and 207 UCTP clauses map to 27 semantic families or 12 named boundaries. Each of the 32 differences between product and documentation baselines has a reconciliation instruction.', 'contract-bindings.json'),
@@ -42,7 +42,7 @@ body{max-width:53rem;margin:auto;padding:1.4rem;font:1.08rem/1.55 system-ui,sans
     parts.append('</ul>')
     for row in review["reviews"]:
         parts.append('<details><summary>'+html.escape(row['review_id']+' · '+row['reviewer'])+'</summary><p>'+html.escape(row['basis'])+'</p></details>')
-    parts.append('<p>New product qualification evidence starts with implementation. The 32-cell matrix remains a separate owner decision.</p></main></body></html>')
+    parts.append('<p>The evidence tracker records local component results. The 32-cell matrix remains a separate owner decision.</p></main></body></html>')
     return '\n'.join(parts)+'\n'
 
 

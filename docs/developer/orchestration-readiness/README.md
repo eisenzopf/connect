@@ -1,6 +1,6 @@
 # Connect orchestration implementation entry
 
-**The design is ready for implementation on product revision `725b8a5ea266bdc562a82aa018902c515758689c`. Start with COS-02.** This package freezes the reviewed contract inputs for the reusable Connect orchestration library. Production implementation and subsequent qualification have their own milestones in the [task ledger](../connect-orchestration-state-machine-plan.json).
+**The reviewed product baseline is `725b8a5ea266bdc562a82aa018902c515758689c`. [COS-02 component results and working documents](../cos-02-progress.md) record local verification of the Rust reducer.** This package freezes the reviewed contract inputs for the reusable Connect orchestration library. Production implementation and subsequent qualification have their own milestones in the [task ledger](../connect-orchestration-state-machine-plan.json).
 
 | Review | Implementer deliverable |
 | --- | --- |

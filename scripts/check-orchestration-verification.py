@@ -96,6 +96,30 @@ def validate(root, data):
         for a in attempts:
             need(a.get('outcome') in ('pass', 'intended-failure', 'unexpected-failure', 'blocked', 'skipped'), 'Unknown attempt outcome: ' + a['id'])
             need(bool(a.get('evidence_reference')) and bool(a.get('source_identity')), 'Attempt has no attributable evidence: ' + a['id'])
+        run = packet.get('scenario_run')
+        if run:
+            corpus = root / Path(LEDGER).parent / 'orchestration-readiness' / 'model-traces.json'
+            chart = corpus.with_name('model.yaml')
+            need(run.get('model_sha256') == digest(chart) and run.get('corpus_sha256') == digest(corpus),
+                 'Stale component scenario inputs')
+            cases = json.loads(corpus.read_text())['cases']
+            rows = run['scenarios']
+            need([row['id'] for row in rows] == [case['id'] for case in cases],
+                 'Incomplete or duplicate component scenarios')
+            need(any(a['source_identity'] == run.get('source_identity') and a['outcome'] == 'pass'
+                     and a.get('command') == run.get('command') for a in attempts),
+                 'Scenario run has no matching successful attempt')
+            for row, case in zip(rows, cases):
+                results = [step['result'] for step in case['steps']]
+                accepted = sum(result.startswith('ORCH-') for result in results)
+                outside = results.count('out-of-state')
+                counts = (len(results), accepted, len(results) - accepted - outside, outside,
+                          sum(len(step['effects']) for step in case['steps']))
+                fields = ('steps', 'accepted', 'guard_refusals', 'out_of_state', 'effects')
+                need(row['title'] == case['title'] and row['outcome'] == 'pass'
+                     and row['test'].startswith(case['id'].lower() + '_')
+                     and tuple(row[field] for field in fields) == counts,
+                     'Invalid component scenario receipt ' + case['id'])
         for experiment in packet.get('causal_experiments', []):
             triple = experiment.get('attempt_ids', [])
             need(len(triple) == 3 and len(set(triple)) == 3 and set(triple) <= attempt_ids and bool(experiment.get('perturbation_reference')), 'Incomplete causal experiment: ' + packet['id'])

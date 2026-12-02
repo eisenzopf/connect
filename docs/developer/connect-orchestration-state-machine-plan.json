@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 12,
-  "status": "cos-02-component-verification",
+  "revision": 13,
+  "status": "cos-02-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "69a5712e715bee2228f655ff0a7264d19003efac2067764320c4dab7d716551f",
+  "html_sha256": "a062aeb35a08f5b28a12c3952681f6ed10fe7f2127c6b9704acf3ff61d347520",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -49,8 +49,9 @@
   },
   "progress": {
     "tasks": 10,
-    "implemented": 0,
-    "verified": 0
+    "implemented": 1,
+    "verified": 0,
+    "component_ready": 1
   },
   "tasks": [
     {
@@ -82,7 +83,7 @@
       "owner": "/root/integration_audit",
       "reviewer": "/root/ephemeral_store",
       "title": "COS-02 · Build the typed model and generated review artifacts",
-      "status": "in-progress",
+      "status": "component-ready",
       "depends_on": [
         "COS-01"
       ],
@@ -91,14 +92,22 @@
         "COS-T02"
       ],
       "failure_ids": [],
-      "evidence": [],
-      "review_status": "pending-implementation",
+      "evidence": [
+        "docs/developer/cos-02-progress.md"
+      ],
+      "review_status": "accepted-for-component-scope",
       "vision_requirements": [
         "First-class Message lifecycle plus shared operation/effect protocol",
         "Generated diagrams and wiring trace refer to the same versioned model",
         "Model supporting Artifact upload/publication/access/retirement with separate Message/file audiences",
         "Compile typed event/effect/outcome bindings and compare expected coverage against independently discovered production entries both ways"
-      ]
+      ],
+      "execution_team": {
+        "reducer": "/root/engine",
+        "compiler": "/root/compiler",
+        "scenarios": "/root/scenarios",
+        "coordinator": "/root"
+      }
     },
     {
       "id": "COS-03",
@@ -428,14 +437,18 @@
     {
       "id": "COS-T01",
       "title": "COS-T01 · Specification and wiring",
-      "status": "specified-not-executed",
-      "evidence": []
+      "status": "component-evidence-recorded",
+      "evidence": [
+        "docs/developer/cos-02-progress.md"
+      ]
     },
     {
       "id": "COS-T02",
       "title": "COS-T02 · Deterministic state and concurrency",
-      "status": "specified-not-executed",
-      "evidence": []
+      "status": "component-evidence-recorded",
+      "evidence": [
+        "docs/developer/cos-02-progress.md"
+      ]
     },
     {
       "id": "COS-T03",
@@ -818,7 +831,7 @@
     },
     {
       "path": "connect-orchestration-delivery-loop.html",
-      "sha256": "023c889fee058ed9f2129181ca1bf804a2c421fe2df8c79ff7fc3366294b3b53"
+      "sha256": "2704f2fec0c5aad12b63febe2508d724f6be47aa27ee088af45c68c9e72f752e"
     },
     {
       "path": "connect-orchestration-implementation-details.html",
@@ -830,7 +843,7 @@
     },
     {
       "path": "connect-orchestration-readiness.html",
-      "sha256": "77e249a38b61086e45cead0aa7f44d9e12897b00ca397191de8543f82e8fbc39"
+      "sha256": "d52392f86eda597104b0a0bf5c1146072db85029e13a07f7313397ca36ab4c53"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
@@ -838,7 +851,7 @@
     },
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "68147881662900bb0ebd74a74528d7f703f1f5f3d160e49434f6f817db98c23e"
+      "sha256": "eba18a416ea50ca2f1427d2d5a06463691e77bb2edb898f19cb0d19b9f6dc304"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -862,7 +875,7 @@
     },
     {
       "path": "orchestration-readiness/README.md",
-      "sha256": "c7495337201e9c2b992f21f817d8a48994f97f3efccbc72188ce83a2dd66caaf"
+      "sha256": "21d0261f35c5e96646d17f19c34ef9649a2ce7627883289257af14df1a1bd875"
     },
     {
       "path": "orchestration-readiness/contract-bindings.json",
@@ -7253,7 +7266,7 @@
       },
       {
         "task_id": "COS-02",
-        "stage": "implement",
+        "stage": "review",
         "owner": "/root/integration_audit",
         "reviewer": "/root/ephemeral_store",
         "depends_on": [
@@ -7273,8 +7286,24 @@
           "CO-R056",
           "CO-R058"
         ],
-        "milestone_evidence": [],
-        "review": null
+        "milestone_evidence": [
+          "docs/developer/cos-02-progress.md"
+        ],
+        "review": {
+          "decision": "accepted for reducer component scope",
+          "reviewers": [
+            "/root/compiler (reducer and scenario oracle)",
+            "/root/engine (compiler and scenario oracle)",
+            "/root (integration, perturbation and restored run)"
+          ],
+          "reference": "docs/developer/cos-02-progress.md"
+        },
+        "execution_team": {
+          "reducer": "/root/engine",
+          "compiler": "/root/compiler",
+          "scenarios": "/root/scenarios",
+          "coordinator": "/root"
+        }
       },
       {
         "task_id": "COS-03",
@@ -7641,9 +7670,9 @@
           "CO-R058"
         ],
         "failure_ids": [],
-        "stage": "implement",
-        "owner": "/root/integration_audit",
-        "reviewer": "/root/ephemeral_store",
+        "stage": "review",
+        "owner": "/root/engine",
+        "reviewer": "/root/compiler",
         "source_baseline": "725b8a5ea266bdc562a82aa018902c515758689c",
         "contract_refs": [
           "docs/developer/orchestration-readiness/model.yaml",
@@ -7670,18 +7699,64 @@
             "source_identity": "2ad9acd8bd49d641a04dd7650ef48338cb88ecc1",
             "evidence_reference": "docs/developer/cos-02-progress.md",
             "command": "cargo test --offline -p connect-orchestration --test reviewed_scenarios",
-            "observed": "All 16 named Rust scenario tests passed, covering 102 ordered decisions."
+            "observed": "All 16 named Rust scenario tests passed, covering 102 ordered decisions.",
+            "output_sha256": "31614a32de5f7640e77b0e4c8923504cd4519f17c0dadf13a62c3901ed4ea13b"
+          },
+          {
+            "source_identity": "04e532faff5ad5332e457c2367eacc9c87f9f744",
+            "evidence_reference": "docs/developer/cos-02-progress.md",
+            "id": "COS02-all-positive",
+            "outcome": "pass",
+            "command": "cargo test --locked --offline -p connect-orchestration",
+            "observed": "35 passed, 0 failed, 0 ignored",
+            "output_sha256": "396b16927b7d7b6024d3e9fd3837a6a51867e8d43fd2e9247f4363012a341e97"
+          },
+          {
+            "source_identity": "04e532faff5ad5332e457c2367eacc9c87f9f744 with isolated lib.rs perturbation 1db436ee91c0ac6e36c6a06b1fb3be8bcac07dde545d5a1ff3faaada07d0e39f",
+            "evidence_reference": "docs/developer/cos-02-progress.md",
+            "id": "COS02-any-track-negative",
+            "outcome": "intended-failure",
+            "command": "cargo test --locked --offline -p connect-orchestration --test reviewed_scenarios m01_receipt_precedes_presentation -- --exact",
+            "observed": "M01 step 5 (decoder-ready): wrong outcome kind for usableTracks. One selected test failed.",
+            "output_sha256": "ae824b7a52626454bd3c0fd10302c0f4aaf726c341b375d759a3030b22510c23"
+          },
+          {
+            "id": "COS02-restored",
+            "outcome": "pass",
+            "source_identity": "04e532faff5ad5332e457c2367eacc9c87f9f744",
+            "evidence_reference": "docs/developer/cos-02-progress.md",
+            "command": "cargo test --locked --offline -p connect-orchestration",
+            "observed": "All 16 named Rust scenario tests passed, covering 102 ordered decisions.",
+            "output_sha256": "699344759f5d35301a7d8fa7e3524013c5921edd34da48702ecdc9792e273f8d"
           }
         ],
-        "causal_experiments": [],
-        "review": null,
-        "next_action": "Port reference grammar to typed Rust and run the shared trace corpus through the reducer.",
+        "causal_experiments": [
+          {
+            "attempt_ids": [
+              "COS02-all-positive",
+              "COS02-any-track-negative",
+              "COS02-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-02-progress.md#handoff-counter-test",
+            "restored_source_verified": true
+          }
+        ],
+        "review": {
+          "decision": "accepted for reducer component scope",
+          "reviewers": [
+            "/root/compiler (reducer and scenario oracle)",
+            "/root/engine (compiler and scenario oracle)",
+            "/root (integration, perturbation and restored run)"
+          ],
+          "reference": "docs/developer/cos-02-progress.md"
+        },
+        "next_action": "COS-03 owns effect execution, scoped ownership and outcome custody. COS-05 binds the first public end-to-end handoff.",
         "scenario_run": {
-          "profile": "Mac Studio · macOS arm64 · rustc 1.97.1",
-          "source_identity": "2ad9acd8bd49d641a04dd7650ef48338cb88ecc1",
+          "profile": "Mac Studio · macOS 26.6.2 arm64 · rustc 1.97.1",
+          "source_identity": "04e532faff5ad5332e457c2367eacc9c87f9f744",
           "model_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
           "corpus_sha256": "b4553061b5efb0a7bbac1b742643145d22d755b2accb11d3e950cdb795f1cd28",
-          "command": "cargo test --offline -p connect-orchestration --test reviewed_scenarios",
+          "command": "cargo test --locked --offline -p connect-orchestration",
           "scenarios": [
             {
               "id": "M01",
@@ -7859,6 +7934,86 @@
               "out_of_state": 0,
               "effects": 5
             }
+          ],
+          "suites": [
+            {
+              "suite": "bounded_schedules",
+              "test_count": 6,
+              "passing_tests": [
+                "operation_cancellation_distinguishes_unsubmitted_uncertain_and_settled",
+                "withdrawal_before_cut_cannot_publish_even_when_original_completion_arrives",
+                "cutoff_requires_its_own_timer_and_fires_at_the_exact_boundary",
+                "withdrawal_during_or_after_submission_preserves_original_effect_custody",
+                "publication_and_retirement_reject_premature_and_foreign_inputs",
+                "all_252_interleavings_preserve_independent_handoff_and_finite_progress"
+              ],
+              "binary_sha256": "8eb157a99dfd64d48c72c339121cb880f7ac2a2f566d3843af8d4560c9e968f9"
+            },
+            {
+              "suite": "compiler_validation",
+              "test_count": 7,
+              "passing_tests": [
+                "duplicate_keys_and_missing_operands_do_not_silently_change_policy",
+                "overlapping_source_states_remain_ambiguous_with_different_guards",
+                "a_chart_without_the_unknown_completion_binding_cannot_generate_dispatch",
+                "output_is_deterministic_and_review_views_share_the_compiled_digest",
+                "assignments_cannot_touch_unobserved_regions_or_unreachable_states",
+                "unresolved_contract_proof_and_family_references_are_rejected",
+                "unknown_guards_effects_and_wrong_operand_types_are_rejected"
+              ],
+              "binary_sha256": "c44c75c7eef8c98bf2e6a7ec9cca3c04b39bec1a843910d07d2e890aac035326"
+            },
+            {
+              "suite": "reducer_input",
+              "test_count": 4,
+              "passing_tests": [
+                "payload_shape_and_utf8_token_bounds_are_checked_before_state_matching",
+                "tracks_require_unique_bounded_nonempty_tokens",
+                "unknown_events_regions_and_region_values_are_rejected_by_name",
+                "readiness_acquired_before_publication_cannot_override_an_intervening_authority_change"
+              ],
+              "binary_sha256": "2ce050d4c8f973e991fbdb13f2208d31b10d0adee2e44629acb833d7a598c43e"
+            },
+            {
+              "suite": "reviewed_scenarios",
+              "test_count": 18,
+              "passing_tests": [
+                "m04_saturation_and_definite_refusal",
+                "m13_late_reservation_after_withdrawal",
+                "m10_public_connection_readiness",
+                "m11_exact_membership_rollback",
+                "m09_codec_renegotiation_refusal",
+                "m12_provider_response_loss",
+                "m03_uncertain_cut_and_target_withdrawal",
+                "m05_artifact_deletion_and_stale_digest",
+                "m08_cancel_after_possible_submission",
+                "m01_receipt_precedes_presentation",
+                "m02_revocation_before_publish",
+                "m07_connection_end_preserves_session",
+                "m15_revocation_during_saturation",
+                "m06_message_and_receipt_authorization",
+                "m14_distinct_notice_and_drain_timers",
+                "missing_or_mistyped_authority_cannot_authorize_a_transition",
+                "m16_invitation_history_and_preferences",
+                "ready_candidate_rejects_stale_operation_binding_and_revision"
+              ],
+              "binary_sha256": "c6beb0e768c63f6ad9456aa9e908a844b5a2bd1b9532a7a597051794a05cfba2"
+            }
+          ],
+          "entry_inventory": {
+            "classified_samples": 85,
+            "mounts": 28,
+            "named_operations": 59,
+            "negotiated_successors_pending_installation": 5,
+            "openapi_declarations": 37,
+            "task_actions": 16,
+            "uctp_envelopes": 67
+          },
+          "static_inventory_counterexamples_passed": 6,
+          "resource_scope": "Independent, resolved control state slices with supplied facts, completions and timers.",
+          "limits": [
+            "Server/SDK event production and native effect execution require ordinary-entry integration.",
+            "Five negotiated handoff envelopes await installation. Live media and full-matrix qualification have separate proofs."
           ]
         }
       }
@@ -7903,10 +8058,10 @@
     "status": "ready",
     "document": "connect-orchestration-readiness.html",
     "review_evidence": "orchestration-readiness/design-reviews.json",
-    "resume_from_task": "COS-02",
+    "resume_from_task": "COS-03",
     "product_base": "725b8a5ea266bdc562a82aa018902c515758689c",
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-02 reducer, compiler, review artifacts and focused local component tests. The full G6-058 matrix requires separate owner approval.",
-  "implementation_status": "All 16 reviewed scenarios passed against the Rust reducer on the Mac Studio. Each of the 102 decisions matched the expected outcome, state and ordered effects."
+  "implementation_status": "COS-02 is component-ready. All 16 scenarios and all 35 local Rust tests passed. Server and SDK integration, native effects and live media qualification have separate milestones."
 }
