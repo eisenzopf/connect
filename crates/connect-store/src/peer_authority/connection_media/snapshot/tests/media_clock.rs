@@ -88,3 +88,29 @@ fn media_facts_clock_match_keeps_original_interval_and_exact_database_source() {
     drop(clock);
     assert!(crate::now() >= real);
 }
+
+#[test]
+fn clock_edge_rejects_unsealed_pending_handoff_refusal_without_caching_authority() {
+    let f = Fixture::new();
+    let memo = Memo::<usize>::default();
+    let now = crate::now();
+    let clock = crate::test_clock::Clock::at(now);
+    let pending = || Error::new("handoff-pending", "The original handoff is unresolved");
+
+    let unsealed = cached(&f.store, &memo, None, |_| {
+        clock.set(now + 1);
+        Err(pending())
+    })
+    .unwrap_err();
+    assert_eq!(unsealed.code, "authority-busy");
+    assert_eq!(
+        unsealed.message,
+        "Current packet state changed during refused resolution"
+    );
+    assert!(memo.0.lock().unwrap().is_empty());
+    drop(f.store.try_acquire_authority(&[f.write]).unwrap());
+
+    let sealed = cached(&f.store, &memo, None, |_| Err(pending())).unwrap_err();
+    assert_eq!(sealed.code, "handoff-pending");
+    assert!(memo.0.lock().unwrap().is_empty());
+}
