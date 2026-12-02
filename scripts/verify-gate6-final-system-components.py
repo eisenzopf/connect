@@ -99,11 +99,18 @@ def seal_binary(entry, target, directory):
     archive = Path(entry['path'])
     if not archive.is_absolute() or not archive.is_file():
         raise ValueError(f'{target} archive must be an existing absolute path')
-    sealed = directory / target
-    actual = require_same_copy(archive, sealed)
-    if actual != entry['sha256']:
+    expected = entry['sha256']
+    if digest(archive) != expected:
         raise ValueError(f'{target} archive does not match the compiler receipt digest')
-    sealed.chmod(0o500)
+    sealed = directory / target
+    try:
+        shutil.copyfile(archive, sealed)
+        if digest(sealed) != expected:
+            raise ValueError(f'{target} changed while sealing the internal copy')
+        sealed.chmod(0o500)
+    except BaseException:
+        sealed.unlink(missing_ok=True)
+        raise
     return sealed
 
 

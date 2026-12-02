@@ -1,6 +1,7 @@
 """Runner policy and inert subprocess custody, without any live media."""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -50,6 +51,22 @@ class FinalComponentRunnerTests(unittest.TestCase):
             archive.write_bytes(b'drift')
             with self.assertRaisesRegex(ValueError, 'compiler receipt digest'):
                 runner.seal_binary(record, 'changed', root)
+            self.assertFalse((root / 'changed').exists())
+
+    def test_fixture_receipt_rejects_changed_vp8_payloads(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            manifest = {}
+            for name in ('red.vp8', 'blue.vp8', 'green.vp8'):
+                file = root / name
+                file.write_bytes(name.encode())
+                manifest[name] = {'sha256': runner.digest(file), 'bytes': file.stat().st_size}
+            receipt = root / 'vp8-sha256.json'
+            receipt.write_text(json.dumps(manifest))
+            self.assertEqual(runner.check_fixture_inputs(root, receipt, Path(sys.executable))['vp8'], manifest)
+            (root / 'green.vp8').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'prior local verification receipt'):
+                runner.check_fixture_inputs(root, receipt, Path(sys.executable))
 
     @staticmethod
     def fake_test(directory, name, body):
