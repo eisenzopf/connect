@@ -4,6 +4,7 @@ use connect_client::canonical::NativeDatagrams;
 use connect_service::canonical_media_projection_fixture::ReplacementProjectionPause;
 use connect_store::{AuthorityMode, AuthorityScope};
 use futures_util::FutureExt;
+use rusqlite::OptionalExtension;
 use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
 use std::panic::{self, AssertUnwindSafe};
 use tokio::time::{self, Instant};
@@ -67,8 +68,18 @@ impl Prepared {
         command: &TransitionCommand,
     ) {
         let proof = AssertUnwindSafe(async {
-            time::timeout(Duration::from_secs(3), self.pause.entered()).await
-                .expect("actual durable programme has not reached ordinary enrollment");
+            let marker = time::timeout(Duration::from_secs(3), self.pause.entered()).await;
+            if marker.is_err() {
+                let original: rusqlite::Result<Option<(String, String, bool, u64)>> = sql.query_row(
+                    "SELECT o.record_id,o.state,o.result_json IS NOT NULL,
+                       (SELECT count(*) FROM telephone_route_publications p WHERE p.operation_record_id=o.record_id)
+                     FROM operations o WHERE o.operation_id=?1 AND o.conversation_id=?2 AND o.command_type='connection.replace'",
+                    [&command.operation_id, &command.conversation_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                ).optional();
+                eprintln!("SIP credential programme phase=awaiting-original-enrollment operation={} original_record_state_result_publications={original:?}", command.operation_id);
+            }
+            marker.expect("actual durable programme has not reached ordinary enrollment");
             let record: String = sql.query_row(
                 "SELECT record_id FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",
                 [&command.operation_id], |r| r.get(0),
@@ -86,7 +97,16 @@ impl Prepared {
             let Peer { client, handle, sequence, clock, .. } = native;
             let mut packets = client.claim_native_datagrams().unwrap();
             let refresh = time::timeout(Duration::from_secs(2), client.refresh_credential(self.next_token.clone()));
-            let (refused, ()) = tokio::join!(refresh, duplex(phone, &mut packets, *handle, sequence, *clock, [4, 16]));
+            let media = AssertUnwindSafe(duplex(phone, &mut packets, *handle, sequence, *clock, [4, 16])).catch_unwind();
+            let (refused, media) = tokio::join!(refresh, media);
+            let reply = match refused.as_ref() {
+                Ok(Ok(_)) => "authenticated".into(),
+                Ok(Err(ClientError::Application(problem))) => format!("signed-refusal:{}", problem.code),
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "original exchange cutoff elapsed".into(),
+            };
+            eprintln!("SIP credential programme phase=before-begin original_record={record} reply={reply:?} checkpoint_passed={}", media.is_ok());
+            media.unwrap_or_else(|failure| panic::resume_unwind(failure));
             assert!(matches!(refused.expect("pre-Begin refresh must refuse promptly"),
                 Err(ClientError::Application(problem)) if problem.code == "storage-unavailable"),
                 "the actual correlated signed refresh must report retryable refusal");

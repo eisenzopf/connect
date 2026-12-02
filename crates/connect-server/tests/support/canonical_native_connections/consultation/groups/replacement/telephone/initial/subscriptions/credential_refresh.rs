@@ -1,8 +1,9 @@
 //! The signed native controller refreshes on the original duplex SIP call.
 use super::*;
-use connect_client::canonical::NativeDatagrams;
+use connect_client::canonical::{CanonicalAuthentication, NativeDatagrams};
 use connect_store::{AuthorityMode, AuthorityScope};
 use futures_util::FutureExt;
+use rusqlite::OptionalExtension;
 use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
 use std::{
     panic::{self, AssertUnwindSafe},
@@ -42,14 +43,43 @@ async fn run(signal: &str) {
 #[derive(Debug, PartialEq, Eq)]
 struct Receipt(String, String, bool, Option<u64>);
 
-fn receipt(sql: &rusqlite::Connection, previous: &str, next: &str) -> Receipt {
+fn read_receipt(
+    sql: &rusqlite::Connection,
+    previous: &str,
+    next: &str,
+) -> rusqlite::Result<Option<Receipt>> {
     sql.query_row(
         "SELECT b.refresh_id,b.state,b.started,b.core_credential_revision
          FROM native_media_credential_bindings b JOIN operations o ON o.record_id=b.parent_record_id
          WHERE o.connection_id='initial-native' AND b.previous_credential_id=?1 AND b.credential_id=?2",
         [previous, next],
         |r| Ok(Receipt(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).unwrap()
+    ).optional()
+}
+
+fn receipt(sql: &rusqlite::Connection, previous: &str, next: &str) -> Receipt {
+    read_receipt(sql, previous, next)
+        .unwrap()
+        .expect("original credential receipt")
+}
+
+fn report_exchange(
+    sql: &rusqlite::Connection,
+    previous: &str,
+    next: &str,
+    phase: &str,
+    exchange: &connect_client::Result<CanonicalAuthentication>,
+    checkpoint: &std::thread::Result<Receipt>,
+) {
+    let reply = match exchange {
+        Ok(_) => "authenticated".into(),
+        Err(ClientError::Application(problem)) => format!("signed-refusal:{}", problem.code),
+        Err(error) => error.to_string(),
+    };
+    eprintln!(
+        "Mixed SIP original credential exchange connection=initial-native phase={phase} checkpoint_passed={} reply={reply:?} exact_durable_receipt={:?}",
+        checkpoint.is_ok(), read_receipt(sql, previous, next)
+    );
 }
 
 fn issue_successor(
@@ -232,6 +262,14 @@ pub(in super::super) async fn exercise(
         verification
     };
     let (authentication, pending) = tokio::join!(exchange, witness);
+    report_exchange(
+        &sql,
+        &old.credential_id,
+        &next.id,
+        "post-core-applied",
+        &authentication,
+        &pending,
+    );
     let mut expected_receipt = pending.unwrap_or_else(|failure| panic::resume_unwind(failure));
     time::timeout(Duration::from_secs(1), async {
         tokio::join!(pause.left(), recorder_busy.left())
@@ -377,6 +415,14 @@ pub(in super::super) async fn begin_busy(f: &Fixture, phone: &PeerSip, native: &
         proof
     };
     let (refused, proof) = tokio::join!(exchange, witness);
+    report_exchange(
+        &sql,
+        &old.credential_id,
+        &next.id,
+        "pre-begin-busy",
+        &refused,
+        &proof,
+    );
     let mut expected = proof.unwrap_or_else(|failure| panic::resume_unwind(failure));
     assert!(matches!(refused, Err(ClientError::Application(e)) if e.code == "storage-unavailable"));
     expected.1 = "refused".into();
