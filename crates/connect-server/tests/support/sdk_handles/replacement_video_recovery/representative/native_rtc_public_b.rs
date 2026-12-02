@@ -878,7 +878,6 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 let released_at_ms = wall_millis();
                 release.release();
                 timeout_at(cutoff, release.left()).await.expect("same signed target release left its pre-enqueue observation boundary");
-                timeout_at(cutoff, projection.entered()).await.expect("first terminal Store projection remains withheld after signed receiver release");
                 let rendered = read_browser_file(&directory,"public-rendered-before-terminal",runner.as_mut().unwrap(),cutoff).await;
                 assert_eq!(rendered["target"],candidate);
                 assert_eq!(rendered["record_id"],record.as_str());
@@ -913,11 +912,21 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let rollback = sql.execute_batch("ROLLBACK");
             drop(sql);
             drop(writer);
-            // Release both observation points before propagating any fixture failure.
             release.release();
-            projection.release();
+            let witnessed_release = match witness {
+                Ok(release) => release,
+                Err(error) => {
+                    projection.release();
+                    std::panic::resume_unwind(error);
+                }
+            };
             rollback.unwrap();
-            let witnessed_release = witness.unwrap_or_else(|error| std::panic::resume_unwind(error));
+            // The Service can reconcile dormant routes before reaching this
+            // second hook. That reconciliation may legitimately wait on the
+            // two fixture owners just released. Public media did not.
+            let reached_projection = timeout_at(cutoff, projection.entered()).await;
+            projection.release();
+            reached_projection.expect("same original first Store projection entered after database release");
             timeout_at(cutoff, projection.left()).await.expect("same original first Store projection was released");
             publish_file(&directory,"public-rendered-before-terminal.ack",&json!({"operation_id":MIXED}));
             Some(witnessed_release)
