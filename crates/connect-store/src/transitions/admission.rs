@@ -36,6 +36,40 @@ pub(super) fn request_scopes(
     // and codec preparation starts after this proof is released.
     scopes(owner, Some(&request.conversation_id))
 }
+// The pre-prepare handoff has no lease, physical effect, or recovery obligation.
+fn untouched_handoff(row: &rows::Saved) -> bool {
+    row.ledger
+        && row.record.command_type == "session.handoff"
+        && row.record.state == OperationState::Accepted
+        && !row.native_handoff
+        && !row.tombstoned
+        && !row.record.cancel_requested
+        && row.worker.is_none()
+        && row.lease_until.is_none()
+        && row.generation == 0
+        && row.record.effects.is_empty()
+}
+
+pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
+    untouched_handoff(row)
+        && row.record.expires_at.is_some_and(|expiry| expiry > crate::now())
+}
+
+fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
+    let mut result = vec![AuthorityScope::identity(&row.owner, AuthorityMode::Read)?];
+    if let Some(cid) = &row.record.conversation_id {
+        result.push(AuthorityScope::conversation(cid, AuthorityMode::Read)?);
+    }
+    Ok(result)
+}
+
+pub(super) fn status_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
+    if fresh_handoff_status(row) {
+        owner_and_conversation_readers(row)
+    } else {
+        row_scopes(row)
+    }
+}
 pub(super) fn row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     if row.native
         || row.session_codecs
@@ -45,11 +79,7 @@ pub(super) fn row_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
         || row.native_decision
         || replacement_row(row)?
     {
-        let mut result = vec![AuthorityScope::identity(&row.owner, AuthorityMode::Read)?];
-        if let Some(cid) = &row.record.conversation_id {
-            result.push(AuthorityScope::conversation(cid, AuthorityMode::Read)?);
-        }
-        return Ok(result);
+        return owner_and_conversation_readers(row);
     }
     scopes(&row.owner, row.record.conversation_id.as_deref())
 }
@@ -103,7 +133,7 @@ pub(super) fn require_native_recovery(
     }
     Ok(())
 }
-fn native_recovery_busy() -> Error {
+pub(super) fn native_recovery_busy() -> Error {
     Error::new(
         "authority-busy",
         "Current authority is busy; retry the same logical operation",
@@ -202,6 +232,7 @@ impl Store {
         held: Option<&Arc<AuthorityGuardSet>>,
     ) -> Result<Arc<AuthorityGuardSet>> {
         self.transition_operation_authority_mode(credential, operation, required, held, false)
+            .map(|(authority, _)| authority)
     }
     pub(super) fn transition_operation_mutation_authority(
         &self,
@@ -211,6 +242,7 @@ impl Store {
         held: Option<&Arc<AuthorityGuardSet>>,
     ) -> Result<Arc<AuthorityGuardSet>> {
         self.transition_operation_authority_mode(credential, operation, required, held, true)
+            .map(|(authority, _)| authority)
     }
     pub(super) fn transition_operation_authority_mode(
         &self,
@@ -219,8 +251,9 @@ impl Store {
         required: &[&str],
         held: Option<&Arc<AuthorityGuardSet>>,
         mutation: bool,
-    ) -> Result<Arc<AuthorityGuardSet>> {
-        self.stable_authority_with(
+    ) -> Result<(Arc<AuthorityGuardSet>, bool)> {
+        let read_only_handoff = std::cell::Cell::new(false);
+        let authority = self.stable_authority_with(
             held,
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
@@ -233,7 +266,20 @@ impl Store {
                 let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
                     .ok_or_else(Error::forbidden)?;
                 authority::read(&c, &actor, &row)?;
+                read_only_handoff.set(false);
                 if !mutation && required == ["operation.get"] {
+                    if fresh_handoff_status(&row) {
+                        read_only_handoff.set(true);
+                        return owner_and_conversation_readers(&row);
+                    }
+                    // Expiry may have crossed while a signed Get retained its original Read.
+                    if let Some(guard) = held.filter(|_| untouched_handoff(&row)) {
+                        if self.authority_covers(guard, &owner_and_conversation_readers(&row)?)
+                            && !self.authority_covers(guard, &mutation_row_scopes(&row)?)
+                        {
+                            return Err(native_recovery_busy());
+                        }
+                    }
                     if let Some(scopes) = native_recovery_scopes(&c, &row, self)? {
                         if held.is_some_and(|guard| !self.authority_covers(guard, &scopes)) {
                             return Err(native_recovery_busy());
@@ -293,7 +339,8 @@ impl Store {
                     row_scopes(&row)
                 }
             },
-        )
+        )?;
+        Ok((authority, read_only_handoff.get()))
     }
     // Generic effect mutations require the actual owner/Conversation Writer;
     // typed native ledger permits continue to use their separate Read paths.

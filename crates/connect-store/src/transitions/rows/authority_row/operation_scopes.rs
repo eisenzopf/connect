@@ -45,7 +45,11 @@ pub(in crate::transitions) fn operation_source_scopes(
             ));
         }
         if matches!(&claim.action, OperationAction::Get { .. }) {
-            sources.extend(admission::row_scopes(current)?);
+            if current.record.record_id == row.record.record_id {
+                sources.extend(admission::status_scopes(current)?);
+            } else {
+                sources.extend(admission::row_scopes(current)?);
+            }
         } else {
             sources.extend(admission::mutation_row_scopes(current)?);
         }

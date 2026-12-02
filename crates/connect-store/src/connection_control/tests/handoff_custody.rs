@@ -577,5 +577,6 @@ fn handoff_begin_refuses_expired_original_control_without_started_effect() {
 }
 
 mod final_admission;
+mod status_poll;
 
 mod installed_routes;

@@ -115,6 +115,42 @@ fn handoff_preflight_refusal_is_exact_attributable_and_idempotent_without_an_eff
     assert_eq!(f.count("journal"), journal + 1);
 }
 #[test]
+fn handoff_preflight_timeout_journals_only_the_original_unclaimed_no_effect_record() {
+    let (f, _, key, command) = fixture();
+    let accepted = f
+        .store
+        .admit_transition_command(&key, command.clone())
+        .unwrap();
+    let count = f.count("journal");
+    assert!(f
+        .store
+        .fail_native_handoff_preflight(&key, command.clone(), "preflight-timeout")
+        .unwrap());
+    let status = f
+        .store
+        .execute_operation_action(
+            &key,
+            OperationAction::Get {
+                operation_id: command.operation_id.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(status.record_id, accepted.record_id);
+    assert_eq!(status.expires_at, accepted.expires_at);
+    assert_eq!(status.state, OperationState::Failed);
+    assert!(status.effects.is_empty());
+    assert_eq!(
+        status.problem,
+        Some(json!({"code":"preflight-timeout","source":"native-handoff"}))
+    );
+    assert!(!f
+        .store
+        .fail_native_handoff_preflight(&key, command, "preflight-timeout")
+        .unwrap());
+    assert_eq!(f.count("journal"), count + 1);
+}
+
+#[test]
 fn handoff_preflight_refusal_requires_current_owner_grant() {
     let (f, _, key, command) = fixture();
     f.store
@@ -170,10 +206,9 @@ fn handoff_preflight_refusal_cannot_settle_prepared_or_uncertain_native_io() {
             }
         }
         let before = f.count("journal");
-        assert!(!f
-            .store
-            .fail_native_handoff_preflight(&f.keys[0], command.clone(), "forbidden")
-            .unwrap());
+        for reason in ["forbidden", "preflight-timeout"] {
+            assert!(!f.store.fail_native_handoff_preflight(&f.keys[0], command.clone(), reason).unwrap());
+        }
         let record = f
             .store
             .execute_operation_action(

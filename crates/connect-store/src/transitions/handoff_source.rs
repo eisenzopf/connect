@@ -114,6 +114,7 @@ impl Store {
             || !matches!(
                 code,
                 "unsupported-media-profile"
+                    | "preflight-timeout"
                     | "capacity-exceeded"
                     | "private-context-required"
                     | "invalid-request"
@@ -150,6 +151,7 @@ impl Store {
             return Err(conflict());
         }
         if row.record.state != OperationState::Accepted
+            || row.record.cancel_requested
             || row.worker.is_some()
             || row.native_handoff
             || !row.record.effects.is_empty()

@@ -7,7 +7,7 @@ use crate::{
     canonical_runtime::Runtime,
 };
 use connect_protocol::{
-    transitions::{OutgoingDisposition, TransitionCommand},
+    transitions::{OperationAction, OperationState, OutgoingDisposition, TransitionCommand},
     Error, Result,
 };
 use rvoip_core::{
@@ -85,6 +85,108 @@ fn role(value: &ParticipantRole) -> String {
         other => format!("{other:?}").to_lowercase(),
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandoffStage {
+    Recovery,
+    Origin,
+    Role,
+    ColdPlan,
+    Prepare,
+    Publication,
+    Settlement,
+}
+fn preflight_read<T>(record: &str, phase: &'static str, result: Result<T>) -> Result<T> {
+    result.inspect_err(|error| {
+        tracing::debug!(target: "connect_service::canonical_handoff", record, phase,
+            code=%error.code, detail=%error.message, "Original preflight observation refused");
+    })
+}
+
+fn preflight_timeout() -> Error {
+    Error::new(
+        "preflight-timeout",
+        "Native handoff scheduling deadline elapsed before preparation could be confirmed",
+    )
+}
+fn temporary_preflight(error: &Error) -> bool {
+    matches!(
+        error.code.as_str(),
+        "authority-busy" | "storage-unavailable" | "not-ready"
+    )
+}
+
+// Only read-only work may retry unconditionally. After attempting durable
+// Prepare, re-read the exact original before repeating any preparation. Once
+// publication or settlement starts, that operation's own custody owns recovery.
+async fn supervise_preflight<T, Run, Attempt, Probe, Observation>(
+    record: &str,
+    until: tokio::time::Instant,
+    stop: &tokio_util::sync::CancellationToken,
+    mut run: Run,
+    mut still_accepted: Probe,
+) -> Result<T>
+where
+    Run: FnMut() -> Attempt,
+    Attempt: std::future::Future<Output = std::result::Result<T, (HandoffStage, Error)>>,
+    Probe: FnMut() -> Observation,
+    Observation: std::future::Future<Output = Result<bool>>,
+{
+    let mut verify_prepare = false;
+    loop {
+        if stop.is_cancelled() {
+            return Err(Error::new("cancelled", "Native handoff worker stopped"));
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(preflight_timeout());
+        }
+        let failure = if verify_prepare {
+            match still_accepted().await {
+                Ok(true) => {
+                    verify_prepare = false;
+                    continue;
+                }
+                Ok(false) => {
+                    return Err(Error::new(
+                        "reconciliation-required",
+                        "Recover the existing handoff by its original operation ID",
+                    ))
+                }
+                Err(error) if temporary_preflight(&error) => (HandoffStage::Recovery, error),
+                Err(error) => return Err(error),
+            }
+        } else {
+            match run().await {
+                Ok(result) => return Ok(result),
+                Err((stage, error)) => {
+                    tracing::debug!(target: "connect_service::canonical_handoff", record, ?stage,
+                        code = %error.code, detail = %error.message, "Original handoff worker returned");
+                    if !temporary_preflight(&error)
+                        || matches!(
+                            stage,
+                            HandoffStage::Recovery
+                                | HandoffStage::Publication
+                                | HandoffStage::Settlement
+                        )
+                    {
+                        return Err(error);
+                    }
+                    verify_prepare = stage == HandoffStage::Prepare;
+                    (stage, error)
+                }
+            }
+        };
+        let (stage, error) = failure;
+        tracing::debug!(target: "connect_service::canonical_handoff", record, ?stage,
+            code = %error.code, detail = %error.message, "Retrying original native preflight");
+        let delay = if error.code == "not-ready" { 100 } else { 20 };
+        tokio::select! { biased;
+            _ = stop.cancelled() => return Err(Error::new("cancelled", "Native handoff worker stopped")),
+            _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
+            _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+        }
+    }
+}
+
 impl Runtime {
     pub(crate) fn queue_handoff(
         self: &Arc<Self>,
@@ -109,22 +211,27 @@ impl Runtime {
         };
         work.spawn(async move {
             let _job = job;
-            let until=tokio::time::Instant::now()+Duration::from_secs(30);
-            let outcome=loop {
-                // A planning-only readiness miss owns no reader or role fence
-                // while waiting. Recheck the original intent and independent
-                // current physical grants before every bounded retry.
-                let outcome=runtime.apply_handoff(credential.clone(),command.clone(),record.clone()).await;
-                if outcome.as_ref().is_err_and(|e|e.code=="not-ready") && tokio::time::Instant::now()<until {
-                    tokio::select! {biased; _=runtime.stop.cancelled()=>return, _=tokio::time::sleep(Duration::from_millis(100))=>{}}
-                    continue;
-                }
-                break outcome;
-            };
+            let until = tokio::time::Instant::now() + Duration::from_secs(30);
+            let outcome = supervise_preflight(&record, until, &runtime.stop, || async {
+                let mut stage = HandoffStage::Recovery;
+                runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage)
+                    .await.map_err(|error| (stage, error))
+            }, || {
+                let store = runtime.media.store.clone();
+                let key = credential.clone();
+                let operation_id = command.operation_id.clone();
+                let record = record.clone();
+                store_call(move || {
+                    let actual = store.execute_operation_action(&key, OperationAction::Get { operation_id })?;
+                    Ok(actual.record_id == record && actual.state == OperationState::Accepted
+                        && actual.effects.is_empty() && !actual.cancel_requested)
+                })
+            }).await;
             if let Err(error) = outcome {
                 if matches!(
                     error.code.as_str(),
                     "unsupported-media-profile"
+                        | "preflight-timeout"
                         | "capacity-exceeded"
                         | "private-context-required"
                         | "invalid-request"
@@ -142,10 +249,10 @@ impl Runtime {
                     })
                     .await;
                     if let Err(refusal) = recorded {
-                        tracing::debug!(target:"connect_service::canonical_handoff",code=%refusal.code,"Native handoff preflight refusal recording deferred");
+                        tracing::warn!(target:"connect_service::canonical_handoff", %record, code=%refusal.code, detail=%refusal.message, "Preflight disposition unavailable; recover by original operation ID");
                     }
                 }
-                tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Native handoff did not complete");
+                tracing::debug!(target:"connect_service::canonical_handoff", %record, code=%error.code, detail=%error.message, "Native handoff did not complete");
             }
         });
     }
@@ -169,7 +276,11 @@ impl Runtime {
             .scene_origins(&command.session_id)
             .map_err(denied)?;
         let store = &self.media.store;
-        let read = store.try_native_handoff_read(origin, &sources)?;
+        let read = preflight_read(
+            record,
+            "initial-scene-read",
+            store.try_native_handoff_read(origin, &sources),
+        )?;
         let actor = read.caller().actor.identity_id.clone();
         let ctx = read.context().clone();
         let source = sources
@@ -236,44 +347,54 @@ impl Runtime {
             .try_participant_revision(&sid)
             .map_err(crate::canonical_runtime::participant_observation_error)?;
         let role = crate::canonical_runtime::participant_role(&desired);
-        let plan = if independent {
-            let preparation = self
-                .media
-                .entry(&request.admitted)
-                .map_err(denied)?
-                .preparation()
-                .map_err(|_| Error::new("not-ready", "Incoming native preparation is not ready"))?;
-            self.core.plan_staged_prepared_audio_handoff(
-                &sid,
-                revision,
-                record.to_owned(),
-                role,
-                preparation.audience(),
-                previous.as_ref(),
-                request,
-            )
-        } else {
-            let previous = previous.as_ref().ok_or_else(|| {
-                Error::new(
-                    "unsupported-media-profile",
-                    "Native handoff requires its own target preparation",
+        let plan = preflight_read(
+            record,
+            "core-cold-plan",
+            if independent {
+                let preparation = self
+                    .media
+                    .entry(&request.admitted)
+                    .map_err(denied)?
+                    .preparation()
+                    .map_err(|_| {
+                        Error::new("not-ready", "Incoming native preparation is not ready")
+                    })?;
+                self.core.plan_staged_prepared_audio_handoff(
+                    &sid,
+                    revision,
+                    record.to_owned(),
+                    role,
+                    preparation.audience(),
+                    previous.as_ref(),
+                    request,
                 )
-            })?;
-            self.core.plan_staged_audio_handoff(
-                &sid,
-                revision,
-                record.to_owned(),
-                role,
-                previous,
-                request,
-            )
-        }
-        .map_err(plan_error)?;
+            } else {
+                let previous = previous.as_ref().ok_or_else(|| {
+                    Error::new(
+                        "unsupported-media-profile",
+                        "Native handoff requires its own target preparation",
+                    )
+                })?;
+                self.core.plan_staged_audio_handoff(
+                    &sid,
+                    revision,
+                    record.to_owned(),
+                    role,
+                    previous,
+                    request,
+                )
+            }
+            .map_err(plan_error),
+        )?;
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
-        let principal =
-            canonical_principal(&store.credential_metadata(credential)?).map_err(denied)?;
-        let fresh = selection.read(store)?;
+        let principal = canonical_principal(&preflight_read(
+            record,
+            "credential",
+            store.credential_metadata(credential),
+        )?)
+        .map_err(denied)?;
+        let fresh = preflight_read(record, "refreshed-scene-read", selection.read(store))?;
         let same_role = fresh
             .media(source.connection_id(), None)
             .is_some_and(|view| view.target().presence_role == desired);
@@ -297,6 +418,8 @@ impl Runtime {
         credential: String,
         command: TransitionCommand,
         record: String,
+        until: tokio::time::Instant,
+        stage: &mut HandoffStage,
     ) -> Result<()> {
         if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {
             return self.settle_uncertain_handoff(capacity, attempt).await;
@@ -310,13 +433,23 @@ impl Runtime {
         if let Some((receipt, result_capacity)) = saved {
             return self.settle_handoff(receipt, result_capacity).await;
         }
+        *stage = HandoffStage::Origin;
         let (origin, context) = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let key = credential.clone();
             let c = command.clone();
+            let record = record.clone();
             store_call(move || {
-                let origin = store.native_handoff_origin(&key, c)?;
-                let context = store.native_handoff_context(&origin)?;
+                let origin = preflight_read(
+                    &record,
+                    "original-identity",
+                    store.native_handoff_origin(&key, c),
+                )?;
+                let context = preflight_read(
+                    &record,
+                    "original-context",
+                    store.native_handoff_context(&origin),
+                )?;
                 Ok((origin, context))
             })
         })
@@ -335,11 +468,13 @@ impl Runtime {
             None
         };
         let sid = SessionId::from_string(command.session_id.clone());
+        *stage = HandoffStage::Role;
         let role_projection = self.role_scopes.session(&command.session_id)?;
         // A Session already changing roles may remain pending before preparation.
         // Hold no snapshot or database connection during that wait.
         tokio::select! { biased;
-            _ = self.stop.cancelled() => return Err(Error::forbidden()),
+            _ = self.stop.cancelled() => return Err(Error::new("cancelled", "Native handoff worker stopped")),
+            _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
             role = role_projection.lock() => drop(role),
         }
         let permit = self
@@ -351,22 +486,33 @@ impl Runtime {
                     "Native handoff worker capacity exhausted before preparation",
                 )
             })?;
+        *stage = HandoffStage::ColdPlan;
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
             let runtime = self.clone();
             let pin = permit.worker_pin();
             let credential = credential.clone();
             let origin = origin.clone();
             let command = command.clone();
-            let record = record.clone();
+            let operation = record.clone();
             let previous = previous.clone();
-            let ((read, plan, principal), _role) = snapshot_after_read(
-                &role_projection,
-                store_call(move || {
-                    let _pin = pin;
-                    runtime.read_handoff_plan(&credential, &origin, &command, &record, previous)
-                }),
-            )
-            .await?;
+            let ((read, plan, principal), _role) = preflight_read(
+                &record,
+                "plan-and-role",
+                snapshot_after_read(
+                    &role_projection,
+                    store_call(move || {
+                        let _pin = pin;
+                        runtime.read_handoff_plan(
+                            &credential,
+                            &origin,
+                            &command,
+                            &operation,
+                            previous,
+                        )
+                    }),
+                )
+                .await,
+            )?;
             if self.stop.is_cancelled() || !read.current() {
                 return Err(Error::forbidden());
             }
@@ -395,6 +541,11 @@ impl Runtime {
         let request = plan.media().request();
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
+        *stage = HandoffStage::Prepare;
+        if self.stop.is_cancelled() {
+            return Err(Error::new("cancelled", "Native handoff worker stopped"));
+        }
+        if tokio::time::Instant::now() >= until { return Err(preflight_timeout()); }
         let pin = permit.worker_pin();
         let Some(lease) = store_call(move || {
             let _pin = pin;
@@ -403,6 +554,7 @@ impl Runtime {
         else {
             return Ok(());
         };
+        *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
             tokio::time::Instant::now() + Duration::from_secs(5),
@@ -411,6 +563,7 @@ impl Runtime {
         let (physical, result_capacity) = permit.run(lease, until, |lease, until| {
             self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin)
         }).await?;
+        *stage = HandoffStage::Settlement;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::Uncertain { attempt, error } => {
                 let attempt = Arc::new(attempt);
@@ -532,6 +685,110 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_preflight_retries_busy_reads_and_confirms_original_before_repreparing() {
+        use std::{cell::Cell, future::ready};
+        let calls = Cell::new(0);
+        let probes = Cell::new(0);
+        let busy = || Error::new("authority-busy", "held original access");
+        let result = supervise_preflight(
+            "original",
+            tokio::time::Instant::now() + Duration::from_secs(3),
+            &tokio_util::sync::CancellationToken::new(),
+            || {
+                let turn = calls.get();
+                calls.set(turn + 1);
+                ready(match turn {
+                    0 => Err((HandoffStage::ColdPlan, busy())),
+                    1 => Err((HandoffStage::Prepare, busy())),
+                    _ => {
+                        assert_eq!(probes.get(), 2);
+                        Ok("prepared")
+                    }
+                })
+            },
+            || {
+                let turn = probes.get();
+                probes.set(turn + 1);
+                ready(if turn == 0 { Err(busy()) } else { Ok(true) })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "prepared");
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn native_preflight_never_reissues_prepared_or_possibly_published_work() {
+        use std::{cell::Cell, future::ready};
+        for stage in [
+            HandoffStage::Prepare,
+            HandoffStage::Publication,
+            HandoffStage::Settlement,
+        ] {
+            let calls = Cell::new(0);
+            let probes = Cell::new(0);
+            let refusal = supervise_preflight(
+                "same-record",
+                tokio::time::Instant::now() + Duration::from_secs(2),
+                &tokio_util::sync::CancellationToken::new(),
+                || {
+                    calls.set(calls.get() + 1);
+                    ready(Err::<(), _>((stage, Error::storage())))
+                },
+                || {
+                    probes.set(probes.get() + 1);
+                    ready(Ok(false))
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(calls.get(), 1);
+            if stage == HandoffStage::Prepare {
+                assert_eq!(refusal.code, "reconciliation-required");
+                assert_eq!(probes.get(), 1);
+            } else {
+                assert_eq!(refusal.code, "storage-unavailable");
+                assert_eq!(probes.get(), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn native_preflight_respects_one_cutoff_and_stops_on_shutdown() {
+        use std::{cell::Cell, future::ready};
+        let stop = tokio_util::sync::CancellationToken::new();
+        for shutdown in [false, true] {
+            if shutdown {
+                stop.cancel();
+            }
+            let calls = Cell::new(0);
+            let refusal = supervise_preflight(
+                "original",
+                tokio::time::Instant::now() + Duration::from_millis(75),
+                &stop,
+                || {
+                    calls.set(calls.get() + 1);
+                    ready(Err::<(), _>((
+                        HandoffStage::ColdPlan,
+                        Error::new("not-ready", "waiting for media"),
+                    )))
+                },
+                || async { panic!("no Prepare issued") },
+            )
+            .await
+            .unwrap_err();
+            if shutdown {
+                assert_eq!(refusal.code, "cancelled");
+                assert_eq!(calls.get(), 0);
+            } else {
+                assert_eq!(refusal.code, "preflight-timeout");
+                assert_eq!(calls.get(), 1);
+            }
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn pending_store_read_leaves_role_free_and_busy_role_releases_snapshot() {

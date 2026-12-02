@@ -142,11 +142,17 @@ impl Store {
                 return Err(invalid());
             }
         }
-        let authority = self.transition_operation_authority(credential, target, &[scope], held)?;
+        let (authority, read_only_handoff) =
+            self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
+        let behavior = if read_only_handoff {
+            TransactionBehavior::Deferred
+        } else {
+            TransactionBehavior::Immediate
+        };
         let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction_with_behavior(behavior)
             .map_err(|_| Error::storage())?;
         if let Some(peer) = peer {
             self.require_peer_operation(&tx, peer, credential, &action)?;
@@ -157,7 +163,17 @@ impl Store {
         let mut row =
             rows::find(&tx, &tenant, &actor.identity_id, target)?.ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
-        admission::require_row(self, &authority, &row)?;
+        if read_only_handoff {
+            // Recheck in the SQL snapshot. A stale reader cannot switch to recovery or upgrade.
+            if !admission::fresh_handoff_status(&row) {
+                return Err(admission::native_recovery_busy());
+            }
+            if !self.authority_covers(&authority, &admission::status_scopes(&row)?) {
+                return Err(admission::native_recovery_busy());
+            }
+        } else {
+            admission::require_row(self, &authority, &row)?;
+        }
         if row.tombstoned {
             return Err(Error::new(
                 "gone",
@@ -188,8 +204,10 @@ impl Store {
                     "Current authority is busy; retry the same logical operation",
                 ));
             }
-            workers::recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
-            row = rows::by_record(&tx, &row.record.record_id)?;
+            if !read_only_handoff {
+                workers::recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
+                row = rows::by_record(&tx, &row.record.record_id)?;
+            }
             let result = rows::view(&tx, &actor, row)?;
             if let Some((claim, projection)) = projection {
                 let sources = peer::operation_source_scopes(&tx, &actor, claim, true)?;
