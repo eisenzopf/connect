@@ -99,29 +99,48 @@ impl NativeHandoffOrigin {
     }
 }
 impl Store {
-    // Run metadata selection under readers derived from the authenticated original.
-    // NativeHandoffOrigin::require rechecks current execution authority at use.
-    fn native_handoff_metadata_authority(
+    // One committed snapshot discovers the immutable original's scope. Release it
+    // before waiting for the grant, then read and revalidate in a fresh snapshot.
+    fn read_native_handoff_metadata<T>(
         &self,
         credential: &str,
         operation_id: &str,
-    ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
-        self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                let actor = actor_from_connection(&c, credential)?;
-                actor.require("session.handoff")?;
-                let tenant = authority::tenant(&c, &actor)?;
-                let row = rows::find(&c, &tenant, &actor.identity_id, operation_id)?
-                    .ok_or_else(Error::forbidden)?;
-                if !row.ledger || row.record.command_type != "session.handoff" {
-                    return Err(Error::forbidden());
-                }
-                authority::read(&c, &actor, &row)?;
-                admission::owner_and_conversation_readers(&row)
-            },
-        )
+        wait: &crate::AuthorityWait,
+        read: impl FnOnce(&Connection, String, rows::Saved) -> Result<T>,
+    ) -> Result<T> {
+        let original = |c: &Connection| {
+            let actor = actor_from_connection(c, credential)?;
+            actor.require("session.handoff")?;
+            let tenant = authority::tenant(c, &actor)?;
+            let row = rows::find(c, &tenant, &actor.identity_id, operation_id)?
+                .ok_or_else(Error::forbidden)?;
+            if !row.ledger || row.record.command_type != "session.handoff" {
+                return Err(Error::forbidden());
+            }
+            authority::read(c, &actor, &row)?;
+            Ok((tenant, row))
+        };
+        loop {
+            let scopes = {
+                let mut reader = self.snapshot_reader.take(Some(wait))?;
+                let tx = reader.transaction().map_err(|_| Error::storage())?;
+                let (_, row) = original(&tx)?;
+                let scopes = admission::owner_and_conversation_readers(&row)?;
+                tx.commit().map_err(|_| Error::storage())?;
+                scopes
+            };
+            let held = self.acquire_authority(&scopes, wait)?;
+            let mut reader = self.snapshot_reader.take(Some(wait))?;
+            let tx = reader.transaction().map_err(|_| Error::storage())?;
+            let (tenant, row) = original(&tx)?;
+            if !self.authority_covers(&held, &admission::owner_and_conversation_readers(&row)?) {
+                continue;
+            }
+            let value = read(&tx, tenant, row)?;
+            tx.commit().map_err(|_| Error::storage())?;
+            wait.check()?;
+            return Ok(value);
+        }
     }
 
     /// Record a definitive local refusal before any native attempt exists.
@@ -201,55 +220,88 @@ impl Store {
     pub fn native_handoff_origin(
         &self,
         credential: &str,
+        command: TransitionCommand,
+    ) -> Result<NativeHandoffOrigin> {
+        self.native_handoff_origin_with_wait(
+            credential,
+            command,
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+        )
+    }
+
+    pub fn native_handoff_origin_with_wait(
+        &self,
+        credential: &str,
         mut command: TransitionCommand,
+        wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffOrigin> {
         command.normalize()?;
         if !matches!(command.intent, TransitionIntent::Handoff { .. }) {
             return Err(Error::forbidden());
         }
-        let _held = self.native_handoff_metadata_authority(credential, &command.operation_id)?;
-        let c = self.connection()?;
-        let actor = actor_from_connection(&c, credential)?;
-        let tenant = authority::tenant(&c, &actor)?;
-        let row = rows::find(
-            &c,
-            &tenant,
-            &actor.identity_id,
-            &command.operation_id,
-        )?
-        .ok_or_else(Error::forbidden)?;
-        let request = command.with_expiry(row.record.expires_at.ok_or_else(Error::storage)?);
-        if rows::request(&row)? != request {
-            return Err(Error::forbidden());
-        }
-        let policy_ref = reference(&request, "policy_ref", true)?.ok_or_else(invalid)?;
-        let consultation = reference(&request, "consultation_record_id", false)?;
-        let owner = self.require_runtime_owner()?;
-        let origin = NativeHandoffOrigin {
-            tenant,
-            owner: Arc::downgrade(&owner),
-            runtime: self.runtime_epoch().into(),
-            record: row.record.record_id,
-            credential: credential.into(),
-            digest: row.digest,
-            request,
-            policy_ref,
-            consultation,
-        };
-        origin.require(self, &c)?;
-        context(self, &c, &origin)?;
-        Ok(origin)
+        let operation_id = command.operation_id.clone();
+        self.read_native_handoff_metadata(credential, &operation_id, wait, |c, tenant, row| {
+            let request = command.with_expiry(row.record.expires_at.ok_or_else(Error::storage)?);
+            if rows::request(&row)? != request {
+                return Err(Error::forbidden());
+            }
+            let policy_ref = reference(&request, "policy_ref", true)?.ok_or_else(invalid)?;
+            let consultation = reference(&request, "consultation_record_id", false)?;
+            let owner = self.require_runtime_owner()?;
+            let origin = NativeHandoffOrigin {
+                tenant,
+                owner: Arc::downgrade(&owner),
+                runtime: self.runtime_epoch().into(),
+                record: row.record.record_id,
+                credential: credential.into(),
+                digest: row.digest,
+                request,
+                policy_ref,
+                consultation,
+            };
+            origin.require(self, c)?;
+            context(self, c, &origin)?;
+            Ok(origin)
+        })
     }
+
     /// Revalidate metadata under the original operation's bounded authority
     /// footprint. The returned value holds no owned reader or transaction.
     pub fn native_handoff_context(
         &self,
         origin: &NativeHandoffOrigin,
     ) -> Result<NativeHandoffContext> {
-        let _held = self.native_handoff_metadata_authority(&origin.credential, &origin.request.operation_id)?;
-        let c = self.connection()?;
-        origin.require(self, &c)?;
-        context(self, &c, origin)
+        self.native_handoff_context_with_wait(
+            origin,
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+        )
+    }
+
+    pub fn native_handoff_context_with_wait(
+        &self,
+        origin: &NativeHandoffOrigin,
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeHandoffContext> {
+        self.read_native_handoff_metadata(
+            &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
+                origin.require(self, c)?;
+                context(self, c, origin)
+            },
+        )
+    }
+
+    /// Derive the Core control principal from this exact original's current grant.
+    pub fn native_handoff_credential(
+        &self,
+        origin: &NativeHandoffOrigin,
+        wait: &crate::AuthorityWait,
+    ) -> Result<crate::CredentialMetadata> {
+        self.read_native_handoff_metadata(
+            &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
+                origin.require(self, c)?;
+                crate::peer_credentials::credential_metadata(c, &origin.credential)
+            },
+        )
     }
 }
 fn context(

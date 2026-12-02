@@ -275,6 +275,42 @@ impl NativeHandoffSelection {
         }
         Ok(())
     }
+    /// Cold control-plane projection. Reserve a single query-only reader across
+    /// the two short snapshots so status traffic cannot displace the second.
+    pub fn planning_read(
+        &self,
+        store: &Store,
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeHandoffRead> {
+        self.planning_read_checked(store, wait, |_| Ok(()))
+    }
+
+    pub(crate) fn planning_read_checked(
+        &self,
+        store: &Store,
+        wait: &crate::AuthorityWait,
+        validate: impl Fn(&Connection) -> Result<()>,
+    ) -> Result<NativeHandoffRead> {
+        let mut reader = store.snapshot_reader.take(Some(wait))?;
+        let (scopes, original_expiry) = {
+            let tx = reader.transaction().map_err(|_| Error::storage())?;
+            validate(&tx)?;
+            let (_, _, scopes, expiry) = resolve(store, &tx, self)?;
+            tx.commit().map_err(|_| Error::storage())?;
+            (scopes, expiry)
+        };
+        // No SQL transaction or read mark is retained during file admission.
+        wait.check()?;
+        let held = store.try_acquire_authority(&scopes)?;
+        let tx = reader.transaction().map_err(|_| Error::storage())?;
+        validate(&tx)?;
+        let mut read = store.native_handoff_read_with_authority(&tx, self.clone(), held)?;
+        tx.commit().map_err(|_| Error::storage())?;
+        read.limit(original_expiry)?;
+        wait.check()?;
+        Ok(read)
+    }
+
     pub fn read(&self, store: &Store) -> Result<NativeHandoffRead> {
         store.try_native_handoff_read(&self.origin, &self.sources)
     }
@@ -534,6 +570,20 @@ fn resolve_in(
     Ok((context, views, AuthorityScope::merged(&scopes)?, expires_at))
 }
 impl Store {
+    /// Read a handoff's original scene from the cold control metadata pool.
+    pub fn native_handoff_planning_read(
+        &self,
+        origin: &NativeHandoffOrigin,
+        sources: &[Arc<NativeMediaOrigin>],
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeHandoffRead> {
+        NativeHandoffSelection {
+            origin: origin.clone(),
+            sources: sources.to_vec(),
+        }
+        .planning_read(self, wait)
+    }
+
     pub fn try_native_handoff_read(
         &self,
         origin: &NativeHandoffOrigin,

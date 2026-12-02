@@ -708,8 +708,16 @@ impl Store {
         lease: &NativeHandoffLease,
         original_until: i64,
     ) -> Result<NativeHandoffRead> {
-        let mut read = self.native_handoff_attempt_read(lease)?;
-        read.limit(original_until)?;
+        let deadline = lease.expires_at.min(original_until);
+        let remaining = deadline.saturating_sub(crate::now());
+        if remaining <= 0 {
+            return Err(Error::forbidden());
+        }
+        let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(remaining as u64));
+        let mut read = lease.selection.planning_read_checked(self, &wait, |c| {
+            bound(c, self, lease).map(|_| ())
+        })?;
+        read.limit(deadline)?;
         Ok(read)
     }
     /// First durable begin after cold preparation, using the SAME lease/IDs.

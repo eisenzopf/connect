@@ -260,11 +260,11 @@ impl Runtime {
     // Run this entire read-only operation in the scoped blocking worker.
     fn read_handoff_plan(
         &self,
-        credential: &str,
         origin: &connect_store::NativeHandoffOrigin,
         command: &TransitionCommand,
         record: &str,
         previous: Option<AudioAudienceHandle>,
+        wait: &connect_store::AuthorityWait,
     ) -> Result<(
         connect_store::NativeHandoffRead,
         rvoip_core::orchestrator::participant_control::ManagedAudioHandoffPlan,
@@ -279,7 +279,7 @@ impl Runtime {
         let read = preflight_read(
             record,
             "initial-scene-read",
-            store.try_native_handoff_read(origin, &sources),
+            store.native_handoff_planning_read(origin, &sources, wait),
         )?;
         let actor = read.caller().actor.identity_id.clone();
         let ctx = read.context().clone();
@@ -391,10 +391,10 @@ impl Runtime {
         let principal = canonical_principal(&preflight_read(
             record,
             "credential",
-            store.credential_metadata(credential),
+            store.native_handoff_credential(origin, wait),
         )?)
         .map_err(denied)?;
-        let fresh = preflight_read(record, "refreshed-scene-read", selection.read(store))?;
+        let fresh = preflight_read(record, "refreshed-scene-read", selection.planning_read(store, wait))?;
         let same_role = fresh
             .media(source.connection_id(), None)
             .is_some_and(|view| view.target().presence_role == desired);
@@ -434,21 +434,26 @@ impl Runtime {
             return self.settle_handoff(receipt, result_capacity).await;
         }
         *stage = HandoffStage::Origin;
+        let wait = connect_store::AuthorityWait::new(
+            until.saturating_duration_since(tokio::time::Instant::now()),
+        );
+        let _cancel_planning = wait.cancel_on_drop();
         let (origin, context) = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let key = credential.clone();
+            let wait = wait.clone();
             let c = command.clone();
             let record = record.clone();
             store_call(move || {
                 let origin = preflight_read(
                     &record,
                     "original-identity",
-                    store.native_handoff_origin(&key, c),
+                    store.native_handoff_origin_with_wait(&key, c, &wait),
                 )?;
                 let context = preflight_read(
                     &record,
                     "original-context",
-                    store.native_handoff_context(&origin),
+                    store.native_handoff_context_with_wait(&origin, &wait),
                 )?;
                 Ok((origin, context))
             })
@@ -489,8 +494,8 @@ impl Runtime {
         *stage = HandoffStage::ColdPlan;
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
             let runtime = self.clone();
+            let wait = wait.clone();
             let pin = permit.worker_pin();
-            let credential = credential.clone();
             let origin = origin.clone();
             let command = command.clone();
             let operation = record.clone();
@@ -503,11 +508,11 @@ impl Runtime {
                     store_call(move || {
                         let _pin = pin;
                         runtime.read_handoff_plan(
-                            &credential,
                             &origin,
                             &command,
                             &operation,
                             previous,
+                            &wait,
                         )
                     }),
                 )

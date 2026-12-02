@@ -239,3 +239,95 @@ fn retained_handoff_metadata_rechecks_its_original_after_credential_revocation()
         .is_err());
     assert!(f.store.native_handoff_context(&origin).is_err());
 }
+
+#[test]
+fn cold_handoff_scene_and_refreshed_selection_survive_occupied_command_sql() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let before = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    let expected = before.context().clone();
+    let selection = before.into_selection().unwrap();
+    let (claim, peer) = peer_get(&f, origin.request());
+    let primary = f.store.connection().unwrap();
+    let wait = AuthorityWait::new(Duration::from_secs(5));
+    let initial = f
+        .store
+        .native_handoff_planning_read(&origin, &sources, &wait);
+    let fresh = selection.planning_read(&f.store, &wait);
+    eprintln!(
+        "under held command SQL, initial error={:?}, refreshed error={:?}",
+        initial.as_ref().err(),
+        fresh.as_ref().err()
+    );
+    assert!(initial
+        .as_ref()
+        .is_ok_and(|r| r.current() && r.context() == &expected));
+    assert!(fresh
+        .as_ref()
+        .is_ok_and(|r| r.current() && r.context() == &expected));
+    drop((initial, fresh));
+    drop(primary);
+    assert!(f
+        .store
+        .observe_operation_get(&f.keys[0], &claim, Some(&peer))
+        .unwrap()
+        .operation
+        .effects
+        .is_empty());
+}
+
+#[test]
+fn cold_scene_snapshot_pool_refuses_expired_wait_and_rechecks_withdrawn_source() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let wait = AuthorityWait::new(Duration::from_secs(5));
+    let selection = f
+        .store
+        .native_handoff_planning_read(&origin, &sources, &wait)
+        .unwrap()
+        .into_selection()
+        .unwrap();
+    let pool = (0..4)
+        .map(|_| f.store.snapshot_reader.take(None).unwrap())
+        .collect::<Vec<_>>();
+    let cancelled = AuthorityWait::new(Duration::from_secs(30));
+    cancelled.cancel();
+    assert!(selection.planning_read(&f.store, &cancelled).is_err());
+    let cut = AuthorityWait::new(Duration::from_millis(20));
+    assert_eq!(
+        selection.planning_read(&f.store, &cut).err().unwrap().code,
+        "authority-busy"
+    );
+    drop(pool);
+    assert!(selection.planning_read(&f.store, &wait).is_ok());
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    assert!(selection.planning_read(&f.store, &wait).is_err());
+}
+
+#[test]
+fn cold_pre_begin_scene_rechecks_exact_prepared_lease_while_primary_sql_is_occupied() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let until = crate::now() + 3;
+    let expected = f
+        .store
+        .native_handoff_attempt_read_until(&lease, until)
+        .unwrap()
+        .context()
+        .clone();
+    let primary = f.store.connection().unwrap();
+    let read = f.store.native_handoff_attempt_read_until(&lease, until);
+    eprintln!(
+        "under held command SQL, exact prepared scene error={:?}",
+        read.as_ref().err()
+    );
+    assert!(read
+        .as_ref()
+        .is_ok_and(|r| r.context() == &expected && r.current() && r.expires_at() <= until));
+    drop(read);
+    drop(primary);
+    super::cancel(&f, &origin);
+    assert!(f
+        .store
+        .native_handoff_attempt_read_until(&lease, until)
+        .is_err());
+}
