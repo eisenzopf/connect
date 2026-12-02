@@ -138,10 +138,17 @@ pub(in super::super) async fn through_private_activation(
             .iter()
             .find_map(|(at, phase)| phase.activated.then_some(*at))
             .unwrap();
-        let largest_submit = submitted_markers.windows(2).max_by_key(|t| t[1] - t[0]).unwrap();
-        eprintln!("SIP early sources total_each={} largest_submission_gap_ms={} between_ms={}-{}",
-            submitted_markers.len(), (largest_submit[1] - largest_submit[0]).as_millis(),
-            millis(largest_submit[0]), millis(largest_submit[1]));
+        let largest_submit = submitted_markers
+            .windows(2)
+            .max_by_key(|t| t[1] - t[0])
+            .unwrap();
+        eprintln!(
+            "SIP early sources total_each={} largest_submission_gap_ms={} between_ms={}-{}",
+            submitted_markers.len(),
+            (largest_submit[1] - largest_submit[0]).as_millis(),
+            millis(largest_submit[0]),
+            millis(largest_submit[1])
+        );
         let mut worst = Duration::ZERO;
         for (direction, heard) in [
             ("incumbent-to-retained", left),
@@ -150,7 +157,10 @@ pub(in super::super) async fn through_private_activation(
             let largest = heard.times.windows(2).max_by_key(|t| t[1] - t[0]).unwrap();
             let gap = largest[1] - largest[0];
             let tail = end.saturating_duration_since(heard.last());
-            let submitted_during_gap = submitted_markers.iter().filter(|t| **t > largest[0] && **t < largest[1]).count();
+            let submitted_during_gap = submitted_markers
+                .iter()
+                .filter(|t| **t > largest[0] && **t < largest[1])
+                .count();
             let before = heard.times.iter().filter(|t| **t <= submitted).count();
             let after = heard.times.iter().filter(|t| **t >= activated).count();
             eprintln!("SIP early incumbent {direction} total={} before_submission={} after_activation={} largest_gap_ms={} between_ms={}-{} source_submissions_in_gap={} tail_ms={}",heard.times.len(),before,after,gap.as_millis(),millis(largest[0]),millis(largest[1]),submitted_during_gap,tail.as_millis());

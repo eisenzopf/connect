@@ -14522,7 +14522,7 @@
         "coordinator": "/root",
         "state": "investigating; not fixed",
         "observed_cause_or_limit": "Removing only dtmf.receive preserves audio rights. SIP-to-Native audio continues, but Native-to-SIP marked audio fails. This is an observed failure, not yet a proven authority invalidation cause.",
-        "change": "exact route diagnostic in preparation",
+        "change": "7e39bedd (test-only route/packet diagnostics; not a fix)",
         "required_proof": "Compare actual unary Native and directed SIP grants across the edit, then require DTMF refusal with both audio directions continuous; a separate real audio withdrawal must stop only the affected direction. Add a causal counter-test for the proven code defect.",
         "original_cases": [
           "canonical_native_connections::consultation::groups::replacement::telephone::initial::private_candidate::production_private_sip_candidate_switch_preserves_original_call_and_public_sibling_eddsa"
@@ -14536,7 +14536,7 @@
         "coordinator": "/root",
         "state": "original failure evidence improved; production cause open",
         "observed_cause_or_limit": "Three cases fail before the intended Begin/Core checkpoint. The fixture previously panicked on checkpoint timeout before reporting the original signed exchange result.",
-        "change": "e41ea081 (diagnostics only)",
+        "change": "e41ea081 + ce01f4b0 (control diagnostics only)",
         "required_proof": "Retain both original signed result and exact durable stage; identify and fix the failed boundary. Verify unchanged duplex under SQL, real subscription loss, and pre-effect Busy preserving the original operation/media.",
         "original_cases": [
           "canonical_native_connections::consultation::groups::replacement::telephone::initial::subscriptions::credential_refresh::production_initial_sip_native_credential_cut_preserves_decoded_duplex_under_sql",
@@ -14550,9 +14550,9 @@
         "classification": "fixture",
         "owner": "/root/integration_audit",
         "coordinator": "/root",
-        "state": "source cause established; runtime pending",
+        "state": "independently reviewed and integrated; focused runtime pending",
         "observed_cause_or_limit": "Fixture uses logical operation_id but the actual hook is keyed by the accepted durable operation record. The checkpoint cannot match.",
-        "change": "fix in preparation",
+        "change": "6ba552ce (exact original durable checkpoint)",
         "required_proof": "Arm the checkpoint with the exact accepted record, retain logical ID for operation status/recovery. Still require pre-Begin refusal and post-enrollment actual credential refresh/duplex.",
         "original_cases": [
           "canonical_native_connections::consultation::groups::replacement::telephone::credential_programme::production_moved_sip_programme_refuses_credential_before_begin_then_refreshes_after_enrollment"

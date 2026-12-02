@@ -1,20 +1,20 @@
 //! Real production canonical Core + provisioned telephone route + actual UDP peer.
 #[path = "telephone/configured.rs"]
 mod configured;
+#[cfg(feature = "test-support")]
+#[path = "telephone/credential_programme.rs"]
+mod credential_programme;
 #[path = "telephone/dtmf.rs"]
 mod dtmf;
 #[path = "telephone/initial.rs"]
 mod initial;
-#[path = "telephone/projection_recovery.rs"]
-mod projection_recovery;
+#[path = "telephone/private_primary.rs"]
+mod private_primary;
 #[cfg(feature = "test-support")]
 #[path = "telephone/programme_playout.rs"]
 mod programme_playout;
-#[cfg(feature = "test-support")]
-#[path = "telephone/credential_programme.rs"]
-mod credential_programme;
-#[path = "telephone/private_primary.rs"]
-mod private_primary;
+#[path = "telephone/projection_recovery.rs"]
+mod projection_recovery;
 #[path = "telephone/received.rs"]
 mod received;
 #[path = "telephone/restart.rs"]
@@ -340,10 +340,14 @@ impl PeerSip {
     }
     async fn send_rtp_frame(&self, payload: u8, samples: &[u8; 160]) {
         let target = self.media_target.lock().unwrap().unwrap();
-        let sequence = self.rtp_sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sequence = self
+            .rtp_sequence
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut packet = vec![0x80, payload];
         packet.extend_from_slice(&sequence.to_be_bytes());
-        packet.extend_from_slice(&((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes());
+        packet.extend_from_slice(
+            &((self.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
+        );
         packet.extend_from_slice(&0x19374621u32.to_be_bytes());
         packet.extend_from_slice(samples);
         self.media.send_to(&packet, target).await.unwrap();
@@ -402,7 +406,12 @@ async fn sip_audio(peer: &PeerSip, payload: u8, duration: Duration) -> usize {
     }
     marked
 }
-async fn set_credential_operations(f: &Fixture, identity: &str, key: &str, operations: Vec<String>) {
+async fn set_credential_operations(
+    f: &Fixture,
+    identity: &str,
+    key: &str,
+    operations: Vec<String>,
+) {
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap();
     let identity = identity.to_owned();
@@ -469,7 +478,17 @@ async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, 
     let source = async {
         for frame in 0..13 {
             native.sequence += 1;
-            let samples = (0..160).map(|i| if frame != 0 { 0xff } else if i % to_sip < to_sip / 2 { 0x80 } else { 0x00 }).collect::<Vec<_>>();
+            let samples = (0..160)
+                .map(|i| {
+                    if frame != 0 {
+                        0xff
+                    } else if i % to_sip < to_sip / 2 {
+                        0x80
+                    } else {
+                        0x00
+                    }
+                })
+                .collect::<Vec<_>>();
             let packet = pack_rtp_datagram(&RtpDatagram {
                 flags: 0,
                 stream_local_id: native.handle,
@@ -481,7 +500,8 @@ async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, 
                     timestamp: (native.clock.elapsed().as_micros() * 8 / 1000) as u32,
                     ssrc: 0x4736_8000,
                 },
-            }).unwrap();
+            })
+            .unwrap();
             native.client.send_native_media_datagram(&packet).unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -490,7 +510,9 @@ async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, 
         let mut buffer = [0; 4096];
         loop {
             let (n, _) = peer.media.recv_from(&mut buffer).await.unwrap();
-            if sip_rtp_payload(&buffer[..n], 0).is_some_and(|data| pcmu_marker::payload_has_tone(data, to_sip)) {
+            if sip_rtp_payload(&buffer[..n], 0)
+                .is_some_and(|data| pcmu_marker::payload_has_tone(data, to_sip))
+            {
                 break;
             }
         }
@@ -698,7 +720,11 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::ReturnNative
         | Stop::ReturnObserver
         | Stop::Refresh => Some(0),
-        Stop::AnsweredPcma | Stop::ProgrammePcma | Stop::RevokedProgrammePcma | Stop::ProjectionRecovery | Stop::ProjectionRevocation => Some(8),
+        Stop::AnsweredPcma
+        | Stop::ProgrammePcma
+        | Stop::RevokedProgrammePcma
+        | Stop::ProjectionRecovery
+        | Stop::ProjectionRevocation => Some(8),
         _ => None,
     };
     let peer = if answered.is_some() {
@@ -880,7 +906,8 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
     } else {
         #[cfg(feature = "test-support")]
         let setup = if matches!(stop, Stop::CredentialProgramme) {
-            let (running, host, source) = codecs::setup_with_host_and_source(|f| configure(f).0).await;
+            let (running, host, source) =
+                codecs::setup_with_host_and_source(|f| configure(f).0).await;
             retained_config = Some(source);
             (running, host)
         } else {
@@ -1186,7 +1213,10 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             // attributed confirmation; audio is not a human/voicemail classifier.
             tokio::join!(
                 peer.rtp(payload),
-                private_input_isolation_after_programme(&mut peers, matches!(stop, Stop::EarlyPrivateProgramme))
+                private_input_isolation_after_programme(
+                    &mut peers,
+                    matches!(stop, Stop::EarlyPrivateProgramme)
+                )
             );
             assert_eq!(readiness(), 0);
             if matches!(stop, Stop::RejectedConfirmation) {
@@ -1282,92 +1312,110 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             let connection = rusqlite::Connection::open_with_flags(
                 &f.config.database,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-            ).unwrap();
+            )
+            .unwrap();
             // A bound parameter is not legal in CREATE TRIGGER. quote() yields
             // an SQLite literal for this exact logical operation.
-            let original: String = connection.query_row(
-                "SELECT quote(?1)", [&command.operation_id], |row| row.get(0)
-            ).unwrap();
-            connection.execute_batch(&format!(
-                "CREATE TRIGGER hold_hosted_sip_ack BEFORE UPDATE OF state ON operations
+            let original: String = connection
+                .query_row("SELECT quote(?1)", [&command.operation_id], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            connection
+                .execute_batch(&format!(
+                    "CREATE TRIGGER hold_hosted_sip_ack BEFORE UPDATE OF state ON operations
                  WHEN OLD.operation_id={original} AND OLD.command_type='connection.replace'
                    AND OLD.state IN ('committing','unknown') AND NEW.state='completed'
                  BEGIN SELECT RAISE(ABORT,'withheld final SIP acknowledgement'); END;"
-            )).unwrap();
+                ))
+                .unwrap();
             Some(connection)
         } else {
             None
         };
         let projection_hold = matches!(stop, Stop::ProjectionRecovery | Stop::ProjectionRevocation)
             .then(|| projection_recovery::hold_original(&f, &command.operation_id));
-        if matches!(stop, Stop::ProgrammePcmu | Stop::ProgrammePcma | Stop::RevokedProgrammePcma) {
+        if matches!(
+            stop,
+            Stop::ProgrammePcmu | Stop::ProgrammePcma | Stop::RevokedProgrammePcma
+        ) {
             #[cfg(feature = "test-support")]
             programme_playout::exercise(
-                &f, &db, &peer, &mut peers, payload, &command.operation_id, &controller_key.id, &route_key.id,
+                &f,
+                &db,
+                &peer,
+                &mut peers,
+                payload,
+                &command.operation_id,
+                &controller_key.id,
+                &route_key.id,
                 matches!(stop, Stop::RevokedProgrammePcma),
-            ).await;
-        } else {
-        // Actual decoded input establishes the live private IO incarnation.
-        tokio::join!(peer.rtp(payload), async {
-            private_input_isolation(&mut peers).await;
-            peer.digit("9").await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(readiness(), 0, "wrong digits became ready");
-            let repeated = peer.digit("5").await;
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            let remote = peer.dialog.lock().unwrap().as_ref().unwrap().remote;
-            peer.socket.send_to(&repeated, remote).await.unwrap();
-            peer.digit("#").await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(
-                readiness(),
-                0,
-                "retransmitted INFO counted as another digit"
-            );
-            for digit in ["5", "5", "#"] {
-                peer.digit(digit).await;
-                tokio::time::sleep(Duration::from_millis(80)).await;
-            }
-            let ready = tokio::time::timeout(Duration::from_secs(15), async {
-                while readiness() != 1 {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
+            )
             .await;
-            if ready.is_err() {
-                // Read diagnostics only after the original bound fails. This
-                // must not delay positive digits or change their eligibility.
-                let failed = status(&f, &controller_key.id, &command.operation_id).await;
-                let phases = db
-                    .prepare("SELECT phase FROM telephone_replacement_phases ORDER BY phase")
-                    .unwrap()
-                    .query_map([], |r| r.get::<_, String>(0))
-                    .unwrap()
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .unwrap();
-                let effects = failed
-                    .effects
-                    .iter()
-                    .map(|e| {
-                        json!({
-                            "provider":e.provider,"state":e.state,"attempt":e.attempt
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                panic!(
-                    "private SIP confirmation readiness timed out: {}",
-                    json!({
-                        "algorithm":algorithm,"state":failed.state,
-                        "problem_code":failed.problem.as_ref().and_then(|p|p.get("code")),
-                        "phases":phases,"ready_count":readiness(),"effects":effects
-                    })
+        } else {
+            // Actual decoded input establishes the live private IO incarnation.
+            tokio::join!(peer.rtp(payload), async {
+                private_input_isolation(&mut peers).await;
+                peer.digit("9").await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(readiness(), 0, "wrong digits became ready");
+                let repeated = peer.digit("5").await;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let remote = peer.dialog.lock().unwrap().as_ref().unwrap().remote;
+                peer.socket.send_to(&repeated, remote).await.unwrap();
+                peer.digit("#").await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(
+                    readiness(),
+                    0,
+                    "retransmitted INFO counted as another digit"
                 );
-            }
-        });
+                for digit in ["5", "5", "#"] {
+                    peer.digit(digit).await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                let ready = tokio::time::timeout(Duration::from_secs(15), async {
+                    while readiness() != 1 {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await;
+                if ready.is_err() {
+                    // Read diagnostics only after the original bound fails. This
+                    // must not delay positive digits or change their eligibility.
+                    let failed = status(&f, &controller_key.id, &command.operation_id).await;
+                    let phases = db
+                        .prepare("SELECT phase FROM telephone_replacement_phases ORDER BY phase")
+                        .unwrap()
+                        .query_map([], |r| r.get::<_, String>(0))
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .unwrap();
+                    let effects = failed
+                        .effects
+                        .iter()
+                        .map(|e| {
+                            json!({
+                                "provider":e.provider,"state":e.state,"attempt":e.attempt
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    panic!(
+                        "private SIP confirmation readiness timed out: {}",
+                        json!({
+                            "algorithm":algorithm,"state":failed.state,
+                            "problem_code":failed.problem.as_ref().and_then(|p|p.get("code")),
+                            "phases":phases,"ready_count":readiness(),"effects":effects
+                        })
+                    );
+                }
+            });
         }
         #[cfg(feature = "test-support")]
         if let Some(proof) = &credential_programme {
-            proof.while_unenrolled(&f, &db, &peer, &mut peers[0], &command).await;
+            proof
+                .while_unenrolled(&f, &db, &peer, &mut peers[0], &command)
+                .await;
         }
         #[cfg(feature = "test-support")]
         if let Some(held_ack) = held_ack {
@@ -1376,33 +1424,65 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             assert_eq!(pending.state, OperationState::Committing);
             assert!(pending.result.is_none());
             assert_eq!(pending.effects.len(), 8);
-            assert!(pending.effects.iter().all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
+            assert!(pending
+                .effects
+                .iter()
+                .all(|e| e.state == EffectState::Confirmed && e.attempt == 1));
             assert_eq!(peer.unique(), 1);
-            held_ack.execute_batch("DROP TRIGGER hold_hosted_sip_ack").unwrap();
+            held_ack
+                .execute_batch("DROP TRIGGER hold_hosted_sip_ack")
+                .unwrap();
         }
         if let Some(held) = projection_hold {
             let revoked = matches!(stop, Stop::ProjectionRevocation);
             projection_recovery::release_after_expiry(
-                &f, &db, held, &command.operation_id, &controller_key.id, &route_key.id, &peer, revoked,
-            ).await;
+                &f,
+                &db,
+                held,
+                &command.operation_id,
+                &controller_key.id,
+                &route_key.id,
+                &peer,
+                revoked,
+            )
+            .await;
         }
-        if matches!(stop, Stop::ProjectionRevocation | Stop::RevokedProgrammePcma) {
+        if matches!(
+            stop,
+            Stop::ProjectionRevocation | Stop::RevokedProgrammePcma
+        ) {
             projection_recovery::verify_refused(
-                &f, &db, &command.operation_id, &controller_key.id, &peer, adapter.as_ref().unwrap(),
-            ).await;
+                &f,
+                &db,
+                &command.operation_id,
+                &controller_key.id,
+                &peer,
+                adapter.as_ref().unwrap(),
+            )
+            .await;
             // The original physical cut already retired peer 1. Probe both
             // directions again on the retained native and real UDP peer.
             peers[1].live = false;
             tokio::join!(peer.rtp(payload), private_input_isolation(&mut peers));
             let (_, leaked) = tokio::join!(
-                probe(&mut peers, 0, &[], "telephone-unpublished-revocation-preserves-retained-native"),
+                probe(
+                    &mut peers,
+                    0,
+                    &[],
+                    "telephone-unpublished-revocation-preserves-retained-native"
+                ),
                 sip_audio(&peer, payload, Duration::from_millis(2600)),
             );
             assert_eq!(leaked, 0, "native programme reached the revoked SIP dialog");
             drop(peers);
             f.server.shutdown().await.unwrap();
             adapter.as_ref().unwrap().drain().await.unwrap();
-            coordinator.as_ref().unwrap().shutdown_gracefully(Some(Duration::from_secs(3))).await.unwrap();
+            coordinator
+                .as_ref()
+                .unwrap()
+                .shutdown_gracefully(Some(Duration::from_secs(3)))
+                .await
+                .unwrap();
             return;
         }
         let completed_until = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1460,7 +1540,9 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         peers[1].live = false;
         #[cfg(feature = "test-support")]
         if let Some(proof) = &credential_programme {
-            proof.after_settlement(&f, &db, &peer, &mut peers[0], &command, &done.record_id).await;
+            proof
+                .after_settlement(&f, &db, &peer, &mut peers[0], &command, &done.record_id)
+                .await;
         }
         #[cfg(feature = "test-support")]
         let registration = if matches!(stop, Stop::AnsweredPcmu) {

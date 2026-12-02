@@ -170,19 +170,27 @@ pub(super) async fn exercise(
         }
         projection_recovery::wait_for_original_expiry(f, db, operation, controller, phone).await;
         if !revoke {
-            let conversation: String = db.query_row(
-                "SELECT conversation_id FROM operations WHERE record_id=?1",
-                [&record], |row| row.get(0),
-            ).unwrap();
+            let conversation: String = db
+                .query_row(
+                    "SELECT conversation_id FROM operations WHERE record_id=?1",
+                    [&record],
+                    |row| row.get(0),
+                )
+                .unwrap();
             let store = f.server.store.clone();
             let held = tokio::task::spawn_blocking(move || {
                 store.acquire_authority(
                     &[connect_store::AuthorityScope::conversation(
-                        &conversation, connect_store::AuthorityMode::Write,
-                    ).unwrap()],
+                        &conversation,
+                        connect_store::AuthorityMode::Write,
+                    )
+                    .unwrap()],
                     &connect_store::AuthorityWait::new(Duration::from_secs(2)),
                 )
-            }).await.unwrap().unwrap();
+            })
+            .await
+            .unwrap()
+            .unwrap();
             let sql = rusqlite::Connection::open(&f.config.database).unwrap();
             sql.execute_batch("BEGIN IMMEDIATE").unwrap();
             assert!(cut.committed());
@@ -340,7 +348,9 @@ pub(super) async fn exercise(
     };
     let (appearance, ()) = tokio::time::timeout(Duration::from_secs(25), async {
         tokio::join!(control, media)
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(original_appearance(db, operation), (Some(appearance.clone()), false),
         "an exact physically joined takeover lost its original appearance during the projection hold");
     if revoke {
@@ -359,15 +369,21 @@ pub(super) async fn exercise(
     if revoke {
         // The known cut loses its actual SIP route. Unrelated SQL is still
         // held, so this verifies real departure releases the original cleanup.
-        until(|| phone.methods.lock().unwrap().contains(&Method::Bye)
-            && original_appearance(db, operation) == (None, true)).await;
+        until(|| {
+            phone.methods.lock().unwrap().contains(&Method::Bye)
+                && original_appearance(db, operation) == (None, true)
+        })
+        .await;
         eprintln!("SIP held projection: actual BYE and original durable departure before writer restoration");
     }
     projection_recovery::restore_projection(writer);
     if !revoke {
         until(|| original_appearance(db, operation).1).await;
-        assert_eq!(original_appearance(db, operation).0.as_ref(), Some(&appearance),
-            "the physical handoff produced an artificial leave and rejoin");
+        assert_eq!(
+            original_appearance(db, operation).0.as_ref(),
+            Some(&appearance),
+            "the physical handoff produced an artificial leave and rejoin"
+        );
     }
 }
 
