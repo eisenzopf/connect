@@ -7,6 +7,7 @@ use rvoip_uctp::v2::auth_dispatch::{AuthorityLease, ReceiverVideoReleaseOrigin};
 pub(super) struct ReleaseOrigin {
     pub(super) physical: std::sync::Weak<crate::canonical_runtime::Physical>,
     pub(super) dispatch: Arc<ReceiverVideoReleaseOrigin>,
+    pub(super) reservation: crate::canonical_receiver_video_release::Reservation,
 }
 
 pub(in crate::canonical_replacement) struct Guard<'a> {
@@ -100,9 +101,9 @@ impl Preparation {
                 lease,
             )
             .map_err(super::super::readiness::admission::authority_error)?;
-        physical
-            .video_releases
-            .enqueue(delivery)
+        owner
+            .reservation
+            .publish(delivery)
             .map_err(super::super::readiness::admission::authority_error)
     }
 }

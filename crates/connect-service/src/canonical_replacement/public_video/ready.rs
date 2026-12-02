@@ -136,14 +136,24 @@ impl Runtime {
         let historical = root.public_video.existing_ready(&marker)?;
         let requested = (!historical).then_some(root.deadline);
         let release_origin = if let Some(until) = requested {
-            Some(
-                a.receiver_video_release_origin(
+            let dispatch = a
+                .receiver_video_release_origin(
                     root.origin.record_id(),
                     root.public_video.reservation()?.target_generation(),
                     until,
                 )
-                .map_err(admission::authority_error)?,
-            )
+                .map_err(admission::authority_error)?;
+            // Claim the physical peer's bounded queue before accepting the
+            // Ready marker that can drive the original irreversible cut.
+            let reservation = physical
+                .video_releases
+                .reserve()
+                .map_err(admission::authority_error)?;
+            Some(super::installation::ReleaseOrigin {
+                physical: Arc::downgrade(&physical),
+                dispatch,
+                reservation,
+            })
         } else {
             None
         };
@@ -240,10 +250,7 @@ impl Runtime {
         if matches!(&capture, ReadyCapture::FirstCapture) {
             root.public_video
                 .release_origin
-                .set(super::installation::ReleaseOrigin {
-                    physical: Arc::downgrade(&physical),
-                    dispatch: release_origin.ok_or_else(Error::forbidden)?,
-                })
+                .set(release_origin.ok_or_else(Error::forbidden)?)
                 .map_err(|_| Error::forbidden())?;
         }
         // Only test support may suspend the FIRST handler while its actual

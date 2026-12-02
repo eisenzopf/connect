@@ -1,48 +1,52 @@
-diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
-index 04776aab..85f23991 100644
---- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
-+++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/data.rs
-@@ -366,6 +366,7 @@ pub(in crate::v2) enum DeliveryOrigin {
-     Subscription(SubscriptionOrigin),
-     Data(DataOrigin),
-     NativeJournal(DataOrigin),
-+    ReceiverVideoRelease(Arc<super::ReceiverVideoReleaseOrigin>),
-     NativeLifecycle(super::lifecycle::NativeLifecycleOrigin),
-     Capability(Arc<crate::v2::native_capability_delivery::NativeCapabilityRegistration>),
- }
-@@ -375,6 +376,7 @@ impl DeliveryOrigin {
-             Self::Subscription(s) => s.current(),
-             Self::Data(s) | Self::NativeJournal(s) => s.current(),
-             Self::NativeLifecycle(s) => s.current(),
-+            Self::ReceiverVideoRelease(s) => s.current(),
-             Self::Capability(s) => s.current(),
-         }
-     }
-@@ -383,6 +385,7 @@ impl DeliveryOrigin {
-             Self::Subscription(s) => s.incarnation(),
-             Self::Data(s) | Self::NativeJournal(s) => s.origin.incarnation,
-             Self::NativeLifecycle(s) => s.incarnation(),
-+            Self::ReceiverVideoRelease(s) => s.incarnation(),
-             Self::Capability(s) => s.incarnation(),
-         }
-     }
-@@ -391,6 +394,7 @@ impl DeliveryOrigin {
-             Self::Subscription(s) => s.cancellation(),
-             Self::Data(s) | Self::NativeJournal(s) => s.origin.lifetime.clone(),
-             Self::NativeLifecycle(s) => s.cancellation(),
-+            Self::ReceiverVideoRelease(s) => s.cancellation(),
-             Self::Capability(s) => s.cancellation(),
-         }
-     }
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
 new file mode 100644
-index 00000000..02f9017f
+index 00000000..0c648458
 --- /dev/null
 +++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,493 @@
 +//! The original signed B Ready request seals one exact physical delivery origin.
 +//! Its current installed route lease is supplied separately at publication.
 +use super::*;
++use crate::v2::native_journal_delivery::{Admission, PendingJournal};
++
++/// One authenticated publication delivery, with no generic command or
++/// journal admission. Only the physical peer's reserved writer consumes it.
++pub struct ReceiverVideoDelivery {
++    origin: Arc<ReceiverVideoReleaseOrigin>,
++    frame: Envelope,
++    installed: AuthorityLease,
++}
++
++impl ReceiverVideoDelivery {
++    pub(in crate::v2) fn into_parts(
++        self,
++    ) -> (
++        Arc<ReceiverVideoReleaseOrigin>,
++        Envelope,
++        PendingJournal,
++        Instant,
++    ) {
++        let Self {
++            origin,
++            frame,
++            installed,
++        } = self;
++        let deadline = origin
++            .deadline()
++            .min(installed.deadline().unwrap_or(origin.deadline()));
++        let pending = PendingJournal {
++            admission: Admission::ReceiverVideo {
++                origin: origin.clone(),
++                installed,
++            },
++            payload: frame.original()["payload"].clone(),
++            frame: frame.clone(),
++            completion: None,
++            cancel: origin.cancellation(),
++        };
++        (origin, frame, pending, deadline)
++    }
++}
 +use crate::v2::Identifier;
 +use rvoip_core::stream_lifecycle::{Medium, ReadyMediaBinding, StreamDirection};
 +use serde_json::{json, Value};
@@ -181,7 +185,7 @@ index 00000000..02f9017f
 +        binding: &ReadyMediaBinding,
 +        release: Value,
 +        installed: AuthorityLease,
-+    ) -> Result<HandlerDelivery, DispatchError> {
++    ) -> Result<ReceiverVideoDelivery, DispatchError> {
 +        let exact_release = release["profile"] == "connect-receiver-video-release-v1"
 +            && release["operation_record_id"] == self.record.as_str()
 +            && release["operation_id"] == self.operation.as_str()
@@ -223,12 +227,16 @@ index 00000000..02f9017f
 +                "receiver_video_release": release,
 +            }
 +        }))?;
-+        HandlerDelivery::receiver_video_release(self.clone(), frame, installed)
++        Ok(ReceiverVideoDelivery {
++            origin: self.clone(),
++            frame,
++            installed,
++        })
 +    }
 +}
 +
 +#[cfg(test)]
-+mod tests {
++pub(in crate::v2) mod tests {
 +    use super::*;
 +    use bytes::Bytes;
 +    use futures::{task::noop_waker_ref, Sink};
@@ -243,7 +251,7 @@ index 00000000..02f9017f
 +        task::{Context, Poll},
 +    };
 +
-+    fn fixture() -> (ReceiverVideoReleaseOrigin, ReadyMediaBinding, Value) {
++    pub(in crate::v2) fn fixture() -> (ReceiverVideoReleaseOrigin, ReadyMediaBinding, Value) {
 +        let id = |value: &str| Identifier::try_from(value.to_owned()).unwrap();
 +        let writer = "000000000000000000000000000000a1";
 +        let origin = ReceiverVideoReleaseOrigin {
@@ -334,9 +342,8 @@ index 00000000..02f9017f
 +        let delivery = origin
 +            .delivery(&binding, release.clone(), AuthorityLease::holding(()))
 +            .unwrap();
-+        let (destination, frames, _, _, _, _, _, _, _) = delivery.into_parts();
++        let (destination, frame, _, _) = delivery.into_parts();
 +        assert_eq!(destination.incarnation(), origin.incarnation());
-+        let frame = frames.envelopes().first().unwrap();
 +        assert_eq!(frame.kind(), "connection.ready");
 +        assert_eq!(frame.scope(Scope::Reply), None);
 +        assert_eq!(frame.scope(Scope::Operation), Some("move"));
@@ -395,25 +402,38 @@ index 00000000..02f9017f
 +    }
 +
 +    #[tokio::test]
-+    async fn revoked_publication_never_reaches_a_parked_reliable_writer() {
-+        struct Parked(Arc<AtomicUsize>);
++    async fn revocation_distinguishes_ready_wait_from_a_possible_submission() {
++        use futures::SinkExt;
++        struct Parked {
++            entered: Arc<AtomicUsize>,
++            ready: bool,
++            flushed: bool,
++        }
 +        impl Sink<Bytes> for Parked {
 +            type Error = DispatchError;
 +            fn poll_ready(
 +                self: Pin<&mut Self>,
 +                _: &mut Context<'_>,
 +            ) -> Poll<Result<(), Self::Error>> {
-+                Poll::Pending
++                if self.ready {
++                    Poll::Ready(Ok(()))
++                } else {
++                    Poll::Pending
++                }
 +            }
 +            fn start_send(self: Pin<&mut Self>, _: Bytes) -> Result<(), Self::Error> {
-+                self.0.fetch_add(1, Ordering::SeqCst);
++                self.entered.fetch_add(1, Ordering::SeqCst);
 +                Ok(())
 +            }
 +            fn poll_flush(
 +                self: Pin<&mut Self>,
 +                _: &mut Context<'_>,
 +            ) -> Poll<Result<(), Self::Error>> {
-+                Poll::Ready(Ok(()))
++                if self.flushed {
++                    Poll::Ready(Ok(()))
++                } else {
++                    Poll::Pending
++                }
 +            }
 +            fn poll_close(
 +                self: Pin<&mut Self>,
@@ -422,113 +442,289 @@ index 00000000..02f9017f
 +                Poll::Ready(Ok(()))
 +            }
 +        }
-+        let (origin, binding, release) = fixture();
-+        let live = Arc::new(AtomicBool::new(true));
-+        let current = live.clone();
-+        let lease = AuthorityLease::checking(live.clone(), origin.deadline(), move || {
-+            current.load(Ordering::Acquire)
-+        });
-+        let delivery = Arc::new(origin).delivery(&binding, release, lease).unwrap();
-+        let (_, frames, _, _, deadline, _, _, _, pending) = delivery.into_parts();
-+        let submissions = Arc::new(AtomicUsize::new(0));
-+        let mut writer = Some(Parked(submissions.clone()));
-+        let physical = CancellationToken::new();
-+        let stop = CancellationToken::new();
-+        let result = crate::v2::native_journal_delivery::write(
-+            &mut writer,
-+            frames.envelopes().first().unwrap(),
-+            pending.unwrap(),
-+            &physical,
-+            None,
-+            &stop,
-+            deadline,
-+        );
-+        let mut result = std::pin::pin!(result);
-+        let mut context = Context::from_waker(noop_waker_ref());
-+        assert_eq!(result.as_mut().poll(&mut context), Poll::Pending);
-+        live.store(false, Ordering::Release);
-+        assert_eq!(
-+            result.as_mut().poll(&mut context),
-+            Poll::Ready(Err(DispatchError::SubmissionUnknown))
-+        );
-+        assert_eq!(submissions.load(Ordering::SeqCst), 0);
-+        assert!(physical.is_cancelled());
++        for submitted in [false, true] {
++            let (origin, binding, release) = fixture();
++            let live = Arc::new(AtomicBool::new(true));
++            let current = live.clone();
++            let lease = AuthorityLease::checking(live.clone(), origin.deadline(), move || {
++                current.load(Ordering::Acquire)
++            });
++            let delivery = Arc::new(origin).delivery(&binding, release, lease).unwrap();
++            let (_, frame, pending, deadline) = delivery.into_parts();
++            let submissions = Arc::new(AtomicUsize::new(0));
++            let mut writer = Some(Parked {
++                entered: submissions.clone(),
++                ready: submitted,
++                flushed: false,
++            });
++            let physical = CancellationToken::new();
++            let stop = CancellationToken::new();
++            {
++                let result = crate::v2::native_journal_delivery::write(
++                    &mut writer,
++                    &frame,
++                    pending,
++                    &physical,
++                    None,
++                    &stop,
++                    deadline,
++                );
++                let mut result = std::pin::pin!(result);
++                let mut context = Context::from_waker(noop_waker_ref());
++                assert_eq!(result.as_mut().poll(&mut context), Poll::Pending);
++                live.store(false, Ordering::Release);
++                let expected = if submitted {
++                    Err(DispatchError::SubmissionUnknown)
++                } else {
++                    Ok(())
++                };
++                assert_eq!(result.as_mut().poll(&mut context), Poll::Ready(expected));
++            }
++            assert_eq!(submissions.load(Ordering::SeqCst), submitted as usize);
++            assert_eq!(physical.is_cancelled(), submitted);
++            if submitted {
++                assert!(writer.is_none());
++            } else {
++                let still_owned = writer.as_mut().expect("unrelated writes keep their sink");
++                still_owned.ready = true;
++                still_owned.flushed = true;
++                still_owned
++                    .send(Bytes::from_static(b"unrelated message"))
++                    .await
++                    .unwrap();
++                assert_eq!(submissions.load(Ordering::SeqCst), 1);
++            }
++        }
 +    }
 +}
-diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
-index a94117e6..20af50c5 100644
---- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
-+++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/subscriptions.rs
-@@ -212,6 +212,35 @@ impl HandlerDelivery {
-             receiver,
-         ))
-     }
-+    pub(super) fn receiver_video_release(
-+        origin: Arc<super::ReceiverVideoReleaseOrigin>,
-+        frame: Envelope,
-+        installed: AuthorityLease,
-+    ) -> Result<Self, DispatchError> {
-+        use crate::v2::native_journal_delivery::{Admission, PendingJournal};
-+        if !origin.current() || !installed.current() || frame.kind() != "connection.ready" {
-+            return Err(DispatchError::Authority);
-+        }
-+        let deadline = origin.deadline().min(installed.deadline().unwrap_or(origin.deadline()));
-+        let pending = PendingJournal {
-+            admission: Admission::ReceiverVideo { origin: origin.clone(), installed },
-+            payload: frame.original()["payload"].clone(),
-+            frame: frame.clone(),
-+            completion: None,
-+            cancel: origin.cancellation(),
-+        };
-+        Ok(Self {
-+            origin: DeliveryOrigin::ReceiverVideoRelease(origin),
-+            frames: Some(HandlerReplies::new(vec![frame])?),
-+            authority: None,
-+            completion: None,
-+            data: None,
-+            native: None,
-+            capability: None,
-+            journal: Some(pending),
-+            deadline,
-+        })
-+    }
-     pub(in crate::v2) fn into_parts(
-         mut self,
-     ) -> (
-@@ -229,6 +258,7 @@ impl HandlerDelivery {
-             DeliveryOrigin::Subscription(s) => DeliveryOrigin::Subscription(s.clone()),
-             DeliveryOrigin::Data(s) => DeliveryOrigin::Data(s.clone()),
-             DeliveryOrigin::NativeJournal(s) => DeliveryOrigin::NativeJournal(s.clone()),
-+            DeliveryOrigin::ReceiverVideoRelease(s) => DeliveryOrigin::ReceiverVideoRelease(s.clone()),
-             DeliveryOrigin::NativeLifecycle(s) => DeliveryOrigin::NativeLifecycle(s.clone()),
-             DeliveryOrigin::Capability(s) => DeliveryOrigin::Capability(s.clone()),
-         };
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
-index e18100a9..6f544e17 100644
+index e18100a9..108bc366 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
 +++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
-@@ -88,6 +88,8 @@ impl From<WireError> for DispatchError {
+@@ -88,6 +88,10 @@ impl From<WireError> for DispatchError {
  
  mod credential_refresh;
  pub use credential_refresh::VerifiedCredentialRefresh;
 +mod receiver_video_release;
-+pub use receiver_video_release::ReceiverVideoReleaseOrigin;
++#[cfg(test)]
++pub(in crate::v2) use receiver_video_release::tests::fixture as receiver_video_release_fixture;
++pub use receiver_video_release::{ReceiverVideoDelivery, ReceiverVideoReleaseOrigin};
  
  /// Keeps current authority in force until the handler returns. The installed
  /// policy must put its owned read/delivery guard here, including credential
+@@ -502,6 +506,13 @@ pub trait AuthenticatedHandler: Send + Sync {
+         std::future::pending().await
+     }
+ 
++    /// Precise installed receiver-video publication on this signed peer.
++    /// The physical actor reserves its bounded write slot before polling the
++    /// application queue independently of Store-backed control deliveries.
++    async fn next_receiver_video_release(&self) -> Result<ReceiverVideoDelivery, DispatchError> {
++        std::future::pending().await
++    }
++
+     /// Exactly one application dispatch. Stable logical-operation deduplication
+     /// belongs here; a fresh signed envelope never bypasses current authority.
+     /// Cancellation may mean uncertain work: reconcile the same operation ID.
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
-index 54fd9c90..fef702fa 100644
+index 54fd9c90..0a42f629 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
 +++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
-@@ -1061,7 +1061,7 @@ where
+@@ -3,7 +3,7 @@
+ use super::*;
+ use crate::v2::auth_dispatch::{
+     validate_offer_answer, AnswerCancellation, AnswerPermit, DataPending, OfferAnswerSubmission,
+-    PendingAnswer, ReplyExpectation,
++    PendingAnswer, ReceiverVideoDelivery, ReplyExpectation,
+ };
+ use futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt};
+ use std::{
+@@ -451,13 +451,27 @@ impl<W, G> Drop for IoCustody<W, G> {
+         drop(self.writer.take());
+     }
+ }
++#[cfg(test)]
+ async fn writes<W: Sink<Bytes, Error = DispatchError> + Send + Unpin>(
++    writer: W,
++    incoming: mpsc::Receiver<WriteJob>,
++    stop: CancellationToken,
++) -> Result<(), DispatchError> {
++    let (_, releases) = mpsc::channel(1);
++    writes_with_publication(writer, incoming, releases, stop).await
++}
++
++async fn writes_with_publication<W: Sink<Bytes, Error = DispatchError> + Send + Unpin>(
+     writer: W,
+     mut incoming: mpsc::Receiver<WriteJob>,
++    mut releases: mpsc::Receiver<WriteJob>,
+     stop: CancellationToken,
+ ) -> Result<(), DispatchError> {
+     let mut writer = Some(writer);
+-    while let Some(mut job) = incoming.recv().await {
++    while let Some(mut job) = tokio::select! { biased;
++        Some(release) = releases.recv() => Some(release),
++        ordinary = incoming.recv() => ordinary,
++    } {
+         if let Some(journal) = job.journal.take() {
+             crate::v2::native_journal_delivery::write(
+                 &mut writer,
+@@ -953,6 +967,18 @@ type Verification<'a> = BoxFuture<
+     ),
+ >;
+ 
++async fn receiver_video_write_slot<'a>(
++    outgoing: &'a mpsc::Sender<WriteJob>,
++    handler: &dyn AuthenticatedHandler,
++) -> Result<(mpsc::Permit<'a, WriteJob>, ReceiverVideoDelivery), DispatchError> {
++    let slot = outgoing
++        .reserve()
++        .await
++        .map_err(|_| DispatchError::Closed)?;
++    let release = handler.next_receiver_video_release().await?;
++    Ok((slot, release))
++}
++
+ pub(in crate::v2) async fn drive<R, W>(
+     mut peer: CanonicalPeer,
+     mut reader: R,
+@@ -978,8 +1004,11 @@ where
+         binding.dispatch.exchanges = Some(sender);
+     }
+     let (write_tx, write_rx) = mpsc::channel(capacity * 2 + 4);
++    // Publication is bounded independently of ordinary control admission.
++    // The reliable stream still has exactly one physical owner.
++    let (release_tx, release_rx) = mpsc::channel(1);
+     let stop_writes = CancellationToken::new();
+-    let writing = writes(writer, write_rx, stop_writes.clone());
++    let writing = writes_with_publication(writer, write_rx, release_rx, stop_writes.clone());
+     tokio::pin!(writing);
+     let slots = Arc::new(Semaphore::new(capacity));
+     let mut state = Some(peer);
+@@ -993,6 +1022,7 @@ where
+     let mut writer_done = false;
+     let mut outbound_completions = FuturesUnordered::<BoxFuture<'_, ()>>::new();
+     let mut delivery = Box::pin(handler.next_delivery());
++    let mut release = Box::pin(receiver_video_write_slot(&release_tx, handler));
+     let mut defer_delivery = false;
+     let result = loop {
+         pending.retain(|_, call| call.live());
+@@ -1058,6 +1088,17 @@ where
+               _=physical.cancelled()=>{if view.utc_expiry.is_some_and(|expiry|expiry<=chrono::Utc::now()){retired=view.record(view.expiry_reason);}break Err(DispatchError::Closed);},
+               _=tokio::time::sleep_until(view.deadline)=>{if view.authenticated{retired=view.record(view.expiry_reason);}break Err(DispatchError::Closed);}
+               result=&mut writing=>{writer_done=true;break result;},
++              result=&mut release,if view.authenticated=>{
++                let (slot,publication)=result?;
++                release=Box::pin(receiver_video_write_slot(&release_tx, handler));
++                let (origin, frame, pending, end)=publication.into_parts();
++                if !origin.current() || view.incarnation!=Some(origin.incarnation()) {continue;}
++                let frame=signed(&config,frame.original().clone())?;
++                let mut send=job(output(vec![frame],None),end.min(view.deadline),&physical,view.authority.clone(),None);
++                send.cancel=Some(origin.cancellation());
++                send.journal=Some(pending);
++                slot.send(send);
++              }
                result=&mut delivery,if view.authenticated && !defer_delivery=>{
                  delivery=Box::pin(handler.next_delivery());
                  let (origin,frames,lease,done,submission_deadline,data,native,capability,journal)=result?.into_parts();
--                let unsolicited=data.is_some()||native.is_some()||capability.is_some()||matches!(&origin,super::super::auth_dispatch::DeliveryOrigin::NativeJournal(_));defer_delivery=unsolicited;
-+                let unsolicited=data.is_some()||native.is_some()||capability.is_some()||journal.is_some();defer_delivery=unsolicited;
-                 if journal.is_some() {if data.is_some()||native.is_some()||capability.is_some()||lease.is_some(){return Err(DispatchError::Authority);}} else if capability.is_some() {if data.is_some()||native.is_some()||lease.is_some(){return Err(DispatchError::Authority);}} else if (native.is_some() && (data.is_some()||lease.is_some())) || (native.is_none()&&lease.is_none()) {return Err(DispatchError::Authority);}
-                 if !origin.current() || view.incarnation!=Some(origin.incarnation()) {if let Some(done)=done{let _=done.send(Err(DispatchError::Closed));}continue;}
-                 // Leave a slot for control under sustained data/event load.
+@@ -1158,6 +1199,8 @@ where
+     drop(state);
+     pending.clear();
+     drop(verifying);
++    drop(release);
++    drop(release_tx);
+     stop_writes.cancel();
+     if let Some(record) = retired {
+         let mut send = job(
+@@ -1181,6 +1224,89 @@ where
+ mod tests {
+     use super::*;
+     use std::sync::atomic::AtomicUsize;
++
++    #[tokio::test]
++    async fn receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue() {
++        struct Handler(
++            tokio::sync::Mutex<Option<ReceiverVideoDelivery>>,
++            AtomicUsize,
++        );
++
++        #[async_trait::async_trait]
++        impl AuthenticatedHandler for Handler {
++            async fn handle(
++                &self,
++                _: crate::v2::auth_dispatch::AuthorizedEnvelope,
++            ) -> Result<Envelope, DispatchError> {
++                unreachable!("fixture never dispatches a command");
++            }
++
++            async fn next_receiver_video_release(
++                &self,
++            ) -> Result<ReceiverVideoDelivery, DispatchError> {
++                self.1.fetch_add(1, Ordering::AcqRel);
++                self.0.lock().await.take().ok_or(DispatchError::Closed)
++            }
++        }
++
++        let (origin, binding, release) = crate::v2::auth_dispatch::receiver_video_release_fixture();
++        let deadline = origin.deadline();
++        let delivery = Arc::new(origin)
++            .delivery(&binding, release, AuthorityLease::holding(()))
++            .unwrap();
++        let handler = Handler(tokio::sync::Mutex::new(Some(delivery)), AtomicUsize::new(0));
++        let physical = CancellationToken::new();
++        let control = Envelope::from_value(json!({
++            "v": 2, "type": "ack", "id": "control_ack",
++            "ts": chrono::Utc::now(), "in_reply_to": "request", "payload": {},
++        }))
++        .unwrap();
++        let (control_tx, control_rx) = mpsc::channel(1);
++        assert!(control_tx
++            .try_send(job(
++                output(vec![control], None),
++                deadline,
++                &physical,
++                None,
++                None
++            ))
++            .is_ok());
++        let (release_tx, release_rx) = mpsc::channel(1);
++        {
++            let blocked = release_tx.try_reserve().unwrap();
++            let next = receiver_video_write_slot(&release_tx, &handler);
++            let mut next = std::pin::pin!(next);
++            assert!(futures::poll!(next.as_mut()).is_pending());
++            assert_eq!(handler.1.load(Ordering::Acquire), 0);
++            drop(blocked);
++            let (slot, publication) = next.await.unwrap();
++            let (_, frame, pending, end) = publication.into_parts();
++            let mut queued = job(output(vec![frame], None), end, &physical, None, None);
++            queued.journal = Some(pending);
++            slot.send(queued);
++        }
++        assert_eq!(handler.1.load(Ordering::Acquire), 1);
++        assert_eq!(release_rx.len(), 1);
++        assert_eq!(control_tx.capacity(), 0);
++        drop(release_tx);
++        drop(control_tx);
++        let (observed_tx, mut observed) = futures::channel::mpsc::channel(2);
++        let sink = observed_tx.sink_map_err(|_| DispatchError::Closed);
++        writes_with_publication(sink, control_rx, release_rx, CancellationToken::new())
++            .await
++            .unwrap();
++        let publication = Envelope::parse(&observed.next().await.unwrap()).unwrap();
++        assert_eq!(publication.kind(), "connection.ready");
++        assert_eq!(publication.scope(Scope::Operation), Some("move"));
++        assert_eq!(
++            Envelope::parse(&observed.next().await.unwrap())
++                .unwrap()
++                .id(),
++            "control_ack"
++        );
++        assert!(observed.next().await.is_none());
++    }
++
+     struct PendingSink {
+         domain: Arc<tokio::sync::RwLock<()>>,
+         live: Arc<AtomicBool>,
 diff --git a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
 index 68e6d4d0..74667574 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
@@ -590,7 +786,7 @@ index 68e6d4d0..74667574 100644
        "if": {
          "properties": {
 diff --git a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
-index 0211de49..4b082375 100644
+index 0211de49..61ccdaea 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
 +++ b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
 @@ -1,6 +1,6 @@
@@ -647,9 +843,12 @@ index 0211de49..4b082375 100644
      pub completion: Option<oneshot::Sender<Result<(), DispatchError>>>,
      pub cancel: CancellationToken,
  }
-@@ -52,8 +83,7 @@ pub(in crate::v2) async fn write<
+@@ -50,47 +81,113 @@ pub(in crate::v2) async fn write<
+     stop: &CancellationToken,
+     deadline: Instant,
  ) -> Result<(), DispatchError> {
-     use futures::{Future, SinkExt};
+-    use futures::{Future, SinkExt};
++    use std::{pin::Pin, task::Poll};
      let ready = || {
 -        pending.origin.current()
 -            && pending.origin.ready()
@@ -657,18 +856,135 @@ index 0211de49..4b082375 100644
              && !pending.cancel.is_cancelled()
              && !physical.is_cancelled()
              && !stop.is_cancelled()
-@@ -62,9 +92,9 @@ pub(in crate::v2) async fn write<
+             && !authority.is_some_and(CancellationToken::is_cancelled)
+             && Instant::now() < deadline
      };
-     let mut touched = false;
-     let result=async {
+-    let mut touched = false;
+-    let result=async {
 -        if !ready() || frame.kind()!="operation.updated" || frame.id()!=pending.frame.id() || frame.original()["payload"]!=pending.payload
-+        if !ready() || frame.kind()!=pending.admission.kind() || frame.id()!=pending.frame.id() || frame.original()["payload"]!=pending.payload
-             || [Scope::Conversation,Scope::Session,Scope::Connection,Scope::Operation,Scope::Reply].into_iter().any(|s|frame.scope(s)!=pending.frame.scope(s)) {return Err(DispatchError::Authority);}
+-            || [Scope::Conversation,Scope::Session,Scope::Connection,Scope::Operation,Scope::Reply].into_iter().any(|s|frame.scope(s)!=pending.frame.scope(s)) {return Err(DispatchError::Authority);}
 -        let lease=tokio::time::timeout_at(deadline,pending.policy.acquire(&pending.origin,&pending.payload)).await.map_err(|_|DispatchError::Closed)??;
-+        let lease=tokio::time::timeout_at(deadline,pending.admission.acquire(&pending.payload)).await.map_err(|_|DispatchError::Closed)??;
-         let bound=deadline.min(lease.deadline().unwrap_or(deadline));
-         if !ready() || !lease.current() {return Err(DispatchError::Authority);}
-         let bytes=bytes::Bytes::from(serde_json::to_vec(frame).map_err(|_|DispatchError::Unsupported)?);
+-        let bound=deadline.min(lease.deadline().unwrap_or(deadline));
+-        if !ready() || !lease.current() {return Err(DispatchError::Authority);}
+-        let bytes=bytes::Bytes::from(serde_json::to_vec(frame).map_err(|_|DispatchError::Unsupported)?);
+-        let mut custody=Custody{writer:None,lease};
+-        let result={
+-            let sending=async {
+-                custody.writer=Some(writer.take().ok_or(DispatchError::Closed)?);touched=true;
+-                custody.writer.as_mut().ok_or(DispatchError::Closed)?.send(bytes).await
+-            };tokio::pin!(sending);
+-            let guarded=std::future::poll_fn(|cx| {if !ready() || !custody.lease.current(){return std::task::Poll::Ready(Err(DispatchError::Authority));}sending.as_mut().poll(cx)});
+-            tokio::select!{biased;
+-                _=physical.cancelled()=>Err(DispatchError::Closed),_=stop.cancelled()=>Err(DispatchError::Closed),_=pending.cancel.cancelled()=>Err(DispatchError::Closed),
+-                _=async{match authority{Some(token)=>token.cancelled().await,None=>std::future::pending().await}}=>Err(DispatchError::Authority),
+-                _=tokio::time::sleep_until(bound)=>Err(DispatchError::Closed),result=guarded=>result,
++    let mut submission_started = false;
++    let mut sink_failed = false;
++    let result = async {
++        if !ready()
++            || frame.kind() != pending.admission.kind()
++            || frame.id() != pending.frame.id()
++            || frame.original()["payload"] != pending.payload
++            || [
++                Scope::Conversation,
++                Scope::Session,
++                Scope::Connection,
++                Scope::Operation,
++                Scope::Reply,
++            ]
++            .into_iter()
++            .any(|scope| frame.scope(scope) != pending.frame.scope(scope))
++        {
++            return Err(DispatchError::Authority);
++        }
++        let lease = tokio::time::timeout_at(deadline, pending.admission.acquire(&pending.payload))
++            .await
++            .map_err(|_| DispatchError::Closed)??;
++        let bound = deadline.min(lease.deadline().unwrap_or(deadline));
++        if !ready() || !lease.current() {
++            return Err(DispatchError::Authority);
++        }
++        let encoded = serde_json::to_vec(frame).map_err(|_| DispatchError::Unsupported)?;
++        let mut bytes = Some(bytes::Bytes::from(encoded));
++        let mut custody = Custody {
++            writer: writer.take(),
++            lease,
++        };
++        let result = {
++            let guarded = std::future::poll_fn(|cx| {
++                if !ready() || !custody.lease.current() {
++                    return Poll::Ready(Err(DispatchError::Authority));
++                }
++                let Some(sink) = custody.writer.as_mut() else {
++                    return Poll::Ready(Err(DispatchError::Closed));
++                };
++                let mut sink = Pin::new(sink);
++                if bytes.is_some() {
++                    match sink.as_mut().poll_ready(cx) {
++                        Poll::Pending => return Poll::Pending,
++                        Poll::Ready(Err(error)) => {
++                            sink_failed = true;
++                            return Poll::Ready(Err(error));
++                        }
++                        Poll::Ready(Ok(())) => {}
++                    }
++                    if !ready() || !custody.lease.current() {
++                        return Poll::Ready(Err(DispatchError::Authority));
++                    }
++                    // Readiness alone cannot have submitted this frame.
++                    // From start_send onward its disposition may be unknown.
++                    submission_started = true;
++                    sink.as_mut().start_send(bytes.take().expect("one frame"))?;
++                }
++                if !ready() || !custody.lease.current() {
++                    return Poll::Ready(Err(DispatchError::Authority));
++                }
++                sink.poll_flush(cx)
++            });
++            let authority_retired = async {
++                match authority {
++                    Some(token) => token.cancelled().await,
++                    None => std::future::pending().await,
++                }
++            };
++            tokio::select! { biased;
++                _ = physical.cancelled() => Err(DispatchError::Closed),
++                _ = stop.cancelled() => Err(DispatchError::Closed),
++                _ = pending.cancel.cancelled() => Err(DispatchError::Closed),
++                _ = authority_retired => Err(DispatchError::Authority),
++                _ = tokio::time::sleep_until(bound) => Err(DispatchError::Closed),
++                result = guarded => result,
+             }
+         };
+-        if result.is_ok(){*writer=custody.writer.take();}else if touched{physical.cancel();}
++        if result.is_ok() || (!submission_started && !sink_failed) {
++            *writer = custody.writer.take();
++        } else {
++            physical.cancel();
++        }
+         // An unfinished sink dies before the independently acquired read does.
+-        drop(custody);result
+-    }.await;
++        drop(custody);
++        result
++    }
++    .await;
++    let result = if result.is_err() && submission_started {
++        Err(DispatchError::SubmissionUnknown)
++    } else {
++        result
++    };
+     if let Some(done) = pending.completion.take() {
+         let _ = done.send(result);
+     }
+-    if result.is_err() && touched {
+-        physical.cancel();
+-        Err(DispatchError::SubmissionUnknown)
++    if submission_started || sink_failed {
++        result
+     } else {
+         Ok(())
+     }
 diff --git a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs b/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs
 index 533ea475..37b9d273 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/native_lifecycle.rs

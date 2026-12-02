@@ -3906,8 +3906,8 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-publish-original-webrtc-receiver-release.patch",
-      "sha256": "0d6bbff77e08b85f579e9d8c9c72e21809b621c5e0086b0dfa44271c1c6b56ca",
-      "source": "G6-058 sign the exact installed WebRTC public receive floor to the original physical peer before journal settlement, and revalidate its current installed route at the reliable write."
+      "sha256": "8707e0a5708ae286c8f92419ea2767e1f754ec9ea2506a8d78ac6a3d11f946d9",
+      "source": "G6-058 sign the exact installed WebRTC public receive floor before journal settlement, reserve its original physical writer capacity, and fence actual submission against installed route retirement."
     }
   ]
 }
