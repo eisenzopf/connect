@@ -113,44 +113,27 @@ fn handoff_lifetime_current_permissions_do_not_retire_a_healthy_retained_peer() 
 }
 #[test]
 fn handoff_lifetime_unknown_submission_denies_packets_without_claiming_physical_retirement() {
+    fn require_pending<T>(observation: connect_protocol::Result<T>) {
+        let problem = observation
+            .err()
+            .expect("pending handoff lent current lifetime or packet authority");
+        assert_eq!(problem.code, "handoff-pending", "{problem:?}");
+    }
+
     let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
     let lease = handoff_custody::prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
     let attempt = handoff_custody::begin(&f, lease);
-    assert_eq!(
-        f.store
-            .try_native_media_read(&sources[1], None)
-            .err()
-            .unwrap()
-            .code,
-        "handoff-pending"
-    );
-    assert_eq!(
-        f.store
-            .try_native_connection_current(&sources[1])
-            .err()
-            .unwrap()
-            .code,
-        "handoff-pending",
-        "the idle custodian must distinguish pending attribution from retirement",
-    );
+    // These assertions verify attribution semantics. Keep the test thread's
+    // exact clock stamp stable through each immediate observation.
+    let _clock = crate::test_clock::Clock::at(crate::now());
+    require_pending(f.store.try_native_media_read(&sources[1], None));
+    require_pending(f.store.try_native_connection_current(&sources[1]));
     f.store.native_handoff_uncertain(attempt).unwrap();
-    assert_eq!(
+    require_pending(
         f.store
-            .try_native_media_read(&sources[2], Some(&sources[1]))
-            .err()
-            .unwrap()
-            .code,
-        "handoff-pending"
+            .try_native_media_read(&sources[2], Some(&sources[1])),
     );
-    assert_eq!(
-        f.store
-            .try_native_connection_current(&sources[2])
-            .err()
-            .unwrap()
-            .code,
-        "handoff-pending",
-        "unknown attribution still grants no positive lifetime observation or IO",
-    );
+    require_pending(f.store.try_native_connection_current(&sources[2]));
     let state: String = f
         .store
         .connection()
