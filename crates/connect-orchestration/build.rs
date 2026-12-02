@@ -20,13 +20,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build_support");
     let root = Path::new("../..");
     let source = read_input(root, "orchestration/connect.yaml")?;
-    let audit = read_input(root, "docs/developer/connect-orchestration-contract-audit.json")?;
-    let ledger = read_input(root, "docs/developer/connect-orchestration-state-machine-plan.json")?;
+    let audit = read_input(
+        root,
+        "docs/developer/connect-orchestration-contract-audit.json",
+    )?;
+    let ledger = read_input(
+        root,
+        "docs/developer/connect-orchestration-state-machine-plan.json",
+    )?;
     let refs = model::References::parse(&audit, &ledger)?;
     let chart: model::Chart = serde_json::from_slice(&source)?;
     model::validate(&chart, &refs, root)?;
-    for path in chart.transitions.iter().flat_map(|row| &row.contract_paths)
-        .filter(|p| p.starts_with("docs/decisions/")).collect::<std::collections::BTreeSet<_>>()
+    for path in chart
+        .transitions
+        .iter()
+        .flat_map(|row| &row.contract_paths)
+        .filter(|p| p.starts_with("docs/decisions/"))
+        .collect::<std::collections::BTreeSet<_>>()
     {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }
@@ -38,5 +48,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(dir.join("registry.json"), output.registry)?;
     fs::write(dir.join("transitions.md"), output.table)?;
     fs::write(dir.join("regions.mmd"), output.diagram)?;
+    fs::write(dir.join("index.html"), output.html)?;
     Ok(())
 }

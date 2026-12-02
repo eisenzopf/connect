@@ -33,7 +33,12 @@ fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Table<
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Kind { Token, Bool, U64, TrackSet }
+pub enum Kind {
+    Token,
+    Bool,
+    U64,
+    TrackSet,
+}
 
 impl Kind {
     pub fn rust(self) -> &'static str {
@@ -48,7 +53,13 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Op { True, Eq, SetEq, Lt, Ge }
+pub enum Op {
+    True,
+    Eq,
+    SetEq,
+    Lt,
+    Ge,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,19 +137,32 @@ pub struct Chart {
 }
 
 #[derive(Deserialize)]
-struct Artifact { path: String }
+struct Artifact {
+    path: String,
+}
 
 #[derive(Deserialize)]
-struct Family { id: String, events: Names }
+struct Family {
+    id: String,
+    events: Names,
+}
 
 #[derive(Deserialize)]
-struct Audit { artifacts: Vec<Artifact>, proposed_transition_rows: Vec<Family> }
+struct Audit {
+    artifacts: Vec<Artifact>,
+    proposed_transition_rows: Vec<Family>,
+}
 
 #[derive(Deserialize)]
-struct Proof { id: String }
+struct Proof {
+    id: String,
+}
 
 #[derive(Deserialize)]
-struct Ledger { proof_specs: Vec<Proof>, vision_proofs: Vec<Proof> }
+struct Ledger {
+    proof_specs: Vec<Proof>,
+    vision_proofs: Vec<Proof>,
+}
 
 pub struct References {
     contracts: Names,
@@ -152,62 +176,126 @@ impl References {
         let ledger: Ledger = serde_json::from_slice(ledger)?;
         Ok(Self {
             contracts: audit.artifacts.into_iter().map(|a| a.path).collect(),
-            proofs: ledger.proof_specs.into_iter().chain(ledger.vision_proofs).map(|p| p.id).collect(),
-            families: audit.proposed_transition_rows.into_iter().map(|f| (f.id, f.events)).collect(),
+            proofs: ledger
+                .proof_specs
+                .into_iter()
+                .chain(ledger.vision_proofs)
+                .map(|p| p.id)
+                .collect(),
+            families: audit
+                .proposed_transition_rows
+                .into_iter()
+                .map(|f| (f.id, f.events))
+                .collect(),
         })
     }
 }
 
 fn check(ok: bool, where_: &str, message: &str) -> Result<(), String> {
-    if ok { Ok(()) } else { Err(format!("{where_}: {message}")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{where_}: {message}"))
+    }
 }
 
 fn distinct(items: &[String], min: usize, where_: &str) -> Result<(), String> {
-    check(items.len() >= min && items.iter().all(|s| !s.is_empty()), where_, "missing item")?;
-    check(items.iter().collect::<BTreeSet<_>>().len() == items.len(), where_, "duplicate items")
+    check(
+        items.len() >= min && items.iter().all(|s| !s.is_empty()),
+        where_,
+        "missing item",
+    )?;
+    check(
+        items.iter().collect::<BTreeSet<_>>().len() == items.len(),
+        where_,
+        "duplicate items",
+    )
 }
 
 const EFFECT_OWNERS: &[(&str, &str)] = &[
-    ("adapter", "BoundNativeRequest"), ("authority", "BoundFenceChange"), ("bulk", "BoundBulkRequest"),
-    ("core", "BoundGraphChange"), ("executor", "OriginalEffectRequest"), ("journal", "BoundJournalMutation"),
-    ("notify", "BoundDelivery"), ("worker", "BoundWorkerRequest"),
+    ("adapter", "BoundNativeRequest"),
+    ("authority", "BoundFenceChange"),
+    ("bulk", "BoundBulkRequest"),
+    ("core", "BoundGraphChange"),
+    ("executor", "OriginalEffectRequest"),
+    ("journal", "BoundJournalMutation"),
+    ("notify", "BoundDelivery"),
+    ("worker", "BoundWorkerRequest"),
 ];
 
 fn check_regions_and_effects(m: &Chart) -> Result<(), String> {
     for (name, r) in &m.regions {
         distinct(&r.states, 1, name)?;
-        check(!name.is_empty() && !r.scope.is_empty() && r.states.contains(&r.initial), name, "invalid scope or initial state")?;
+        check(
+            !name.is_empty() && !r.scope.is_empty() && r.states.contains(&r.initial),
+            name,
+            "invalid scope or initial state",
+        )?;
     }
     for (name, e) in &m.effects {
-        check(EFFECT_OWNERS.contains(&(e.owner.as_str(), e.args_type.as_str())), name, "unknown owner or mismatched argument type")?;
-        check(!e.completion.is_empty() && !e.symbol.is_empty() && *name == format!("{}.{}", e.owner, e.symbol), name, "invalid effect descriptor")?;
+        check(
+            EFFECT_OWNERS.contains(&(e.owner.as_str(), e.args_type.as_str())),
+            name,
+            "unknown owner or mismatched argument type",
+        )?;
+        check(
+            !e.completion.is_empty()
+                && !e.symbol.is_empty()
+                && *name == format!("{}.{}", e.owner, e.symbol),
+            name,
+            "invalid effect descriptor",
+        )?;
     }
     for (name, e) in &m.events {
-        check(!name.is_empty() && !e.origin.is_empty() && !e.source.is_empty(), name, "empty event identity")?;
-        check(e.fields.keys().all(|f| !f.is_empty()), name, "empty event field name")?;
+        check(
+            !name.is_empty() && !e.origin.is_empty() && !e.source.is_empty(),
+            name,
+            "empty event identity",
+        )?;
+        check(
+            e.fields.keys().all(|f| !f.is_empty()),
+            name,
+            "empty event field name",
+        )?;
     }
     Ok(())
 }
 
-pub fn operand<'a>(m: &Chart, event: &Event, input: &'a str) -> Result<(&'static str, &'a str, Kind), String> {
+pub fn operand<'a>(
+    m: &Chart,
+    event: &Event,
+    input: &'a str,
+) -> Result<(&'static str, &'a str, Kind), String> {
     let Some((namespace, key)) = input.split_once('.') else {
         return Err(format!("invalid operand {input}"));
     };
     let (namespace, map) = match namespace {
-        "fact" => ("Fact", &m.facts), "event" => ("Event", &event.fields),
+        "fact" => ("Fact", &m.facts),
+        "event" => ("Event", &event.fields),
         _ => return Err(format!("invalid operand namespace {input}")),
     };
-    let kind = *map.get(key).ok_or_else(|| format!("unregistered operand {input}"))?;
+    let kind = *map
+        .get(key)
+        .ok_or_else(|| format!("unregistered operand {input}"))?;
     Ok((namespace, key, kind))
 }
 
 fn check_guard(m: &Chart, event: &Event, name: &str, fields: &mut Names) -> Result<(), String> {
-    let guard = m.guards.get(name).ok_or_else(|| format!("unknown guard {name}"))?;
-    check(!name.is_empty() && !guard.meaning.is_empty(), name, "invalid guard declaration")?;
+    let guard = m
+        .guards
+        .get(name)
+        .ok_or_else(|| format!("unknown guard {name}"))?;
+    check(
+        !name.is_empty() && !guard.meaning.is_empty(),
+        name,
+        "invalid guard declaration",
+    )?;
     let mut types = Vec::new();
     for input in std::iter::once(&guard.left).chain(&guard.right) {
         let (namespace, key, kind) = operand(m, event, input)?;
-        if namespace == "Event" { fields.insert(key.to_owned()); }
+        if namespace == "Event" {
+            fields.insert(key.to_owned());
+        }
         types.push(kind);
     }
     let valid = match guard.operator {
@@ -223,20 +311,46 @@ fn check_footprint(m: &Chart, row: &Row) -> Result<(), String> {
     check(!row.from.is_empty(), &row.id, "unconditional state match")?;
     for (region, states) in &row.from {
         distinct(states, 1, &row.id)?;
-        let def = m.regions.get(region).ok_or_else(|| format!("{}: unknown region {region}", row.id))?;
-        check(states.iter().all(|v| def.states.contains(v)), &row.id, "invalid source state")?;
+        let def = m
+            .regions
+            .get(region)
+            .ok_or_else(|| format!("{}: unknown region {region}", row.id))?;
+        check(
+            states.iter().all(|v| def.states.contains(v)),
+            &row.id,
+            "invalid source state",
+        )?;
     }
     for (region, state) in &row.assign {
-        check(row.from.contains_key(region) && m.regions[region].states.contains(state), &row.id, "assignment outside guarded region or invalid state")?;
+        check(
+            row.from.contains_key(region) && m.regions[region].states.contains(state),
+            &row.id,
+            "assignment outside guarded region or invalid state",
+        )?;
     }
     Ok(())
 }
 
 pub fn validate(m: &Chart, refs: &References, root: &Path) -> Result<(), String> {
-    check(m.format == "connect-orchestration-design/1" && !m.encoding.is_empty(), "model", "unsupported format")?;
-    let primitives: Names = ["token", "u64", "bool", "trackSet"].map(str::to_owned).into();
-    check(m.types.keys().cloned().collect::<Names>() == primitives && m.types.values().all(|v| !v.is_empty()), "types", "unsupported primitive types")?;
-    check(m.wire_bindings.values().all(|v| !v.is_empty()), "wire_bindings", "empty binding")?;
+    check(
+        m.format == "connect-orchestration-design/1" && !m.encoding.is_empty(),
+        "model",
+        "unsupported format",
+    )?;
+    let primitives: Names = ["token", "u64", "bool", "trackSet"]
+        .map(str::to_owned)
+        .into();
+    check(
+        m.types.keys().cloned().collect::<Names>() == primitives
+            && m.types.values().all(|v| !v.is_empty()),
+        "types",
+        "unsupported primitive types",
+    )?;
+    check(
+        m.wire_bindings.values().all(|v| !v.is_empty()),
+        "wire_bindings",
+        "empty binding",
+    )?;
     check_regions_and_effects(m)?;
     let mut ids = BTreeSet::new();
     let mut used_guards = Names::new();
@@ -245,63 +359,136 @@ pub fn validate(m: &Chart, refs: &References, root: &Path) -> Result<(), String>
     let mut event_fields: Table<Names> = Table::new();
     let mut index: Table<Vec<&Row>> = Table::new();
     for row in &m.transitions {
-        check(!row.id.is_empty() && ids.insert(&row.id), &row.id, "duplicate or empty transition ID")?;
-        let event = m.events.get(&row.on).ok_or_else(|| format!("{}: unknown event {}", row.id, row.on))?;
-        check(refs.families.contains_key(&row.family), &row.id, "unknown ORCH family")?;
+        check(
+            !row.id.is_empty() && ids.insert(&row.id),
+            &row.id,
+            "duplicate or empty transition ID",
+        )?;
+        let event = m
+            .events
+            .get(&row.on)
+            .ok_or_else(|| format!("{}: unknown event {}", row.id, row.on))?;
+        check(
+            refs.families.contains_key(&row.family),
+            &row.id,
+            "unknown ORCH family",
+        )?;
         check(refs.proofs.contains(&row.proof), &row.id, "unknown proof")?;
         distinct(&row.contract_paths, 1, &row.id)?;
         for path in &row.contract_paths {
-            let clean_decision = path.starts_with("docs/decisions/") && Path::new(path).components().all(|p| matches!(p, std::path::Component::Normal(_)));
-            check(refs.contracts.contains(path) || clean_decision && root.join(path).is_file(), &row.id, &format!("unresolved contract {path}"))?;
+            let clean_decision = path.starts_with("docs/decisions/")
+                && Path::new(path)
+                    .components()
+                    .all(|p| matches!(p, std::path::Component::Normal(_)));
+            check(
+                refs.contracts.contains(path) || clean_decision && root.join(path).is_file(),
+                &row.id,
+                &format!("unresolved contract {path}"),
+            )?;
         }
         check_footprint(m, row)?;
         distinct(&row.guards, 1, &row.id)?;
         for name in &row.guards {
-            check_guard(m, event, name, event_fields.entry(row.on.clone()).or_default())
-                .map_err(|cause| format!("{}: {cause}", row.id))?;
+            check_guard(
+                m,
+                event,
+                name,
+                event_fields.entry(row.on.clone()).or_default(),
+            )
+            .map_err(|cause| format!("{}: {cause}", row.id))?;
             used_guards.insert(name.clone());
         }
         distinct(&row.emit, 0, &row.id)?;
         for name in &row.emit {
-            check(m.effects.contains_key(name), &row.id, &format!("unknown effect {name}"))?;
+            check(
+                m.effects.contains_key(name),
+                &row.id,
+                &format!("unknown effect {name}"),
+            )?;
             used_effects.insert(name.clone());
         }
         let siblings = index.entry(row.on.clone()).or_default();
         for other in siblings.iter() {
-            let disjoint = row.from.iter().any(|(region, states)| other.from.get(region).is_some_and(|allowed| states.iter().all(|v| !allowed.contains(v))));
-            check(disjoint, &row.id, &format!("ambiguous state match with {}", other.id))?;
+            let disjoint = row.from.iter().any(|(region, states)| {
+                other
+                    .from
+                    .get(region)
+                    .is_some_and(|allowed| states.iter().all(|v| !allowed.contains(v)))
+            });
+            check(
+                disjoint,
+                &row.id,
+                &format!("ambiguous state match with {}", other.id),
+            )?;
         }
         siblings.push(row);
-        families.entry(row.family.clone()).or_default().insert(event.source.clone());
+        families
+            .entry(row.family.clone())
+            .or_default()
+            .insert(event.source.clone());
     }
     for (name, inputs) in &refs.families {
-        check(families.get(name).is_some_and(|seen| inputs.is_subset(seen)), name, "missing semantic family input")?;
+        check(
+            families
+                .get(name)
+                .is_some_and(|seen| inputs.is_subset(seen)),
+            name,
+            "missing semantic family input",
+        )?;
     }
     for (name, event) in &m.events {
         check(index.contains_key(name), name, "unconsumed event")?;
-        check(event_fields.get(name).is_some_and(|fields| fields.iter().eq(event.fields.keys())), name, "unconsumed event field")?;
+        check(
+            event_fields
+                .get(name)
+                .is_some_and(|fields| fields.iter().eq(event.fields.keys())),
+            name,
+            "unconsumed event field",
+        )?;
     }
-    check(used_guards.iter().eq(m.guards.keys()), "guards", "unreferenced guard")?;
-    check(used_effects.iter().eq(m.effects.keys()), "effects", "unreferenced effect")?;
+    check(
+        used_guards.iter().eq(m.guards.keys()),
+        "guards",
+        "unreferenced guard",
+    )?;
+    check(
+        used_effects.iter().eq(m.effects.keys()),
+        "effects",
+        "unreferenced effect",
+    )?;
     check_reachability(m)
 }
 
 fn check_reachability(m: &Chart) -> Result<(), String> {
     // Structural reachability across region slices, as in the reference compiler.
-    let mut reached: Table<Names> = m.regions.iter().map(|(k, r)| (k.clone(), [r.initial.clone()].into())).collect();
+    let mut reached: Table<Names> = m
+        .regions
+        .iter()
+        .map(|(k, r)| (k.clone(), [r.initial.clone()].into()))
+        .collect();
     loop {
         let mut changed = false;
         for row in &m.transitions {
-            if row.from.iter().all(|(k, states)| states.iter().any(|v| reached[k].contains(v))) {
+            if row
+                .from
+                .iter()
+                .all(|(k, states)| states.iter().any(|v| reached[k].contains(v)))
+            {
                 for (k, v) in &row.assign {
                     changed |= reached.get_mut(k).unwrap().insert(v.clone());
                 }
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
     for (name, r) in &m.regions {
-        check(reached[name].len() == r.states.len(), name, "unreachable state")?;
+        check(
+            reached[name].len() == r.states.len(),
+            name,
+            "unreachable state",
+        )?;
     }
     Ok(())
 }

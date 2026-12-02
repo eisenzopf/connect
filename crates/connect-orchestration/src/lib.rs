@@ -7,9 +7,9 @@
 
 pub mod compiler;
 
-pub use compiler::{production_model, Effect, Model};
+pub use compiler::{production_model, Effect, EffectOutcomeKind, EventId, Model};
 
-use compiler::{EventDef, Guard, Operand, Operator};
+use compiler::{Guard, Operand, Operator};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, error::Error, fmt};
 
@@ -176,16 +176,10 @@ impl Model {
         Ok(state)
     }
 
-    fn find_event(&self, event: &str) -> Option<&'static EventDef> {
-        self.events
-            .binary_search_by(|e| e.name.cmp(event))
-            .ok()
-            .map(|index| &self.events[index])
-    }
-
     pub fn event_fields(&self, event: &str) -> Option<impl Iterator<Item = &'static str>> {
         Some(
-            self.find_event(event)?
+            EventId::parse(event)?
+                .definition()
                 .fields
                 .iter()
                 .map(|field| field.name),
@@ -202,9 +196,20 @@ impl Model {
         arguments: &Values,
         facts: &Values,
     ) -> Result<Decision, ReduceError> {
-        let definition = self
-            .find_event(event)
-            .ok_or_else(|| ReduceError::UnknownEvent(event.to_owned()))?;
+        let event =
+            EventId::parse(event).ok_or_else(|| ReduceError::UnknownEvent(event.to_owned()))?;
+        self.decide_typed(state, event, arguments, facts)
+    }
+
+    /// Evaluate an already resolved member of the compiled event catalog.
+    pub fn decide_typed(
+        &self,
+        state: &State,
+        event: EventId,
+        arguments: &Values,
+        facts: &Values,
+    ) -> Result<Decision, ReduceError> {
+        let definition = event.definition();
         let event = definition.name;
         if definition.fields.len() != arguments.len()
             || !definition

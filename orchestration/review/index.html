@@ -1,0 +1,1363 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff</code></p>
+<p>17 regions, 138 input events, 145 transitions and 74 effects.</p>
+<nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
+<article><h3>ORCH-CLOSE/conversation.close</h3><dl>
+<dt>Input</dt><dd>conversation.close</dd>
+<dt>Required states</dt><dd>Conversation.lifecycle ∈ {open}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Conversation.lifecycle = closing</dd>
+<dt>Effects in declaration order</dt><dd>authority.closeScope, worker.endOwnedSessions, journal.close</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CLOSE/idle-expiry</h3><dl>
+<dt>Input</dt><dd>idle-expiry</dd>
+<dt>Required states</dt><dd>Conversation.lifecycle ∈ {open}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, idleTimerMatches, idleExpired, remainingSessionEmpty</dd>
+<dt>Atomic assignments</dt><dd>Conversation.lifecycle = closing</dd>
+<dt>Effects in declaration order</dt><dd>authority.closeScope, worker.endOwnedSessions, journal.close</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CLOSE/settle</h3><dl>
+<dt>Input</dt><dd>conversation.closed-and-joined</dd>
+<dt>Required states</dt><dd>Conversation.lifecycle ∈ {closing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Conversation.lifecycle = closed</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-CONNECTION-CONFIRM</summary>
+<article><h3>ORCH-CONNECTION-CONFIRM/connection.answer</h3><dl>
+<dt>Input</dt><dd>connection.answer</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, compatible</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = negotiated</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-CONNECTION-CONFIRM/prepared-resources</h3><dl>
+<dt>Input</dt><dd>prepared-resources</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, compatible</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = negotiated</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-CONNECTION-CONFIRM/private-ready</h3><dl>
+<dt>Input</dt><dd>decoder-ready</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, usableTracks, targetAuthorized, readinessInTime</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = usable</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-CONNECTION-PREPARE</summary>
+<article><h3>ORCH-CONNECTION-PREPARE/connection.offer</h3><dl>
+<dt>Input</dt><dd>connection.offer</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity, compatible</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareTransportAndCodecs</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-CONNECTION-PREPARE/target-owned-preparation</h3><dl>
+<dt>Input</dt><dd>target-owned-preparation</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity, compatible</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareTransportAndCodecs</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-CONSULT</summary>
+<article><h3>ORCH-CONSULT/session.consult</h3><dl>
+<dt>Input</dt><dd>session.consult</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {public}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, privateScope, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.preparePrivateLeg</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/consult.prepared</h3><dl>
+<dt>Input</dt><dd>consult.prepared</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, privateScope, prepareInTime</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = publishing</dd>
+<dt>Effects in declaration order</dt><dd>core.publishPrivateGraph</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/consult.applied</h3><dl>
+<dt>Input</dt><dd>consult.applied</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {publishing, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = private</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordConsult</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/consult.unknown</h3><dl>
+<dt>Input</dt><dd>consult.unknown</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {publishing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalCut</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CONSULT/consult.refused</h3><dl>
+<dt>Input</dt><dd>consult.refused</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {preparing, publishing, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>adapter.discardCandidate</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-CREATE</summary>
+<article><h3>ORCH-CREATE/request</h3><dl>
+<dt>Input</dt><dd>conversation.create</dd>
+<dt>Required states</dt><dd>Conversation.lifecycle ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Conversation.lifecycle = creating</dd>
+<dt>Effects in declaration order</dt><dd>journal.create</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-CREATE/commit</h3><dl>
+<dt>Input</dt><dd>conversation.created</dd>
+<dt>Required states</dt><dd>Conversation.lifecycle ∈ {creating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Conversation.lifecycle = open</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-END</summary>
+<article><h3>ORCH-END/session.end</h3><dl>
+<dt>Input</dt><dd>session.end</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {inviting, negotiating, active, grace}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/shutdown</h3><dl>
+<dt>Input</dt><dd>shutdown</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {inviting, negotiating, active, grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/grace-expiry</h3><dl>
+<dt>Input</dt><dd>grace-expiry</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {grace}</dd>
+<dt>Guards in evaluation order</dt><dd>graceTimerMatches, graceExpired, remainingSessionEmpty, correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceSession, executor.joinSession</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/connection.end</h3><dl>
+<dt>Input</dt><dd>connection.end</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {preparing, negotiated, usable, renegotiating, repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceConnection, executor.joinConnection</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/remote-end</h3><dl>
+<dt>Input</dt><dd>remote-end</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {preparing, negotiated, usable, renegotiating, repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, lossConfirmed</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = ending</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceConnection, executor.joinConnection</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/connection-ended</h3><dl>
+<dt>Input</dt><dd>connection.joined</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {ending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = ended</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/session-ended</h3><dl>
+<dt>Input</dt><dd>session.joined</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {ending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = ended</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordEndAndScheduleRecord</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/grace</h3><dl>
+<dt>Input</dt><dd>session.last-loss</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>remainingSessionEmpty, correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = grace</dd>
+<dt>Effects in declaration order</dt><dd>executor.armGraceTimer</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/resume-grace</h3><dl>
+<dt>Input</dt><dd>session.reconnected</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, eligiblePublicConnections, graceInTime</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = active</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-FILE-BEGIN</summary>
+<article><h3>ORCH-FILE-BEGIN/begin</h3><dl>
+<dt>Input</dt><dd>artifact_begin</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, finiteCapacity, frozenAudience</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = reserving</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveUpload</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-BEGIN/opened</h3><dl>
+<dt>Input</dt><dd>upload.reserved</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {reserving}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = uploading</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-FILE-CHUNK</summary>
+<article><h3>ORCH-FILE-CHUNK/artifact_append</h3><dl>
+<dt>Input</dt><dd>artifact_append</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {uploading}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, uploadGeneration, byteProgress, uploadInTime</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = appending</dd>
+<dt>Effects in declaration order</dt><dd>bulk.appendOwnedChunk</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-CHUNK/artifact_link_append</h3><dl>
+<dt>Input</dt><dd>artifact_link_append</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {uploading}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, uploadGeneration, byteProgress, uploadInTime</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = appending</dd>
+<dt>Effects in declaration order</dt><dd>bulk.appendOwnedChunk</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-CHUNK/progress</h3><dl>
+<dt>Input</dt><dd>upload.chunk-recorded</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {appending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, uploadGeneration</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = uploading</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-FILE-FINISH</summary>
+<article><h3>ORCH-FILE-FINISH/finish</h3><dl>
+<dt>Input</dt><dd>artifact_finish</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {uploading}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, uploadGeneration, byteProgress, uploadInTime, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = verifying</dd>
+<dt>Effects in declaration order</dt><dd>bulk.verifyReservedGeneration</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-FINISH/verified</h3><dl>
+<dt>Input</dt><dd>upload.verified</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {verifying}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, uploadGeneration, hashLengthMatch, currentAuthority, uploadInTime</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = publishing</dd>
+<dt>Effects in declaration order</dt><dd>journal.publishComparedGeneration</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-FINISH/ready</h3><dl>
+<dt>Input</dt><dd>upload.ready</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {publishing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, uploadGeneration</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = ready</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-FINISH/bad-hash</h3><dl>
+<dt>Input</dt><dd>upload.hash-failed</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {verifying}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, uploadGeneration</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = uploading</dd>
+<dt>Effects in declaration order</dt><dd>bulk.disposeCandidate</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-FILE-RETIRE</summary>
+<article><h3>ORCH-FILE-RETIRE/artifact_delete</h3><dl>
+<dt>Input</dt><dd>artifact_delete</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {reserving, uploading, appending, verifying, publishing, ready}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, uploadGeneration</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = unavailable</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceArtifact, bulk.discardOwnedGeneration, journal.tombstone</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-RETIRE/artifact-expiry</h3><dl>
+<dt>Input</dt><dd>artifact-expiry</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {reserving, uploading, appending, verifying, publishing, ready}</dd>
+<dt>Guards in evaluation order</dt><dd>uploadTimerMatches, uploadExpired, uploadGeneration</dd>
+<dt>Atomic assignments</dt><dd>Artifact.content = unavailable</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceArtifact, bulk.discardOwnedGeneration, journal.tombstone</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-FILE-RETIRE/share</h3><dl>
+<dt>Input</dt><dd>file-share-change</dd>
+<dt>Required states</dt><dd>Artifact.content ∈ {ready}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>authority.changeArtifactAccess</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-uctp.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-HANDOFF</summary>
+<article><h3>ORCH-HANDOFF/begin</h3><dl>
+<dt>Input</dt><dd>session.handoff</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {incumbent}; Operation.notice ∈ {absent}; Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, allowedOverlap, finiteCapacity, prepareInTime, transferScope</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = reserving</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveMoveAndOutbox</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-INVITE</summary>
+<article><h3>ORCH-INVITE/first</h3><dl>
+<dt>Input</dt><dd>session.invite</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = inviting</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE/additional</h3><dl>
+<dt>Input</dt><dd>session.invite</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE/deliver</h3><dl>
+<dt>Input</dt><dd>invitation.reserved</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {absent, left, rejected, cancelled}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = invited</dd>
+<dt>Effects in declaration order</dt><dd>adapter.deliverInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-INVITE-DECISION</summary>
+<article><h3>ORCH-INVITE-DECISION/accept</h3><dl>
+<dt>Input</dt><dd>session.accept</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.acceptInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE-DECISION/commit-accept</h3><dl>
+<dt>Input</dt><dd>invite.accept-committed</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = accepted</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE-DECISION/reject</h3><dl>
+<dt>Input</dt><dd>session.reject</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.rejectInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE-DECISION/commit-reject</h3><dl>
+<dt>Input</dt><dd>invite.reject-committed</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = rejected</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE-DECISION/cancel</h3><dl>
+<dt>Input</dt><dd>session.cancel</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.cancelInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-INVITE-DECISION/commit-cancel</h3><dl>
+<dt>Input</dt><dd>invite.cancel-committed</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {invited}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = cancelled</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-MEMBER</summary>
+<article><h3>ORCH-MEMBER/add</h3><dl>
+<dt>Input</dt><dd>conversation.participant.add</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {absent, removed}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = changing</dd>
+<dt>Effects in declaration order</dt><dd>journal.changeMembership</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/commit-add</h3><dl>
+<dt>Input</dt><dd>membership.add-applied</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = active</dd>
+<dt>Effects in declaration order</dt><dd>notify.membershipFact</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/update</h3><dl>
+<dt>Input</dt><dd>conversation.participant.update</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = changing</dd>
+<dt>Effects in declaration order</dt><dd>journal.changeMembership</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/commit-update</h3><dl>
+<dt>Input</dt><dd>membership.update-applied</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = active</dd>
+<dt>Effects in declaration order</dt><dd>notify.membershipFact</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/remove</h3><dl>
+<dt>Input</dt><dd>conversation.participant.remove</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = changing</dd>
+<dt>Effects in declaration order</dt><dd>journal.changeMembership</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/commit-remove</h3><dl>
+<dt>Input</dt><dd>membership.remove-applied</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = removed</dd>
+<dt>Effects in declaration order</dt><dd>notify.membershipFact</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/rollback-absent</h3><dl>
+<dt>Input</dt><dd>membership.rollback:absent</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = absent</dd>
+<dt>Effects in declaration order</dt><dd>executor.disposeOriginal</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/rollback-active</h3><dl>
+<dt>Input</dt><dd>membership.rollback:active</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = active</dd>
+<dt>Effects in declaration order</dt><dd>executor.disposeOriginal</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/rollback-removed</h3><dl>
+<dt>Input</dt><dd>membership.rollback:removed</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = removed</dd>
+<dt>Effects in declaration order</dt><dd>executor.disposeOriginal</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/invite</h3><dl>
+<dt>Input</dt><dd>membership:invite</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveMembershipInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/invited</h3><dl>
+<dt>Input</dt><dd>membership.invite-applied</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.invitation = pending</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/join</h3><dl>
+<dt>Input</dt><dd>membership:join</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}; Participant.membership ∈ {absent, removed}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, originalInvite, invitePrincipal, invitationInTime</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.joinMembershipInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/join-applied</h3><dl>
+<dt>Input</dt><dd>membership.join-applied</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}; Participant.membership ∈ {absent, removed}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.invitation = joined; Participant.membership = active</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/decline</h3><dl>
+<dt>Input</dt><dd>membership:decline</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, originalInvite, invitePrincipal</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.declineMembershipInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/decline-applied</h3><dl>
+<dt>Input</dt><dd>membership.decline-applied</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.invitation = declined</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/cancel_invitation</h3><dl>
+<dt>Input</dt><dd>membership:cancel_invitation</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.cancelMembershipInvitation</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/cancel_invitation-applied</h3><dl>
+<dt>Input</dt><dd>membership.cancel_invitation-applied</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, originalInvite</dd>
+<dt>Atomic assignments</dt><dd>Participant.invitation = cancelled</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/expire-invite</h3><dl>
+<dt>Input</dt><dd>membership.invitation-expired</dd>
+<dt>Required states</dt><dd>Participant.invitation ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, originalInvite, invitationExpired</dd>
+<dt>Atomic assignments</dt><dd>Participant.invitation = expired</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/leave</h3><dl>
+<dt>Input</dt><dd>membership:leave</dd>
+<dt>Required states</dt><dd>Participant.membership ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Participant.membership = changing</dd>
+<dt>Effects in declaration order</dt><dd>journal.leaveMembership</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/share_history</h3><dl>
+<dt>Input</dt><dd>membership:share_history</dd>
+<dt>Required states</dt><dd>Participant.historyShare ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, shareScope</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.grantExactHistoryShare</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/share_history-applied</h3><dl>
+<dt>Input</dt><dd>membership.history-granted</dd>
+<dt>Required states</dt><dd>Participant.historyShare ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.historyShare = active</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/revoke_history_share</h3><dl>
+<dt>Input</dt><dd>membership:revoke_history_share</dd>
+<dt>Required states</dt><dd>Participant.historyShare ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, shareScope</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.revokeExactHistoryShare</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-MEMBER/revoke_history_share-applied</h3><dl>
+<dt>Input</dt><dd>membership.history-revoked</dd>
+<dt>Required states</dt><dd>Participant.historyShare ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Participant.historyShare = revoked</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-MESSAGE</summary>
+<article><h3>ORCH-MESSAGE/submit</h3><dl>
+<dt>Input</dt><dd>message.send</dd>
+<dt>Required states</dt><dd>Message.acceptance ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, frozenAudience, validMessage, finiteCapacity</dd>
+<dt>Atomic assignments</dt><dd>Message.acceptance = submitting</dd>
+<dt>Effects in declaration order</dt><dd>journal.acceptMessageWithEffects</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-MESSAGE/accepted</h3><dl>
+<dt>Input</dt><dd>message.accepted</dd>
+<dt>Required states</dt><dd>Message.acceptance ∈ {submitting}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Message.acceptance = accepted</dd>
+<dt>Effects in declaration order</dt><dd>worker.dispatchReservedRecipients</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-NOTIFY</summary>
+<article><h3>ORCH-NOTIFY/after-cut</h3><dl>
+<dt>Input</dt><dd>physical-publication</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {publishPending, uncertain}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = draining; Operation.notice = pending</dd>
+<dt>Effects in declaration order</dt><dd>notify.originalPublication, journal.settleOriginalCut</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-NOTIFY/repeat-notice</h3><dl>
+<dt>Input</dt><dd>notice.retry</dd>
+<dt>Required states</dt><dd>Operation.notice ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, originalNotice, targetAuthorized, noticeInTime</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>notify.originalPublication</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-NOTIFY/ack</h3><dl>
+<dt>Input</dt><dd>publication-receipt</dd>
+<dt>Required states</dt><dd>Operation.notice ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>originalNotice, currentBinding, targetAuthorized, noticeInTime</dd>
+<dt>Atomic assignments</dt><dd>Operation.notice = acknowledged</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-NOTIFY/expire</h3><dl>
+<dt>Input</dt><dd>notification-expiry</dd>
+<dt>Required states</dt><dd>Operation.notice ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>originalNotice, noticeTimerMatches, noticeExpired</dd>
+<dt>Atomic assignments</dt><dd>Operation.notice = expired</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-OPERATION</summary>
+<article><h3>ORCH-OPERATION/cancel</h3><dl>
+<dt>Input</dt><dd>operation.cancel</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, correlated, noSubmission</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = cancelled</dd>
+<dt>Effects in declaration order</dt><dd>executor.disposeOriginal</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/cancel-uncertain</h3><dl>
+<dt>Input</dt><dd>operation.cancel</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, correlated</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalEffect</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/operation.reconcile</h3><dl>
+<dt>Input</dt><dd>operation.reconcile</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentAuthority</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalEffect</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/effect-deadline</h3><dl>
+<dt>Input</dt><dd>effect-deadline</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, effectTimerMatches, effectExpired</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalEffect</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/applied</h3><dl>
+<dt>Input</dt><dd>effect-completion:applied</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = applied</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/not-applied</h3><dl>
+<dt>Input</dt><dd>effect-completion:not-applied</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = failed</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/unknown</h3><dl>
+<dt>Input</dt><dd>effect-completion:unknown</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-transitions.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-OPERATION/cancel-after-submit</h3><dl>
+<dt>Input</dt><dd>operation.cancel:possible-submission</dd>
+<dt>Required states</dt><dd>Operation.effect ∈ {pending}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, correlated</dd>
+<dt>Atomic assignments</dt><dd>Operation.effect = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalEffect</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-PRESENCE</summary>
+<article><h3>ORCH-PRESENCE/joined</h3><dl>
+<dt>Input</dt><dd>connection-flow-observed</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {accepted, left}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, targetAuthorized</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = connected</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordJoined</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-PRESENCE/last-connection</h3><dl>
+<dt>Input</dt><dd>connection-ended</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {connected}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, lastConnection</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = left</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordLeft</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+<article><h3>ORCH-PRESENCE/leave</h3><dl>
+<dt>Input</dt><dd>session-leave</dd>
+<dt>Required states</dt><dd>Participant.appearance ∈ {accepted, connected}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision</dd>
+<dt>Atomic assignments</dt><dd>Participant.appearance = left</dd>
+<dt>Effects in declaration order</dt><dd>authority.withdrawAppearance, journal.recordLeft</dd>
+<dt>Contracts</dt><dd>contracts/connect-audiences.md, contracts/connect-transitions.md, contracts/connect-events.md</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-RECEIPT</summary>
+<article><h3>ORCH-RECEIPT/message.delivered</h3><dl>
+<dt>Input</dt><dd>message.delivered</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, receiptVisible</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordReceipt</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/message.read</h3><dl>
+<dt>Input</dt><dd>message.read</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, delivered, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, receiptVisible</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordReceipt</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/provider-delivery-observation</h3><dl>
+<dt>Input</dt><dd>provider-delivery-observation</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, receiptVisible</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordReceipt</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/committed-delivered</h3><dl>
+<dt>Input</dt><dd>receipt.committed-delivered</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Message.delivery = delivered</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/committed-read</h3><dl>
+<dt>Input</dt><dd>receipt.committed-read</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, delivered, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Message.delivery = read</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-uctp.md, contracts/connect-audiences.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/provider.submitted</h3><dl>
+<dt>Input</dt><dd>provider.submitted</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Message.delivery = submitted</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/provider.uncertain</h3><dl>
+<dt>Input</dt><dd>provider.uncertain</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, submitted}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Message.delivery = unknown</dd>
+<dt>Effects in declaration order</dt><dd>executor.inspectOriginalProviderRef</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/provider.no-delivery</h3><dl>
+<dt>Input</dt><dd>provider.no-delivery</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {queued, submitted, unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Message.delivery = failed</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordProviderFailure</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/provider.status</h3><dl>
+<dt>Input</dt><dd>provider.status</dd>
+<dt>Required states</dt><dd>Message.delivery ∈ {unknown}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentAuthority</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>executor.inspectOriginalProviderRef</dd>
+<dt>Contracts</dt><dd>contracts/connect-operations.md, contracts/connect-audiences.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-RECEIPT/preferences</h3><dl>
+<dt>Input</dt><dd>receipt_preferences_set</dd>
+<dt>Required states</dt><dd>Participant.receiptPreferences ∈ {current}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, ownPreferences</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.setOwnReceiptPreference</dd>
+<dt>Contracts</dt><dd>contracts/connect-control-v1.md, contracts/connect-audiences.md, contracts/application-http-dispatch.json</dd>
+<dt>Proof</dt><dd>COS-T05</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-RENEGOTIATE</summary>
+<article><h3>ORCH-RENEGOTIATE/ad</h3><dl>
+<dt>Input</dt><dd>capability.advertise</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordCapabilityCatalog</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-RENEGOTIATE/request</h3><dl>
+<dt>Input</dt><dd>connection.update:codec-renegotiate</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {usable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = renegotiating</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareNewParameters</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-RENEGOTIATE/installed</h3><dl>
+<dt>Input</dt><dd>parameter-batch.applied</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {renegotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = usable</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-RENEGOTIATE/preserve</h3><dl>
+<dt>Input</dt><dd>parameter-batch.refused</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {renegotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = usable</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-REPAIR</summary>
+<article><h3>ORCH-REPAIR/connection.update:ice-restart</h3><dl>
+<dt>Input</dt><dd>connection.update:ice-restart</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentBinding, currentAuthority</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = repairing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.repairOriginalConnection</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-REPAIR/native-path-migration</h3><dl>
+<dt>Input</dt><dd>native-path-migration</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentBinding, currentAuthority</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = repairing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.repairOriginalConnection</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-REPAIR/candidate</h3><dl>
+<dt>Input</dt><dd>connection.ice-candidate</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {preparing, negotiated, repairing, usable}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>adapter.submitScopedIceCandidate</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-REPAIR/repaired</h3><dl>
+<dt>Input</dt><dd>native.repaired</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Connection.transport = negotiated</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-REPLACE</summary>
+<article><h3>ORCH-REPLACE/begin</h3><dl>
+<dt>Input</dt><dd>connection.replace</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {incumbent}; Operation.notice ∈ {absent}; Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, allowedOverlap, finiteCapacity, prepareInTime, sameParticipant</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = reserving</dd>
+<dt>Effects in declaration order</dt><dd>journal.reserveMoveAndOutbox</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/abort-reserve</h3><dl>
+<dt>Input</dt><dd>move.reserve-refused</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {reserving, cancellingReservation}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, noSubmission</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/prepare</h3><dl>
+<dt>Input</dt><dd>move.reserved</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {reserving}; Operation.notice ∈ {absent}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness, targetAuthorized, prepareInTime</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = preparing; Operation.notice = reserved</dd>
+<dt>Effects in declaration order</dt><dd>adapter.preparePrivateCandidate</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/release-reservation</h3><dl>
+<dt>Input</dt><dd>move.prepare-refused</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>adapter.discardCandidate, executor.releaseOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/request-publish</h3><dl>
+<dt>Input</dt><dd>move.publish-request</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Connection.transport ∈ {usable}; Operation.notice ∈ {reserved}; Session.engagement ∈ {active}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, allowedOverlap, usableTracks, currentRevision, currentAuthority, prepareInTime</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = publishPending</dd>
+<dt>Effects in declaration order</dt><dd>core.compareAndPublishOriginal</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/uncertain</h3><dl>
+<dt>Input</dt><dd>move.publish-unknown</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {publishPending}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalCut</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/definite-no-cut</h3><dl>
+<dt>Input</dt><dd>move.not-applied</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {publishPending, uncertain}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>adapter.discardCandidate, executor.releaseOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/move.drain-expiry</h3><dl>
+<dt>Input</dt><dd>move.drain-expiry</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {draining}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, drainTimerMatches, drainExpired</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = successor</dd>
+<dt>Effects in declaration order</dt><dd>adapter.retireOldReceiver</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/move.presented</h3><dl>
+<dt>Input</dt><dd>move.presented</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {draining}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, usableTracks, originalNotice, targetAuthorized</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = successor</dd>
+<dt>Effects in declaration order</dt><dd>adapter.retireOldReceiver</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/move.old-revoked</h3><dl>
+<dt>Input</dt><dd>move.old-revoked</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {draining}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = successor</dd>
+<dt>Effects in declaration order</dt><dd>adapter.retireOldReceiver</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/withdraw-pre-cut</h3><dl>
+<dt>Input</dt><dd>move.target-withdrawn</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/withdraw-during-cut</h3><dl>
+<dt>Input</dt><dd>move.target-withdrawn</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {publishPending, uncertain}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = uncertain</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, executor.reconcileOriginalCut</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/withdraw-after-cut</h3><dl>
+<dt>Input</dt><dd>move.target-withdrawn</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {draining, successor}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md, contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/webrtc-ice-restart.md, docs/decisions/018-orchestration-handoff-and-file-contracts.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/cancel-reserving-move.target-withdrawn</h3><dl>
+<dt>Input</dt><dd>move.target-withdrawn</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {reserving}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = cancellingReservation</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, executor.inspectOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/cancel-reserving-move.prepare-deadline</h3><dl>
+<dt>Input</dt><dd>move.prepare-deadline</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {reserving}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, prepareTimerMatches, prepareExpired</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = cancellingReservation</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, executor.inspectOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/late-reservation</h3><dl>
+<dt>Input</dt><dd>move.reserved</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {cancellingReservation}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent</dd>
+<dt>Effects in declaration order</dt><dd>executor.releaseOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md</dd>
+<dt>Proof</dt><dd>COS-T06</dd>
+</dl></article>
+<article><h3>ORCH-REPLACE/cancel-expired-preparation</h3><dl>
+<dt>Input</dt><dd>move.prepare-deadline</dd>
+<dt>Required states</dt><dd>Connection.selection ∈ {preparing}; Operation.notice ∈ {reserved}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, prepareTimerMatches, prepareExpired</dd>
+<dt>Atomic assignments</dt><dd>Connection.selection = incumbent; Operation.notice = absent</dd>
+<dt>Effects in declaration order</dt><dd>authority.fenceCandidate, adapter.discardCandidate, executor.releaseOriginalReservation</dd>
+<dt>Contracts</dt><dd>contracts/device-replacement.md</dd>
+<dt>Proof</dt><dd>COS-T04</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-RETURN</summary>
+<article><h3>ORCH-RETURN/begin</h3><dl>
+<dt>Input</dt><dd>session.consult.return</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {private}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, privateScope</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = restoring</dd>
+<dt>Effects in declaration order</dt><dd>core.restoreExactGraph</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/unknown</h3><dl>
+<dt>Input</dt><dd>return.unknown</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>executor.reconcileOriginalCut</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-RETURN/restored</h3><dl>
+<dt>Input</dt><dd>return.applied</dd>
+<dt>Required states</dt><dd>Session.consultation ∈ {restoring}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.consultation = public</dd>
+<dt>Effects in declaration order</dt><dd>adapter.joinPrivateCandidate, journal.recordReturn</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-SESSION-START</summary>
+<article><h3>ORCH-SESSION-START/negotiate</h3><dl>
+<dt>Input</dt><dd>session.acceptance-recorded</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {inviting}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = negotiating</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-START/native-flow-observed</h3><dl>
+<dt>Input</dt><dd>native-flow-observed</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, eligiblePublicConnections</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.startSessionIfAbsent</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-START/public-connection-ready</h3><dl>
+<dt>Input</dt><dd>public-connection-ready</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, eligiblePublicConnections</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>journal.startSessionIfAbsent</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-START/commit-start</h3><dl>
+<dt>Input</dt><dd>session.start-committed</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = active</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-SESSION-UPDATE</summary>
+<article><h3>ORCH-SESSION-UPDATE/leave</h3><dl>
+<dt>Input</dt><dd>session.update:leave</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>authority.withdrawAppearance</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/role</h3><dl>
+<dt>Input</dt><dd>session.update:role</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>authority.installRoleDelta</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/upgrade</h3><dl>
+<dt>Input</dt><dd>session.update:upgrade</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareSessionParameters</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/renegotiate</h3><dl>
+<dt>Input</dt><dd>session.update:renegotiate</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {active}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareSessionParameters</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/applied</h3><dl>
+<dt>Input</dt><dd>session.update.applied</dd>
+<dt>Required states</dt><dd>Session.update ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Session.update = idle</dd>
+<dt>Effects in declaration order</dt><dd>journal.recordSessionUpdate</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/failed</h3><dl>
+<dt>Input</dt><dd>session.update.refused</dd>
+<dt>Required states</dt><dd>Session.update ∈ {preparing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Session.update = idle</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-SIGNAL</summary>
+<article><h3>ORCH-SIGNAL/dtmf.send</h3><dl>
+<dt>Input</dt><dd>dtmf.send</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable, repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>currentBinding, signalScope</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>adapter.submitSignal</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-SIGNAL/connection.update:quality</h3><dl>
+<dt>Input</dt><dd>connection.update:quality</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable, repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>currentBinding, signalScope</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>worker.publishQualityPolicy</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+<article><h3>ORCH-SIGNAL/native-signal-observation</h3><dl>
+<dt>Input</dt><dd>native-signal-observation</dd>
+<dt>Required states</dt><dd>Connection.transport ∈ {negotiated, usable, repairing}</dd>
+<dt>Guards in evaluation order</dt><dd>currentBinding, signalScope</dd>
+<dt>Atomic assignments</dt><dd>None</dd>
+<dt>Effects in declaration order</dt><dd>notify.attributedSignal</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T07</dd>
+</dl></article>
+</details>
+<details><summary>ORCH-STREAM-INTENT</summary>
+<article><h3>ORCH-STREAM-INTENT/stream.subscribe</h3><dl>
+<dt>Input</dt><dd>stream.subscribe</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/stream.unsubscribe</h3><dl>
+<dt>Input</dt><dd>stream.unsubscribe</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/connection.update:hold</h3><dl>
+<dt>Input</dt><dd>connection.update:hold</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/connection.update:mute</h3><dl>
+<dt>Input</dt><dd>connection.update:mute</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/connection.update:resume</h3><dl>
+<dt>Input</dt><dd>connection.update:resume</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/connection.update:unmute</h3><dl>
+<dt>Input</dt><dd>connection.update:unmute</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {stable}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = changing</dd>
+<dt>Effects in declaration order</dt><dd>core.replaceWholeProgram</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/applied</h3><dl>
+<dt>Input</dt><dd>stream.program-applied</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, appliedWitness</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = stable</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-STREAM-INTENT/refused</h3><dl>
+<dt>Input</dt><dd>stream.program-refused</dd>
+<dt>Required states</dt><dd>Stream.program ∈ {changing}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, notApplied</dd>
+<dt>Atomic assignments</dt><dd>Stream.program = stable</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/atomic-media-subscriptions.md, contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-media-v2.md</dd>
+<dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+</details>
+</main></html>
