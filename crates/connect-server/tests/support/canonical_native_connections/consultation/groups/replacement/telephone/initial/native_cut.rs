@@ -1,6 +1,40 @@
 //! Actual TLS/QUIC device move with one unchanged physical loopback SIP leg.
 use super::*;
 
+// A failed original replacement can never produce another negotiation callback.
+// Retain its actual failure instead of hiding it behind the outer test timeout.
+async fn original_callback(
+    client: &mut CanonicalClient,
+    db: &rusqlite::Connection,
+    record: &str,
+    cutoff: tokio::time::Instant,
+    expected: &str,
+) -> Envelope {
+    let observed = tokio::time::timeout_at(cutoff, client.receive_control()).await;
+    if let Ok(Ok(frame)) = observed {
+        assert_eq!(
+            frame.kind(),
+            expected,
+            "original SIP/native replacement callback"
+        );
+        return frame;
+    }
+    let original = db.query_row(
+        "SELECT state,revision,problem_json FROM operations WHERE record_id=?1",
+        [record],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        },
+    );
+    panic!(
+        "original SIP/native replacement did not deliver {expected} before its existing cutoff: record={record}, original={original:?}, receive={observed:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_native_device_cut_preserves_unchanged_sip_duplex_before_ready_receipt() {
     initial_selected_signal_case(
@@ -115,11 +149,11 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
         .begin_native_replacement_media(&command, &root, serde_json::from_value(offer).unwrap())
         .await
         .unwrap();
-    let answer = client.receive_control().await.unwrap();
-    assert_eq!(answer.kind(), "connection.answer");
+    let answer =
+        original_callback(&mut client, &db, root_record, cutoff, "connection.answer").await;
     assert_eq!(answer.original()["in_reply_to"], request);
-    let callback = client.receive_control().await.unwrap();
-    assert_eq!(callback.kind(), "connection.offer");
+    let callback =
+        original_callback(&mut client, &db, root_record, cutoff, "connection.offer").await;
     let readiness = decoded_readiness::answer(&mut client, &callback, &scope, cutoff).await;
     let mut selected = Peer {
         client,
