@@ -5,6 +5,9 @@ use super::*;
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod rtp;
+pub(super) use rtp::RtpCredentialProjection;
+
 pub struct NativeCredentialRefreshTarget {
     original: Arc<NativeMediaOrigin>,
     next: Arc<NativeMediaOrigin>,
@@ -46,6 +49,7 @@ impl NativeCredentialRefreshPlan {
         crate::now() < self.expires_at && self.owner.upgrade().is_some_and(|o| o.current())
     }
 }
+#[derive(Clone)]
 struct Reserved {
     id: String,
     parent: String,
@@ -82,10 +86,22 @@ pub(super) fn require_epoch(
     c: &Connection,
     origin: &NativeMediaOrigin,
 ) -> Result<()> {
+    if let Some(projection) = &origin.rtp_credential_projection {
+        return projection.require_current(store, c, origin);
+    }
+    require_recorded_epoch(store, c, origin, true)
+}
+
+fn require_recorded_epoch(
+    store: &Store,
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    reject_pending: bool,
+) -> Result<()> {
     let uncertain: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='uncertain')", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
     let current: Option<(u64,String,String,String,i64)> = c.query_row("SELECT epoch,credential_id,key_id,device_id,source_expires_at FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='applied' ORDER BY epoch DESC LIMIT 1", params![origin.offer_record_id(),store.runtime_epoch()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
     let pending: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='prepared' AND started=1)", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
-    if pending {
+    if reject_pending && pending {
         return Err(Error::new(
             "authority-busy",
             "Native credential rotation is in progress",
@@ -220,7 +236,16 @@ fn exact(
     a: &NativeCredentialRefreshAttempt,
     row: &Reserved,
 ) -> Result<(String, bool)> {
-    c.query_row("SELECT state,started FROM native_media_credential_bindings WHERE id=?1 AND parent_record_id=?2 AND runtime_epoch=?3 AND refresh_id=?4 AND epoch=?5 AND snapshot_json=?6",params![row.id,row.parent,a.runtime,a.refresh,row.epoch,row.snapshot],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+    exact_row(c, &a.runtime, &a.refresh, row)
+}
+
+fn exact_row(
+    c: &Connection,
+    runtime: &str,
+    refresh: &str,
+    row: &Reserved,
+) -> Result<(String, bool)> {
+    c.query_row("SELECT state,started FROM native_media_credential_bindings WHERE id=?1 AND parent_record_id=?2 AND runtime_epoch=?3 AND refresh_id=?4 AND epoch=?5 AND snapshot_json=?6",params![row.id,row.parent,runtime,refresh,row.epoch,row.snapshot],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
 }
 impl NativeCredentialRefreshAttempt {
     /// Trusted runtime boundary only after ALL original Core controllers return
@@ -477,6 +502,14 @@ impl Store {
         &self,
         receipt: &NativeCredentialRefreshApplied,
     ) -> Result<()> {
+        self.record_native_credential_refresh_applied_observing(receipt, || {})
+    }
+
+    pub(crate) fn record_native_credential_refresh_applied_observing(
+        &self,
+        receipt: &NativeCredentialRefreshApplied,
+        committed: impl FnOnce(),
+    ) -> Result<()> {
         let a = &receipt.0;
         owner(self, &a.owner, &a.runtime)?;
         let _writer = recording_writer(self, a)?;
@@ -501,7 +534,9 @@ impl Store {
                 }
             }
         }
-        tx.commit().map_err(|_| Error::storage())
+        tx.commit().map_err(|_| Error::storage())?;
+        committed();
+        Ok(())
     }
     /// A trusted original attempt may record refusal/uncertainty, never make
     /// either credential usable or execute a retry from a stored row.

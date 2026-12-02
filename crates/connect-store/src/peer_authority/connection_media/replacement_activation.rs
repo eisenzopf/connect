@@ -157,6 +157,7 @@ impl Store {
                 .map_err(|_| Error::storage())?,
             expires_at,
             credential_epoch: 0,
+            rtp_credential_projection: None,
             metadata: snapshot::new_metadata(),
         });
         Ok(Arc::new(NativeReplacementActivation {

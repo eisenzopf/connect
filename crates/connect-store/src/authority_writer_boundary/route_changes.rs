@@ -147,11 +147,15 @@ pub(super) enum MediaCeiling {
     Rtp,
     SelectedRtp,
     PrivateRtp,
+    CredentialRtp,
 }
 
 impl MediaCeiling {
     fn selected(self) -> bool {
-        matches!(self, Self::SelectedRtp | Self::PrivateRtp)
+        matches!(
+            self,
+            Self::SelectedRtp | Self::PrivateRtp | Self::CredentialRtp
+        )
     }
 }
 
@@ -556,7 +560,13 @@ pub(super) fn sql(
     collision_rows: Option<&str>,
     media_ceiling: MediaCeiling,
 ) -> String {
-    let scoped = if media_ceiling == MediaCeiling::PrivateRtp {
+    if media_ceiling == MediaCeiling::CredentialRtp && table == "native_media_credential_bindings" {
+        return credential_epoch_sql(action, collision_rows);
+    }
+    let scoped = if matches!(
+        media_ceiling,
+        MediaCeiling::PrivateRtp | MediaCeiling::CredentialRtp
+    ) {
         private::sql(table, action)
     } else {
         String::new()
@@ -675,6 +685,34 @@ pub(super) fn sql(
 /// inserts a replacement. An UPSERT UPDATE announces its real OLD/NEW delta,
 /// while DO NOTHING or OR IGNORE never promote the prospective victim keys.
 /// There are no inserting callbacks or trigger inserts in the guarded tables.
-pub(super) fn selected_insert_completion(table: &str) -> Option<String> {
-    rtp_column(table).map(|_| format!("SELECT {INSERT_OUTCOME}(1);"))
+pub(super) fn selected_insert_completion(table: &str, credential_epochs: bool) -> Option<String> {
+    (rtp_column(table).is_some()
+        || (credential_epochs && table == "native_media_credential_bindings"))
+        .then(|| format!("SELECT {INSERT_OUTCOME}(1);"))
+}
+
+fn credential_epoch_sql(action: &str, collisions: Option<&str>) -> String {
+    // The retained ledger only admits Prepared INSERT, immutable updates
+    // and no DELETE. Applied replaces the predecessor's authority; the
+    // same newly observed epoch is already installed and must not suspend.
+    match action {
+        "update" => format!(
+            "SELECT {CHANGE}('credential-epoch',NEW.parent_record_id,CAST(NEW.epoch-1 AS TEXT))
+             WHERE OLD.state IS NOT NEW.state AND NEW.state IN ('applied','uncertain');
+             SELECT {CHANGE}('credential-epoch',NEW.parent_record_id,CAST(NEW.epoch AS TEXT))
+             WHERE OLD.state IS NOT NEW.state AND NEW.state IN ('refused','uncertain');"
+        ),
+        "insert" => {
+            let mut sql = format!("SELECT {INSERT_OUTCOME}(0);");
+            if let Some(collisions) = collisions {
+                sql.push_str(&format!(
+                    "SELECT {INSERT_CHANGE}('credential-epoch',existing.parent_record_id,
+                    CAST(existing.epoch AS TEXT)) FROM native_media_credential_bindings existing
+                    WHERE ({collisions});"
+                ));
+            }
+            sql
+        }
+        _ => String::new(),
+    }
 }

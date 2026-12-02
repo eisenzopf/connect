@@ -224,6 +224,7 @@ async fn worker(
     );
     let mut pairs = Vec::new();
     let mut invocations = Vec::new();
+    let mut rtp_owners = BTreeMap::new();
     for (index, target) in plan.targets().iter().enumerate() {
         let old = entries
             .iter()
@@ -251,6 +252,14 @@ async fn worker(
             .media
             .successor(old, target.next().clone(), refresh.next().principal.clone())
             .map_err(|_| DispatchError::Authority)?;
+        let rtp = crate::canonical_media::credential_refresh::RtpCredentialOwner::new(
+            old.clone(),
+            next.clone(),
+            &controller,
+            target.expected_credential_revision(),
+        )
+        .map_err(|_| DispatchError::Authority)?;
+        rtp_owners.insert(id, Arc::new(rtp));
         pairs.push((old.clone(), next.clone()));
         invocations.push(Invocation {
             policy: runtime.media.clone(),
@@ -286,6 +295,31 @@ async fn worker(
         .store
         .prepare_native_credential_refresh(&plan, &grant.proof, refresh.refresh_id())
         .map_err(store_error)?;
+    let staged_rtp = match runtime.media.stage_credential_rtp(
+        &runtime.core,
+        &plan,
+        &attempt,
+        &grant.proof,
+        rtp_owners,
+    ) {
+        Ok(staged) if staged.is_ready() => staged,
+        Ok(_) => {
+            runtime
+                .media
+                .store
+                .record_native_credential_refresh_stopped(&attempt, false)
+                .map_err(store_error)?;
+            return Err(DispatchError::Authority);
+        }
+        Err(error) => {
+            runtime
+                .media
+                .store
+                .record_native_credential_refresh_stopped(&attempt, false)
+                .map_err(store_error)?;
+            return Err(store_error(error));
+        }
+    };
     refresh.mark_media_transition_started();
     let mut fence = PhysicalFence {
         refresh: refresh.clone(),
@@ -348,10 +382,23 @@ async fn worker(
         .map_err(|_| DispatchError::Authority)?
         .insert(refresh.refresh_id().into(), Some(receipt.clone()));
     receipt_slot.retained = true;
-    runtime
-        .media
-        .store
-        .record_native_credential_refresh_applied(&receipt)
+    #[cfg(feature = "test-support")]
+    for (_, next) in &pairs {
+        runtime
+            .media
+            .await_replacement_projection_for_test(
+                &format!("credential-refresh:{}", next.origin.connection_id()),
+                false,
+                refresh.deadline(),
+                &runtime.stop,
+            )
+            .await
+            .map_err(store_error)?;
+    }
+    let store = runtime.media.store.clone();
+    tokio::task::spawn_blocking(move || store.record_native_credential_refresh_applied(&receipt))
+        .await
+        .map_err(|_| DispatchError::StorageUnavailable)?
         .map_err(store_error)?;
     receipt_slot.retained = false;
     runtime
@@ -363,6 +410,7 @@ async fn worker(
         .media
         .install_successors(&pairs)
         .map_err(|_| DispatchError::Authority)?;
+    staged_rtp.finish();
     for ((_, next), result) in pairs.iter().zip(results) {
         let id = ConnectionId::from_string(next.origin.runtime_connection_id());
         result.install_data_origin()?;

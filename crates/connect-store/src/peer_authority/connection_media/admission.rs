@@ -136,6 +136,7 @@ impl Store {
             public_key,
             expires_at: expires,
             credential_epoch: 0,
+            rtp_credential_projection: None,
             metadata: snapshot::new_metadata(),
         }))
     }

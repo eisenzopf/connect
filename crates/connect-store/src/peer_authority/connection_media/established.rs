@@ -246,6 +246,11 @@ fn attach_keys(
         keys.insert(Key::new(relation, id, None));
     }
     keys.insert(Key::new(
+        "credential-epoch",
+        origin.offer_record_id(),
+        Some(&origin.credential_epoch.to_string()),
+    ));
+    keys.insert(Key::new(
         "session-participant",
         origin.session_id(),
         Some(origin.participant_id()),
@@ -499,6 +504,89 @@ impl Seal {
 }
 
 impl Store {
+    /// Prepare the exact selected route of one authenticated credential
+    /// rotation. This unpublished binding retains no Writer or SQL custody.
+    /// The host must select it only under the actual Core credential revision.
+    pub fn stage_native_credential_selected_rtp<T: Send + Sync + 'static>(
+        &self,
+        plan: &NativeCredentialRefreshPlan,
+        attempt: &NativeCredentialRefreshAttempt,
+        proof: &PeerAuthorityGuard,
+        target: &Arc<NativeMediaOrigin>,
+        source: Option<&Arc<NativeMediaOrigin>>,
+        footprint: &EstablishedRtpFootprint,
+        install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
+    ) -> Result<Option<NativeEstablishedMedia<T>>> {
+        let owner = self.require_runtime_owner()?;
+        let c = self.try_connection()?;
+        attempt.validate_rtp_preparation(self, &c, plan, proof)?;
+        let target = attempt.rtp_origin(plan, target)?;
+        let source = source
+            .map(|origin| attempt.rtp_origin(plan, origin))
+            .transpose()?;
+        if target.rtp_credential_projection.is_none()
+            && source
+                .as_ref()
+                .is_none_or(|origin| origin.rtp_credential_projection.is_none())
+        {
+            return Err(Error::forbidden());
+        }
+        let target_actor = subscription_actor(&c, &target)?;
+        if target.rtp_credential_projection.is_some()
+            && (!target_actor.permits("connection.offer")
+                || (source.is_some() && !target_actor.permits("stream.subscribe")))
+        {
+            return Ok(None);
+        }
+        if let Some(source) = &source {
+            let source_actor = subscription_actor(&c, source)?;
+            if (target.rtp_credential_projection.is_some()
+                && !target_actor.permits_recipient(&source_actor.identity_id))
+                || (source.rtp_credential_projection.is_some()
+                    && (!source_actor.permits("connection.offer")
+                        || !source_actor.permits_recipient(&target_actor.identity_id)))
+            {
+                return Ok(None);
+            }
+        }
+        let handoff = handoff_cut::HandoffSeal::settled(self, &c, &target, &owner)?;
+        let facts = match &handoff {
+            Some(handoff) => handoff.checked_route(self, &c, &target, source.as_ref(), &owner)?,
+            None => Capture::checked(self, &c, &target, source.as_ref(), &owner)?,
+        };
+        let expires_at = facts.captured.expires_at;
+        let seal = Seal {
+            captured: facts.captured,
+            target,
+            source,
+            keys: facts.keys,
+            replacement: None,
+            private: None,
+            private_replacement: None,
+            private_return: None,
+            handoff,
+        }
+        .selected(footprint)?;
+        let payload = install(&NativeEstablishedMediaFacts {
+            target: &facts.target,
+            source: facts.source.as_ref(),
+            expires_at,
+            may_subscribe: facts.may_subscribe,
+        })?;
+        if !plan.current() || !proof.current() {
+            return Err(Error::forbidden());
+        }
+        // The process-owned SQL interval excludes a committed permission
+        // change between checking unrotated peers and indexing this grant.
+        let route = self.build_established_route(seal, &owner)?;
+        drop(c);
+        Ok(Some(NativeEstablishedMedia {
+            route,
+            payload,
+            expires_at,
+        }))
+    }
+
     /// Capture an ordinary signed source Read for a control-side selected Port
     /// installation. Private or pending routes retain only their held phase
     /// permission and cannot be materialized by the ordinary installer.

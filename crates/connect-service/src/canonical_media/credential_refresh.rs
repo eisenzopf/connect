@@ -1,7 +1,115 @@
 //! A new immutable media origin after an exact observed credential rotation.
 use super::*;
 use connect_store::NativeCredentialRefreshPlan;
+use rvoip_core::staged_streams::{PacketEpoch, StreamController};
 use rvoip_uctp::v2::auth_dispatch::VerifiedCredentialRefresh;
+use std::sync::OnceLock;
+
+#[derive(Default)]
+pub(crate) struct CredentialFences {
+    target: OnceLock<Arc<dyn PacketEpoch>>,
+    source: OnceLock<Arc<dyn PacketEpoch>>,
+}
+
+impl CredentialFences {
+    pub(crate) fn fence(&self, source: bool, epoch: Arc<dyn PacketEpoch>) {
+        let side = if source { &self.source } else { &self.target };
+        // An immutable route always refers to the same credential on each
+        // side. Re-checking a prepared attempt cannot retarget its old fence.
+        let _ = side.set(epoch);
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        [&self.target, &self.source]
+            .into_iter()
+            .all(|side| side.get().is_none_or(|epoch| epoch.current()))
+    }
+}
+
+/// Exact original Core controller retained only weakly. Publication of its
+/// existing credential snapshot chooses the matching immutable owner.
+#[derive(Clone)]
+pub(crate) struct RtpCredentialOwner {
+    pub(crate) previous: Arc<Connection>,
+    pub(crate) successor: Arc<Connection>,
+    controller: Weak<StreamController>,
+    previous_revision: u64,
+}
+
+struct ControllerCredentialEpoch {
+    controller: Weak<StreamController>,
+    revision: u64,
+}
+
+impl PacketEpoch for ControllerCredentialEpoch {
+    fn current(&self) -> bool {
+        self.controller
+            .upgrade()
+            .is_some_and(|ctrl| ctrl.credential_revision() == self.revision)
+    }
+}
+
+impl RtpCredentialOwner {
+    pub(crate) fn new(
+        previous: Arc<Connection>,
+        successor: Arc<Connection>,
+        controller: &Arc<StreamController>,
+        previous_revision: u64,
+    ) -> ControlResult<Self> {
+        if controller.credential_revision() != previous_revision
+            || !controller.matches_data_credential(&previous.principal)
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(Self {
+            previous,
+            successor,
+            controller: Arc::downgrade(controller),
+            previous_revision,
+        })
+    }
+
+    pub(crate) fn previous_current(&self) -> bool {
+        self.controller
+            .upgrade()
+            .is_some_and(|ctrl| ctrl.credential_revision() == self.previous_revision)
+    }
+
+    pub(crate) fn successor_current(&self) -> bool {
+        self.controller
+            .upgrade()
+            .is_some_and(|ctrl| ctrl.credential_revision() == self.previous_revision + 1)
+    }
+
+    pub(crate) fn matches(&self, entry: &Arc<Connection>) -> bool {
+        (Arc::ptr_eq(entry, &self.previous) && self.previous_current())
+            || (Arc::ptr_eq(entry, &self.successor) && self.successor_current())
+    }
+
+    pub(crate) fn selected(&self) -> ControlResult<Arc<Connection>> {
+        if self.previous_current() {
+            Ok(self.previous.clone())
+        } else if self.successor_current() {
+            Ok(self.successor.clone())
+        } else {
+            Err(StreamControlError::Authority)
+        }
+    }
+
+    pub(crate) fn epoch_for(&self, entry: &Arc<Connection>) -> ControlResult<Arc<dyn PacketEpoch>> {
+        let revision = if Arc::ptr_eq(entry, &self.previous) {
+            self.previous_revision
+        } else if Arc::ptr_eq(entry, &self.successor) {
+            self.previous_revision + 1
+        } else {
+            return Err(StreamControlError::Authority);
+        };
+        Ok(Arc::new(ControllerCredentialEpoch {
+            controller: self.controller.clone(),
+            revision,
+        }))
+    }
+}
 
 pub(crate) struct Invocation {
     pub policy: Arc<Policy>,
@@ -122,7 +230,10 @@ impl Policy {
             enrollment: Default::default(),
             snapshots: Default::default(),
             private_audio_retired: old.private_audio_retired.clone(),
-            established_quic: old.established_quic.as_ref().map(|original| original.credential_successor()),
+            established_quic: old
+                .established_quic
+                .as_ref()
+                .map(|original| original.credential_successor()),
             lifetime: Default::default(),
             negotiated_remote: Published::new(
                 old.negotiated_remote
@@ -137,8 +248,6 @@ impl Policy {
                 old.preparation.snapshot().map_err(denied)?.as_ref().clone(),
             ),
         });
-        next.prepare_snapshot_route(&self.store, None)
-            .map_err(packet_authority_error)?;
         Ok(next)
     }
     /// Swap only the checked original incarnations. Old Arcs retain old origins;

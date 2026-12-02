@@ -91,6 +91,9 @@ pub struct NativeMediaOrigin {
     public_key: Vec<u8>,
     expires_at: i64,
     credential_epoch: u64,
+    // Present only in an internal established RTP seal derived from an exact
+    // reserved refresh. Public successor origins still require Applied.
+    rtp_credential_projection: Option<Arc<credential_refresh::RtpCredentialProjection>>,
     // Erase the private projection layout at the public origin's Send/Sync
     // boundary. The Store alone downcasts it; no caller can install metadata.
     metadata: snapshot::MetadataToken,
@@ -660,8 +663,10 @@ fn facts_for_without_connection_dependency_in(
             expiry.min(life.expires_at),
         ));
     }
-    if matches!(purpose, ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia)
-        && replacement_activation::pending_current(store, c, origin)?
+    if matches!(
+        purpose,
+        ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia
+    ) && replacement_activation::pending_current(store, c, origin)?
     {
         return Err(Error::new(
             "authority-busy",
@@ -716,7 +721,10 @@ fn facts_for_without_connection_dependency_in(
             &origin.intent.session_id,
         )?;
     }
-    if matches!(purpose, ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia) {
+    if matches!(
+        purpose,
+        ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia
+    ) {
         meta.actor.require("connection.offer")?;
         let recipients =
             crate::connection_control::intent_resources(c, &meta.actor, &origin.intent)
@@ -1090,6 +1098,7 @@ impl Store {
             public_key: proof.key.public_key.clone(),
             expires_at,
             credential_epoch: 0,
+            rtp_credential_projection: None,
             metadata: snapshot::new_metadata(),
             snapshot_hints: native_snapshot_hints(
                 &intent.conversation_id,

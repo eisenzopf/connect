@@ -1,6 +1,7 @@
 //! Installed RTP packet authority for signed media endpoints. The control side constructs the
 //! owner and source projection once. Packets only load the published route.
 use super::*;
+pub(crate) mod credential_rtp;
 mod handoff;
 mod successor_fence;
 use successor_fence::SuccessorFence;
@@ -22,7 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct NativeQuicBindings {
     ordinary: AtomicBool,
-    credential_successor: bool,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
     replacement_cut: ArcSwapOption<CutVisibility>,
@@ -262,35 +262,6 @@ impl Drop for NativeQuicCut {
 }
 
 impl NativeQuicCutPlan {
-    pub(crate) fn prepare(
-        policy: &Policy,
-        candidate: Arc<Connection>,
-        routes: &BTreeSet<(ConnectionId, Option<ConnectionId>)>,
-    ) -> connect_protocol::Result<Option<Self>> {
-        if candidate.established_quic.is_none() {
-            return Ok(None);
-        }
-        let entries = policy
-            .entries
-            .snapshot()
-            .map_err(|_| connect_protocol::Error::storage())?;
-        let id = ConnectionId::from_string(candidate.origin.runtime_connection_id());
-        if !entries
-            .get(&id)
-            .is_some_and(|entry| Arc::ptr_eq(entry, &candidate))
-        {
-            return Err(connect_protocol::Error::forbidden());
-        }
-        Self::select(
-            candidate,
-            &entries,
-            routes
-                .iter()
-                .filter_map(|(target, source)| Some((target, source.as_ref()?))),
-        )
-        .map(Some)
-    }
-
     fn select<'a>(
         candidate: Arc<Connection>,
         entries: &BTreeMap<ConnectionId, Arc<Connection>>,
@@ -481,67 +452,6 @@ impl NativeQuicCutPlan {
             .store(Some(cut.visibility.clone()));
         Ok(Some(cut))
     }
-
-    pub(super) fn prepare_credential_routes(
-        &self,
-        store: &Store,
-        core: &rvoip_core::Orchestrator,
-        session: &SessionId,
-    ) -> connect_protocol::Result<()> {
-        for pair in &self.pairs {
-            let target = pair
-                .target
-                .established_quic
-                .as_ref()
-                .ok_or_else(connect_protocol::Error::forbidden)?;
-            let target_id = ConnectionId::from_string(pair.target.origin.runtime_connection_id());
-            match pair.source.as_ref() {
-                Some(source) => {
-                    let source_state = source
-                        .established_quic
-                        .as_ref()
-                        .ok_or_else(connect_protocol::Error::forbidden)?;
-                    let source_id =
-                        ConnectionId::from_string(source.origin.runtime_connection_id());
-                    let edges = core
-                        .try_selected_rtp_pair(session, &target_id, &source_id)
-                        .map_err(core_rtp_metadata_error)
-                        .map_err(established_preparation_error)?;
-                    for edge in edges {
-                        target.install_selected(
-                            store,
-                            &pair.target,
-                            Some((source, source_state)),
-                            None,
-                            RtpRouteSelection::Receive(vec![edge]),
-                        )?;
-                    }
-                }
-                None => {
-                    let publishers = core
-                        .try_selected_rtp_publishers(session, &target_id)
-                        .map_err(core_rtp_metadata_error)
-                        .map_err(established_preparation_error)?;
-                    for publisher in publishers {
-                        target.install_selected(
-                            store,
-                            &pair.target,
-                            None,
-                            None,
-                            RtpRouteSelection::Publish(vec![publisher]),
-                        )?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn finish(&self) {
-        if let Some(candidate) = &self.candidate.established_quic {
-            candidate.ordinary.store(true, Ordering::Release);
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -628,6 +538,7 @@ struct Epoch {
     source: Option<Arc<AtomicBool>>,
     cut: Option<Arc<CutVisibility>>,
     restore: Option<Arc<ArcSwapOption<private_rtp::Exit>>>,
+    pub(super) credential: super::credential_refresh::CredentialFences,
     successor: SuccessorFence,
 }
 
@@ -658,9 +569,11 @@ impl Epoch {
     }
 
     fn visible(&self) -> bool {
-        self.cut
-            .as_ref()
-            .is_none_or(|cut| cut.publication.is_published())
+        self.credential.current()
+            && self
+                .cut
+                .as_ref()
+                .is_none_or(|cut| cut.publication.is_published())
     }
 }
 
@@ -789,17 +702,13 @@ fn physical_owner(
 impl NativeQuicBindings {
     pub(super) fn for_view(view: &PeerConnectionProjection, ordinary: bool) -> Option<Self> {
         supports_installed_transport(&view.endpoint_transport).then(|| {
-            Self::new(
-                ordinary && view.private_consultation.is_none() && !view.handoff_preparation,
-                false,
-            )
+            Self::new(ordinary && view.private_consultation.is_none() && !view.handoff_preparation)
         })
     }
 
-    fn new(ordinary: bool, credential_successor: bool) -> Self {
+    fn new(ordinary: bool) -> Self {
         Self {
             ordinary: AtomicBool::new(ordinary),
-            credential_successor,
             alive: Arc::new(AtomicBool::new(true)),
             routes: Default::default(),
             replacement_cut: ArcSwapOption::empty(),
@@ -807,9 +716,9 @@ impl NativeQuicBindings {
     }
 
     pub(super) fn credential_successor(&self) -> Self {
-        // The credential operation still advances its own binding and Store
-        // transaction together. It must not opt into an empty installed map.
-        Self::new(false, true)
+        // Service publishes this successor only alongside its privately
+        // staged selected routes and the exact Core credential witness.
+        Self::new(self.is_ordinary())
     }
 
     pub(super) fn is_ordinary(&self) -> bool {
@@ -892,10 +801,6 @@ impl NativeQuicBindings {
         }
     }
 
-    pub(super) fn awaiting_credential_routes(&self) -> bool {
-        self.credential_successor && !self.is_ordinary()
-    }
-
     pub(super) fn retire(&self) {
         self.alive.store(false, Ordering::Release);
         if let Ok(routes) = self.routes.snapshot() {
@@ -967,6 +872,10 @@ impl NativeQuicBindings {
             route.lease.epoch.live()
                 && !route.authority.is_terminal()
                 && route.selection.same_port(&selection)
+                && same_source_lifetime(
+                    route.lease.epoch.source.as_ref(),
+                    source.map(|(_, state)| &state.alive),
+                )
         };
         let dirs = self
             .routes
@@ -1017,7 +926,12 @@ impl NativeQuicBindings {
         }
         dirs.prune_selected();
         let incumbents = dirs.selected(key, port).iter().filter(|prior| {
-            !prior.authority.is_terminal() && prior.selection.same_port(&route.selection)
+            !prior.authority.is_terminal()
+                && prior.selection.same_port(&route.selection)
+                && same_source_lifetime(
+                    prior.lease.epoch.source.as_ref(),
+                    route.lease.epoch.source.as_ref(),
+                )
         });
         for prior in incumbents {
             // A retained physical Port can acquire a new audience at a Core
@@ -1148,6 +1062,7 @@ impl NativeQuicBindings {
                     source: source.map(|source| source.alive.clone()),
                     cut: cut.clone(),
                     restore: None,
+                    credential: Default::default(),
                     successor: SuccessorFence::default(),
                 });
                 Arc::new(InstalledRoute {
@@ -1166,6 +1081,7 @@ impl NativeQuicBindings {
     fn admit(
         &self,
         source: Option<&MediaSource>,
+        source_origin: Option<&Arc<NativeMediaOrigin>>,
         transport: Transport,
         binding: &ReadyMediaBinding,
     ) -> ControlResult<Arc<dyn MediaAuthorityLease + Sync>> {
@@ -1178,7 +1094,13 @@ impl NativeQuicBindings {
                 continue;
             }
             if let Ok(packet) = route.authority.admit() {
-                if route.selection.matches(transport, binding, source)
+                let exact_source = match (&packet.source, source_origin) {
+                    (Some(captured), Some(current)) => Arc::ptr_eq(captured, current),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if exact_source
+                    && route.selection.matches(transport, binding, source)
                     && packet.matches(transport, binding, source)
                 {
                     return Ok(route.lease.clone());
@@ -1186,6 +1108,14 @@ impl NativeQuicBindings {
             }
         }
         Err(StreamControlError::NotReady)
+    }
+}
+
+fn same_source_lifetime(left: Option<&Arc<AtomicBool>>, right: Option<&Arc<AtomicBool>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -1409,10 +1339,22 @@ impl Policy {
             Ok(entries) => entries,
             Err(error) => return Some(Err(error)),
         };
+        let pending = match self.credential_rtp.snapshot().map_err(denied) {
+            Ok(pending) => pending,
+            Err(error) => return Some(Err(error)),
+        };
         let provisional;
-        let target = match entries.get(scope.connection) {
-            Some(target) => target,
-            None => {
+        let selected;
+        let target = match (pending.get(scope.connection), entries.get(scope.connection)) {
+            (Some(owner), _) => {
+                selected = match owner.selected() {
+                    Ok(entry) => entry,
+                    Err(error) => return Some(Err(error)),
+                };
+                &selected
+            }
+            (None, Some(target)) => target,
+            (None, None) => {
                 provisional = match self.published_replacement_quic_entry(scope.connection) {
                     Ok(provisional) => provisional,
                     Err(error) => return Some(Err(error)),
@@ -1424,11 +1366,22 @@ impl Policy {
             .established_quic
             .as_ref()
             .filter(|route| route.is_ordinary())?;
-        if let Some(source) = source {
+        let source_origin = if let Some(source) = source {
             let provisional;
-            let source_entry = match entries.get(&source.connection) {
-                Some(entry) => entry,
-                None => {
+            let selected;
+            let source_entry = match (
+                pending.get(&source.connection),
+                entries.get(&source.connection),
+            ) {
+                (Some(owner), _) => {
+                    selected = match owner.selected() {
+                        Ok(entry) => entry,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    &selected
+                }
+                (None, Some(entry)) => entry,
+                (None, None) => {
                     provisional = match self.published_replacement_quic_entry(&source.connection) {
                         Ok(provisional) => provisional,
                         Err(error) => return Some(Err(error)),
@@ -1447,10 +1400,14 @@ impl Policy {
                 .established_quic
                 .as_ref()
                 .filter(|route| route.is_ordinary())?;
-        }
+            Some(source_entry.origin.clone())
+        } else {
+            None
+        };
         Some(
-            self.scope(scope, target)
-                .and_then(|()| established.admit(source, transport, binding)),
+            self.scope(scope, target).and_then(|()| {
+                established.admit(source, source_origin.as_ref(), transport, binding)
+            }),
         )
     }
 }

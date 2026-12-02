@@ -207,17 +207,6 @@ impl Runtime {
         let mut routes = self.core.staged_media_route_preparation_hints(session, id)
             .map_err(crate::canonical_runtime::participant_observation_error)?;
         routes.insert((id.clone(), None));
-        if let Ok(entry) = self.media.entry(id) {
-            if entry.established_quic.as_ref().is_some_and(|mode| mode.awaiting_credential_routes()) {
-                if let Some(prepared) = super::established_native::NativeQuicCutPlan::prepare(&self.media, entry, &routes)? {
-                    prepared.prepare_credential_routes(&self.media.store, &self.core, session)?;
-                    if clock.generation() != observed {
-                        return Err(connect_protocol::Error::new("authority-busy", "The selected media routes changed during credential enrollment"));
-                    }
-                    prepared.finish();
-                }
-            }
-        }
         let mut incomplete = None;
         for (target, source) in routes {
             if let Err(error) = self.media.enroll_selected_route(&self.core, session, &target, source.as_ref()) {

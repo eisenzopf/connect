@@ -433,6 +433,36 @@ impl Service {
             )
     }
 
+    /// Pause the original signed rotation after its actual Core publications
+    /// and before the first durable applied-write attempt.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_native_credential_refresh_projection_for_test(
+        &self,
+        connection_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("credential-refresh:{connection_id}"),
+                false,
+            )
+    }
+
+    /// Observe only the actual installed old and successor packet epochs.
+    #[cfg(feature = "test-support")]
+    pub fn canonical_native_publisher_credential_epochs_for_test(
+        &self,
+        connection_id: &str,
+    ) -> Result<(bool, bool)> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .staged_publisher_credential_epochs_for_test(connection_id)
+    }
+
     #[cfg(feature = "test-support")]
     pub fn pause_canonical_private_return_recording_for_test(
         &self,

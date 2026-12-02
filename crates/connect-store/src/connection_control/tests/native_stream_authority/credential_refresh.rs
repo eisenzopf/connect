@@ -78,6 +78,66 @@ fn admission(
         )
         .unwrap()
 }
+
+#[test]
+fn installed_rtp_credential_publication_survives_its_exact_applied_sql_interval() {
+    let (f, request, original, next) = setup();
+    let store = &f.store;
+    let footprint = crate::EstablishedRtpFootprint {
+        target: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]
+            .into_iter()
+            .collect(),
+        source: None,
+    };
+    let previous = store
+        .try_install_native_selected_rtp(&original, None, &footprint, |_| Ok(()))
+        .unwrap();
+    let (proof, plan) = admission(&f, &request, &original);
+    let renewed = plan.targets()[0].next().clone();
+    let attempt = store
+        .prepare_native_credential_refresh(&plan, &proof, "installed-rtp-refresh")
+        .unwrap();
+    let staged = store
+        .stage_native_credential_selected_rtp(
+            &plan,
+            &attempt,
+            &proof,
+            &renewed,
+            None,
+            &footprint,
+            |_| Ok(()),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(staged.expires_at() > plan.expires_at());
+    assert!(previous.packet_epoch().current());
+    assert!(store.try_native_media_read(&renewed, None).is_err());
+    store
+        .begin_native_credential_refresh(&attempt, &plan, &proof)
+        .unwrap();
+    assert!(previous.packet_epoch().current());
+    assert!(staged.packet_epoch().current());
+    assert!(store.try_native_media_read(&renewed, None).is_err());
+    let receipt = attempt
+        .applied(BTreeMap::from([(original.offer_record_id().into(), 2)]))
+        .unwrap();
+    store
+        .record_native_credential_refresh_applied_observing(&receipt, || {
+            // This runs before the original SQL Unit may reconcile its suspended
+            // epochs. A broad offer-key notification would fail this assertion.
+            assert!(staged.packet_epoch().current());
+            assert!(!previous.packet_epoch().current());
+            assert_eq!(store.try_connection().err().unwrap().code, "authority-busy");
+        })
+        .unwrap();
+    drop(proof);
+    assert!(staged.packet_epoch().current());
+    let admin = store.revalidate(&f.admin).unwrap();
+    store.revoke(&admin, &f.keys[0]).unwrap();
+    assert!(staged.packet_epoch().current());
+    store.revoke(&admin, &next).unwrap();
+    assert!(!staged.packet_epoch().current());
+}
 #[test]
 fn credential_refresh_observed_epoch_preserves_source_ids_and_rejects_old_origin() {
     let (f, request, origin, next) = setup();

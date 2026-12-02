@@ -807,6 +807,7 @@ enum WriterPrograms {
     SelectedRtp,
     SelectedSip,
     PrivateRtp,
+    PriorCredentialEpochs,
     Current,
 }
 
@@ -876,6 +877,7 @@ fn definitions(
                             | WriterPrograms::SelectedRtp
                             | WriterPrograms::SelectedSip
                             | WriterPrograms::PrivateRtp
+                            | WriterPrograms::PriorCredentialEpochs
                             | WriterPrograms::Current
                     ) && table == "session_records"
                         && action == "update"
@@ -992,7 +994,10 @@ fn definitions(
                     action,
                     replacement_victims.as_deref(),
                     match programs {
-                        WriterPrograms::Current | WriterPrograms::PrivateRtp => {
+                        WriterPrograms::Current => {
+                            super::route_changes::MediaCeiling::CredentialRtp
+                        }
+                        WriterPrograms::PriorCredentialEpochs | WriterPrograms::PrivateRtp => {
                             super::route_changes::MediaCeiling::PrivateRtp
                         }
                         WriterPrograms::SelectedRtp | WriterPrograms::SelectedSip => {
@@ -1008,7 +1013,9 @@ fn definitions(
             }
             if matches!(
                 programs,
-                WriterPrograms::Current | WriterPrograms::SelectedSip
+                WriterPrograms::Current
+                    | WriterPrograms::PriorCredentialEpochs
+                    | WriterPrograms::SelectedSip
             ) {
                 body.push_str(&super::sip_route_changes::sql(
                     &table,
@@ -1016,7 +1023,10 @@ fn definitions(
                     replacement_victims.as_deref(),
                 ));
             }
-            if programs == WriterPrograms::Current {
+            if matches!(
+                programs,
+                WriterPrograms::Current | WriterPrograms::PriorCredentialEpochs
+            ) {
                 body.push_str(&super::sip_route_changes::mixed_private_sql(
                     &table,
                     action,
@@ -1038,11 +1048,15 @@ fn definitions(
         if matches!(
             programs,
             WriterPrograms::Current
+                | WriterPrograms::PriorCredentialEpochs
                 | WriterPrograms::PrivateRtp
                 | WriterPrograms::SelectedSip
                 | WriterPrograms::SelectedRtp
         ) {
-            if let Some(body) = super::route_changes::selected_insert_completion(&table) {
+            if let Some(body) = super::route_changes::selected_insert_completion(
+                &table,
+                programs == WriterPrograms::Current,
+            ) {
                 let name = format!("connect_writer_{table}_selected_rtp_inserted");
                 let sql = format!(
                     "CREATE TRIGGER {} AFTER INSERT ON {quoted} BEGIN {body} END",
@@ -1145,6 +1159,7 @@ pub(crate) fn validate_or_upgrade(
 }
 fn recognized_previous(connection: &Connection) -> Result<Vec<(String, String, String)>> {
     for programs in [
+        WriterPrograms::PriorCredentialEpochs,
         WriterPrograms::SelectedSip,
         WriterPrograms::PrivateRtp,
         WriterPrograms::SelectedRtp,
