@@ -24,4 +24,6 @@ Seven artifact tests passed on the Mac. One held a verified upload before public
 
 The native Session registry passed a separate counter-test. Holding Session A allowed Session B to acquire its own role coordinator. Giving both Sessions the same registry key made B fail. Restoring the Session key cleared that failure. The reducer regression suite also passed all 35 tests.
 
-The normal signed native handoff fixture is being built locally. Review identified synchronous credential metadata reads on its async worker and separate accounting across Service installations. Both paths are under correction before component sign-off.
+The final owner module passed 26 local tests. Reintroducing a wait under the Conversation turn or giving each installation its own process quota reproduced the respective failure. Service installations now share quota accounting while retaining their own journals, worker lifetimes and shutdown signals.
+
+The wider Store checks passed 18 artifact tests and 17 native handoff custody tests. They cover reauthorization before returning file bytes, the first actual database mutation, the original effect ID after an uncertain outcome, and restart. The signed native handoff and decoded-audio fixture is still pending.
