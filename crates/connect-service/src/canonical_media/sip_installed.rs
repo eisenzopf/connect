@@ -10,10 +10,12 @@ use rvoip_core::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
+mod credential_refresh;
 
 type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
 type Route = Arc<Installed>;
 
+#[derive(Clone)]
 pub(crate) struct Sides {
     pub(super) target: MediaOwner,
     pub(super) source: Option<MediaOwner>,
@@ -25,6 +27,7 @@ pub(super) struct Installed {
     source: Option<SelectedRtpPort>,
     source_member: Option<Membership>,
     lease: Arc<Lease>,
+    native: Option<Weak<Connection>>,
 }
 struct Lease {
     owner: MediaOwner,
@@ -38,6 +41,7 @@ struct Epoch {
     source_port: Option<SelectedRtpPort>,
     stop: CancellationToken,
     cut: Option<Visibility>,
+    credential: super::credential_refresh::CredentialFences,
 }
 
 #[derive(Clone)]
@@ -79,7 +83,7 @@ impl Epoch {
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
-        self.ready() && self.cut.as_ref().is_none_or(Visibility::published)
+        self.ready() && self.cut.as_ref().is_none_or(Visibility::published) && self.credential.current()
     }
 }
 
@@ -586,6 +590,7 @@ impl Installed {
                 source_port: request.source.cloned(),
                 stop,
                 cut,
+                credential: Default::default(),
             }),
         });
         Ok(Arc::new(Self {
@@ -594,6 +599,7 @@ impl Installed {
             target: request.target.clone(),
             source: request.source.cloned(),
             lease,
+            native: request.native.map(Arc::downgrade),
         }))
     }
 
@@ -662,7 +668,11 @@ impl Installed {
     }
 
     fn matches_request(&self, request: &Requested<'_>) -> bool {
-        !self.permit.is_terminal()
+        (match (&self.native, request.native) {
+            (None, None) => true,
+            (Some(old), Some(next)) => old.ptr_eq(&Arc::downgrade(next)),
+            _ => false,
+        }) && !self.permit.is_terminal()
             && self
                 .target
                 .matches(request.target.transport, &request.target.binding)

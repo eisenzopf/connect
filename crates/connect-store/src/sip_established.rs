@@ -15,6 +15,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 mod private_audio;
+mod credential_refresh;
 pub use private_audio::SipPrivateRequest;
 
 pub struct SipEstablishedMedia<T> {

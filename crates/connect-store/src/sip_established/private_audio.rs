@@ -165,3 +165,22 @@ impl Store {
         Ok(SipCutPermit { binding, checked })
     }
 }
+
+impl Store {
+    pub fn stage_sip_private_credential_audio(&self,
+        plan: &crate::NativeCredentialRefreshPlan, attempt: &crate::NativeCredentialRefreshAttempt,
+        proof: &crate::PeerAuthorityGuard, request: &SipPrivateRequest,
+        private: &Arc<NativePrivateConsultationSeal>, origins: &[Arc<NativeMediaOrigin>],
+    ) -> Result<SipCutPermit> {
+        let owner = private.installation_owner()?;
+        let c = self.try_connection()?;
+        attempt.validate_rtp_preparation(self, &c, plan, proof)?;
+        let private = private.for_credential_refresh(self, &c, &owner, plan, attempt, origins)?;
+        let mut request = request.clone();
+        request.native = Arc::new(attempt.rtp_origin(plan, &request.native)?);
+        let facts = Arc::new(request.capture(self, &c, &owner, &private)?);
+        if !self.private_sip_interval_covers(&proof._scopes, &facts)
+            || !proof.current() || !plan.current() { return Err(Error::forbidden()); }
+        self.publish_private_sip_cut(&owner, facts, &request, &private)
+    }
+}
