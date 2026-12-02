@@ -48,9 +48,7 @@ impl PublishedReceiverVideo {
     }
 
     pub(crate) fn current(&self) -> bool {
-        self.epoch.current()
-            && !self.edge.source.is_retired()
-            && !self.edge.target.is_retired()
+        self.epoch.current() && !self.edge.source.is_retired() && !self.edge.target.is_retired()
     }
 
     pub(crate) fn expires_at(&self) -> chrono::DateTime<chrono::Utc> {
@@ -231,13 +229,13 @@ impl NativeQuicCut {
         self.routes
             .iter()
             .all(|entry| entry.route.lease.epoch.live() && entry.route.lease.epoch.store.current())
-            && self.sip.iter().all(super::sip_installed::StagedSipRoute::ready)
+            && self
+                .sip
+                .iter()
+                .all(super::sip_installed::StagedSipRoute::ready)
     }
 
-    pub(crate) fn stage_sip(
-        &mut self,
-        route: super::sip_installed::StagedSipRoute,
-    ) {
+    pub(crate) fn stage_sip(&mut self, route: super::sip_installed::StagedSipRoute) {
         self.sip.push(route);
     }
 }
@@ -1221,7 +1219,11 @@ pub(super) fn stage_command_rtp(
                 }
                 Some(phone) => {
                     staged.0.extend(super::sip_installed::stage_sip_selected(
-                        policy, connection, target_read, edge, Some(phone),
+                        policy,
+                        connection,
+                        target_read,
+                        edge,
+                        Some(phone),
                     )?);
                 }
                 None => return Err(StreamControlError::Authority),
@@ -1238,7 +1240,7 @@ pub(super) fn stage_command_rtp(
     staged.0.extend(
         connection
             .stage_selected_rtp(&policy.store, Some(target_read), publishers, incoming)
-             .map_err(packet_authority_error)?
+            .map_err(packet_authority_error)?
             .map(|registration| Box::new(registration) as Box<dyn StagedRtpAuthority>),
     );
     for (target, edges) in outgoing {
@@ -1247,7 +1249,11 @@ pub(super) fn stage_command_rtp(
             Err(_) if policy.legacy_packet_source(&target)? => {
                 for edge in edges {
                     staged.0.extend(super::sip_installed::stage_sip_selected(
-                        policy, connection, target_read, &edge, None,
+                        policy,
+                        connection,
+                        target_read,
+                        &edge,
+                        None,
                     )?);
                 }
                 continue;

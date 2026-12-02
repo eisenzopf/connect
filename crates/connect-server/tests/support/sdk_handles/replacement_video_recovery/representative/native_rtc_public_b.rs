@@ -146,13 +146,19 @@ mod browser_fixture {
         }
     }
 
-    pub(super) async fn browser(root: &Path, directory: &Path, ca: &Path, engine: &str) -> (OwnedBrowser, u16) {
+    pub(super) async fn browser(
+        root: &Path,
+        directory: &Path,
+        ca: &Path,
+        engine: &str,
+    ) -> (OwnedBrowser, u16) {
         let (variable, log_name) = match engine {
             "chrome" => ("CONNECT_GATE6_CHROME", "chrome.log"),
             "firefox" => ("CONNECT_GATE6_FIREFOX", "firefox.log"),
             _ => panic!("unrecognized owned browser"),
         };
-        let binary = PathBuf::from(std::env::var_os(variable).expect("designated installed browser"));
+        let binary =
+            PathBuf::from(std::env::var_os(variable).expect("designated installed browser"));
         let profile = directory.join("normal-trust-profile");
         let imported = Command::new("python3")
             .arg(root.join("scripts/video/browser_profile.py"))
@@ -172,13 +178,29 @@ mod browser_fixture {
             std::fs::write(profile.join("user.js"),
                 "user_pref(\"media.peerconnection.ice.loopback\", true);\nuser_pref(\"media.autoplay.default\", 0);\nuser_pref(\"media.autoplay.blocking_policy\", 0);\n"
             ).unwrap();
-            command.args(["--headless", "--no-remote", "--remote-debugging-port", "0", "--profile"]).arg(&profile);
+            command
+                .args([
+                    "--headless",
+                    "--no-remote",
+                    "--remote-debugging-port",
+                    "0",
+                    "--profile",
+                ])
+                .arg(&profile);
         } else {
             command.args([
-                "--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
-                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-                "--disable-sync", "--disable-breakpad", "--disable-crash-reporter",
-                "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                "--headless=new",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-breakpad",
+                "--disable-crash-reporter",
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-background-timer-throttling",
+                "--disable-renderer-backgrounding",
             ]);
             if cfg!(target_os = "linux")
                 && std::env::var("CONNECT_GATE6_OWNED_BROWSER_CONTAINER").as_deref() == Ok("1")
@@ -201,14 +223,23 @@ mod browser_fixture {
             loop {
                 if engine == "firefox" {
                     if let Ok(text) = std::fs::read_to_string(&log) {
-                        if let Some(port) = text.lines()
-                            .filter_map(|line| line.split_once("WebDriver BiDi listening on ").map(|(_, url)| url))
+                        if let Some(port) = text
+                            .lines()
+                            .filter_map(|line| {
+                                line.split_once("WebDriver BiDi listening on ")
+                                    .map(|(_, url)| url)
+                            })
                             .filter_map(|url| url::Url::parse(url).ok())
-                            .filter(|url| url.scheme() == "ws" && url.host_str() == Some("127.0.0.1"))
+                            .filter(|url| {
+                                url.scheme() == "ws" && url.host_str() == Some("127.0.0.1")
+                            })
                             .find_map(|url| url.port().filter(|port| *port > 0))
-                        { return port; }
+                        {
+                            return port;
+                        }
                     }
-                } else if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+                } else if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort"))
+                {
                     if let Some(port) = text.lines().next().and_then(|s| s.parse::<u16>().ok()) {
                         return port;
                     }
@@ -404,13 +435,21 @@ fn progress_deltas(before: &[Progress], after: &[Progress]) -> Vec<Value> {
 // Decoder.samples is a consecutive-run length which restarts on an RTP gap.
 // Accepted PCM decode serials and SSRC identify actual progress across a gap;
 // the cutoff, current run floor and elapsed playout limits still apply.
-async fn await_incumbent_playout(progress: &[SharedProgress], until: Instant, directory: &Path, phase: &str) -> Vec<Value> {
+async fn await_incumbent_playout(
+    progress: &[SharedProgress],
+    until: Instant,
+    directory: &Path,
+    phase: &str,
+) -> Vec<Value> {
     let before = clone_progress(progress);
     assert_eq!(before.len(), 2);
     let previous = &before[0];
     let first_new_timestamp = u32::try_from(before[1].encoded_frames * 3000).unwrap();
     let first_new_reverse_timestamp = u32::try_from(before[0].encoded_frames * 3000).unwrap();
-    let reverse_audio = before[1].audio_continuity.last.expect("original retained PCM");
+    let reverse_audio = before[1]
+        .audio_continuity
+        .last
+        .expect("original retained PCM");
     timeout_at(until, async {
         loop {
             let advanced = {

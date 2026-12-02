@@ -491,7 +491,10 @@ impl AuthenticatedHandler for CanonicalHandler {
         let video_releases = async {
             match (&self.physical, self.service.canonical_runtime.get()) {
                 (Some(physical), Some(runtime)) => {
-                    physical.video_releases.next(&physical.lifetime, &runtime.stop).await
+                    physical
+                        .video_releases
+                        .next(&physical.lifetime, &runtime.stop)
+                        .await
                 }
                 _ => std::future::pending().await,
             }

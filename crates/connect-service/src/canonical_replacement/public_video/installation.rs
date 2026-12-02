@@ -72,29 +72,26 @@ impl Preparation {
         let remaining = (selected.expires_at() - chrono::Utc::now())
             .to_std()
             .map_err(|_| Error::forbidden())?;
-        let deadline = now + remaining.min(owner.dispatch.deadline().saturating_duration_since(now));
+        let deadline =
+            now + remaining.min(owner.dispatch.deadline().saturating_duration_since(now));
         let writer = scope.target().physical_writer_incarnation;
         let warm = Arc::downgrade(warm);
         let physical_stop = physical.lifetime.clone();
         let stop = stop.clone();
         let original_stop = root.handle.cancellation();
         let valid = selected.clone();
-        let lease = AuthorityLease::checking(
-            selected,
-            deadline,
-            move || {
-                valid.current()
-                    && !physical_stop.is_cancelled()
-                    && !stop.is_cancelled()
-                    && !original_stop.is_cancelled()
-                    && warm.upgrade().is_some_and(|warm| {
-                        let scopes = warm.scopes();
-                        matches!(scopes.as_slice(), [current] if
+        let lease = AuthorityLease::checking(selected, deadline, move || {
+            valid.current()
+                && !physical_stop.is_cancelled()
+                && !stop.is_cancelled()
+                && !original_stop.is_cancelled()
+                && warm.upgrade().is_some_and(|warm| {
+                    let scopes = warm.scopes();
+                    matches!(scopes.as_slice(), [current] if
                             current.target().physical_writer_incarnation == writer
                                 && current.is_published() && current.is_current())
-                    })
-            },
-        );
+                })
+        });
         let delivery = owner
             .dispatch
             .delivery(

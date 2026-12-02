@@ -4,8 +4,8 @@ use connect_store::NativeReplacementPublicVideoReservation;
 use std::sync::OnceLock;
 mod bridge;
 mod bridge_activation;
-mod final_seal;
 pub(super) mod bridge_journal;
+mod final_seal;
 pub(super) mod installation;
 mod negotiation;
 mod observation;
@@ -14,9 +14,9 @@ mod post_cut_observation;
 mod ready;
 mod reservation;
 #[cfg(feature = "test-support")]
-mod test_support;
-#[cfg(feature = "test-support")]
 mod seal_writer_probe;
+#[cfg(feature = "test-support")]
+mod test_support;
 use bridge::Bridge;
 use connect_protocol::webrtc_public_video_phase as wire;
 use pipeline::Cut;

@@ -568,11 +568,10 @@ impl Runtime {
                         {
                             tracing::debug!(code = %error.code, "Original release test pause ended");
                         }
-                        if let Err(error) = root.public_video.enqueue_receiver_video_release(
-                            root,
-                            &adoption,
-                            &self.stop,
-                        ) {
+                        if let Err(error) = root
+                            .public_video
+                            .enqueue_receiver_video_release(root, &adoption, &self.stop)
+                        {
                             tracing::debug!(
                                 target: "connect_service::canonical_replacement",
                                 operation = %root.origin.request().operation_id,

@@ -41,8 +41,8 @@ mod canonical_native_subscriptions;
 mod canonical_operations;
 mod canonical_preparation;
 mod canonical_receipts;
-mod canonical_receiver_video_release;
 mod canonical_received_dtmf;
+mod canonical_receiver_video_release;
 mod canonical_reconciliation_delivery;
 mod canonical_records;
 mod canonical_runtime;
@@ -427,7 +427,10 @@ impl Service {
             .get()
             .ok_or_else(Error::forbidden)?
             .media
-            .pause_replacement_projection_for_test(&format!("receiver-video-release:{record}"), false)
+            .pause_replacement_projection_for_test(
+                &format!("receiver-video-release:{record}"),
+                false,
+            )
     }
 
     #[cfg(feature = "test-support")]

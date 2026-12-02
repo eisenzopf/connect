@@ -659,7 +659,10 @@ impl super::Policy {
             enrollment: Default::default(),
             snapshots: Default::default(),
             private_audio_retired: Default::default(),
-            established_quic: super::established_native::NativeQuicBindings::for_view(metadata.target(), false),
+            established_quic: super::established_native::NativeQuicBindings::for_view(
+                metadata.target(),
+                false,
+            ),
             lifetime: Default::default(),
             negotiated_remote: super::Published::new(target.plan.remote_capabilities().clone()),
             activation: super::Published::new(Some(activation)),
@@ -789,16 +792,28 @@ impl ReplacementAdoption {
 
     pub(crate) fn has_published_media_cut(&self) -> bool {
         let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
-        self.entry.established_quic.as_ref()
+        self.entry
+            .established_quic
+            .as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::has_published_cut)
-            || self.target.base.published_private_replacement(&id).is_some()
+            || self
+                .target
+                .base
+                .published_private_replacement(&id)
+                .is_some()
     }
 
     pub(crate) fn retains_published_media_cut(&self) -> bool {
         let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
-        self.entry.established_quic.as_ref()
+        self.entry
+            .established_quic
+            .as_ref()
             .is_some_and(super::established_native::NativeQuicBindings::retains_published_cut)
-            || self.target.base.published_private_replacement(&id).unwrap_or(false)
+            || self
+                .target
+                .base
+                .published_private_replacement(&id)
+                .unwrap_or(false)
     }
 
     pub(crate) fn stage_private_rtp_cut(
@@ -808,9 +823,16 @@ impl ReplacementAdoption {
         edges: &[rvoip_core::staged_streams::SelectedRtpEdge],
         attempt: &connect_store::NativeReplacementCommitAttempt,
         read: &connect_store::NativeReplacementSceneRead,
-    ) -> connect_protocol::Result<Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>> {
+    ) -> connect_protocol::Result<
+        Option<Box<dyn rvoip_core::staged_streams::PrivateAudioPublication>>,
+    > {
         self.target.base.stage_private_device_replacement(
-            parent, &self.entry, entries, edges, attempt, read,
+            parent,
+            &self.entry,
+            entries,
+            edges,
+            attempt,
+            read,
         )
     }
 
@@ -823,7 +845,13 @@ impl ReplacementAdoption {
         read: &connect_store::NativeReplacementSceneRead,
     ) -> connect_protocol::Result<Option<super::NativeQuicCut>> {
         super::established_native::NativeQuicCutPlan::stage_replacement(
-            &self.target.base.store, self.entry.clone(), entries, edges, publishers, attempt, read,
+            &self.target.base.store,
+            self.entry.clone(),
+            entries,
+            edges,
+            publishers,
+            attempt,
+            read,
         )
     }
 
