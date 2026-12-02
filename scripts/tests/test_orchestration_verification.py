@@ -55,6 +55,18 @@ class VerificationChecks(unittest.TestCase):
     def assert_rejected(self, text):
         self.assertTrue(any(text in error for error in self.errors()), self.errors())
 
+    def test_missing_rust_scenario_is_rejected(self):
+        self.data['delivery_loop']['work_packets'][0]['scenario_run']['scenarios'].pop()
+        self.assert_rejected('Incomplete or duplicate component scenarios')
+
+    def test_rust_scenario_counts_must_match_reviewed_trace(self):
+        self.data['delivery_loop']['work_packets'][0]['scenario_run']['scenarios'][0]['guard_refusals'] += 1
+        self.assert_rejected('Invalid component scenario receipt')
+
+    def test_rust_scenario_source_must_have_successful_attempt(self):
+        self.data['delivery_loop']['work_packets'][0]['scenario_run']['source_identity'] = '0' * 40
+        self.assert_rejected('Scenario run has no matching successful attempt')
+
     def seed_verified_fixture(self):
         # Synthetic metadata exists only to test validator acceptance/rejection.
         # It is never written to the repository ledger.
