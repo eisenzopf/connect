@@ -15,6 +15,7 @@ pub(super) struct Counts {
     pub(super) missing_candidate_audio: u64,
     pub(super) duplex_candidates: BTreeSet<String>,
     pub(super) predecessors: BTreeSet<String>,
+    pub(super) physical_publications: u64,
     pub(super) sqlite_scenes: u64,
     prepared_begins: u64,
     legacy_begins: u64,
@@ -193,7 +194,10 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
         if event.metadata().target() == "connect_service::canonical_handoff" {
             super::successive_reserved_stale::observed(&fields.record, &fields.phase);
             if fields.phase == "physical-published-pending-ledger" {
-                super::successive_interruption::publication_observed(&fields.record);
+                self.0.0.lock().unwrap().entry(fields.record.clone()).or_default().physical_publications += 1;
+            }
+            if matches!(fields.phase.as_str(), "physical-published-pending-ledger" | "applied-recorded-pending-completion") {
+                super::successive_interruption::publication_observed(&fields.record, &fields.phase);
             }
             if fields.phase == "candidate-duplex-confirmed" {
                 assert!(!fields.candidate.is_empty() && !fields.record.is_empty());

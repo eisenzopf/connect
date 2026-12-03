@@ -1,9 +1,11 @@
-//! Kill the actual listener process with the original second handoff pending, or
-//! after its physical cut but before the corresponding journal settlement.
+//! Kill the actual listener before the second switch, after the physical cut,
+//! or after its durable applied observation and before role projection.
 use super::*;
 use connect_protocol::transitions::EffectState;
 use std::{path::PathBuf, sync::OnceLock};
 
+#[path = "successive_interruption/applied.rs"]
+mod applied;
 #[path = "successive_interruption/external_audio.rs"]
 mod external_audio;
 pub(super) use external_audio::ExternalAudio;
@@ -15,6 +17,9 @@ const BEFORE_CASE: &str =
     "successive_interruption::co_r025_server_death_before_second_handoff_effect";
 const AFTER_CASE: &str =
     "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement";
+const RECORDED_CASE: &str =
+    "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion";
+const RECORDED: &str = "applied-recorded-pending-completion";
 const PENDING: &str = "before-effect";
 const PUBLISHED: &str = "physical-cut-before-ledger";
 
@@ -45,17 +50,19 @@ async fn read_when_ready(dir: &Path, name: &str) -> Value {
     .unwrap_or_else(|_| panic!("timed out waiting for child checkpoint {name}"))
 }
 
-static CUT: OnceLock<(String, PathBuf)> = OnceLock::new();
+static CUT: OnceLock<(String, &'static str, PathBuf)> = OnceLock::new();
 
 /// A synchronous test subscriber pauses only the settlement task, outside the
 /// physical turn, its control writer and role scope. Other workers still run.
-pub(super) fn publication_observed(original: &str) {
-    let Some((target, dir)) = CUT.get() else {
+pub(super) fn publication_observed(original: &str, observed_phase: &str) {
+    let Some((target, phase, dir)) = CUT.get() else {
         return;
     };
-    if target == original {
-        write_ready(dir, "cut", &json!(original));
-        std::thread::sleep(Duration::from_secs(35));
+    if target == original && *phase == observed_phase {
+        static ENTERED: OnceLock<()> = OnceLock::new();
+        ENTERED
+            .get_or_init(|| write_ready(dir, "cut", &json!({"original":original,"phase":phase})));
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_secs(35)));
         panic!("supervisor did not interrupt the server at the published cut");
     }
 }
@@ -68,24 +75,29 @@ async fn run_worker(dir: PathBuf, point: &str) {
     let mut config = f.config.clone();
     assert!(config.ephemeral_bootstrap_directory.is_none());
     config.bind = f.server.address;
-    write_ready(
-        &dir,
-        "checkpoint",
-        &json!({
-            "server":config,"first_client":h.first.config,"second_client":h.next.config,
-            "first_reference":h.first_ref,"second_reference":h.second_ref,
-            "first_original":h.first_original,"second_original":h.second_original,
-            "prior_runtime":f.server.store.runtime_epoch(),"room":h.next.room,
-            "from":h.next.from,"to":h.next.to,"consult":h.next.consult_record,"offer":h.next.offer,
-            "input_revision":h.input.expected_topology_revision.get(),
-        }),
-    );
+    let checkpoint = json!({
+        "server":config,"first_client":h.first.config,"second_client":h.next.config,
+        "first_reference":h.first_ref,"second_reference":h.second_ref,
+        "first_original":h.first_original,"second_original":h.second_original,
+        "prior_runtime":f.server.store.runtime_epoch(),"room":h.next.room,
+        "from":h.next.from,"to":h.next.to,"consult":h.next.consult_record,"offer":h.next.offer,
+        "input_revision":h.input.expected_topology_revision.get(),
+        "runtime_connections":h.successor.runtime_connection_ids(),
+        "precut_projection":(point == RECORDED).then(|| applied::projection(&config.database,&h.next.from,&h.next.to)),
+    });
+    write_ready(&dir, "checkpoint", &checkpoint);
     let audio = &mut h.fixture.programme;
-    let routes = if point == PUBLISHED {
-        CUT.set((h.second_original.clone(), dir.clone())).unwrap();
+    let routes = if point == PUBLISHED || point == RECORDED {
+        let phase = if point == RECORDED {
+            RECORDED
+        } else {
+            "physical-published-pending-ledger"
+        };
+        CUT.set((h.second_original.clone(), phase, dir.clone()))
+            .unwrap();
         audio.set_outgoing_silent(false);
         let once = audio.during(read_when_ready(&dir, "cut")).await;
-        assert_eq!(once.as_str(), Some(h.second_original.as_str()));
+        assert_eq!(once, json!({"original":h.second_original,"phase":phase}));
         assert!(h.successor.published());
         &[(0, 1), (0, 2), (2, 0), (2, 1)][..]
     } else {
@@ -99,18 +111,43 @@ async fn run_worker(dir: PathBuf, point: &str) {
     audio.require_routes("immediately before abrupt death", &window, routes);
     let record = handoff::original(&f, &h.credential, setup::SUCCESSOR.handoff);
     assert_eq!(record.record_id, h.second_original);
-    if point == PUBLISHED {
+    let mut captured = None;
+    if point == PUBLISHED || point == RECORDED {
         assert_eq!(record.effects.len(), 1);
-        assert_eq!(record.effects[0].state, EffectState::Submitting);
-        assert_eq!(record.effects[0].attempt, 1);
+        let effect = &record.effects[0];
+        assert_eq!(effect.attempt, 1);
+        assert_eq!(effect.submission_generation, 1);
+        if point == RECORDED {
+            assert_eq!(record.state, OperationState::Preparing);
+            assert!(record.result.is_none());
+            assert_eq!(effect.state, EffectState::Confirmed);
+            let evidence = applied::custody(&config.database, &checkpoint, &effect.id);
+            assert!(
+                record
+                    .causal_event_ids
+                    .iter()
+                    .any(|id| id == evidence["observation_id"].as_str().unwrap())
+            );
+            assert_eq!(
+                applied::projection(&config.database, &h.next.from, &h.next.to),
+                checkpoint["precut_projection"]
+            );
+            captured = Some(evidence);
+        } else {
+            assert_eq!(effect.state, EffectState::Submitting);
+        }
     } else {
         assert_eq!(record.state, OperationState::Accepted);
         assert!(record.effects.is_empty());
     }
+    let publications = planner::observe()
+        .counts(&h.second_original)
+        .physical_publications;
+    assert_eq!(publications, u64::from(point != PENDING));
     write_ready(
         &dir,
         "kill-now",
-        &json!({"original":record.record_id,"media":media,"effects":record.effects}),
+        &json!({"original":record.record_id,"state":record.state,"revision":record.revision,"media":media,"effects":record.effects,"recorded_observation":captured,"physical_publications":publications}),
     );
     // Keep every local peer and the listener alive. The supervisor now drives
     // D and samples B on a disjoint sequence, independent of this fixture.
@@ -133,6 +170,7 @@ async fn signed_snapshot(
 }
 
 async fn supervise(point: &str) {
+    let counts = planner::observe();
     let mut builder = tempfile::Builder::new();
     builder.prefix("cos05-crash-");
     #[cfg(unix)]
@@ -145,10 +183,11 @@ async fn supervise(point: &str) {
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            if point == PUBLISHED {
-                AFTER_CASE
-            } else {
-                BEFORE_CASE
+            match point {
+                PENDING => BEFORE_CASE,
+                PUBLISHED => AFTER_CASE,
+                RECORDED => RECORDED_CASE,
+                _ => panic!("unknown interruption phase {point}"),
             },
             "--test-threads=1",
             "--nocapture",
@@ -179,6 +218,36 @@ async fn supervise(point: &str) {
         "surviving B must independently decode D before the crash"
     );
     let live = d.probe(&b, 0, true).await;
+    let config: CanonicalServerConfig = serde_json::from_value(data["server"].clone()).unwrap();
+    let check_captured = || {
+        if point == RECORDED {
+            let receipt = applied::custody(
+                &config.database,
+                &data,
+                ready["effects"][0]["id"].as_str().unwrap(),
+            );
+            assert_eq!(receipt, ready["recorded_observation"]);
+            assert_eq!(
+                applied::projection(
+                    &config.database,
+                    data["from"].as_str().unwrap(),
+                    data["to"].as_str().unwrap()
+                ),
+                data["precut_projection"]
+            );
+        }
+    };
+    let check_unfinished = || {
+        check_captured();
+        if point == RECORDED {
+            applied::assert_pending(
+                &config.database,
+                data["second_original"].as_str().unwrap(),
+                ready["revision"].as_u64().unwrap(),
+            );
+        }
+    };
+    check_unfinished();
     child.start_kill().unwrap();
     let exited = child.wait().await.unwrap();
     #[cfg(unix)]
@@ -188,7 +257,8 @@ async fn supervise(point: &str) {
     }
     assert!(!exited.success());
     let down = d.probe(&b, 1, false).await;
-    let config: CanonicalServerConfig = serde_json::from_value(data["server"].clone()).unwrap();
+    // A fresh reader also sees the committed pre-projection record after SIGKILL.
+    check_unfinished();
     let restarted = RunningCanonicalServer::start(config.clone()).await.unwrap();
     assert_eq!(restarted.address, config.bind);
     assert_ne!(
@@ -209,7 +279,7 @@ async fn supervise(point: &str) {
         first.record_id.unwrap().as_str(),
         data["first_original"].as_str().unwrap()
     );
-    let expected = if point == PUBLISHED {
+    let expected = if point != PENDING {
         sdk::OperationState::Unknown
     } else {
         sdk::OperationState::Failed
@@ -240,6 +310,7 @@ async fn supervise(point: &str) {
         consult_record: text("consult"),
         offer: text("offer"),
     };
+    check_captured();
     let input = next.input().await;
     assert_eq!(
         input.expected_topology_revision.get(),
@@ -279,21 +350,45 @@ async fn supervise(point: &str) {
     assert_eq!(prior.effects[0].state, EffectState::Confirmed);
     assert_eq!(prior.effects[0].attempt, 1);
     let second = read(&second_client, setup::SUCCESSOR.handoff);
-    if point == PUBLISHED {
+    if point != PENDING {
         assert_eq!(second.effects.len(), 1);
         assert_eq!(
             second.effects[0].id,
             ready["effects"][0]["id"].as_str().unwrap()
         );
-        assert_eq!(second.effects[0].state, EffectState::Unknown);
+        assert_eq!(
+            second.effects[0].state,
+            if point == RECORDED {
+                EffectState::Confirmed
+            } else {
+                EffectState::Unknown
+            }
+        );
         assert_eq!(second.effects[0].attempt, 1);
+        assert_eq!(second.effects[0].submission_generation, 1);
+        if point == RECORDED {
+            assert!(second.result.is_none());
+            assert!(second.causal_event_ids.iter().any(|id| {
+                id == ready["recorded_observation"]["observation_id"]
+                    .as_str()
+                    .unwrap()
+            }));
+            check_captured();
+        }
     } else {
         assert!(second.effects.is_empty());
     }
     let after = d.probe(&b, 2, false).await;
+    let publications = counts.counts(&second.record_id).physical_publications;
+    assert_eq!(
+        publications, 0,
+        "recovery or exact signed replay published a second switch"
+    );
     println!(
         "successive-interruption-receipt {}",
         json!({
+            "prekill_original_state":ready["state"],"prekill_revision":ready["revision"],"recorded_observation":ready["recorded_observation"],
+            "precut_projection":data["precut_projection"],"prekill_publications":ready["physical_publications"],"postrestart_publications":publications,
             "interruption":point,"exit_signal":9,"same_listener_address":true,"fresh_runtime":true,
             "first_original":data["first_original"],"first_effect_attempt":prior.effects[0].attempt,
             "second_original":second.record_id,"recovered_state":second.state,"second_effects":second.effects,
@@ -322,4 +417,9 @@ async fn co_r025_server_death_before_second_handoff_effect() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_server_death_after_second_handoff_cut_before_settlement() {
     run(PUBLISHED).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_server_death_after_recorded_second_switch_before_completion() {
+    run(RECORDED).await;
 }
