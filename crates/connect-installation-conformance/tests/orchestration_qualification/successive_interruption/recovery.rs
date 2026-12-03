@@ -36,6 +36,22 @@ pub(super) fn check_unfinished(point: &str, database: &Path, data: &Value, ready
     }
 }
 
+pub(super) fn original_command(
+    data: &Value,
+    second_client: &CanonicalClientConfig,
+) -> handoff::Handoff {
+    let text = |key: &str| data[key].as_str().unwrap().to_owned();
+    handoff::Handoff {
+        scene: setup::SUCCESSOR,
+        room: text("room"),
+        config: second_client.clone(),
+        from: text("from"),
+        to: text("to"),
+        consult_record: text("consult"),
+        offer: text("offer"),
+    }
+}
+
 pub(super) async fn open(
     point: &str,
     model_recovery: model::Recovery,
@@ -85,16 +101,7 @@ pub(super) async fn open(
             Some("runtime-interrupted")
         );
     }
-    let text = |key: &str| data[key].as_str().unwrap().to_owned();
-    let next = handoff::Handoff {
-        scene: setup::SUCCESSOR,
-        room: text("room"),
-        config: second_client.clone(),
-        from: text("from"),
-        to: text("to"),
-        consult_record: text("consult"),
-        offer: text("offer"),
-    };
+    let next = original_command(data, &second_client);
     check_captured(point, &config.database, data, ready);
     let input = next.input().await;
     assert_eq!(

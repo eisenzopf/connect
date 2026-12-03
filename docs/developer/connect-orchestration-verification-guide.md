@@ -122,6 +122,23 @@ effect, and the physical switch count. The unsupported direction also checks
 the refusal on a signed read and replay, an independent operation on that
 server, and a later compatible reopen of the same original.
 
+The participant reconnection check runs separately on the Mac. Prepare the dependencies
+with `bash scripts/prepare-dependencies.sh`, then select the exact case.
+
+```sh
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart \
+  -- --exact --test-threads=1 --nocapture
+```
+
+The crash falls after the second physical switch is recorded and before Session
+role projection. On restart, each participant signs a fresh Connection offer in
+the same Session. Compare the decoded PCMU source markers on the new Streams
+with the probes on the surviving old Connections. Check the original's pinned
+admission, confirmed effect, applied observation, revision and physical switch
+count before and after exact signed replay. The receipt line begins with
+`native-reconnect-receipt`.
+
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 
 **Measure the same events.** Freeze the three-party PCMU media workload plus four signed control-only members. For the participant-local byte oracle, reconcile seven signed barriers to per-recipient write completions, original signed frame lengths and measured UDP payload totals. Add whole-Session interest as a separate case. For media use source and generation identities to connect submission, relay and receiver decoding across the physical cut. Record control-ready-to-publication, SDK-to-publication, SDK-to-terminal, first decoded duplex, the continuing Observer gap and distinct markers. A playout claim requires a playout observation. The pilot’s slow application reader and a saturated transport writer exercise different boundaries.
