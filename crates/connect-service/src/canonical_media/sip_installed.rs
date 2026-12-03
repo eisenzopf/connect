@@ -547,7 +547,7 @@ impl PacketRoutes {
                 route
                     .lease
                     .epoch
-                    .current()
+                    .selected()
                     .then(|| {
                         route
                             .permit
