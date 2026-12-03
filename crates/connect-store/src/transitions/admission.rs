@@ -37,7 +37,7 @@ pub(super) fn request_scopes(
     scopes(owner, Some(&request.conversation_id))
 }
 // The pre-prepare handoff has no lease, physical effect, or recovery obligation.
-fn untouched_handoff(row: &rows::Saved) -> bool {
+pub(super) fn untouched_handoff(row: &rows::Saved) -> bool {
     row.ledger
         && row.record.command_type == "session.handoff"
         && row.record.state == OperationState::Accepted

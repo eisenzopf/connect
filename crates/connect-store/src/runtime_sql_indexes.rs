@@ -6,6 +6,8 @@ use std::sync::Arc;
 pub(crate) const INSTALLED_CONNECTIONS: &str =
     include_str!("runtime_sql_indexes/installed_connections.sql");
 pub(crate) const CAUSAL_PAGE: &str = include_str!("runtime_sql_indexes/causal_page.sql");
+pub(crate) const LOST_SESSION_HANDOFFS: &str =
+    include_str!("runtime_sql_indexes/lost_session_handoffs.sql");
 const INDEXES: &str = include_str!("runtime_sql_indexes/indexes.sql");
 
 pub(crate) fn install(connection: &Connection) -> Result<()> {
@@ -22,9 +24,9 @@ pub(crate) fn ensure(
 ) -> Result<()> {
     let present: bool = connection
         .query_row(
-            "SELECT count(*)=6 FROM sqlite_schema WHERE type='index' AND name IN
+            "SELECT count(*)=7 FROM sqlite_schema WHERE type='index' AND name IN
          ('connections_session_runtime_state','journal_causal_record','journal_causal_decision',
-          'journal_causal_operation','observations_causal_record','operation_effects_original_id')",
+          'journal_causal_operation','observations_causal_record','operation_effects_original_id','unreserved_session_handoffs')",
             [],
             |r| r.get(0),
         )

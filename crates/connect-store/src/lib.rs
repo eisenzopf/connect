@@ -854,6 +854,7 @@ impl Store {
             while store.fence_unobserved_connections(1000)? > 0 {}
         }
         if maintenance && recover {
+            store.recover_unreserved_session_handoffs()?;
             while store.recover_transition_work(1000)? > 0 {}
         } else if maintenance {
             while store.fence_transition_workers(1000)? > 0 {}

@@ -13,3 +13,7 @@ CREATE INDEX IF NOT EXISTS observations_causal_record
     WHERE source<>'native-session-owner-admission';
 CREATE INDEX IF NOT EXISTS operation_effects_original_id
     ON operation_effects(operation_record_id, id);
+CREATE INDEX IF NOT EXISTS unreserved_session_handoffs
+    ON operations(record_id)
+    WHERE command_type='session.handoff' AND ledger_version=1 AND state='accepted'
+      AND worker_generation=0 AND lease_owner IS NULL AND cancel_requested=0 AND tombstoned=0;

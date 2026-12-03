@@ -107,19 +107,12 @@ fn rust_session_owner_only_selected_rtp_ceiling_withdrawals_stop_publication() {
     assert!(reservation.with_cut(|| panic!("withdrawn codec reached publication"), |_: &()|true).is_err());
 }
 
-fn transfer(
+fn handoff_command(
     f: &Fixture,
     record: &str,
-    chosen: &[Arc<NativeMediaOrigin>],
-    actor: usize,
-) -> (
-    Arc<crate::NativeSessionOwner>,
-    crate::NativeSessionReservation,
-    TransitionCommand,
-) {
-    use connect_protocol::transitions::{OperationState, OutgoingDisposition, RoleScope};
-    let owner = enroll(f, "session", record, chosen);
-    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+    legs: &[Arc<NativeMediaOrigin>],
+) -> TransitionCommand {
+    use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
     let revision = f
         .store
         .connection()
@@ -130,7 +123,7 @@ fn transfer(
             |r| r.get(0),
         )
         .unwrap();
-    let command = TransitionCommand {
+    TransitionCommand {
         operation_id: format!("transfer-after-{record}"),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
@@ -151,7 +144,23 @@ fn transfer(
         ]
         .into_iter()
         .collect(),
-    };
+    }
+}
+
+fn transfer(
+    f: &Fixture,
+    record: &str,
+    chosen: &[Arc<NativeMediaOrigin>],
+    actor: usize,
+) -> (
+    Arc<crate::NativeSessionOwner>,
+    crate::NativeSessionReservation,
+    TransitionCommand,
+) {
+    use connect_protocol::transitions::{OperationState, OutgoingDisposition};
+    let owner = enroll(f, "session", record, chosen);
+    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+    let command = handoff_command(f, record, &legs);
     admit_owned_handoff_by(f, &command, actor);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
     let origin = f

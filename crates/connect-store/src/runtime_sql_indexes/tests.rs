@@ -67,7 +67,7 @@ fn drop_indexes(connection: &Connection) {
             "DROP INDEX connections_session_runtime_state;
         DROP INDEX journal_causal_record; DROP INDEX journal_causal_decision;
         DROP INDEX journal_causal_operation; DROP INDEX observations_causal_record;
-        DROP INDEX operation_effects_original_id;",
+        DROP INDEX operation_effects_original_id; DROP INDEX unreserved_session_handoffs;",
         )
         .unwrap();
 }
@@ -284,4 +284,58 @@ fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
     println!("effect absence steps {} -> {}, scans {} -> {}; ordered effect steps {} -> {}, scans {} -> {}",
         before_probe.steps, current_probe.steps, before_probe.scans, current_probe.scans,
         before_effects.steps, current_effects.steps, before_effects.scans, current_effects.scans);
+}
+
+#[test]
+fn runtime_sql_indexes_seek_only_unreserved_handoffs_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    // Query-planner-only fixture. The signed and Store restart tests create the
+    // real operation, private consultation and provenance via production writes.
+    c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let triggers = measure(
+        &c,
+        "SELECT name FROM sqlite_schema WHERE type='trigger'
+        AND tbl_name IN ('operations','operation_observations','native_consultation_attempts')",
+        &[],
+        |r| r.get::<_, String>(0),
+    )
+    .rows;
+    for name in triggers {
+        c.execute_batch(&format!("DROP TRIGGER \"{}\"", name.replace('"', "\"\"")))
+            .unwrap();
+    }
+    c.execute_batch("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+        INSERT INTO operations(record_id,owner_id,operation_id,tenant_id,digest,command_type,conversation_id,
+        session_id,intent_json,state,ledger_version,created_at,updated_at)
+        SELECT 'h'||i,'owner','handoff'||i,'tenant',hex(zeroblob(32)),'session.handoff','room','session',
+        json_object('payload_extensions',json_object('consultation_record_id','c2')),
+        CASE WHEN i=7 THEN 'accepted' ELSE 'completed' END,1,1,1 FROM ids;
+        INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,data_json,observed_at)
+        SELECT 'admit-'||record_id,record_id,'native-session-owner-admission',record_id,hex(zeroblob(32)),'{}',1 FROM operations;
+        INSERT INTO native_consultation_attempts(operation_record_id,attempt_id,runtime_epoch,credential_id,
+        effect_id,source_expires_at,selection_json,plan_json,plan_digest)
+        SELECT CASE WHEN record_id='h7' THEN 'c2' ELSE 'c-'||record_id END,'a-'||record_id,
+        'previous','cred','e-'||record_id,100,'{}','{}',hex(zeroblob(32)) FROM operations; ANALYZE;").unwrap();
+    let args = ["native-session-owner-admission", "", "new"];
+    let result = measure(&c, LOST_SESSION_HANDOFFS, &args, |r| r.get::<_, String>(0));
+    let explain = plan(&c, LOST_SESSION_HANDOFFS, &args);
+    assert_eq!(result.rows, ["h7"]);
+    assert_eq!(result.scans, 0);
+    assert!(result.steps < 100, "{explain}: {} steps", result.steps);
+    assert!(
+        explain.contains("SEARCH o USING INDEX unreserved_session_handoffs"),
+        "{explain}"
+    );
+    assert!(
+        explain.contains("SEARCH b USING INDEX") && explain.contains("SEARCH n USING INDEX"),
+        "{explain}"
+    );
+    assert!(!explain.contains("TEMP B-TREE"), "{explain}");
+    println!(
+        "10,000 handoffs, 1 unreserved, {} VM steps, {} scan steps\n{explain}",
+        result.steps, result.scans
+    );
 }

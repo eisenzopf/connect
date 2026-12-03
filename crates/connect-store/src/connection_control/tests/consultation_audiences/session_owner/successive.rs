@@ -5,15 +5,69 @@ use super::*;
 /// candidate and retire only the first Observer's endpoint.
 #[test]
 fn rust_session_owner_successor_keeps_live_pair_and_private_content_floors() {
-    successive(false);
+    assert!(successive(Challenge::Complete).is_none());
 }
 
 #[test]
 fn rust_session_owner_successor_revocation_of_detached_initiator_fences_admission_and_recovery() {
-    successive(true);
+    assert!(successive(Challenge::RevokeInitiator).is_none());
 }
 
-fn successive(remove_initiator: bool) {
+enum Challenge {
+    Complete,
+    RevokeInitiator,
+    Restart,
+}
+struct RestartCase {
+    state: tempfile::TempDir,
+    epoch: String,
+    credential: String,
+    command: TransitionCommand,
+    record: String,
+}
+
+#[test]
+fn rust_session_owner_unreserved_second_handoff_fails_after_its_runtime_dies() {
+    use connect_protocol::transitions::{OperationAction, OperationState};
+    let c = successive(Challenge::Restart).expect("H2 accepted before reservation");
+    // All first-runtime guards, frozen origins, imports and watchers dropped on return.
+    let path = c.state.path().join("state.sqlite3");
+    // Reopen the preceding on-disk layout. Startup installs the additive index
+    // under exclusive ownership before using it to recover this original.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DROP INDEX IF EXISTS unreserved_session_handoffs", [])
+        .unwrap();
+    let server = Store::open(&path, Limits::default()).unwrap();
+    assert_ne!(server.runtime_epoch(), c.epoch);
+    let read = OperationAction::Get {
+        operation_id: c.command.operation_id.clone(),
+    };
+    let recovered = server
+        .execute_operation_action(&c.credential, read.clone())
+        .unwrap();
+    assert_eq!(recovered.record_id, c.record);
+    assert_eq!(
+        recovered.state,
+        OperationState::Failed,
+        "a lost owner cannot resume this unreserved original"
+    );
+    assert!(recovered.effects.is_empty());
+    assert_eq!(
+        recovered.problem.as_ref().and_then(|p| p["code"].as_str()),
+        Some("runtime-interrupted")
+    );
+    assert_eq!(server.recover_transition_work(1000).unwrap(), 0);
+    let again = server
+        .execute_operation_action(&c.credential, read)
+        .unwrap();
+    assert_eq!(
+        (again.record_id, again.revision),
+        (c.record, recovered.revision)
+    );
+}
+
+fn successive(challenge: Challenge) -> Option<RestartCase> {
     let (f, _, _, first, legs) = owner_transfer_fixture();
     super::super::handoff_reads::add_policy(&f, 0);
     for (actor, needed) in [
@@ -327,7 +381,39 @@ fn successive(remove_initiator: bool) {
     let held_sql = f.store.connection().unwrap();
     assert!(installed.iter().all(|route| route.admit().is_ok()));
     drop(held_sql);
-    if remove_initiator {
+    if matches!(challenge, Challenge::Restart) {
+        use connect_protocol::transitions::{OperationAction, OperationState};
+        let chosen = [b.clone(), d.clone(), r.clone()];
+        let owner = enroll(&f, "session", origin.record_id(), &chosen);
+        let second = handoff_command(&f, origin.record_id(), &[b.clone(), r.clone(), d.clone()]);
+        admit_owned_handoff_by(&f, &second, 2);
+        let admin = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+        let borrowed = second_owner_primary(&f);
+        assert_eq!(borrowed.runtime_epoch(), f.store.runtime_epoch());
+        let mut record = None;
+        for handle in [&f.store, &admin, &borrowed] {
+            assert_eq!(handle.recover_transition_work(1000).unwrap(), 0);
+            let row = handle
+                .execute_operation_action(
+                    &f.keys[2],
+                    OperationAction::Get {
+                        operation_id: second.operation_id.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(row.state, OperationState::Accepted);
+            assert!(row.effects.is_empty() && !owner.published());
+            assert!(record.get_or_insert(row.record_id.clone()) == &row.record_id);
+        }
+        return Some(RestartCase {
+            epoch: f.store.runtime_epoch().to_owned(),
+            credential: f.keys[2].clone(),
+            command: second,
+            record: record.unwrap(),
+            state: f._dir,
+        });
+    }
+    if matches!(challenge, Challenge::RevokeInitiator) {
         let owner = enroll(
             &f,
             "session",
@@ -380,7 +466,7 @@ fn successive(remove_initiator: bool) {
                 value => panic!("retired B retained Presence custody: {value:?}"),
             }
         }
-        return;
+        return None;
     }
     let (new_owner, _, second_command) = transfer(
         &f,
@@ -466,4 +552,5 @@ fn successive(remove_initiator: bool) {
             .unwrap(),
         2
     );
+    None
 }
