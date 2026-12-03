@@ -1,5 +1,5 @@
 //! Independent public SDK receivers sample actual PCMU, including while control is held.
-use super::{Duration, Instant, Value, decode_ulaw, sequence};
+use super::{decode_ulaw, sequence, Duration, Instant, Value};
 use connect_client::canonical::{PrivateNativeAudio, PublicNativeAudio};
 use serde_json::json;
 use std::{collections::BTreeSet, future::Future};
@@ -32,7 +32,7 @@ impl Audio {
             Self::External(peer) => peer.receive().await,
         }
     }
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         match self {
             Self::Public(peer) => peer.shutdown().await,
             Self::Private(peer) => peer.shutdown().await,
@@ -97,9 +97,16 @@ impl Programme {
         self.during(observer.shutdown()).await;
     }
 
-    pub(super) async fn disconnect_successor(&mut self) {
+    /// Initiate QUIC close immediately. Drain the endpoint after the test
+    /// releases the server's EOF checkpoint and verifies its retirement.
+    pub(super) fn close_successor(&mut self) -> Audio {
         let peer = self.peers[2].take().expect("second private candidate");
-        self.during(peer.shutdown()).await;
+        match &peer {
+            Audio::Private(candidate) => candidate.close(),
+            Audio::Public(candidate) => candidate.close(),
+            Audio::External(_) => panic!("stale candidate must own its local QUIC endpoint"),
+        }
+        peer
     }
 
     pub(super) fn attach_successor(&mut self, endpoint: Audio) {

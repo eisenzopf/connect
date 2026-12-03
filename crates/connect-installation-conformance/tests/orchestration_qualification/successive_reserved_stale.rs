@@ -10,9 +10,16 @@ const RESERVED: &str = "owned-handoff-reserved";
 pub(super) const PHYSICAL_CLOSED: &str = "observed-physical-eof-before-retirement";
 pub(super) const AWAITING_RETIREMENT: &str = "awaiting-candidate-retirement";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GateState {
+    Held,
+    Released,
+    TimedOut,
+}
+
 struct Checkpoint {
     entered: Notify,
-    released: Mutex<bool>,
+    state: Mutex<GateState>,
     release: Condvar,
 }
 
@@ -37,7 +44,7 @@ impl Barrier {
         let key = (record.to_owned(), phase);
         let checkpoint = Arc::new(Checkpoint {
             entered: Notify::new(),
-            released: Mutex::new(false),
+            state: Mutex::new(GateState::Held),
             release: Condvar::new(),
         });
         assert!(checkpoints()
@@ -51,19 +58,38 @@ impl Barrier {
     pub(super) async fn wait(&self) {
         tokio::time::timeout(Duration::from_secs(6), self.checkpoint.entered.notified())
             .await
-            .expect("the original handoff reached its requested reservation boundary");
+            .unwrap_or_else(|_| panic!("checkpoint {:?} was never reached", self.key));
     }
 
     pub(super) fn release(self) {
-        drop(self);
+        let observed = self.unpark();
+        assert!(
+            observed != GateState::TimedOut,
+            "test exceeded the hold for {:?}",
+            self.key
+        );
+    }
+
+    fn unpark(&self) -> GateState {
+        let mut state = self
+            .checkpoint
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prior = *state;
+        *state = GateState::Released;
+        self.checkpoint.release.notify_all();
+        prior
     }
 }
 
 impl Drop for Barrier {
     fn drop(&mut self) {
-        checkpoints().lock().unwrap().remove(&self.key);
-        *self.checkpoint.released.lock().unwrap() = true;
-        self.checkpoint.release.notify_all();
+        checkpoints()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+        self.unpark();
     }
 }
 
@@ -82,20 +108,28 @@ pub(super) fn observed(record: &str, phase: &str) {
         .cloned();
     if let Some(checkpoint) = checkpoint {
         checkpoint.entered.notify_one();
-        // The ordinary server's control worker is at a tracing checkpoint
-        // outside the physical turn. The bounded guard also releases on panic.
-        let (_released, timeout) = checkpoint
-            .release
-            .wait_timeout_while(
-                checkpoint.released.lock().unwrap(),
-                Duration::from_secs(15),
-                |released| !*released,
-            )
-            .unwrap_or_else(|e| e.into_inner());
-        assert!(
-            !timeout.timed_out(),
-            "the test did not release the handoff checkpoint"
-        );
+        // Seeing the exact waiter is enough. The EOF gate already holds the
+        // candidate's journal write, so the control worker can keep running.
+        if phase == AWAITING_RETIREMENT {
+            return;
+        }
+        // This synchronous subscriber may run on a Tokio I/O worker. Hand its
+        // scheduler off while this exact control task is parked. The watchdog
+        // records an expired hold for the driver without panicking in service code.
+        tokio::task::block_in_place(|| {
+            let (mut state, timeout) = checkpoint
+                .release
+                .wait_timeout_while(
+                    checkpoint.state.lock().unwrap_or_else(|e| e.into_inner()),
+                    Duration::from_secs(15),
+                    |current| *current == GateState::Held,
+                )
+                .unwrap_or_else(|e| e.into_inner());
+            if timeout.timed_out() && *state == GateState::Held {
+                *state = GateState::TimedOut;
+                eprintln!("qualification checkpoint timed out record={record} phase={phase}");
+            }
+        });
     }
 }
 
