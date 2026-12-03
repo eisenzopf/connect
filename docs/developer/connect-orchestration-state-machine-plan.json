@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 24,
+  "revision": 25,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "b21d7c580dca9d986da7f686fbefe16d4fa66cf459c1f82fc3f4c713f5d70411",
+  "html_sha256": "1fd15ca7651542b1b8ef3c6008d9572a2a63e413e4f10a168740bd748899c94a",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -143,7 +143,7 @@
       "owner": "/root/ephemeral_store",
       "reviewer": "/root/mac_fixture_readiness",
       "title": "COS-04 · Make authority changes exact and independent of packet processing",
-      "status": "proposed-not-started",
+      "status": "in-progress",
       "depends_on": [
         "COS-01",
         "COS-03"
@@ -349,7 +349,7 @@
       "title": "Minimum Core/Native receive-drain and publication primitives",
       "owner": "/root/mac_fixture_readiness",
       "reviewer": "/root/integration_audit",
-      "status": "proposed-not-started",
+      "status": "in-progress",
       "depends_on": [
         "COS-01",
         "COS-03"
@@ -7376,7 +7376,7 @@
       },
       {
         "task_id": "COS-04",
-        "stage": "not-started",
+        "stage": "reproduce",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/mac_fixture_readiness",
         "depends_on": [
@@ -7622,7 +7622,7 @@
       },
       {
         "task_id": "COS-07A",
-        "stage": "not-started",
+        "stage": "reproduce",
         "owner": "/root/mac_fixture_readiness",
         "reviewer": "/root/integration_audit",
         "depends_on": [
@@ -8778,7 +8778,7 @@
           "RA-F06",
           "RA-F07"
         ],
-        "stage": "specify",
+        "stage": "reproduce",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/mac_fixture_readiness",
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
@@ -8797,7 +8797,17 @@
         "oracle": "Fresh decoded markers continue on unaffected routes throughout each hold. Revocation before the cut denies activation; revocation after it withdraws exactly the affected generation. A late packet or notification cannot restore that authority.",
         "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut.",
         "dependency_review": "Use the COS-03 owned effect and the COS-02 reducer. Review each writer and its affected Session or participant generation before enabling admission.",
-        "attempts": [],
+        "attempts": [
+          {
+            "id": "COS04-before-owner-rewire-reducer",
+            "outcome": "pass",
+            "source_identity": "005a3471e358837eed838338d618b3d0bbd030dd",
+            "evidence_reference": "cos-02-reducer/.local/cos-04/baseline-reducer.log",
+            "output_sha256": "2eb672420ac454701e61645dc14ea471ed40627ce4ae3d87aaf2440abe29beac",
+            "command": "cargo test --locked --offline -p connect-orchestration",
+            "observed": "Mac arm64 baseline. All 16 named model traces passed within 35 component checks. This run precedes normal server wiring."
+          }
+        ],
         "causal_experiments": [],
         "review": null,
         "next_action": "Trace the normal signed Session/Observe path on the pinned integration build. Bind the reducer and effect completions to the tenant, Session and owner incarnation. Connect eligible Session commands and affected mutations to the same live owner. Preserve Conversation policy ownership and SQLite intent and receipt custody.",
@@ -8909,7 +8919,7 @@
           "CO-R044"
         ],
         "failure_ids": [],
-        "stage": "specify",
+        "stage": "reproduce",
         "owner": "/root/mac_fixture_readiness",
         "reviewer": "/root/integration_audit",
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
@@ -9196,8 +9206,8 @@
     "product_base": "725b8a5ea266bdc562a82aa018902c515758689c",
     "checker": "scripts/check-orchestration-start.py"
   },
-  "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 component-ready on 3121332f. Selected for the subsequent implementation and qualification tasks: Rust live Session authority, SQLite durable custody and selective post-commit participant views. The two signed pilot comparisons are reference measurements. Normal-build integration, Observer continuity qualification and production enablement are pending.",
+  "authorization_scope": "The owner authorized COS-04 production Session-owner wiring and focused Mac verification with parallel COS-07A media fixture work. The full matrix requires separate approval.",
+  "implementation_status": "COS-04 and COS-07A are active on the Mac. The baseline reducer passed all 16 reviewed scenarios. Store, Service and the signed external-server fixture are being wired. Integrated runtime evidence and independent review are pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
