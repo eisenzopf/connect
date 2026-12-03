@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 56,
+  "revision": 57,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9551,7 +9551,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The repeat failure now has a deterministic reproduction: publication refused the lost candidate, but the second original stayed Preparing with one reserved intent at attempt zero. The Store repair settles only that unstarted intent. All 57 Store custody and index checks passed. The signed Mac fixture now separates loss before reservation, loss after reservation, and a physical disconnect followed by delayed durable retirement. Their integrated results are pending. Both earlier process-death cases and signed cancellation passed. The full G6-058 matrix remains paused.",
+  "implementation_status": "The repeat failure now has a deterministic reproduction: publication refused the lost candidate, but the second original stayed Preparing with one reserved intent at attempt zero. The Store repair settles only that unstarted intent. All 57 Store checks and 54 Service checks passed on the Mac, including early and late retirement of the same physical candidate. The signed Mac fixture now separates loss before reservation, loss after reservation, and a physical disconnect followed by delayed durable retirement. Their integrated results are pending. Both earlier process-death cases and signed cancellation passed. The full G6-058 matrix remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
