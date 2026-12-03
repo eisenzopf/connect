@@ -88,14 +88,22 @@ cargo test --locked --offline -p connect-installation-conformance --test orchest
   -- --exact --test-threads=1
 ```
 
-To run the successful two-handoff control and the six fault cases together on the Mac, use the shared module-name prefix.
+To run the successful two-handoff control and the seven fault cases together on the Mac, use the shared module-name prefix.
 
 ```sh
 cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
   successive -- --test-threads=1 --nocapture
 ```
 
-The cancellation case submits the signed decision before reservation and then supplies late duplex. The stale-readiness checks wait for decoded duplex on the exact candidate, then force its loss before reservation, after reservation but before the first physical attempt, and while its durable retirement is delayed. They check physical attempt counts and preserve the identity and state of any reserved intent. The two interruption cases kill a child listener before any handoff effect or after receivers prove the physical switch and before durable settlement. Two signed endpoints live in the parent and probe the old QUIC connections across listener death and restart. Each test records receiver measurements and recovers operations through fresh signed clients.
+The cancellation case submits the signed decision before reservation and then supplies late duplex. The stale-readiness checks wait for decoded duplex on the exact candidate, then force its loss before reservation, after reservation but before the first physical attempt, and while its durable retirement is delayed. They check physical attempt counts and preserve the identity and state of any reserved intent. The three interruption cases kill a child listener before any handoff effect, after the physical switch but before it is recorded, and after its observation commits but before the Session roles are projected. Two signed endpoints in the surviving process probe the old QUIC connections across listener death and restart. Fresh signed clients restore and resubmit the original. An independent journal reader checks the recorded effect, observation digest, role epochs and completion events. A per-operation counter in each server process checks physical publication.
+
+To run only the recorded-switch case on the Mac, first run `scripts/prepare-dependencies.sh`, then run
+
+```sh
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion \
+  -- --exact --test-threads=1 --nocapture
+```
 
 Omit the selector and `--exact` to run the full signed native fixture serially. G6-058 has a separate transport matrix runner.
 

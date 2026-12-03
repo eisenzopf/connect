@@ -67,9 +67,13 @@ lost runtime, startup fails the unreserved original with `runtime-interrupted`
 and zero effects. It finds eligible originals through a partial index and checks
 the previous consultation's runtime. If media switched before the process
 recorded the physical outcome, recovery reports `Unknown` on the original and
-its single started effect. Replaying that command does not publish a second
-time. Media on the lost server's QUIC connections requires new transport
-establishment after the restart.
+its single started effect. If the Store recorded the switch before the
+process died, the same effect stays `Confirmed` with its original attempt
+and causal observation. The SDK reports the overall handoff as `Unknown`
+because the Session role projection still lacked a completion record. An
+exact signed replay returns that original. The new server leaves the
+historical cut and the last committed roles intact. Media on the lost
+server's QUIC connections requires new transport establishment after restart.
 
 For the SQLite execution path, a three-connection QUIC audio Session/Observe
 handoff carries scope names from its planning read into reservation. In the

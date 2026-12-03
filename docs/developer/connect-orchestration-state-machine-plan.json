@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 60,
+  "revision": 61,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9617,7 +9617,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The next COS-05 Mac check targets the interval after the Store commits the physical switch observation and before it projects the roles and completes the second handoff. The expected recovery is the same original with an Unknown operation and one Confirmed effect. The check will independently read the committed observation, probe both QUIC peers across process death, and submit the same signed command after restart. The previous six fault cases passed in two complete 13-case runs. The full G6-058 matrix is paused.",
+  "implementation_status": "The focused Mac check passed on 7030e167 in 10.97 seconds. At the kill the second original was Preparing with one Confirmed switch. Fresh signed recovery returned Unknown at revision 4, and replay kept revision 4 with zero new switches. The receiver decoded 12/12 before the kill, 0/12 during the outage, and 0/12 on the old connection after restart. Ten Store controls passed. The two full signed native qualification repeats are in progress. G6-058 is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
