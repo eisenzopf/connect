@@ -874,6 +874,12 @@ impl Runtime {
             })
         })
         .await?;
+        tracing::debug!(
+            target: "connect_service::canonical_handoff",
+            record = receipt.record_id(),
+            phase = "applied-recorded-pending-completion",
+            "Recorded the native switch before projecting its roles"
+        );
         let complete = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();
