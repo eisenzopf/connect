@@ -2,9 +2,9 @@
 use super::*;
 use crate::canonical_native_connections::cleanup::pcmu_marker::decode_ulaw;
 use futures_util::FutureExt;
-use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+use rvoip_uctp::substrate::{RtpDatagram, RtpMediaPayload, pack_rtp_datagram, unpack_rtp_datagram};
 use std::future::Future;
-use std::panic::{resume_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -129,6 +129,62 @@ struct Received {
     at: Instant,
 }
 
+fn audiences(source: usize, receiver: usize) -> (bool, bool) {
+    let private = matches!((source, receiver), (PA, CA) | (CA, PA));
+    let public = matches!(
+        (source, receiver),
+        (RA, CA) | (CA, RA) | (RA, PA) | (CA, PA)
+    );
+    (private, public)
+}
+
+// A receive before the first Core entry certainly predates publication. A send
+// after confirmed publication certainly postdates it. The interval inside the
+// adapter call and the arrival time of buffered old media admit no stronger claim.
+fn permitted_observation(
+    route: (bool, bool),
+    sent: Instant,
+    received: Instant,
+    first_enter: Option<Instant>,
+    published: Option<Instant>,
+) -> bool {
+    let (private, public) = route;
+    (private || public)
+        && (private || !first_enter.is_some_and(|enter| received < enter))
+        && (public || !published.is_some_and(|cut| sent > cut))
+}
+
+#[test]
+fn pilot_audience_requires_closed_consultation_until_first_physical_entry() {
+    let start = Instant::now();
+    let enter = start + Duration::from_millis(10);
+    let cut = start + Duration::from_millis(12);
+    let after = cut + Duration::from_millis(1);
+    let permitted = |source, receiver, sent, received| {
+        permitted_observation(
+            audiences(source, receiver),
+            sent,
+            received,
+            Some(enter),
+            Some(cut),
+        )
+    };
+    for (source, receiver) in [(RA, CA), (CA, RA), (RA, PA)] {
+        assert!(!permitted(
+            source,
+            receiver,
+            start,
+            enter - Duration::from_micros(1)
+        ));
+        assert!(permitted(source, receiver, start, enter));
+        assert!(permitted(source, receiver, after, after));
+    }
+    assert!(permitted(CA, PA, start, start));
+    assert!(permitted(PA, CA, start, after));
+    assert!(!permitted(PA, CA, after, after));
+    assert!(!permitted(PA, RA, start, after));
+}
+
 struct Capture {
     start: Instant,
     sent: Vec<[Instant; 3]>,
@@ -201,15 +257,24 @@ impl Capture {
 
     fn report(&self, pilot: &PilotRun) {
         let submit = pilot.mark_instant("sdk_submit");
+        let entered = pilot.mark_instant("physical_enter");
         let published = pilot.mark_instant("physical_published");
         let us = |at: Instant| at.duration_since(self.start).as_micros() as u64;
         let mut legs = Vec::new();
         let mut audience_violations = 0;
-        let mut evidence_complete = submit.is_some() && published.is_some();
+        let boundaries_observed = matches!((submit, entered, published),
+            (Some(start), Some(enter), Some(cut)) if start <= enter && enter <= cut);
+        let mut evidence_complete = boundaries_observed;
+        let mut public_only_before_first_enter = 0;
         for (source, source_name) in NAMES.iter().enumerate() {
             for (receiver, receiver_name) in NAMES.iter().enumerate() {
                 let mut seen = std::collections::BTreeSet::new();
                 let mut duplicate = 0;
+                let route = audiences(source, receiver);
+                let mut first_receive = None;
+                let mut last_receive = None;
+                let mut before_first_enter = 0;
+                let mut public_only_pre_enter = 0;
                 let mut gaps = Vec::new();
                 let mut previous: Option<Instant> = None;
                 let mut before_cut = None;
@@ -223,15 +288,22 @@ impl Capture {
                     .iter()
                     .filter(|m| m.source == source && m.receiver == receiver)
                 {
+                    first_receive.get_or_insert(mark.at);
+                    last_receive = Some(mark.at);
+                    let sent = self.sent[mark.ordinal][source];
+                    if entered.is_some_and(|enter| mark.at < enter) {
+                        before_first_enter += 1;
+                        if !route.0 && route.1 {
+                            public_only_pre_enter += 1;
+                        }
+                    }
+                    if !permitted_observation(route, sent, mark.at, entered, published) {
+                        audience_violations += 1;
+                    }
                     if !seen.insert(mark.ordinal) {
                         duplicate += 1;
                         continue;
                     }
-                    let private = (source, receiver) == (PA, CA) || (source, receiver) == (CA, PA);
-                    let public = matches!(
-                        (source, receiver),
-                        (RA, CA) | (CA, RA) | (RA, PA) | (CA, PA)
-                    );
                     let before_submit = submit.is_some_and(|s| mark.at < s);
                     let sent_after_cut =
                         published.is_some_and(|s| self.sent[mark.ordinal][source] > s);
@@ -246,12 +318,6 @@ impl Capture {
                     }
                     pre_submit += usize::from(before_submit);
                     post_cut_submissions += usize::from(sent_after_cut);
-                    if (!private && !public)
-                        || (before_submit && !private)
-                        || (sent_after_cut && !public)
-                    {
-                        audience_violations += 1;
-                    }
                     if let Some(prev) = previous {
                         gaps.push(mark.at.duration_since(prev).as_micros() as u64);
                     }
@@ -271,9 +337,13 @@ impl Capture {
                 ) {
                     evidence_complete &= post_cut_submissions > 0;
                 }
+                public_only_before_first_enter += public_only_pre_enter;
                 legs.push(json!({
                     "source": source_name, "receiver": receiver_name,
                     "distinct_decoded":seen.len(), "duplicate_markers":duplicate,
+                    "first_receive_us":first_receive.map(us), "last_receive_us":last_receive.map(us),
+                    "all_observations_before_first_enter":before_first_enter,
+                    "public_only_observations_before_first_enter":public_only_pre_enter,
                     "received_before_sdk_submit":pre_submit,
                     "submitted_after_physical_publication_and_decoded":post_cut_submissions,
                     "submitted_at_or_before_cut_received_after_cut":delayed_at_receiver,
@@ -291,13 +361,14 @@ impl Capture {
                 "clock":"local monotonic receiver observation", "interval_ms":20,
                 "submitted_quanta_per_source":self.sent.len(),"received_datagrams":self.datagrams,
                 "unmarked_datagrams":self.unmarked, "sdk_submit_us":submit.map(us),
-                "physical_publication_us":published.map(us), "legs":legs,
+                "first_physical_enter_us":entered.map(us), "physical_publication_us":published.map(us),
+                "public_only_observations_before_first_enter":public_only_before_first_enter, "legs":legs,
                 "audience_violations":audience_violations, "required_legs_observed":evidence_complete,
             })
         );
         // Finish independent receipt, role and cleanup checks for this same
         // physical handoff even when the media observations are incomplete.
-        if audience_violations == 0 {
+        if audience_violations == 0 && boundaries_observed {
             connect_store::native_handoff_pilot_for_test::mark("observed_audiences_valid");
         }
         if evidence_complete {
