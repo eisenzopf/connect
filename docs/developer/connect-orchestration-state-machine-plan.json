@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 25,
+  "revision": 26,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -7376,7 +7376,7 @@
       },
       {
         "task_id": "COS-04",
-        "stage": "reproduce",
+        "stage": "implement",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/mac_fixture_readiness",
         "depends_on": [
@@ -7622,7 +7622,7 @@
       },
       {
         "task_id": "COS-07A",
-        "stage": "reproduce",
+        "stage": "implement",
         "owner": "/root/mac_fixture_readiness",
         "reviewer": "/root/integration_audit",
         "depends_on": [
@@ -8778,7 +8778,7 @@
           "RA-F06",
           "RA-F07"
         ],
-        "stage": "reproduce",
+        "stage": "implement",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/mac_fixture_readiness",
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
@@ -8806,6 +8806,15 @@
             "output_sha256": "2eb672420ac454701e61645dc14ea471ed40627ce4ae3d87aaf2440abe29beac",
             "command": "cargo test --locked --offline -p connect-orchestration",
             "observed": "Mac arm64 baseline. All 16 named model traces passed within 35 component checks. This run precedes normal server wiring."
+          },
+          {
+            "id": "COS04-initial-store-controls",
+            "outcome": "pass",
+            "source_identity": "Exploratory local working tree based on 005a3471; store test executable 6f3e20097cba08e5. A frozen candidate repeat is required.",
+            "evidence_reference": "cos-02-reducer/.local/cos-04/store-wip.log",
+            "output_sha256": "d138162626a4ca5bc3333a3811e987fc6ad045f97f311ac019374ea35cf3eebb",
+            "command": "cargo test --locked --offline -p connect-store --lib native_session_owner",
+            "observed": "Three local component checks passed. The original admitted before enrollment remains on SQLite and replay/cancel retains one original. This is an early Store result."
           }
         ],
         "causal_experiments": [],
@@ -8919,7 +8928,7 @@
           "CO-R044"
         ],
         "failure_ids": [],
-        "stage": "reproduce",
+        "stage": "implement",
         "owner": "/root/mac_fixture_readiness",
         "reviewer": "/root/integration_audit",
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
@@ -9207,7 +9216,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner authorized COS-04 production Session-owner wiring and focused Mac verification with parallel COS-07A media fixture work. The full matrix requires separate approval.",
-  "implementation_status": "COS-04 and COS-07A are active on the Mac. The baseline reducer passed all 16 reviewed scenarios. Store, Service and the signed external-server fixture are being wired. Integrated runtime evidence and independent review are pending.",
+  "implementation_status": "COS-04 production wiring is in progress. Three early Store checks passed for affected writer keys, preservation of an admitted SQLite original, and duplicate/cancel handling. COS-07A has a signed three-peer fixture under construction. Its listener uses ordinary server dependencies and its handoff starts at public consultation completion. Integrated continuity and rollback are awaiting local proof.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
