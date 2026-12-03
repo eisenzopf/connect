@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 73,
+  "revision": 74,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9462,6 +9462,60 @@
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
             "observed": "The promotion probe passed in both directions. Later the private-return fixture expected silence on the prepared candidate and observed a non-silent RTP payload. That assertion did not identify the source of the samples.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1"
+          },
+          {
+            "id": "COS05-observer-fence-sip-historical",
+            "outcome": "unexpected-failure",
+            "source_identity": "005a3471e358837eed838338d618b3d0bbd030dd",
+            "output_sha256": "947e680913984b4520d945f0df42156975aa3a1adf99e6d49f0e0e467da494cc",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "A build preceding the Observer fix restored two-way phone audio, then observed non-silent audio at the private candidate. Its build used an additional test-support feature.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-observer-fence-sip-enrollment-unit",
+            "outcome": "pass",
+            "source_identity": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+            "output_sha256": "bbabe4e8f783a6df07f030f68ca4bafeb11349104730c447ddab80b8a10e2a64",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "A confirmed role transition forces one new route enrollment with the selection generation held constant. A pending projection or a repeated observation of the same role does not trigger another.",
+            "command": "cargo test --locked --offline -p connect-service --lib canonical_media::route_enrollment::role_enrollment_tests::sip_role_cycle_invalidates_enrollment_at_the_confirmed_role_even_with_unchanged_selection -- --exact --test-threads=1"
+          },
+          {
+            "id": "COS05-observer-fence-sip-repair-initial",
+            "outcome": "pass",
+            "source_identity": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+            "output_sha256": "c4818bfcac20aaed1c6a248a92806b401cf537e44dba42b44eedd360a213d074",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Local SIP and native participants exchanged marked audio on an initial telephone invitation.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::initial::production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-observer-fence-sip-repair-role-1",
+            "outcome": "unexpected-failure",
+            "source_identity": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+            "output_sha256": "253c2b81a2d3d583e03deb4afeadbf250578bf383833e6f786f4d295fb764b38",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "After promotion the receiver decoded 28 sip-to-native markers and 90 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-observer-fence-sip-repair-role-2",
+            "outcome": "unexpected-failure",
+            "source_identity": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+            "output_sha256": "dc0790fb003be545ac6b0cd7002cfa8abc4d5da180d63b39a4c272251dfdc843",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "After promotion the receiver decoded 28 sip-to-native markers and 88 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-observer-fence-sip-repair-role-3",
+            "outcome": "unexpected-failure",
+            "source_identity": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+            "output_sha256": "f1c3cd1d07ecd241174c7806f1237aeb7a34d9164dd41de67dca28f32b910364",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "After promotion the receiver decoded 27 sip-to-native markers and 75 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           }
         ],
         "causal_experiments": [],
@@ -9905,7 +9959,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. A separate local SIP/native invitation passed. One longer telephone run lost SIP publication after promotion to speaker. Its repeat passed promotion but failed a later private-return silence assertion; the payload source is unverified. The five signed native results stand.",
+  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. The supplemental SIP invitation passed. After the phone role fix, all three local role cycles restored two-way audio on promotion to speaker. All three subsequently failed on the native return when a private candidate received non-silent audio. The same assertion failed on an older build. The captured evidence does not identify the sender of that audio. The complete SIP return check remains open.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

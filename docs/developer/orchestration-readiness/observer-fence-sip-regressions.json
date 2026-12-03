@@ -61,5 +61,323 @@
       "sha256": "01a603b5faaeeff10c2f1ec3721c44dd9c285ebdeed6c3c7444526bef82fd308"
     }
   ],
-  "fixture_source": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone"
+  "fixture_source": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone",
+  "historical_comparison": {
+    "format": "connect-sip-role-historical-comparison/1",
+    "host": "macOS arm64",
+    "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+    "source": "005a3471e358837eed838338d618b3d0bbd030dd",
+    "binary_sha256": "5cfdb98f41439ea8b82104f956345a08cb2223c99a7a936d7eff8706ef740227",
+    "raw_log_sha256": "947e680913984b4520d945f0df42156975aa3a1adf99e6d49f0e0e467da494cc",
+    "snapshot_reference": "docs/developer/orchestration-readiness/native-selective-update-comparison.json",
+    "cargo_features": [
+      "cli",
+      "default",
+      "test-support"
+    ],
+    "aggregate": {
+      "passed": 0,
+      "failed": 1,
+      "ignored": 0,
+      "filtered": 522,
+      "elapsed_seconds": 32.67
+    },
+    "decoded_markers": {
+      "telephone-after-compound-move": {
+        "sip-to-native": 28,
+        "native-to-sip": 98
+      },
+      "telephone-speaker-restored-by-durable-role": {
+        "sip-to-native": 26,
+        "native-to-sip": 80
+      }
+    },
+    "primary_failure": {
+      "file": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs",
+      "line": 406,
+      "column": 17,
+      "stage": "native return private preparation after the second Observer role change",
+      "predicate": "every received private PCMU payload byte is 0xff or 0x7f",
+      "observation": "A private candidate received at least one payload containing a different byte. The log does not identify the source of the payload.",
+      "later_native_return_completed": false
+    },
+    "comparison": {
+      "source": "c67655704780979f0b7a5bc2bac459c349157757",
+      "binary_sha256": "0128080ecfa2e34302edde579a9dd9794d6cca03b3aba55c9db2f3dd8965c41a",
+      "cargo_features": [
+        "cli",
+        "default"
+      ],
+      "same_selector": true,
+      "historical_source_precedes_publication_fence": true,
+      "feature_matched": false,
+      "interpretation": "Both SIP directions delivered marked audio after speaker restoration on the earlier build. The later private-payload assertion also failed on that build. Its audio source and authorization cannot be identified from this historical output."
+    },
+    "matrix_executed": false
+  },
+  "role_enrollment_repair": {
+    "source": "61fc48bb3a0d0193d892464b69ceb33e9afbbeba",
+    "source_tree": "7e642276414debf95acb59ec6f77f8b0c9912216",
+    "macos": "26.6.2",
+    "architecture": "arm64",
+    "binary_sha256": "edd216737519d7a96a2fffea1c13dcb5000ba5f3bd2a4d8fe305ab0f6db03925",
+    "build_trace_sha256": "a5d9b70cf7744bf319917a4ccadd6f3a5e7f8790ab944fa172f0ad9982f68392",
+    "features": {
+      "rvoip_core": [
+        "default",
+        "identity",
+        "media",
+        "opus",
+        "rtp",
+        "sip",
+        "test-support",
+        "uctp",
+        "vcon"
+      ],
+      "connect_store": [
+        "test-support"
+      ],
+      "connect_client": [
+        "test-support"
+      ],
+      "connect_service": [
+        "test-support"
+      ],
+      "connect_server": [
+        "cli",
+        "default"
+      ],
+      "gate6_canonical_runtime": [
+        "cli",
+        "default"
+      ]
+    },
+    "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+    "change": "The replacement phone waits for the control plane to project the committed speaker role, then enrolls the newly eligible routes even if another connection projected that role and the subscription selections did not change.",
+    "unit": {
+      "selector": "canonical_media::route_enrollment::role_enrollment_tests::sip_role_cycle_invalidates_enrollment_at_the_confirmed_role_even_with_unchanged_selection",
+      "passed": 1,
+      "output_sha256": "bbabe4e8f783a6df07f030f68ca4bafeb11349104730c447ddab80b8a10e2a64",
+      "observation": "A confirmed role transition forces one new route enrollment with the selection generation held constant. A pending projection or a repeated observation of the same role does not trigger another."
+    },
+    "trials": [
+      {
+        "label": "initial",
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::initial::production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "seconds": 6.14,
+        "direction_counters": [
+          {
+            "stage": "initial-public-native-duplex",
+            "direction": "sip-to-native",
+            "marked": 29
+          },
+          {
+            "stage": "initial-public-native-duplex",
+            "direction": "native-to-sip",
+            "marked": 73
+          }
+        ],
+        "output_sha256": "c4818bfcac20aaed1c6a248a92806b401cf537e44dba42b44eedd360a213d074",
+        "sibling_audio_after_each_role_change": [],
+        "first_assertion": null,
+        "finding": "Local SIP and native participants exchanged marked audio on an initial telephone invitation."
+      },
+      {
+        "label": "role-1",
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+        "passed": 0,
+        "failed": 1,
+        "ignored": 0,
+        "seconds": 29.42,
+        "direction_counters": [
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "sip-to-native",
+            "marked": 28
+          },
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "native-to-sip",
+            "marked": 95
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "sip-to-native",
+            "marked": 28
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "native-to-sip",
+            "marked": 90
+          }
+        ],
+        "output_sha256": "253c2b81a2d3d583e03deb4afeadbf250578bf383833e6f786f4d295fb764b38",
+        "sibling_audio_after_each_role_change": [
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [
+              0
+            ],
+            "marked_per_native_receiver": [
+              100,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          }
+        ],
+        "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:406:17",
+        "finding": "After promotion the receiver decoded 28 sip-to-native markers and 90 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker."
+      },
+      {
+        "label": "role-2",
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+        "passed": 0,
+        "failed": 1,
+        "ignored": 0,
+        "seconds": 29.74,
+        "direction_counters": [
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "sip-to-native",
+            "marked": 29
+          },
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "native-to-sip",
+            "marked": 72
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "sip-to-native",
+            "marked": 28
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "native-to-sip",
+            "marked": 88
+          }
+        ],
+        "output_sha256": "dc0790fb003be545ac6b0cd7002cfa8abc4d5da180d63b39a4c272251dfdc843",
+        "sibling_audio_after_each_role_change": [
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [
+              0
+            ],
+            "marked_per_native_receiver": [
+              75,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          }
+        ],
+        "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:406:17",
+        "finding": "After promotion the receiver decoded 28 sip-to-native markers and 88 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker."
+      },
+      {
+        "label": "role-3",
+        "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+        "passed": 0,
+        "failed": 1,
+        "ignored": 0,
+        "seconds": 29.74,
+        "direction_counters": [
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "sip-to-native",
+            "marked": 30
+          },
+          {
+            "stage": "telephone-after-compound-move",
+            "direction": "native-to-sip",
+            "marked": 100
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "sip-to-native",
+            "marked": 27
+          },
+          {
+            "stage": "telephone-speaker-restored-by-durable-role",
+            "direction": "native-to-sip",
+            "marked": 75
+          }
+        ],
+        "output_sha256": "f1c3cd1d07ecd241174c7806f1237aeb7a34d9164dd41de67dca28f32b910364",
+        "sibling_audio_after_each_role_change": [
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [
+              0
+            ],
+            "marked_per_native_receiver": [
+              99,
+              0,
+              0
+            ],
+            "sent": 100
+          },
+          {
+            "permitted_peer_indices": [],
+            "marked_per_native_receiver": [
+              0,
+              0,
+              0
+            ],
+            "sent": 100
+          }
+        ],
+        "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:406:17",
+        "finding": "After promotion the receiver decoded 27 sip-to-native markers and 75 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker."
+      }
+    ],
+    "interpretation": "The supplemental SIP invitation passed. After the phone role fix, all three local role cycles restored two-way audio on promotion to speaker. All three subsequently failed on the native return when a private candidate received non-silent audio. The same assertion failed on an older build. The captured evidence does not identify the sender of that audio. The complete SIP return check remains open."
+  }
 }
