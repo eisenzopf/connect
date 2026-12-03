@@ -124,7 +124,7 @@ pub(in super::super) async fn exercise(
     );
     let revision = session.refresh(options()).await.unwrap().topology_revision;
     let streams = [&r.stream, &b.stream, &d.stream];
-    let active_before = media::committed_observer_phase(streams, 0).await;
+    let active_before = media::committed_observer_phase(streams, 0, Instant::now()).await;
     let operation = session
         .update(
             sdk::SessionUpdate::RoleChange {
@@ -139,8 +139,7 @@ pub(in super::super) async fn exercise(
     let acknowledged = Instant::now();
     // Start sending new markers as soon as the signed update returns; waiting
     // for a subsequent status or snapshot read here would hide a propagation gap.
-    let probe_delay_us = acknowledged.elapsed().as_micros();
-    let active_after = media::committed_observer_phase(streams, 1).await;
+    let active_after = media::committed_observer_phase(streams, 1, acknowledged).await;
     let result = operation.wait(options()).await.unwrap();
     assert_eq!(result.snapshot.state, sdk::OperationState::Completed);
     assert_eq!(result.snapshot.key.operation_id.as_str(), DEMOTE);
@@ -160,7 +159,7 @@ pub(in super::super) async fn exercise(
     let role_commit = json!({"logical_operation_id":DEMOTE,"record_id":record.as_str(),"state":result.snapshot.state,
         "signer_identity":signer.identity_id,"scope":"session.update","conversation":room,"session":SID,
         "topology_before":revision.get(),"topology_after":updated_revision.get(),"signed_before":before,"signed_after":after,
-        "durable_after":projection["outgoing"],"update_return_to_probe_start_us":probe_delay_us});
+        "durable_after":projection["outgoing"],"update_return_to_first_publish_attempt_ms":active_after["outgoing_attempt_ms_since_phase_start"][0]});
     let active_id = b.connection.id().as_str().to_owned();
     let active_peer = b.evidence.clone();
     b.client.close(options()).await.unwrap();
@@ -215,7 +214,8 @@ pub(in super::super) async fn exercise(
         subscriptions.push(selection);
     }
     let reconnected_after =
-        media::committed_observer_phase([&r.stream, &fresh.stream, &d.stream], 2).await;
+        media::committed_observer_phase([&r.stream, &fresh.stream, &d.stream], 2, Instant::now())
+            .await;
     let final_role = appearance(&mut witness, room, pid).await;
     assert_eq!(final_role, after);
     let proof = json!({"role_commit":role_commit,"active_before":active_before,"active_after":active_after,"reconnected_after":reconnected_after,
@@ -231,6 +231,17 @@ pub(in super::super) async fn exercise(
 }
 
 pub(in super::super) fn assert_policy(proof: &Value) {
+    // A transport failure or stale selection cannot stand in for a policy denial.
+    for outcome in std::iter::once(&proof["fresh_sendrecv_offer_refusal"])
+        .chain(proof["subscriptions"].as_array().unwrap())
+    {
+        if let Some(problem) = outcome.get("problem") {
+            assert!(
+                problem["reason"] == "forbidden" || problem["code"] == "forbidden",
+                "unrelated refusal leaves the probe inconclusive: {outcome}"
+            );
+        }
+    }
     for phase in [&proof["active_after"], &proof["reconnected_after"]] {
         let counts = &phase["distinct_decoded_by_source_and_receiver"];
         assert_eq!(counts[1][0], 0, "retained decoded committed Observer");

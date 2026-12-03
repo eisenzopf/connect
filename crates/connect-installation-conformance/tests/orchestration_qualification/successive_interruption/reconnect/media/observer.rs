@@ -13,6 +13,7 @@ const PHASE_TICKS: usize = OUTGOING_TICKS + 13;
 pub(in super::super) async fn committed_observer_phase(
     streams: [&sdk::Stream; 3],
     phase: usize,
+    started: Instant,
 ) -> Value {
     assert!(phase < 3);
     let base = FIRST + phase * PHASE_TICKS;
@@ -22,7 +23,6 @@ pub(in super::super) async fn committed_observer_phase(
     let mut outgoing_locally_queued = 0;
     let mut outgoing_submit_errors = BTreeMap::<String, usize>::new();
     let mut outgoing_receive_error = None;
-    let started = Instant::now();
     let mut outgoing_attempt_ms = [0u64; OUTGOING_TICKS];
     // For each receiver, first and last in-band B arrivals (ordinal, elapsed ms).
     let mut outgoing_arrivals = [[None; 2]; 3];
