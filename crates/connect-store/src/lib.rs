@@ -33,8 +33,6 @@ mod installation_ownership;
 mod media_authorization;
 #[cfg(feature = "test-support")]
 pub mod native_handoff_pilot_for_test;
-mod installation_ownership;
-mod media_authorization;
 pub use installation_ownership::{
     InstallationOwnership, ProviderWorkerOwnership, RuntimeRetirementSignal,
 };
