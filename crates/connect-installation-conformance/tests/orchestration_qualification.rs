@@ -51,6 +51,8 @@ mod setup;
 mod handoff;
 #[path = "orchestration_qualification/successive.rs"]
 mod successive;
+#[path = "orchestration_qualification/successive_cancel.rs"]
+mod successive_cancel;
 #[path = "orchestration_qualification/sibling_sessions.rs"]
 mod sibling_sessions;
 

@@ -1,5 +1,5 @@
 //! Recover two original operations across a change of speaker in the same live Session.
-use super::handoff::{Handoff, installed, original};
+use super::handoff::{installed, original, Handoff};
 use super::*;
 
 const PUBLIC: &[(usize, usize)] = &[(0, 1), (0, 2), (2, 0), (2, 1)];
@@ -20,16 +20,44 @@ async fn topology(config: &CanonicalClientConfig, room: &str) -> u64 {
     revision
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connection() {
+/// In this state the second consultation has installed its private route. The
+/// handoff has an original record, but the candidate lacks reverse audio.
+/// Each challenge starts with these same physical peers and measured routes.
+pub(super) struct PendingHandoff {
+    pub(super) fixture: setup::Consultation,
+    pub(super) first: Handoff,
+    pub(super) next: Handoff,
+    pub(super) first_input: HandoffInput,
+    pub(super) input: HandoffInput,
+    pub(super) first_ref: Value,
+    pub(super) second_ref: Value,
+    pub(super) first_original: String,
+    pub(super) second_original: String,
+    pub(super) credential: String,
+    pub(super) successor: std::sync::Arc<connect_store::NativeSessionOwner>,
+    caller: CanonicalClient,
+    recipient: CanonicalClient,
+    evidence: Value,
+}
+
+impl PendingHandoff {
+    pub(super) async fn shutdown(self) {
+        self.caller.shutdown().await.unwrap();
+        self.recipient.shutdown().await.unwrap();
+        self.fixture.owner.shutdown().await.unwrap();
+        self.fixture.incoming_control.shutdown().await.unwrap();
+        self.fixture.programme.shutdown().await;
+    }
+}
+
+pub(super) async fn prepare(f: &Fixture) -> PendingHandoff {
     let counters = planner::observe();
-    let f = Fixture::with_native_handoff_profile(true).await;
-    let mut fixture = setup::open(&f, Instant::now()).await;
+    let mut fixture = setup::open(f, Instant::now()).await;
     let first = Handoff::new(setup::FIRST, &fixture);
     let audio = &mut fixture.programme;
     assert_eq!(audio.connection_ids(), setup::FIRST.connections.map(Some));
     let first_input = audio.during(first.input()).await;
-    let first_owner = audio.during(installed(&f, setup::FIRST)).await;
+    let first_owner = audio.during(installed(f, setup::FIRST)).await;
     let first_ref = audio.during(first.submit(first_input.clone())).await;
     let first_original = audio.during(first.recover(first_ref.clone())).await;
     counters.counts(&first_original).verify_rust();
@@ -67,7 +95,7 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
     let room = &fixture.conversation;
     let (candidate, endpoint, incoming_pid) = audio
         .during(setup::consultant(
-            &f,
+            f,
             &fixture.admin,
             &mut fixture.owner,
             room,
@@ -76,9 +104,11 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         ))
         .await;
     let mut grant = setup::media_grant();
-    grant.operations.push("session.consult".into());
+    grant
+        .operations
+        .extend(["session.consult".into(), "operation.cancel".into()]);
     let controller = identities::party_with_scope(
-        &f,
+        f,
         &fixture.candidate.identity_id,
         912,
         vec!["audio".into()],
@@ -129,7 +159,7 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         .authenticate(&controller.credential)
         .unwrap()
         .credential_id;
-    let waiting = original(&f, &second_signer, setup::SUCCESSOR.consult);
+    let waiting = original(f, &second_signer, setup::SUCCESSOR.consult);
     assert_eq!(waiting.state, OperationState::Accepted);
     assert!(waiting.effects.is_empty());
     let preparing = audio.range(Duration::from_millis(500)).await;
@@ -138,7 +168,7 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         &preparing,
         &[(0, 1), (1, 0)],
     );
-    let still_waiting = original(&f, &second_signer, setup::SUCCESSOR.consult);
+    let still_waiting = original(f, &second_signer, setup::SUCCESSOR.consult);
     assert_eq!(still_waiting.record_id, waiting.record_id);
     assert_eq!(still_waiting.state, OperationState::Accepted);
     assert!(still_waiting.effects.is_empty());
@@ -153,7 +183,7 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
     audio.set_outgoing_silent(true);
     let (leg, consult_record, offer, credential) = audio
         .during(setup::attach_consultant(
-            &f,
+            f,
             setup::SUCCESSOR,
             &controller,
             &mut caller,
@@ -222,8 +252,8 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         "successor reused an old physical leg"
     );
 
-    let second_ref = audio.during(next.submit(input)).await;
-    let pending = original(&f, &credential, next.scene.handoff);
+    let second_ref = audio.during(next.submit(input.clone())).await;
+    let pending = original(f, &credential, next.scene.handoff);
     assert_eq!(pending.state, OperationState::Accepted);
     assert!(pending.effects.is_empty());
     audio
@@ -240,15 +270,55 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         &private,
         &[(2, 1)],
     );
-    let held = original(&f, &credential, next.scene.handoff);
+    let held = original(f, &credential, next.scene.handoff);
     assert_eq!(held.record_id, pending.record_id);
     assert_eq!(held.state, OperationState::Accepted);
     assert!(held.effects.is_empty() && !successor.published());
 
+    let evidence = json!({
+        "session": SID, "room":room, "first_original":first_original, "second_original":held.record_id,
+        "first_consultation":first.consult_record,"second_consultation":next.consult_record,
+        "consultation_predecessors":predecessors,
+        "first_owner":first_owner.incarnation(),"second_owner":successor.incarnation(),
+        "first_runtime_connections":old_connections,"second_runtime_connections":new_connections,
+        "first_public":audio.receipt("first_public",&first_public),
+        "incumbent":audio.receipt("incumbent", &incumbent),
+        "before_consultation":audio.receipt("before_consultation",&up_to_consult),
+        "incumbent_while_consultation_waits":audio.receipt("pending_consultation",&preparing),
+        "second_private_held":audio.receipt("second_private_held",&private)
+    });
+    PendingHandoff {
+        fixture,
+        first,
+        next,
+        first_input,
+        input,
+        first_ref,
+        second_ref,
+        first_original,
+        second_original: held.record_id,
+        credential,
+        successor,
+        caller,
+        recipient,
+        evidence,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connection() {
+    let f = Fixture::with_native_handoff_profile(true).await;
+    let mut h = prepare(&f).await;
+    let audio = &mut h.fixture.programme;
+    let first = &h.first;
+    let next = &h.next;
+    let successor = &h.successor;
+    let first_original = &h.first_original;
+    let counters = planner::observe();
     audio.set_outgoing_silent(false);
-    let second_original = audio.during(next.recover(second_ref.clone())).await;
-    assert_eq!(second_original, pending.record_id);
-    assert_ne!(first_original, second_original);
+    let second_original = audio.during(next.recover(h.second_ref.clone())).await;
+    assert_eq!(second_original, h.second_original);
+    assert_ne!(first_original, &second_original);
     assert!(successor.published());
     assert_eq!(
         successor.presence_role(next.scene.connections[1]),
@@ -258,18 +328,18 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
 
     // An exact SDK resubmission and fresh-client recovery of both originals
     // must leave the newer physical audience, generation and effect intact.
-    let replay_ref = audio.during(first.submit(first_input)).await;
-    assert_eq!(replay_ref, first_ref);
+    let replay_ref = audio.during(first.submit(h.first_input.clone())).await;
+    assert_eq!(replay_ref, h.first_ref);
     assert_eq!(
         audio.during(first.recover(replay_ref)).await,
-        first_original
+        *first_original
     );
     assert_eq!(
-        audio.during(next.recover(second_ref)).await,
+        audio.during(next.recover(h.second_ref.clone())).await,
         second_original
     );
     assert!(std::sync::Arc::ptr_eq(
-        &successor,
+        successor,
         &f.server.store.native_session_owner(SID).unwrap()
     ));
     let after_replay = audio.range(Duration::from_millis(500)).await;
@@ -279,8 +349,8 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         PUBLIC,
     );
     for (actor, op, expected) in [
-        (&fixture.credential, first.scene.handoff, &first_original),
-        (&credential, next.scene.handoff, &second_original),
+        (&h.fixture.credential, first.scene.handoff, first_original),
+        (&h.credential, next.scene.handoff, &second_original),
     ] {
         let recovered = original(&f, actor, op);
         assert_eq!(&recovered.record_id, expected);
@@ -288,27 +358,10 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         assert_eq!(recovered.effects.len(), 1);
         assert_eq!(recovered.effects[0].attempt, 1);
     }
-    println!(
-        "successive-session-receipt {}",
-        json!({
-            "session":SID,"room":room,"first_original":first_original,"second_original":second_original,
-            "first_consultation":first.consult_record,"second_consultation":next.consult_record,
-            "consultation_predecessors":predecessors,
-        "first_owner":first_owner.incarnation(),"second_owner":successor.incarnation(),
-            "incumbent_while_consultation_waits":audio.receipt("pending_consultation",&preparing),
-        "first_runtime_connections":old_connections,"second_runtime_connections":new_connections,
-            "missing_candidate_audio":counters.counts(&second_original).missing_candidate_audio,
-            "first_public":audio.receipt("first_public",&first_public),
-            "incumbent":audio.receipt("incumbent", &incumbent),
-            "before_consultation":audio.receipt("before_consultation",&up_to_consult),
-            "second_private_held":audio.receipt("second_private_held",&private),
-            "new_public_after_replay":audio.receipt("new_public_after_replay",&after_replay)
-        })
-    );
-    caller.shutdown().await.unwrap();
-    recipient.shutdown().await.unwrap();
-    fixture.owner.shutdown().await.unwrap();
-    fixture.incoming_control.shutdown().await.unwrap();
-    fixture.programme.shutdown().await;
+    h.evidence["missing_candidate_audio"] =
+        json!(counters.counts(&second_original).missing_candidate_audio);
+    h.evidence["new_public_after_replay"] = audio.receipt("new_public_after_replay", &after_replay);
+    println!("successive-session-receipt {}", h.evidence);
+    h.shutdown().await;
     f.server.shutdown().await.unwrap();
 }
