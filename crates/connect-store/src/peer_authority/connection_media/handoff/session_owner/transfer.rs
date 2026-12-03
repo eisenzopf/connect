@@ -15,14 +15,42 @@ impl Store {
         retained_conn: &str,
         sources: &[Arc<NativeMediaOrigin>],
     ) -> Result<()> {
+        self.install_native_session_owner_in(
+            session_id,
+            consultation_record_id,
+            outgoing_conn,
+            incoming_conn,
+            retained_conn,
+            sources,
+            || {},
+        )
+    }
+
+    pub(crate) fn install_native_session_owner_in(
+        &self,
+        session_id: &str,
+        consultation_record_id: &str,
+        outgoing_conn: &str,
+        incoming_conn: &str,
+        retained_conn: &str,
+        sources: &[Arc<NativeMediaOrigin>],
+        after_writer_release: impl FnOnce(),
+    ) -> Result<()> {
         if sources.len() != 3
             || BTreeSet::from([outgoing_conn, incoming_conn, retained_conn]).len() != 3
         {
             return Err(Error::forbidden());
         }
         let mut c = self.connection()?;
+        self.owner_primary.register(&c, true)?;
+        // Reserve SQLite's writer before observing the complete committed state.
+        // No second primary may commit between hydration and owner registration.
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
         if let Some(previous) = self.media_authorization.session_owner.load_full() {
-            if previous.session == session_id
+            if previous.live()
+                && previous.session == session_id
                 && previous.consultation == consultation_record_id
                 && previous.outgoing.source.connection_id() == outgoing_conn
                 && previous.incoming.source.connection_id() == incoming_conn
@@ -39,8 +67,6 @@ impl Store {
                 "Session ownership has already been transferred",
             ));
         }
-        crate::authority_writer_boundary::install_session_owner_triggers(&c)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
         let private =
             crate::transitions::owner_consultation_target(&tx, self, consultation_record_id)?;
         if private.session != session_id
@@ -180,10 +206,11 @@ impl Store {
             retained,
             scopes: AuthorityScope::merged(&scopes)?,
             installation: Arc::downgrade(&self.require_runtime_owner()?),
+            registry: Arc::downgrade(&self.media_authorization),
             expires_at: expiry,
             seal_facts,
             admission,
-            open: AtomicBool::new(true),
+            open: AtomicBool::new(false),
             published: AtomicBool::new(false),
             keys,
             command_keys: Default::default(),
@@ -201,10 +228,25 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        let owner = Arc::new(owner);
         self.media_authorization
             .session_owner
-            .store(Some(Arc::new(owner)));
+            .store(Some(owner.clone()));
+        if tx.commit().is_err() {
+            // The unpublished owner never authorized a command. Its absence
+            // permits an explicit later transfer from a fresh database snapshot.
+            self.media_authorization.session_owner.store(None);
+            return Err(Error::storage());
+        }
+        after_writer_release();
+        // A second owner may commit a revocation immediately after SQLite
+        // releases the writer. Activate under exactly its commit-hook mutex so
+        // an already-recorded change can never be overwritten by activation.
+        let state = owner.decisions.lock().map_err(|_| Error::storage())?;
+        if state.revoked {
+            return Err(Error::forbidden());
+        }
+        owner.open.store(true, Ordering::Release);
         Ok(())
     }
     pub fn native_session_owner(&self, session_id: &str) -> Result<Arc<NativeSessionOwner>> {

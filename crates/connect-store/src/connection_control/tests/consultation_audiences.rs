@@ -843,9 +843,7 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
 }
 
 #[cfg(feature = "test-support")]
-#[test]
-fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry() {
-    use connect_protocol::transitions::{OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent};
+fn owner_transfer_fixture()->(Fixture,Vec<Arc<NativeMediaOrigin>>,Arc<NativeMediaOrigin>,crate::NativeConsultationOrigin,Vec<Arc<NativeMediaOrigin>>){
     let ((f,sources,candidate,consultation,_,receipt),())=capture_started_fixture_in(true,true,|_,_,_,_,_|{});
     f.store.record_native_consultation_decoded(&receipt).unwrap();
     f.store.complete_native_consultation(&receipt).unwrap().unwrap();
@@ -857,6 +855,21 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
         let c=f.store.connection_with_authority(&writer).unwrap();
         c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",[sources[2].connection_id()]).unwrap();
     }
+    (f,sources,candidate,consultation,chosen)
+}
+
+#[cfg(feature="test-support")]
+fn second_owner_primary(f:&Fixture)->crate::Store{
+    {let c=f.store.connection().unwrap();f.store.owner_primary.register(&c,false).unwrap();}
+    let installation=f.store.require_runtime_owner().unwrap();
+    crate::Store::open_with_ownership(f.store.path(),f.store.limits.clone(),&installation).unwrap()
+}
+
+#[cfg(feature="test-support")]
+fn owner_with_committed_consultation(secondaries:bool)->(Fixture,Option<crate::Store>,crate::NativeSessionReservation) {
+    use connect_protocol::transitions::{OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent};
+    let (f,sources,candidate,consultation,chosen)=owner_transfer_fixture();
+    let second=secondaries.then(||second_owner_primary(&f));
     f.store.install_native_session_owner("session",consultation.record_id(),sources[0].connection_id(),
         candidate.connection_id(),sources[1].connection_id(),&chosen).unwrap();
     let owner=f.store.native_session_owner("session").unwrap();
@@ -875,7 +888,15 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
     let origin=f.store.owned_native_handoff_origin(&signer,command,&wait).unwrap();
     let reservation=owner.reserve(origin.record_id(),"immutable-plan",crate::now()+55).unwrap();
     assert!(reservation.current());
+    (f, second, reservation)
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry() {
+    let (f,_,reservation)=owner_with_committed_consultation(false);
     let admin=f.store.revalidate(&f.admin).unwrap();
+    let identity=f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let unrelated=f.store.issue(&identity,Scope::collaboration(vec!["*".into()]),crate::now()+60).unwrap();
     f.store.revoke(&admin,&unrelated.id).unwrap();
     assert!(reservation.current(),"an unrelated credential change stopped a live handoff");
@@ -883,4 +904,46 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
     assert!(!reservation.current(),"incoming endpoint credential revocation was missed");
     assert!(reservation.with_cut(||panic!("revoked handoff reached adapter"),|_:&()|true).is_err());
     assert!(!reservation.was_published());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut() {
+    let (f,second,reservation)=owner_with_committed_consultation(true);
+    let second=second.unwrap();
+    assert!(Arc::ptr_eq(&second.native_session_owner("session").unwrap(),reservation.owner()));
+    let installation=f.store.require_runtime_owner().unwrap();
+    let later=crate::Store::open_with_ownership(f.store.path(),f.store.limits.clone(),&installation).unwrap();
+    // The later handle uses the same writer admission rules and current owner.
+    assert!(Arc::ptr_eq(&later.native_session_owner("session").unwrap(),reservation.owner()));
+    {
+        let writer=f.controlled_conversation_writer(2);
+        let mut c=second.connection_with_authority(&writer).unwrap();
+        let tx=c.transaction().unwrap();
+        let changed=tx.execute("UPDATE endpoints SET revision=revision+1 WHERE id=?1",[f.request(2,"closed-candidate").endpoint_id]).unwrap();
+        assert_eq!(changed,1);
+        assert!(reservation.current(),"an uncommitted write was visible publicly");
+        tx.commit().unwrap();
+    }
+    assert!(!reservation.current(),"second Store writer bypassed owner generation");
+    assert!(reservation.with_cut(||panic!("changed endpoint reached media"),|_:&()|true).is_err());
+    assert!(!reservation.was_published());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture() {
+    let (f,sources,candidate,consultation,chosen)=owner_transfer_fixture();
+    let second=second_owner_primary(&f);
+    let writer=f.controlled_conversation_writer(2);
+    let endpoint=f.request(2,"closed-candidate").endpoint_id;
+    let result=f.store.install_native_session_owner_in("session",consultation.record_id(),sources[0].connection_id(),
+        candidate.connection_id(),sources[1].connection_id(),&chosen,||{
+            let pending=second.native_session_owner("session").unwrap();
+            assert!(!pending.eligible(),"pending authority became usable before activation");
+            let c=second.connection_with_authority(&writer).unwrap();
+            assert_eq!(c.execute("UPDATE endpoints SET revision=revision+1 WHERE id=?1",[endpoint]).unwrap(),1);
+        });
+    assert_eq!(result.unwrap_err().code,"forbidden");
+    assert!(!second.native_session_owner("session").unwrap().eligible());
 }

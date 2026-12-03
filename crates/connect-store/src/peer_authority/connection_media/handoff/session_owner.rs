@@ -95,6 +95,7 @@ pub struct NativeSessionOwner {
     retained: Endpoint,
     scopes: Vec<AuthorityScope>,
     installation: Weak<crate::InstallationOwnership>,
+    registry: Weak<crate::media_authorization::Registry>,
     expires_at: i64,
     admission: admission::AdmissionFacts,
     seal_facts: OwnerSealFacts,
@@ -152,7 +153,13 @@ impl NativeSessionReservation {
 
 impl NativeSessionOwner {
     fn live(&self) -> bool {
-        crate::now() < self.expires_at && self.installation.upgrade().is_some_and(|i| i.current())
+        self.open.load(std::sync::atomic::Ordering::Acquire)
+            && crate::now() < self.expires_at
+            && self.installation.upgrade().is_some_and(|i| i.current())
+            && self
+                .registry
+                .upgrade()
+                .is_some_and(|registry| !registry.stopped())
     }
     fn endpoints(&self) -> [&Endpoint; 3] {
         [&self.outgoing, &self.incoming, &self.retained]
@@ -569,8 +576,8 @@ impl NativeSessionOwner {
         })
     }
 
-    pub(super) fn eligible(&self) -> bool {
-        self.live() && self.open.load(std::sync::atomic::Ordering::Acquire)
+    pub(crate) fn eligible(&self) -> bool {
+        self.live()
     }
 }
 

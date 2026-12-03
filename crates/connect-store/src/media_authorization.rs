@@ -777,6 +777,8 @@ impl Control {
 pub(crate) struct Registry {
     #[cfg(feature = "test-support")]
     pub(crate) session_owner: arc_swap::ArcSwapOption<crate::NativeSessionOwner>,
+    #[cfg(feature="test-support")]
+    pub(crate) owner_primaries: Arc<Mutex<crate::authority_writer_boundary::session_owner_primaries::Primaries>>,
     pub(crate) established: established::Index,
     control: Mutex<Control>,
     changed: Condvar,
@@ -807,6 +809,8 @@ impl Registry {
         Arc::new(Self {
             #[cfg(feature = "test-support")]
             session_owner: Default::default(),
+            #[cfg(feature="test-support")]
+            owner_primaries: Default::default(),
             established: Default::default(),
             control: Mutex::new(Control {
                 slots: Vec::new(),

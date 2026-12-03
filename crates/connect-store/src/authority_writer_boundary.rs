@@ -26,6 +26,8 @@ mod route_changes;
 mod session_owner_changes;
 #[cfg(feature = "test-support")]
 pub(crate) use session_owner_changes::install_session_owner_triggers;
+#[cfg(feature="test-support")]
+pub(crate) mod session_owner_primaries;
 mod sip_route_changes;
 pub(crate) mod schema;
 

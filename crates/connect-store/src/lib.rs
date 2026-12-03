@@ -240,6 +240,8 @@ pub use session_gateways::InitialTelephoneGateways;
 mod packet_policy_probe;
 
 pub struct Store {
+    #[cfg(feature="test-support")]
+    owner_primary: authority_writer_boundary::session_owner_primaries::Primary,
     #[cfg(feature = "test-support")]
     packet_probe: std::sync::Arc<packet_policy_probe::Probe>,
     #[cfg(feature = "test-support")]
@@ -889,7 +891,12 @@ impl Store {
                 None => InstallationOwnership::for_store(path),
             }
         })?;
+        #[cfg(feature="test-support")]
+        let owner_primary=authority_writer_boundary::session_owner_primaries::Primary::opened(
+            &connection,media_authorization.owner_primaries.clone())?;
         Ok(Self {
+            #[cfg(feature="test-support")]
+            owner_primary,
             #[cfg(feature = "test-support")]
             peer_read_waits: Default::default(),
             #[cfg(feature = "test-support")]
