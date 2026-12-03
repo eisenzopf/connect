@@ -596,3 +596,6 @@ impl Store {
 fn eligible(c: &Connection) -> Result<Option<String>> {
     c.query_row("SELECT v.id FROM conversations v WHERE v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL AND MAX(v.opened_at,COALESCE((SELECT MAX(accepted_at) FROM messages WHERE conversation_id=v.id),v.opened_at),COALESCE((SELECT MAX(updated_at) FROM sessions WHERE conversation_id=v.id),v.opened_at))<=?1-v.idle_close_secs AND NOT EXISTS(SELECT 1 FROM sessions WHERE conversation_id=v.id AND state NOT IN ('ended','rejected','cancelled','failed')) AND NOT EXISTS(SELECT 1 FROM voice_calls WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=v.id AND state NOT IN ('ended','cancelled','failed','forbidden')) AND NOT EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed')) ORDER BY v.opened_at,v.id LIMIT 1",[crate::now()],|r|r.get(0)).optional().map_err(|_|Error::storage())
 }
+
+#[cfg(test)]
+mod guarded_fixture_tests;

@@ -2,85 +2,12 @@
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{conversations::*, transitions::*, Limits, Operation, Outcome};
 use connect_store::{Scope, Store};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde_json::json;
-struct Fixture {
-    dir: tempfile::TempDir,
-    store: Store,
-    owner: String,
-    peer: String,
-    token: String,
-    peer_token: String,
-}
-impl Fixture {
-    fn new(limits: Limits) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
-        let owner = store.create_identity("owner").unwrap().id;
-        let peer = store.create_identity("peer").unwrap().id;
-        let token = store
-            .issue(
-                &owner,
-                Scope::collaboration(vec!["*".into()]),
-                chrono::Utc::now().timestamp() + 300,
-            )
-            .unwrap()
-            .id;
-        let peer_token = store
-            .issue(
-                &peer,
-                Scope::collaboration(vec!["*".into()]),
-                chrono::Utc::now().timestamp() + 300,
-            )
-            .unwrap()
-            .id;
-        Self {
-            dir,
-            store,
-            owner,
-            peer,
-            token,
-            peer_token,
-        }
-    }
-    fn sql(&self) -> Connection {
-        Connection::open(self.dir.path().join("state.sqlite3")).unwrap()
-    }
-    fn create(&self, id: &str, request: CreateRequest) -> Conversation {
-        let Outcome::Conversation(v) = self
-            .store
-            .execute(
-                &self.token,
-                &Operation::Create {
-                    request_id: id.into(),
-                    request,
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
-        };
-        v
-    }
-    fn input(&self) -> CreateRequest {
-        CreateRequest::persistent(vec![self.peer.clone()])
-    }
-    fn close(
-        &self,
-        id: &str,
-        cid: &str,
-        options: CloseOptions,
-    ) -> connect_protocol::Result<Outcome> {
-        self.store.execute(
-            &self.token,
-            &Operation::Close {
-                request_id: id.into(),
-                conversation_id: cid.into(),
-                options,
-            },
-        )
-    }
-}
+#[path = "common/conversation_control.rs"]
+mod common;
+use common::Fixture;
+
 #[test]
 fn conversation_policy_metadata_roles_and_current_receipt_survive_restart() {
     let f = Fixture::new(Limits::default());
@@ -350,132 +277,30 @@ fn conversation_list_filters_cursor_binding_and_live_membership() {
             .id,
         second.id
     );
-    f.sql()
-        .execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-            params![first.id, f.owner],
+    f.store
+        .execute_membership(
+            &f.token,
+            connect_protocol::membership::MembershipRequest {
+                operation_id: "leave-first".into(),
+                conversation_id: first.id.clone(),
+                expected_revision: first.revision,
+                change: connect_protocol::membership::MembershipAction::Leave {},
+            },
         )
         .unwrap();
+    assert!(f
+        .store
+        .list_conversations(&f.token, ListQuery::default())
+        .unwrap()
+        .conversations
+        .iter()
+        .all(|room| room.id != first.id));
     let mut next = query;
     next.cursor = Some(cursor);
     let p = f.store.list_conversations(&f.token, next).unwrap();
     assert_eq!(p.conversations[0].id, second.id);
     assert_ne!(p.conversations[0].id, third.id);
 }
-#[test]
-fn conversation_idle_policy_default_and_persistent_inert_configuration() {
-    let f = Fixture::new(Limits::default());
-    let mut ephemeral = f.input();
-    ephemeral.policy = ConversationPolicy::Ephemeral;
-    let e = f.create("ephemeral", ephemeral);
-    assert_eq!(e.idle_close_secs, Some(60));
-    let mut p = f.input();
-    p.idle_close_secs = Some(1);
-    let persistent = f.create("persistent", p);
-    f.sql()
-        .execute(
-            "UPDATE conversations SET opened_at=?1",
-            [chrono::Utc::now().timestamp() - 120],
-        )
-        .unwrap();
-    assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 1);
-    assert!(
-        f.create("ephemeral", {
-            let mut r = f.input();
-            r.policy = ConversationPolicy::Ephemeral;
-            r
-        })
-        .closed
-    );
-    assert!(
-        !f.create("persistent", {
-            let mut r = f.input();
-            r.idle_close_secs = Some(1);
-            r
-        })
-        .closed
-    );
-    assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 0);
-    assert_eq!(
-        f.store
-            .list_conversations(&f.token, ListQuery::default())
-            .unwrap()
-            .conversations[0]
-            .id,
-        persistent.id
-    );
-}
-#[test]
-fn conversation_unknown_session_blocks_explicit_and_idle_close() {
-    let f = Fixture::new(Limits::default());
-    let mut r = f.input();
-    r.policy = ConversationPolicy::Ephemeral;
-    r.idle_close_secs = Some(1);
-    let v = f.create("ephemeral", r);
-    let c = f.sql();
-    c.execute(
-        "UPDATE conversations SET opened_at=?1 WHERE id=?2",
-        params![chrono::Utc::now().timestamp() - 120, v.id],
-    )
-    .unwrap();
-    c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES('unknown_session',?1,?2,?3,'unknown','[]',1,1)",params![v.id,f.owner,f.peer]).unwrap();
-    assert_eq!(
-        f.close("close", &v.id, Default::default())
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
-    assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 0);
-}
-#[test]
-fn conversation_journal_capacity_rolls_back_create_and_idle_close() {
-    let f = Fixture::new(Limits {
-        journal_events: 2,
-        ..Limits::default()
-    });
-    let mut r = f.input();
-    r.policy = ConversationPolicy::Ephemeral;
-    r.idle_close_secs = Some(1);
-    let v = f.create("one", r);
-    assert_eq!(
-        f.store
-            .execute(
-                &f.token,
-                &Operation::Create {
-                    request_id: "two".into(),
-                    request: f.input()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "capacity-exceeded"
-    );
-    assert_eq!(
-        f.sql()
-            .query_row("SELECT COUNT(*) FROM conversations", [], |r| r
-                .get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    f.sql()
-        .execute("UPDATE conversations SET opened_at=1 WHERE id=?1", [v.id])
-        .unwrap();
-    assert_eq!(
-        f.store.expire_idle_conversations(32).unwrap_err().code,
-        "capacity-exceeded"
-    );
-    assert_eq!(
-        f.sql()
-            .query_row(
-                "SELECT COUNT(*) FROM conversations WHERE closed=1",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-        0
-    );
-}
-
 #[test]
 fn conversation_list_bounds_closed_facts_and_keeps_a_fixed_row_highwater() {
     let f = Fixture::new(Limits::default());
@@ -509,105 +334,6 @@ fn conversation_list_bounds_closed_facts_and_keeps_a_fixed_row_highwater() {
     assert_eq!(next.conversations.len(), 3);
     assert!(next.conversations.iter().all(|c| c.id != new.id));
     assert!(next.next_cursor.is_none());
-}
-#[test]
-fn conversation_list_time_participant_tenant_and_recipient_filters_are_current() {
-    let f = Fixture::new(Limits::default());
-    let one = f.create("one", f.input());
-    let two = f.create("two", f.input());
-    let c = f.sql();
-    c.execute(
-        "UPDATE conversations SET opened_at=100 WHERE id=?1",
-        [&one.id],
-    )
-    .unwrap();
-    c.execute(
-        "UPDATE conversations SET opened_at=200 WHERE id=?1",
-        [&two.id],
-    )
-    .unwrap();
-    let query = ListQuery {
-        filter: ListFilter {
-            since: chrono::DateTime::from_timestamp(150, 1),
-            until: chrono::DateTime::from_timestamp(200, 0),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let page = f.store.list_conversations(&f.token, query).unwrap();
-    assert_eq!(page.conversations.len(), 1);
-    assert_eq!(page.conversations[0].id, two.id);
-    let pid = one
-        .participants
-        .iter()
-        .find(|p| p.identity_id == f.peer)
-        .unwrap()
-        .participant_id
-        .clone();
-    let q = ListQuery {
-        filter: ListFilter {
-            participant_id: Some(pid),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    assert_eq!(
-        f.store
-            .list_conversations(&f.token, q)
-            .unwrap()
-            .conversations[0]
-            .id,
-        one.id
-    );
-    assert_eq!(
-        f.store
-            .list_conversations(
-                &f.token,
-                ListQuery {
-                    filter: ListFilter {
-                        tenant_id: Some("tnt_foreign".into()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    let token = f
-        .store
-        .issue(
-            &f.owner,
-            Scope::messaging(vec![]),
-            chrono::Utc::now().timestamp() + 300,
-        )
-        .unwrap()
-        .id;
-    let page = f
-        .store
-        .list_conversations(&token, ListQuery::default())
-        .unwrap();
-    assert!(page
-        .conversations
-        .iter()
-        .all(|c| c.participants.len() == 1 && c.participants[0].identity_id == f.owner));
-    assert_eq!(
-        f.store
-            .list_conversations(
-                &token,
-                ListQuery {
-                    filter: ListFilter {
-                        identity_id: Some(f.peer),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
 }
 #[test]
 fn conversation_concurrent_retry_commits_one_id_and_storage_failure_reserves_nothing() {
