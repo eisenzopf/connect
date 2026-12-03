@@ -319,6 +319,8 @@ async fn signed_native_session_observe_runtime_pilot() {
         "sdk_reply",
         "sdk_terminal",
         "physical_published",
+        "observed_audiences_valid",
+        "required_media_observed",
         "fresh_sdk_recovered",
     ] {
         assert_eq!(
