@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 33,
+  "revision": 34,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "8ed49c9e834f29c2df1e2ecf04d22e6890663d00824b42d19303e0bd722b891d",
+  "html_sha256": "724ea9583189bc483c9459cb9b0edc9b9a450cd025725061825c91ad0672c9b8",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8876,7 +8876,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Finish and verify both branches of the first checkpoint, then obtain independent review before extending the runtime.",
+        "next_action": "Recheck the frozen native source, review the exact original and revocation fences and account for the observed consultation startup timeouts before expanding eligibility.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9018,7 +9018,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Bind sender, relay and receiver monotonic observations and preserve the independent approved audio/video profile for affected tracks.",
+        "next_action": "Challenge the published native audio route by restoring its actual dependency on the signaling reader in an isolated build. Require failure during the matching held-writer interval and a restored pass from the clean binary. Video remains a separate obligation.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
