@@ -76,6 +76,17 @@ impl NativeHandoffRead {
         }
         Ok(self.selection)
     }
+    /// Names for a new writer acquisition. Drop this read before acquiring it;
+    /// the reservation transaction must still derive and cover current scopes.
+    pub(crate) fn reservation_scope_hint(&self) -> Result<Vec<AuthorityScope>> {
+        let route = self.reads.values().next().ok_or_else(Error::forbidden)?;
+        let mut scopes = route._scopes.read_scopes();
+        scopes.push(AuthorityScope::identity(
+            &self.caller.actor.identity_id,
+            AuthorityMode::Write,
+        )?);
+        Ok(scopes)
+    }
 }
 impl NativeHandoffSelection {
     pub(crate) fn snapshot(&self) -> serde_json::Value {
@@ -142,6 +153,21 @@ impl NativeHandoffSelection {
     ) -> Result<()> {
         let (ctx, views, _, _) = resolve(store, c, self)?;
         self.validate_resolved_plan(store, c, plan, &ctx, &views)
+    }
+
+    pub(crate) fn validate_reservation_scene(
+        &self,
+        store: &Store,
+        tx: &rusqlite::Transaction<'_>,
+        plan: &serde_json::Value,
+    ) -> Result<Vec<AuthorityScope>> {
+        let (context, views, scopes, expires_at) = resolve(store, tx, self)?;
+        self.validate_resolved_plan(store, tx, plan, &context, &views)?;
+        let scopes = self.authority_scopes(store, tx, scopes, true)?;
+        if crate::now() >= expires_at {
+            return Err(Error::forbidden());
+        }
+        Ok(scopes)
     }
 
     fn validate_resolved_plan(

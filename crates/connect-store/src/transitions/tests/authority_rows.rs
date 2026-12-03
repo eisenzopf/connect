@@ -60,6 +60,62 @@ fn authority_rows_preserve_effects_uncertainty_and_full_public_status() {
 }
 
 #[test]
+fn native_journal_append_uses_the_original_member_without_rendering_status() {
+    let f = Fixture::new();
+    let original = f.admit("journal-append-independent-of-recovery");
+    let mut scopes = {
+        let c = f.store.connection().unwrap();
+        crate::authority_admission::conversation_scopes(&c, &f.cid, crate::AuthorityMode::Write)
+            .unwrap()
+    };
+    scopes.push(
+        crate::AuthorityScope::record(&original.record_id, crate::AuthorityMode::Write).unwrap(),
+    );
+    scopes.push(crate::AuthorityScope::identity(&f.ids[0], crate::AuthorityMode::Write).unwrap());
+    let held = f
+        .store
+        .acquire_authority(
+            &scopes,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+        .unwrap();
+    let mut c = f.store.connection_with_authority(&held).unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TEMP VIEW visible_journal AS SELECT * FROM missing_status_page_source",
+    )
+    .unwrap();
+    assert!(rows::by_record(&tx, &original.record_id).is_err());
+    native_handoffs::touch(&tx, &original.record_id, &f.store).unwrap();
+    tx.execute_batch("DROP VIEW temp.visible_journal").unwrap();
+    let (recipient, participant, epoch, body, revision): (String, String, u64, String, u64) = tx.query_row(
+        "SELECT recipient,recipient_participant_id,recipient_epoch,data_json,resource_revision
+         FROM journal WHERE operation_record_id=?1 AND kind='operation_updated' ORDER BY sequence DESC LIMIT 1",
+        [&original.record_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ).unwrap();
+    assert_eq!(recipient, f.ids[0]);
+    assert_eq!(participant, f.parts[0]);
+    assert_eq!(epoch, 1);
+    assert_eq!(revision, original.revision + 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "source_kind": "session", "source_id": f.sid,
+            "operation_id": original.operation_id, "state": original.state.as_str(),
+        })
+    );
+    tx.commit().unwrap();
+    drop(c);
+    drop(held);
+    let recovered = f.get(&original.operation_id);
+    assert_eq!(recovered.revision, revision);
+    assert_eq!(
+        recovered.causal_event_ids.len(),
+        original.causal_event_ids.len() + 1
+    );
+}
+
+#[test]
 fn authority_rows_do_not_render_the_public_journal_page() {
     let f = Fixture::new();
     let accepted = f.admit("authority-row-display-independence");

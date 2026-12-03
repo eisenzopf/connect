@@ -26,9 +26,15 @@ fn emit_role_defaults(
     for pid in participants {
         let (identity,epoch,role):(String,u64,String)=c.query_row("SELECT identity_id,membership_epoch,role FROM participants WHERE conversation_id=?1 AND participant_id=?2",params![request.conversation_id,pid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
         let data = serde_json::json!({"identity_id":identity,"participant_id":pid,"membership_epoch":epoch,"active":true,"role":role,"removal_reason":null});
-        for recipient in &recipients {
-            c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,operation_record_id) VALUES(?1,?2,?3,'conversation_participant_updated',?4,?5,?6)",params![uuid::Uuid::new_v4().to_string(),recipient,request.conversation_id,data.to_string(),revision,record]).map_err(|_|Error::storage())?;
-        }
+        crate::events::append_member_events(
+            c,
+            &recipients,
+            &request.conversation_id,
+            "conversation_participant_updated",
+            &data,
+            revision,
+            Some(record),
+        )?;
     }
     Ok(())
 }
@@ -650,11 +656,37 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     }
     rows::by_record(c, &origin.record)
 }
-pub(super) fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
-    if row.native_replacement
-        && (row.record.state != OperationState::Preparing || row.record.cancel_requested)
-    {
-        if let (Some(cid), Some(sid)) = (&row.record.conversation_id, &row.record.session_id) {
+pub(super) fn event(c: &Connection, record: &str, store: &Store) -> Result<()> {
+    // This internal append needs the current row and its original recipient
+    // binding. Public recovery renders effects and event history separately.
+    let (owner, conversation, session, operation, state, revision, reconcile, participant, epoch) =
+        c.prepare_cached(
+            "SELECT o.owner_id,o.conversation_id,o.session_id,o.operation_id,o.state,o.revision,
+                    (o.state!='preparing' OR o.cancel_requested) AND EXISTS
+                    (SELECT 1 FROM native_replacements n WHERE n.operation_record_id=o.record_id),
+                    m.participant_id,m.membership_epoch
+             FROM operations o JOIN operation_members m
+               ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
+             WHERE o.record_id=?1",
+        )
+        .and_then(|mut query| {
+            query.query_row([record], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, u64>(5)?,
+                    r.get::<_, bool>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, u64>(8)?,
+                ))
+            })
+        })
+        .map_err(|_| Error::storage())?;
+    if reconcile {
+        if let (Some(cid), Some(sid)) = (&conversation, &session) {
             crate::session_participant_lifecycle::reconcile(c, store, cid, sid, None)?;
         }
     }
@@ -665,9 +697,8 @@ pub(super) fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<
             "Durable operation journal capacity exceeded",
         ));
     }
-    let (pid,epoch):(String,u64)=c.query_row("SELECT participant_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND identity_id=?2",params![row.record.record_id,row.owner],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-    let data = serde_json::json!({"source_kind":"session","source_id":row.record.session_id,"operation_id":row.record.operation_id,"state":row.record.state.as_str()});
-    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),row.owner,row.record.conversation_id,row.record.record_id,row.record.revision,data.to_string(),pid,epoch]).map_err(|_|Error::storage())?;
+    let data = serde_json::json!({"source_kind":"session","source_id":session,"operation_id":operation,"state":state});
+    c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,'operation_updated',?4,?5,?6,?7,?8)",params![uuid::Uuid::new_v4().to_string(),owner,conversation,record,revision,data.to_string(),participant,epoch]).map_err(|_|Error::storage())?;
     Ok(())
 }
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
@@ -683,7 +714,7 @@ pub(super) fn touch_at(
     if changed != 1 {
         return Err(conflict());
     }
-    event(c, &rows::by_record(c, record)?, store)
+    event(c, record, store)
 }
 impl Store {
     /// Drop planning readers before acquiring metadata writer authority. Plan
@@ -713,11 +744,24 @@ impl Store {
         plan: serde_json::Value,
         retain_writer_scopes: bool,
     ) -> Result<Option<NativeHandoffLease>> {
+        let mut scope_hint = retain_writer_scopes
+            .then(|| read.reservation_scope_hint())
+            .transpose()?;
         let selection = read.into_selection()?;
         if selection.origin.session_incarnation.is_some() {
             return Err(Error::new("conflict", "Session-owned handoff requires its original owner"));
         }
-        {
+        if let Some(scopes) = &mut scope_hint {
+            // Only these current Conversation members and the caller need write
+            // mode. Other physical-route dependencies retain their read mode.
+            let c = self.connection()?;
+            scopes.extend(crate::authority_admission::conversation_scopes(
+                &c,
+                &selection.origin.request().conversation_id,
+                crate::AuthorityMode::Write,
+            )?);
+            *scopes = crate::AuthorityScope::merged(scopes)?;
+        } else {
             let c = self.connection()?;
             selection.validate_plan(self, &c, &plan)?;
         }
@@ -726,58 +770,138 @@ impl Store {
         if encoded.len() > 32768 || selected.len() > 32768 {
             return Err(invalid());
         }
-        let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                selection.scopes(self, &c, true)
-            },
-        )?;
-        let mut c = self.connection_with_authority(&held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        loop {
+            wait.check()?;
+            let held = match &scope_hint {
+                Some(scopes) => self.acquire_authority(scopes, &wait)?,
+                None => self.stable_authority(&wait, || {
+                    let c = self.connection()?;
+                    selection.scopes(self, &c, true)
+                })?,
+            };
+            let mut c = self.connection_with_authority(&held)?;
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::storage())?;
+            let scopes = if scope_hint.is_some() {
+                selection.validate_reservation_scene(self, &tx, &plan)?
+            } else {
+                selection.scopes(self, &tx, true)?
+            };
+            if !self.authority_covers(&held, &scopes) {
+                if scope_hint.is_none() {
+                    return Err(Error::forbidden());
+                }
+                // A different footprint appeared after the planning read. Drop
+                // both transaction and guards before any wait for the new set.
+                scope_hint = Some(scopes);
+                continue;
+            }
+            let Some((attempt, effect, expires_at)) = self.record_native_handoff_reservation(
+                &tx,
+                &selection.origin,
+                &encoded,
+                &selected,
+                &hash,
+            )?
+            else {
+                return Ok(None);
+            };
+            tx.commit().map_err(|_| Error::storage())?;
+            return Ok(Some(NativeHandoffLease {
+                session_owner: None,
+                prepared_writer_scopes: retain_writer_scopes.then(|| Arc::from(scopes)),
+                selection,
+                attempt,
+                effect,
+                plan: encoded,
+                selection_json: selected,
+                hash,
+                expires_at,
+            }));
+        }
+    }
+
+    fn record_native_handoff_reservation(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        origin: &NativeHandoffOrigin,
+        encoded: &str,
+        selected: &str,
+        hash: &str,
+    ) -> Result<Option<(String, String, i64)>> {
+        let existing = tx
+            .prepare_cached(
+                "SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,
+                    n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at,o.state='preparing'
+             FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id
+             WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",
+            )
+            .map_err(|_| Error::storage())?
+            .query_row([&origin.record], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, bool>(9)?,
+                ))
+            })
+            .optional()
             .map_err(|_| Error::storage())?;
-        let scopes = selection.scopes(self, &tx, true)?;
-        if !self.authority_covers(&held, &scopes) {
-            return Err(Error::forbidden());
-        }
-        let prepared_writer_scopes = retain_writer_scopes.then(|| Arc::from(scopes));
-        let origin = &selection.origin;
-        let row = rows::by_record(&tx, &origin.record)?;
-        if let Some((attempt,effect,old_plan,old_selection,old_hash,started,runtime,credential,expires))=tx.query_row("SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",[&origin.record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?))).optional().map_err(|_|Error::storage())? {
-            if old_plan!=encoded || old_selection!=selected || old_hash!=hash || credential!=origin.credential{return Err(conflict());}
-            if runtime!=self.runtime_epoch() || started || row.record.state!=OperationState::Preparing || expires<=crate::now(){return Ok(None);}
-            tx.commit().map_err(|_|Error::storage())?;
-            return Ok(Some(NativeHandoffLease{session_owner:None, prepared_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
-        }
-        if row.record.state != OperationState::Accepted
-            || !row.record.effects.is_empty()
-            || row.generation >= 9_007_199_254_740_990
+        if let Some((
+            attempt,
+            effect,
+            old_plan,
+            old_selection,
+            old_hash,
+            started,
+            runtime,
+            credential,
+            expires,
+            preparing,
+        )) = existing
         {
-            return Err(conflict());
+            if old_plan != encoded
+                || old_selection != selected
+                || old_hash != hash
+                || credential != origin.credential
+            {
+                return Err(conflict());
+            }
+            if runtime != self.runtime_epoch() || started || !preparing || expires <= crate::now() {
+                return Ok(None);
+            }
+            return Ok(Some((attempt, effect, expires)));
         }
         let attempt = format!("nha_{}", uuid::Uuid::new_v4());
         let effect = format!("nhe_{}", uuid::Uuid::new_v4());
         let expires = (crate::now() + 60).min(origin.request.expires_at);
-        tx.execute("UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,attempt,expires,self.transition_runtime]).map_err(|_|Error::storage())?;
+        let reserved = tx
+            .execute(
+                "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
+             worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0
+             WHERE record_id=?1 AND state='accepted' AND worker_generation<9007199254740990
+             AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1)",
+                params![origin.record, attempt, expires, self.transition_runtime],
+            )
+            .map_err(|_| Error::storage())?;
+        if reserved != 1 {
+            return Err(conflict());
+        }
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES(?1,?2,'native-handoff',?2,'none','prepared')",params![effect,origin.record]).map_err(|_|Error::storage())?;
         let changed=tx.execute("INSERT INTO native_handoffs(operation_record_id,credential_id,runtime_epoch,original_digest,attempt_id,effect_id,selection_json,plan_json,plan_digest) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![origin.record,origin.credential,origin.runtime,origin.digest,attempt,effect,selected,encoded,hash]).map_err(|_|Error::storage())?;
         if changed != 1 {
             return Err(conflict());
         }
-        touch(&tx, &origin.record, self)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(Some(NativeHandoffLease {
-            session_owner:None,
-            prepared_writer_scopes,
-            selection,
-            attempt,
-            effect,
-            plan: encoded,
-            selection_json: selected,
-            hash,
-            expires_at: expires,
-        }))
+        touch(tx, &origin.record, self)?;
+        Ok(Some((attempt, effect, expires)))
     }
     pub fn native_handoff_attempt_read(
         &self,

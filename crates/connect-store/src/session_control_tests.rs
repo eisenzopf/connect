@@ -2241,3 +2241,192 @@ fn cancellation_hint_storage_failure_rolls_back_the_session_and_recovers_the_sam
             .is_some());
     }
 }
+
+#[test]
+fn journal_fanout_keeps_recipient_order_correlation_and_atomicity() {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    let f = Fixture::new();
+    let remove = MembershipRequest {
+        operation_id: "fanout-remove".into(),
+        conversation_id: f.cid.clone(),
+        expected_revision: 0,
+        change: MembershipAction::Remove {
+            participant_id: f.pids[3].clone(),
+            reason: None,
+        },
+    };
+    // Fail the second recipient, after one authorized fact has reached the
+    // trigger. The original operation and its first recipient must roll back.
+    let c = f.store.connection().unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER second_membership_fact BEFORE INSERT ON journal
+        WHEN NEW.kind='conversation_participant_removed' AND NEW.recipient=(
+          SELECT identity_id FROM participants WHERE conversation_id=NEW.conversation_id
+          AND active=1 ORDER BY participant_id LIMIT 1 OFFSET 1)
+        BEGIN SELECT RAISE(ABORT,'fixture second recipient'); END",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        f.store
+            .execute_membership(&f.keys[0], remove.clone())
+            .unwrap_err()
+            .code,
+        "storage-unavailable"
+    );
+    let c = f.store.connection().unwrap();
+    let partial: u64 = c
+        .query_row(
+            "SELECT count(*) FROM journal WHERE kind='conversation_participant_removed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(partial, 0);
+    c.execute_batch("DROP TRIGGER second_membership_fact")
+        .unwrap();
+    drop(c);
+
+    #[cfg(feature = "test-support")]
+    {
+        f.store
+            .connection()
+            .unwrap()
+            .trace(Some(count_fanout_inserts));
+        FANOUT_INSERTS.set(0);
+    }
+    let outcome = f
+        .store
+        .execute_membership(&f.keys[0], remove.clone())
+        .unwrap();
+    #[cfg(feature = "test-support")]
+    let membership_inserts = FANOUT_INSERTS.get();
+    assert_eq!(
+        f.store.execute_membership(&f.keys[0], remove).unwrap(),
+        outcome
+    );
+    let c = f.store.connection().unwrap();
+    let active: Vec<_> = {
+        let mut statement = c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY participant_id").unwrap();
+        statement
+            .query_map([&f.cid], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let members: Vec<_> = {
+        let mut statement = c.prepare("SELECT recipient,id FROM journal WHERE kind='conversation_participant_removed' AND conversation_id=?1 ORDER BY sequence").unwrap();
+        statement
+            .query_map([&f.cid], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(active.len(), 3);
+    assert!(!active.contains(&f.ids[3]));
+    assert_eq!(
+        members.iter().map(|(r, _)| r).collect::<Vec<_>>(),
+        active.iter().collect::<Vec<_>>()
+    );
+    for (_, id) in members {
+        assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
+    }
+    c.execute_batch(
+        "CREATE TRIGGER second_session_fact BEFORE INSERT ON journal
+        WHEN NEW.kind='session_control' AND NEW.recipient=(
+          SELECT identity_id FROM participants WHERE conversation_id=NEW.conversation_id
+          AND active=1 ORDER BY identity_id LIMIT 1 OFFSET 1)
+        BEGIN SELECT RAISE(ABORT,'fixture second recipient'); END",
+    )
+    .unwrap();
+    drop(c);
+    let mut invite = f.invite();
+    let Action::Invite { participants, .. } = &mut invite.action else {
+        unreachable!()
+    };
+    participants.retain(|p| p != &f.pids[3]);
+    assert_eq!(
+        f.store
+            .execute(
+                &f.keys[0],
+                &Operation::SessionControl {
+                    request: invite.clone()
+                }
+            )
+            .unwrap_err()
+            .code,
+        "storage-unavailable"
+    );
+    let c = f.store.connection().unwrap();
+    let partial: u64 = c
+        .query_row(
+            "SELECT count(*) FROM journal WHERE kind='session_control'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(partial, 0);
+    c.execute_batch("DROP TRIGGER second_session_fact").unwrap();
+    drop(c);
+    #[cfg(feature = "test-support")]
+    FANOUT_INSERTS.set(0);
+    let outcome = f.apply(0, invite.clone());
+    #[cfg(feature = "test-support")]
+    let session_inserts = FANOUT_INSERTS.get();
+    assert_eq!(f.apply(0, invite), outcome);
+    let c = f.store.connection().unwrap();
+    let mut rows = c.prepare("SELECT recipient,id,json_extract(data_json,'$.operation_id'),json_extract(source_json,'$.correlation_id') FROM journal WHERE kind='session_control' AND conversation_id=?1 ORDER BY sequence").unwrap();
+    let facts = rows
+        .query_map([&f.cid], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut expected = active;
+    expected.sort();
+    assert_eq!(
+        facts.iter().map(|r| &r.0).collect::<Vec<_>>(),
+        expected.iter().collect::<Vec<_>>()
+    );
+    for (recipient, id, operation, source) in facts {
+        assert_eq!(
+            uuid::Uuid::parse_str(id.strip_prefix("evt_").unwrap())
+                .unwrap()
+                .get_version_num(),
+            4
+        );
+        assert_eq!(
+            operation.as_deref(),
+            (recipient == f.ids[0]).then_some("invite")
+        );
+        assert_eq!(source, "main-session");
+    }
+    #[cfg(feature = "test-support")]
+    {
+        eprintln!("journal fanout for three eligible recipients: membership={membership_inserts}, session={session_inserts} top-level INSERTs");
+        assert_eq!((membership_inserts, session_inserts), (1, 1));
+    }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static FANOUT_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+fn count_fanout_inserts(sql: &str) {
+    // SQLite prefixes statements executed by triggers with "--".
+    if sql.trim_start().starts_with(
+        "INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,",
+    ) {
+        FANOUT_INSERTS.set(FANOUT_INSERTS.get() + 1);
+    }
+}

@@ -1,4 +1,15 @@
 use super::*;
+use crate::events::JOURNAL_WRITE_BATCH;
+
+#[derive(serde::Serialize)]
+struct HistoryFact<'a> {
+    kind: &'static str,
+    message: Option<&'a str>,
+    // Embedded text matches the wire representation already stored by the journal.
+    session: Option<String>,
+    artifact: Option<String>,
+    data: String,
+}
 
 fn participant(c: &Connection, cid: &str, id: &str) -> Result<MemberView> {
     let identity: String = c
@@ -52,11 +63,66 @@ fn shared_sources(
     Ok(expanded)
 }
 
+fn current_recipients(c: &Connection, cid: &str) -> Result<Vec<String>> {
+    let mut query = c
+        .prepare_cached(
+            "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id
+             WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id",
+        )
+        .map_err(|_| Error::storage())?;
+    let recipients = query
+        .query_map([cid], |row| row.get::<_, String>(0))
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| Error::storage())?;
+    Ok(recipients)
+}
+
+// The enclosing writer transaction pins both the record expansion and the
+// recipient epochs until the grant, journal facts and revision commit together.
+pub(super) struct PreparedShare {
+    sources: Vec<ContentRef>,
+    targets: Vec<MemberView>,
+    audience: Vec<String>,
+}
+impl PreparedShare {
+    pub(super) fn for_request(c: &Connection, request: &MembershipRequest) -> Result<Option<Self>> {
+        let MembershipAction::ShareHistory {
+            resources,
+            participants,
+            ..
+        } = &request.change
+        else {
+            return Ok(None);
+        };
+        let cid = &request.conversation_id;
+        let sources = shared_sources(c, cid, resources)?;
+        let mut targets = Vec::with_capacity(participants.len());
+        for id in participants {
+            let target = participant(c, cid, id)?;
+            if !target.active || &target.participant_id != id {
+                return Err(Error::forbidden());
+            }
+            targets.push(target);
+        }
+        Ok(Some(Self {
+            sources,
+            targets,
+            audience: current_recipients(c, cid)?,
+        }))
+    }
+
+    pub(super) fn journal_events(&self) -> usize {
+        self.audience.len() + self.targets.len() * self.sources.len()
+    }
+}
+
 pub(super) fn apply(
     c: &Connection,
     actor: &Actor,
     request: &MembershipRequest,
     store: &Store,
+    share: Option<&PreparedShare>,
 ) -> Result<MembershipOutcome> {
     let cid = request.conversation_id.as_str();
     match &request.change {
@@ -268,18 +334,13 @@ pub(super) fn apply(
                 receipt: None,
             })
         }
-        MembershipAction::ShareHistory {
-            resources,
-            participants,
-            provenance,
-        } => {
+        MembershipAction::ShareHistory { provenance, .. } => {
+            let share = share.ok_or_else(Error::storage)?;
             let id = format!("share_{}", uuid::Uuid::new_v4());
             c.execute("INSERT INTO history_shares(id,conversation_id,owner_id,provenance,active,created_at) VALUES(?1,?2,?3,?4,1,?5)",params![id,cid,actor.identity_id,provenance,now()]).map_err(|_|Error::storage())?;
-            let sources = shared_sources(c, cid, resources)?;
-            for target in participants {
-                let member = participant(c, cid, target)?;
-                for source in &sources {
-                    c.execute("INSERT INTO history_share_items(sharing_id,conversation_id,kind,source_id,participant_id,membership_epoch) VALUES(?1,?2,?3,?4,?5,?6)",params![id,cid,source.kind.as_str(),source.id,target,member.membership_epoch]).map_err(|_|Error::storage())?;
+            for member in &share.targets {
+                for source in &share.sources {
+                    c.execute("INSERT INTO history_share_items(sharing_id,conversation_id,kind,source_id,participant_id,membership_epoch) VALUES(?1,?2,?3,?4,?5,?6)",params![id,cid,source.kind.as_str(),source.id,member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
                 }
             }
             Ok(MembershipOutcome::Sharing {
@@ -328,6 +389,7 @@ pub(super) fn emit(
     outcome: &MembershipOutcome,
     record: Option<&str>,
     revision: u64,
+    share: Option<&PreparedShare>,
 ) -> Result<()> {
     let (kind, data) = match outcome {
         MembershipOutcome::Participant { participant, .. } => {
@@ -354,68 +416,81 @@ pub(super) fn emit(
             serde_json::json!({"identity_id":actor.identity_id,"sharing_id":sharing_id,"active":active}),
         ),
     };
-    let mut st=c.prepare("SELECT identity_id FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id").map_err(|_|Error::storage())?;
-    let recipients = st
-        .query_map([&request.conversation_id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    for recipient in recipients {
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,operation_record_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![uuid::Uuid::new_v4().to_string(),recipient,request.conversation_id,kind,serde_json::to_string(&data).map_err(|_|Error::storage())?,revision,record]).map_err(|_|Error::storage())?;
-    }
-    if let MembershipAction::ShareHistory {
-        resources,
-        participants,
-        ..
-    } = &request.change
-    {
-        let sources = shared_sources(c, &request.conversation_id, resources)?;
-        for target in participants {
-            let member = participant(c, &request.conversation_id, target)?;
-            for source in &sources {
-                let (message, session, artifact, call): (
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                ) = match source.kind {
-                    ContentKind::Message => (Some(source.id.clone()), None, None, None),
-                    ContentKind::Session => (
+    let current;
+    let recipients = match share {
+        Some(share) => &share.audience,
+        None => {
+            current = current_recipients(c, &request.conversation_id)?;
+            &current
+        }
+    };
+    crate::events::append_member_events(
+        c,
+        recipients,
+        &request.conversation_id,
+        kind,
+        &data,
+        revision,
+        record,
+    )?;
+    if let Some(share) = share {
+        let mut facts = Vec::with_capacity(share.sources.len());
+        for source in &share.sources {
+            let (kind, message, session, artifact) = match source.kind {
+                ContentKind::Message => ("history_shared", Some(source.id.as_str()), None, None),
+                ContentKind::Session => {
+                    let view = crate::sessions::get(c, &request.conversation_id, &source.id)?;
+                    (
+                        "session_history_shared",
                         None,
-                        Some(
-                            serde_json::to_string(&crate::sessions::get(
-                                c,
-                                &request.conversation_id,
-                                &source.id,
-                            )?)
-                            .map_err(|_| Error::storage())?,
-                        ),
+                        Some(serde_json::to_string(&view).map_err(|_| Error::storage())?),
                         None,
-                        None,
-                    ),
-                    ContentKind::Artifact => (
+                    )
+                }
+                ContentKind::Artifact => {
+                    let metadata =
+                        crate::artifacts::metadata(c, &request.conversation_id, &source.id)?;
+                    (
+                        "artifact_history_shared",
                         None,
                         None,
-                        Some(
-                            serde_json::to_string(&crate::artifacts::metadata(
-                                c,
-                                &request.conversation_id,
-                                &source.id,
-                            )?)
-                            .map_err(|_| Error::storage())?,
-                        ),
-                        None,
-                    ),
-                    _ => (None, None, None, None),
-                };
-                let kind = match source.kind {
-                    ContentKind::Artifact => "artifact_history_shared",
-                    ContentKind::Session => "session_history_shared",
-                    ContentKind::Record => "record_history_shared",
-                    _ => "history_shared",
-                };
-                let data = serde_json::json!({"source_kind":source.kind,"source_id":source.id});
-                c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,data_json,resource_revision,operation_record_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![uuid::Uuid::new_v4().to_string(),member.identity_id,request.conversation_id,kind,message,session,artifact,call,data.to_string(),revision,record]).map_err(|_|Error::storage())?;
+                        Some(serde_json::to_string(&metadata).map_err(|_| Error::storage())?),
+                    )
+                }
+                ContentKind::Record => ("record_history_shared", None, None, None),
+                _ => ("history_shared", None, None, None),
+            };
+            let data = serde_json::json!({"source_kind": source.kind, "source_id": source.id});
+            facts.push(HistoryFact {
+                kind,
+                message,
+                session,
+                artifact,
+                data: data.to_string(),
+            });
+        }
+        let mut insert = c.prepare_cached(
+            "INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,data_json,resource_revision,operation_record_id)
+             SELECT value->>0, ?2, ?3, value->>'$[1].kind', value->>'$[1].message',
+                    value->>'$[1].session', value->>'$[1].artifact', value->>'$[1].data', ?4, ?5
+             FROM json_each(?1) ORDER BY key",
+        ).map_err(|_| Error::storage())?;
+        for member in &share.targets {
+            for batch in facts.chunks(JOURNAL_WRITE_BATCH) {
+                let rows: Vec<_> = batch
+                    .iter()
+                    .map(|fact| (uuid::Uuid::new_v4(), fact))
+                    .collect();
+                let rows = serde_json::to_string(&rows).map_err(|_| Error::storage())?;
+                insert
+                    .execute(params![
+                        rows,
+                        member.identity_id,
+                        request.conversation_id,
+                        revision,
+                        record
+                    ])
+                    .map_err(|_| Error::storage())?;
             }
         }
     }

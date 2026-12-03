@@ -242,7 +242,7 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
     run.reset_after_calibration();
     for (candidate, f, sources, origin, intent) in setups {
         let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
-        let lease = if candidate {
+        let (reservation, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| if candidate {
             scope("candidate_prepare", || {
                 f.store.prepare_native_handoff(read, intent)
             })
@@ -250,9 +250,9 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
             scope("current_prepare", || {
                 f.store.prepare_native_handoff_unoptimized_for_test(read, intent)
             })
-        }
-        .unwrap()
-        .unwrap();
+        });
+        assert_eq!(resolutions, if candidate { 1 } else { 4 });
+        let lease = reservation.unwrap().unwrap();
         let until = (crate::now() + 5).min(lease.expires_at());
         let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
         let (attempt, view) = if candidate {
@@ -282,12 +282,39 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
     }
     let report = run.report();
     let statements = |phase| report.scopes.get(phase).unwrap().sql.top_level();
-    assert_eq!(
-        statements("current_prepare"),
-        statements("candidate_prepare")
-    );
+    assert!(statements("candidate_prepare") < statements("current_prepare"));
     assert!(statements("candidate_begin") < statements("current_begin"));
     eprintln!("Matched original reservation and Begin: prepare_current={} prepare_candidate={} begin_current={} begin_candidate={}",
         statements("current_prepare"), statements("candidate_prepare"),
         statements("current_begin"), statements("candidate_begin"));
+}
+
+#[test]
+fn prepared_reservation_rejects_a_stale_candidate_revision_without_creating_an_attempt() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let intent = plan(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let mut stale = intent.clone();
+    let revision = &mut stale["expected_receiver_revisions"][sources[2].runtime_connection_id()];
+    *revision = serde_json::json!(revision.as_u64().unwrap() + 1);
+    let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    assert!(read.supports_prepared_sql_handoff());
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let (refused, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
+        f.store.prepare_native_handoff(read, stale)
+    });
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+    assert_eq!(resolutions, 1);
+    assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+
+    let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    let lease = f
+        .store
+        .prepare_native_handoff(read, intent)
+        .unwrap()
+        .unwrap();
+    let record = status(&f, &origin);
+    assert_eq!(lease.record_id(), origin.record_id());
+    assert_eq!(record.state, OperationState::Preparing);
+    assert_eq!(record.effects.len(), 1);
+    assert_eq!(record.effects[0].attempt, 0);
 }

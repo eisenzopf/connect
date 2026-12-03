@@ -3,6 +3,7 @@ pub(crate) mod admission;
 mod connection_revision;
 mod journal;
 pub(crate) use connection_revision::stream_revision;
+pub(crate) use journal::append_member_events;
 pub(crate) mod observations;
 pub(crate) mod snapshot_reader;
 mod snapshots;
@@ -19,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+// Bound the temporary event-ID and recipient envelope independently of the
+// total audience; all batches share the enclosing authority transaction.
+pub(crate) const JOURNAL_WRITE_BATCH: usize = 128;
 const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 32;

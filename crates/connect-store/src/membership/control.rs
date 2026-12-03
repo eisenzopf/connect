@@ -249,21 +249,17 @@ pub(crate) fn apply(
     {
         return Err(Error::new("conversation-closed", "Conversation is closed"));
     }
-    let extra = match &request.change {
-        MembershipAction::ShareHistory {
-            resources,
-            participants,
-            ..
-        } => resources.len().saturating_mul(participants.len()),
-        _ => 0,
-    };
-    if !crate::conversations::capacity(c, (store.limits.participants + extra) as u64, 0, store)? {
+    let share = mutations::PreparedShare::for_request(c, request)?;
+    let journal_events = share
+        .as_ref()
+        .map_or(store.limits.participants, |share| share.journal_events());
+    if !crate::conversations::capacity(c, journal_events as u64, 0, store)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Durable membership event capacity exceeded",
         ));
     }
-    let mut result = mutations::apply(c, actor, request, store)?;
+    let mut result = mutations::apply(c, actor, request, store, share.as_ref())?;
     c.execute(
         "UPDATE conversations SET revision=?2 WHERE id=?1 AND revision=?3",
         params![
@@ -281,7 +277,7 @@ pub(crate) fn apply(
         MembershipOutcome::Participant { revision, .. }
         | MembershipOutcome::Sharing { revision, .. } => *revision = current,
     }
-    mutations::emit(c, actor, request, &result, None, current)?;
+    mutations::emit(c, actor, request, &result, None, current, share.as_ref())?;
     Ok(result)
 }
 pub(crate) fn check_origin(

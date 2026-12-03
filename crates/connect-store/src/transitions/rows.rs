@@ -308,16 +308,26 @@ pub(super) fn change(
     event(c, &row.record.record_id, "operation_updated", store)
 }
 pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> Result<()> {
-    let (owner,cid,sid,operation,revision):(String,Option<String>,Option<String>,String,u64)=c.query_row("SELECT owner_id,conversation_id,session_id,operation_id,revision FROM operations WHERE record_id=?1",[record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::storage())?;
+    let (owner, cid, sid, operation, revision, command, state) = cached_row(
+        c,
+        "SELECT owner_id, conversation_id, session_id, operation_id, revision, command_type, state
+         FROM operations WHERE record_id=?1",
+        [record],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        },
+    )
+    .map_err(|_| Error::storage())?;
     if let Some(cid) = cid {
         if let Some(sid) = &sid {
-            let command: String = c
-                .query_row(
-                    "SELECT command_type FROM operations WHERE record_id=?1",
-                    [record],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
             let reason = if command == "session.handoff" {
                 Some(("*", "transferred-out"))
             } else {
@@ -331,13 +341,6 @@ pub(super) fn event(c: &Connection, record: &str, kind: &str, store: &Store) -> 
                 "Durable operation journal capacity exceeded",
             ));
         }
-        let state: String = c
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [record],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
         let data = serde_json::json!({"source_kind":if sid.is_some(){Some("session")}else{None},"source_id":sid,"operation_id":operation,"state":state});
         c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![uuid::Uuid::new_v4().to_string(),owner,cid,kind,record,revision,data.to_string()]).map_err(|_|Error::storage())?;
     }

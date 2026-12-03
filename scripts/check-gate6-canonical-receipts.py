@@ -2,12 +2,14 @@
 """Qualify schema-34 canonical read reports and typed receipt observations, never Gate 6 acceptance."""
 import argparse,datetime,hashlib,importlib.util,json,os,pathlib,platform,re,subprocess,sys
 import jsonschema
+from lib.membership_test_names import membership_test_names
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('subscription_checkpoint',ROOT/'scripts/check-gate6-canonical-subscriptions.py')
 previous=importlib.util.module_from_spec(spec);spec.loader.exec_module(previous)
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def sources():
  result=previous.sources()
+ result['scripts/lib/membership_test_names.py']=digest(ROOT/'scripts/lib/membership_test_names.py')
  for name in ('scripts/check-gate6-canonical-receipts.py','docs/developer/canonical-receipts.md','scripts/check-gate6-canonical-subscriptions.py','docs/developer/canonical-subscriptions.md','scripts/check-gate6-membership-control.py','scripts/generate-gate6-membership-reference.py','docs/developer/membership-control.md','docs/developer/canonical-service.md'):
   result[name]=digest(ROOT/name)
  return dict(sorted(result.items()))
@@ -107,13 +109,7 @@ def main():
  }
  required_tests.update({'authority_fences::tests::membership_removal_and_other_member_revocation_wait_for_snapshot_delivery','authority_fences::tests::mutations::membership_and_provisioning_reuse_sufficient_write_proofs_without_reentering'})
  required_tests.update('peer_authority::tests::'+name for name in ('membership_peer_proof_binds_every_field_credential_and_installation_without_mutation','membership_peer_held_writer_finishes_before_queued_key_retirement_without_reentry','membership_peer_source_expiring_behind_sql_wait_rolls_back_effect_receipt_and_journal'))
- # Require the actual prior membership behavior suite, not merely a package test count.
- required_tests.update(re.findall(r'^fn (\w+)\(', (ROOT/'crates/connect-store/tests/gate6_membership.rs').read_text(), re.M))
- required_tests.discard('fixture')
- # Helpers are not tests: retain only #[test] functions from the prior policy file.
- prior=(ROOT/'crates/connect-store/tests/gate6_membership.rs').read_text()
- helper_names=set(re.findall(r'^fn (\w+)\(',prior,re.M))-set(re.findall(r'#\[test\]\s*fn (\w+)\(',prior))
- required_tests-=helper_names
+ required_tests.update(membership_test_names(ROOT))
  inventory=json.loads((ROOT/'contracts/gate6-authority-writers.json').read_text())
  required_tests.add('native_and_http_share_snapshot_catchup_private_observations_and_restart_boundaries')
  inventory_errors=[]

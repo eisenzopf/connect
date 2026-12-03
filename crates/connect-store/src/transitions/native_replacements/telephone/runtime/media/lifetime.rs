@@ -680,7 +680,7 @@ impl Store {
             return Err(conflict());
         }
         drop(permit);
-        native_handoffs::event(&tx, &rows::by_record(&tx, &origin.record)?, self)?;
+        native_handoffs::event(&tx, &origin.record, self)?;
         tx.commit().map_err(|_| Error::storage())
     }
 

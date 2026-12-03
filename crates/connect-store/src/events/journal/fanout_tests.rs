@@ -1,0 +1,76 @@
+use super::{append_member_events, JOURNAL_WRITE_BATCH};
+use rusqlite::Connection;
+
+// Exercise the actual shared append and SQLite transaction semantics. Public
+// membership and Session tests separately prove admission and recipient choice.
+#[test]
+fn failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation() {
+    let mut c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE journal(
+             sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, recipient TEXT NOT NULL,
+             conversation_id TEXT NOT NULL, kind TEXT NOT NULL, data_json TEXT NOT NULL,
+             resource_revision INTEGER NOT NULL, operation_record_id TEXT
+         );
+         CREATE TABLE mutation(revision INTEGER NOT NULL);
+         INSERT INTO mutation VALUES(1);
+         CREATE TABLE fault(recipient TEXT PRIMARY KEY);
+         CREATE TRIGGER fail_recipient BEFORE INSERT ON journal
+             WHEN EXISTS(SELECT 1 FROM fault WHERE recipient=NEW.recipient)
+             BEGIN SELECT RAISE(ABORT,'second chunk fixture'); END;",
+    )
+    .unwrap();
+    let recipients: Vec<_> = (0..JOURNAL_WRITE_BATCH * 2 + 3)
+        .rev()
+        .map(|id| format!("member-{id:04}"))
+        .collect();
+    c.execute(
+        "INSERT INTO fault VALUES(?1)",
+        [&recipients[JOURNAL_WRITE_BATCH + 1]],
+    )
+    .unwrap();
+    let data = serde_json::json!({"participant_id":"changed"});
+    let append = |db: &Connection| {
+        append_member_events(
+            db,
+            &recipients,
+            "conv",
+            "conversation_participant_updated",
+            &data,
+            2,
+            Some("original"),
+        )
+    };
+    let audience = |db: &Connection| -> Vec<String> {
+        db.prepare("SELECT recipient FROM journal ORDER BY sequence")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    {
+        let tx = c.transaction().unwrap();
+        tx.execute("UPDATE mutation SET revision=2", []).unwrap();
+        assert_eq!(append(&tx).unwrap_err().code, "storage-unavailable");
+        // SQLite ABORT undoes the failing statement only. Prove that a full
+        // earlier chunk actually succeeded before the caller unwinds its tx.
+        assert_eq!(audience(&tx), recipients[..JOURNAL_WRITE_BATCH]);
+    }
+    assert!(audience(&c).is_empty());
+    let revision: u64 = c
+        .query_row("SELECT revision FROM mutation", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(revision, 1);
+    c.execute("DELETE FROM fault", []).unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute("UPDATE mutation SET revision=2", []).unwrap();
+    append(&tx).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(audience(&c), recipients);
+    let original_facts: usize = c.query_row(
+        "SELECT count(*) FROM journal WHERE operation_record_id='original' AND resource_revision=2",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(original_facts, recipients.len());
+}

@@ -1,5 +1,35 @@
 use super::*;
 use connect_protocol::membership::ContentKind;
+/// Emit the same membership fact to the caller's ordered, authorized audience.
+/// The surrounding mutation owns the transaction, quota check and visibility.
+pub(crate) fn append_member_events(
+    c: &Connection,
+    recipients: &[String],
+    conversation: &str,
+    kind: &str,
+    data: &serde_json::Value,
+    revision: u64,
+    original: Option<&str>,
+) -> Result<()> {
+    let data = serde_json::to_string(data).map_err(|_| Error::storage())?;
+    let mut insert = c.prepare_cached(
+        "INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,operation_record_id)
+         SELECT value->>0, value->>1, ?2, ?3, ?4, ?5, ?6
+         FROM json_each(?1) ORDER BY key",
+    ).map_err(|_| Error::storage())?;
+    for batch in recipients.chunks(JOURNAL_WRITE_BATCH) {
+        let rows: Vec<_> = batch
+            .iter()
+            .map(|recipient| (uuid::Uuid::new_v4(), recipient))
+            .collect();
+        let rows = serde_json::to_string(&rows).map_err(|_| Error::storage())?;
+        insert
+            .execute(params![rows, conversation, kind, data, revision, original])
+            .map_err(|_| Error::storage())?;
+    }
+    Ok(())
+}
+
 struct Row {
     sequence: i64,
     id: String,
@@ -527,3 +557,6 @@ fn terminal_fact(
         })
         .transpose()
 }
+
+#[cfg(test)]
+mod fanout_tests;

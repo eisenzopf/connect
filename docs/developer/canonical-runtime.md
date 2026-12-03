@@ -42,7 +42,11 @@ retain their existing representations. A participant cannot enable this deployme
 option through an SDK request. Other profiles follow their existing control paths.
 
 For the SQLite execution path, a three-connection QUIC audio Session/Observe
-handoff retains the writer scope names from preparation. At Begin, the Store
+handoff carries scope names from its planning read into reservation. In the
+reservation transaction, the Store rechecks the current scene, plan and writer
+coverage before claiming the original. If the required scopes have grown, it
+releases the transaction and reacquires them within the original wait budget.
+At Begin, the Store
 acquires those scopes and validates the current scene and original operation in
 the same transaction before recording the one submission. It then reads the
 three endpoints in one committed snapshot to stage the selected audio routes.
@@ -53,8 +57,18 @@ Both modes use the indexed Session route lookup wherever the Store reads install
 routes. Public operation recovery selects journal events by their operation references
 before checking the current reader’s visibility. It returns the visible total and
 the ordered first page in one query. Private owner-binding metadata stays internal.
-The Store installs the indexes for new databases and when opening an existing
-schema-135 database, including the ephemeral profile.
+Effect reservation and recovery also use an index on
+`operation_effects(operation_record_id, id)`. This supports both the check for a
+prior attempt and the ordered list returned during recovery. The Store installs
+the indexes for new databases and when opening an existing schema-135
+database, including the ephemeral profile.
+
+Membership changes, Session-control events and Conversation role transfers
+append ordered recipient rows in batches of up to 128 inside the original
+mutation transaction. Each recipient retains an individual event ID. History
+sharing resolves the eligible sources and targets before it reserves journal
+capacity, including any ready recording shared with a Session. A failure in
+any batch rolls back the mutation and its journal entries together.
 
 The trusted Rust process owner can now call
 `RunningCanonicalServer::reload_tls_certificates().await` to load certificate

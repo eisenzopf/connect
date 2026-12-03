@@ -1,5 +1,7 @@
 //! Serialized membership mutations, invitations and explicit sharing receipts.
 pub(crate) mod control;
+#[cfg(test)]
+mod guarded_fixture_tests;
 pub(crate) mod mutations;
 mod queries;
 use crate::{audience, identity::actor_from_connection, now, Actor, Store};
