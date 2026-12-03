@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 45,
+  "revision": 46,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9498,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 is verifying two successive signed handoffs in one native QUIC Session. The Store reproduced the historical private-consultation conflict. The revised Store completed both cuts, admitted a third consultation on the same retained peer and rejected a competing consultation. Its Mac regression cohort passed 70 of 70 checks. Core, Service and signed receiver verification are in progress.",
+  "implementation_status": "COS-05 now has a reproducible failure on the preceding main build. The first handoff completed and both continuing peers decoded 25 distinct markers each after the next participant joined. The signed request for the second consultation then returned forbidden. On the development source, 71 Store and 47 Service checks passed, including revocation and signaling-contention controls. Both focused Core handoff checks passed. Running the wider Core consultation suite also exposed a generic mute failure (196 passed, one failed), now under repair. Signed verification of the second handoff is still pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
