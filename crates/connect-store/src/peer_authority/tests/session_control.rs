@@ -664,43 +664,67 @@ fn cancelled_invitation_observation_requires_its_exact_current_recipient_read_un
 fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_after_key_revocation() {
     let f = Fixture::new(600);
     let mut invite = request(&f);
-    let Action::Invite { participants, .. } = &mut invite.action else { panic!() };
+    let Action::Invite { participants, .. } = &mut invite.action else {
+        panic!()
+    };
     participants.clear();
     let mut admission = f.request.clone();
     admission.command = PeerCommand::SessionControl(invite.clone());
     let proof = f.admit(&admission).unwrap();
-    f.store.execute_session_control_with_peer(&f.user, invite.clone(), &proof).unwrap();
+    f.store
+        .execute_session_control_with_peer(&f.user, invite.clone(), &proof)
+        .unwrap();
     drop(proof);
 
     let mut subscribe = subscription(&f, 30);
     subscribe.conversation_id = invite.conversation_id.clone();
     admission.command = PeerCommand::Subscription(subscribe.clone());
     let initial = f.admit(&admission).unwrap();
-    let (_, source) = f.store.start_peer_subscription(&f.user, &subscribe, &initial).unwrap();
+    let (_, source) = f
+        .store
+        .start_peer_subscription(&f.user, &subscribe, &initial)
+        .unwrap();
     let source = source.unwrap();
-    assert_eq!(source.pilot_membership().unwrap().0, invite.by_participant.as_deref().unwrap());
-    f.store.check_session_update_member(&source, &invite.session_id, &initial).unwrap();
-    assert!(f.store.check_session_update_member(&source, "other-session", &initial).is_err());
+    assert_eq!(
+        source.pilot_membership().unwrap().0,
+        invite.by_participant.as_deref().unwrap()
+    );
+    f.store
+        .check_session_update_member(&source, &invite.session_id, &initial)
+        .unwrap();
+    assert!(
+        f.store
+            .check_session_update_member(&source, "other-session", &initial)
+            .is_err()
+    );
     drop(initial);
 
     let wait = || AuthorityWait::new(Duration::from_secs(1));
-    let writing = f.store.session_update_authority(&source, &invite.session_id, &wait()).unwrap();
+    let writing = f
+        .store
+        .session_update_authority(&source, &invite.session_id, &wait())
+        .unwrap();
     let store = f.store.clone();
     let admin = f.admin.clone();
-    let revoke = std::thread::spawn(move || store.execute_provisioning(
-        &admin,
-        ProvisioningCommand::RevokeSigningKey {
-            operation_id: "retire-session-update-reader".into(),
-            key_id: "key".into(),
-            expected_revision: 0,
-        },
-    ));
+    let revoke = std::thread::spawn(move || {
+        store.execute_provisioning(
+            &admin,
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "retire-session-update-reader".into(),
+                key_id: "key".into(),
+                expected_revision: 0,
+            },
+        )
+    });
     crate::authority_fences::test_wait_for_writer(
-        &f.store, &AuthorityScope::identity(&f.identity, AuthorityMode::Write).unwrap(),
+        &f.store,
+        &AuthorityScope::identity(&f.identity, AuthorityMode::Write).unwrap(),
     );
     assert!(writing.current());
     assert!(!revoke.is_finished());
     drop(writing);
     revoke.join().unwrap().unwrap();
-    assert!(matches!(f.store.session_update_authority(&source, &invite.session_id, &wait()), Err(e) if e.code == "forbidden"));
+    assert!(
+        matches!(f.store.session_update_authority(&source, &invite.session_id, &wait()), Err(e) if e.code == "forbidden")
+    );
 }

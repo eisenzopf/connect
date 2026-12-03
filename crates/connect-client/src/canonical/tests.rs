@@ -655,7 +655,10 @@ async fn verified_session_update_counter_measures_received_framing_once() {
     let already_counted = client.session_update_wire_bytes_for_test();
     let hint = client.receive().await.unwrap();
     assert_eq!(hint.scope(Scope::Reply), Some("registered"));
-    assert_eq!(already_counted, (serde_json::to_vec(&hint).unwrap().len() + 4 + 9) as u64);
+    assert_eq!(
+        already_counted,
+        (serde_json::to_vec(&hint).unwrap().len() + 4 + 9) as u64
+    );
     assert_eq!(client.session_update_wire_bytes_for_test(), already_counted);
     drop(client);
     server.await.unwrap();
