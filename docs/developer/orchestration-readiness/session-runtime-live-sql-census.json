@@ -1,0 +1,289 @@
+{
+  "scope": "Local macOS arm64 direct-native private-audio handoff. Actual SDK/server traffic and media. SQL counts are limited to instrumented Store calls.",
+  "source": {
+    "store_handoff_source_commit": "4203f30e897dce0af4b32fe0323f0427d69c6d38",
+    "service_managed_final_source_commit": "3121332f13099e20d60530764a5ace5fcc761593",
+    "configuration": "Disposable instrumentation with SQLite trace callbacks. The Store scene and lease modules match 4203f30e. The Service final-cut module includes the later clock patch. This mixed-source run measures the earlier Store design.",
+    "tracked_file_hashes": {
+      "crates/connect-store/src/transitions/native_handoffs.rs": "8db11930ceb10d5f004f78bd0a480ed6c7163769830042478b79a2031e18b8c0",
+      "crates/connect-store/src/peer_authority/connection_media/handoff.rs": "e0360093eda18342df752f6d64a93d5414047820b5fca71917e7710f6b8c3d78",
+      "crates/connect-service/src/canonical_handoff/managed_final.rs": "ff36a49b61b4bfeebe337324d92aa1c2a50b92264e172aa4cf4516a8750cda8b",
+      "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs": "d4e7504cc120150960dbe097cb95f961798f030061e707a84c6d1eb7a9699b0e"
+    },
+    "instrumented_file_hashes": {
+      "crates/connect-store/src/statement_census.rs": "ee462bdfb3330315f8bb4af0b9fc5c528364fcc208a234bcedf17c4d9d21030a",
+      "crates/connect-service/src/canonical_handoff.rs": "fd3af12bcc8d9afb9de58119efa6dc6b875e912117fedeed3ac5a2656e4cdb37",
+      "crates/connect-store/src/database.rs": "097d18172f78ff6b82348556f04bf670b3238e9322b6b1999e9548673d08fb08",
+      "crates/connect-store/src/lib.rs": "8d36bc3e95e8d855d5dafb21cd2355df408d88cb446cab8f410550e1a8026b19"
+    },
+    "fixture": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs:195",
+    "database": "File-backed SQLite within a temporary local installation. The fixture calls codecs::setup, which uses Fixture::with_native_end_scope. Ephemeral in-memory SQLite has a different fixture.",
+    "raw_log_local_to_product": ".local/cos-03/live-sql-census/live.log",
+    "raw_log_sha256": "20be8f417bd28dc9291a50ffd0638473fd695a0ed51c588fb8788822187d3a1d"
+  },
+  "scope_of_counts": {
+    "included": "Executed statements on traced primary and query-reader connections during the named synchronous Store callbacks on the original handoff task. Repeated calls and repeated prepared-statement executions are counted.",
+    "excluded": "Fixture setup, independently polled operation status, other control commands and other tasks or threads outside the named callbacks. A callback reports only when it returns. The test feature deliberately holds recording and checks decoded native audio.",
+    "classification": "select counts SELECT-headed statements. cte separately counts WITH-headed statements. dml sums top-level INSERT, UPDATE, DELETE and REPLACE. Nested trigger entries, reads and DML are separate. Counts do not measure rows examined, latency or physical disk accesses.",
+    "trace_integrity": "All 19 emitted callback records are accounted for. A panic notification interleaved with the last callback on stderr. Rejoining its two JSON fragments preserved all printed fields and values.",
+    "comparison": "There is one completed handoff. The second handoff was interrupted, so the observed min/max across both attempts is descriptive and cannot estimate a range of successful handoff costs."
+  },
+  "test_result": {
+    "test_functions_passed": 0,
+    "test_functions_failed": 1,
+    "duration_s": 62.71,
+    "cases_completed": 1,
+    "cases_failed": 1,
+    "cases_unreached": 2,
+    "matrix_run": false
+  },
+  "observed_range_across_two_attempts": {
+    "select": {
+      "min": 6696,
+      "max": 8414
+    },
+    "cte": {
+      "min": 43,
+      "max": 46
+    },
+    "dml": {
+      "min": 9,
+      "max": 33
+    }
+  },
+  "cases": [
+    {
+      "sample": 1,
+      "scope": "Session",
+      "outgoing": "Observe",
+      "outcome": "passed",
+      "callbacks": 10,
+      "totals": {
+        "select": 6696,
+        "cte": 43,
+        "insert": 14,
+        "update": 19,
+        "delete": 0,
+        "replace": 0,
+        "dml": 33,
+        "begin": 20,
+        "commit": 20,
+        "rollback": 0,
+        "pragma": 0,
+        "other": 0,
+        "trigger": 221,
+        "trigger_read": 333,
+        "trigger_dml": 25,
+        "trigger_other": 0
+      },
+      "stages": [
+        {
+          "name": "Read original identity and context",
+          "instrumented_source": "canonical_handoff.rs:473",
+          "callbacks": 1,
+          "select": 258,
+          "cte": 0,
+          "dml": 0,
+          "begin": 4,
+          "commit": 4,
+          "rollback": 0
+        },
+        {
+          "name": "Read and refresh handoff plan",
+          "instrumented_source": "canonical_handoff.rs:534",
+          "callbacks": 1,
+          "select": 1111,
+          "cte": 8,
+          "dml": 0,
+          "begin": 6,
+          "commit": 6,
+          "rollback": 0
+        },
+        {
+          "name": "Prepare original lease and effect",
+          "instrumented_source": "canonical_handoff.rs:581",
+          "callbacks": 1,
+          "select": 1094,
+          "cte": 8,
+          "dml": 5,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        },
+        {
+          "name": "Read prepared scene for physical planning",
+          "instrumented_source": "managed_final.rs:247",
+          "callbacks": 1,
+          "select": 657,
+          "cte": 4,
+          "dml": 0,
+          "begin": 2,
+          "commit": 2,
+          "rollback": 0
+        },
+        {
+          "name": "Read the scene before Begin",
+          "instrumented_source": "managed_final.rs:407",
+          "callbacks": 2,
+          "select": 1314,
+          "cte": 8,
+          "dml": 0,
+          "begin": 4,
+          "commit": 4,
+          "rollback": 0
+        },
+        {
+          "name": "Begin the original and seal public routes",
+          "instrumented_source": "managed_final.rs:422",
+          "callbacks": 2,
+          "select": 1860,
+          "cte": 14,
+          "dml": 4,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        },
+        {
+          "name": "Record applied physical result",
+          "instrumented_source": "canonical_handoff.rs:686",
+          "callbacks": 1,
+          "select": 97,
+          "cte": 0,
+          "dml": 11,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        },
+        {
+          "name": "Complete role projection",
+          "instrumented_source": "canonical_handoff.rs:692",
+          "callbacks": 1,
+          "select": 305,
+          "cte": 1,
+          "dml": 13,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        }
+      ],
+      "evidence": "Recorded and completed the original effect, emitted the after-reader-expiry decoded audio probe, and returned before the next case began."
+    },
+    {
+      "sample": 2,
+      "scope": "Session",
+      "outgoing": "Leave",
+      "outcome": "failed",
+      "callbacks": 9,
+      "totals": {
+        "select": 8414,
+        "cte": 46,
+        "insert": 4,
+        "update": 5,
+        "delete": 0,
+        "replace": 0,
+        "dml": 9,
+        "begin": 18,
+        "commit": 18,
+        "rollback": 0,
+        "pragma": 0,
+        "other": 0,
+        "trigger": 62,
+        "trigger_read": 92,
+        "trigger_dml": 6,
+        "trigger_other": 0
+      },
+      "stages": [
+        {
+          "name": "Read original identity and context",
+          "instrumented_source": "canonical_handoff.rs:473",
+          "callbacks": 1,
+          "select": 258,
+          "cte": 0,
+          "dml": 0,
+          "begin": 4,
+          "commit": 4,
+          "rollback": 0
+        },
+        {
+          "name": "Read and refresh handoff plan",
+          "instrumented_source": "canonical_handoff.rs:534",
+          "callbacks": 1,
+          "select": 1111,
+          "cte": 8,
+          "dml": 0,
+          "begin": 6,
+          "commit": 6,
+          "rollback": 0
+        },
+        {
+          "name": "Prepare original lease and effect",
+          "instrumented_source": "canonical_handoff.rs:581",
+          "callbacks": 1,
+          "select": 1094,
+          "cte": 8,
+          "dml": 5,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        },
+        {
+          "name": "Read prepared scene for physical planning",
+          "instrumented_source": "managed_final.rs:247",
+          "callbacks": 1,
+          "select": 657,
+          "cte": 4,
+          "dml": 0,
+          "begin": 2,
+          "commit": 2,
+          "rollback": 0
+        },
+        {
+          "name": "Read the scene before Begin",
+          "instrumented_source": "managed_final.rs:407",
+          "callbacks": 2,
+          "select": 1314,
+          "cte": 8,
+          "dml": 0,
+          "begin": 4,
+          "commit": 4,
+          "rollback": 0
+        },
+        {
+          "name": "Begin the original and seal public routes",
+          "instrumented_source": "managed_final.rs:422",
+          "callbacks": 2,
+          "select": 1444,
+          "cte": 10,
+          "dml": 4,
+          "begin": 1,
+          "commit": 1,
+          "rollback": 0
+        },
+        {
+          "name": "Reacquire started scene writer and seal routes",
+          "instrumented_source": "managed_final.rs:394",
+          "callbacks": 1,
+          "select": 2536,
+          "cte": 8,
+          "dml": 0,
+          "begin": 0,
+          "commit": 0,
+          "rollback": 0
+        }
+      ],
+      "evidence": "The eight-second wait for the recording hook to be entered elapsed at handoff.rs:727. Counts end at the started-writer/route-seal callback. The trace does not establish why the hook was missed or that a physical cut was published."
+    },
+    {
+      "sample": 3,
+      "scope": "Conversation",
+      "outgoing": "Observe",
+      "outcome": "unreached"
+    },
+    {
+      "sample": 4,
+      "scope": "Conversation",
+      "outgoing": "Leave",
+      "outcome": "unreached"
+    }
+  ]
+}
