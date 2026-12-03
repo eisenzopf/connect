@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 65,
+  "revision": 66,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9300,7 +9300,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Review the remaining COS-05 native handoff challenges against their signed physical witnesses and complete the causal counterexamples before promoting the slice. Other transports, video and the full G6-058 matrix retain their separate qualification.",
+        "next_action": "Compare the outgoing participant’s recorded Observer role on the old route to its current durable Session role. Request send/receive on a new Connection and observe the signed result and actual audio at the receiving peers. Verify exact replay preserves the original.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9739,7 +9739,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The Mac recovered three participants on fresh signed native Connections in the original Session across 3 independent recorded-switch crash checks. The retained and incoming participants exchanged decoded PCMU and the receive-only outgoing participant decoded both. The old path delivered 0/12 fresh probes while the new routes played. The original stayed Unknown at revision 4, with one Confirmed effect and zero additional physical switches. The complete signed native fixture passed 15/15. G6-058 remains paused.",
+  "implementation_status": "COS-05 is checking what the restarted Mac server permits when the outgoing participant requests send/receive on a fresh native Connection in the same Session. The previous check verified a receive-only request. This check records the selected direction, signed subscriptions, decoded outgoing audio and the original handoff’s effect and switch count. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
