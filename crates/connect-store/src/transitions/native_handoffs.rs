@@ -1,6 +1,7 @@
 //! Exactly one native handoff attempt; captured results only authorize recording.
 use super::*;
 mod owned_journal;
+mod retired_candidate;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
 fn emit_role_defaults(

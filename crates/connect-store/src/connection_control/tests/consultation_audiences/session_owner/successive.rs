@@ -17,7 +17,16 @@ enum Challenge {
     Complete,
     RevokeInitiator,
     Restart,
+    ReservedRetirement(RetirementPoint),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RetirementPoint {
+    Prepared,
+    Cancelled,
+    Started,
+    Confirmed,
+}
+
 struct RestartCase {
     state: tempfile::TempDir,
     epoch: String,
@@ -72,7 +81,10 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     super::super::handoff_reads::add_policy(&f, 0);
     for (actor, needed) in [
         (0, vec!["operation.get"]),
-        (2, vec!["session.consult", "session.observation"]),
+        (
+            2,
+            vec!["session.consult", "session.observation", "operation.cancel"],
+        ),
         (
             3,
             vec!["stream.subscribe", "session.handoff", "session.consult"],
@@ -381,6 +393,15 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
     let held_sql = f.store.connection().unwrap();
     assert!(installed.iter().all(|route| route.admit().is_ok()));
     drop(held_sql);
+    if let Challenge::ReservedRetirement(started) = challenge {
+        reserved_retirement(
+            &f,
+            origin.record_id(),
+            [b.clone(), d.clone(), r.clone()],
+            started,
+        );
+        return None;
+    }
     if matches!(challenge, Challenge::Restart) {
         use connect_protocol::transitions::{OperationAction, OperationState};
         let chosen = [b.clone(), d.clone(), r.clone()];
@@ -553,4 +574,152 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         2
     );
     None
+}
+
+#[test]
+fn rust_session_owner_reserved_stale_candidate_settles_only_the_exact_unstarted_effect() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Prepared)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_stale_candidate_preserves_a_started_effect() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Started)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_stale_candidate_preserves_a_cancelled_original() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Cancelled)).is_none());
+}
+
+#[test]
+fn rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original() {
+    assert!(successive(Challenge::ReservedRetirement(RetirementPoint::Confirmed)).is_none());
+}
+
+fn reserved_retirement(
+    f: &Fixture,
+    consultation: &str,
+    chosen: [Arc<NativeMediaOrigin>; 3],
+    point: RetirementPoint,
+) {
+    use connect_protocol::transitions::{
+        EffectState, OperationAction, OperationState, OutgoingDisposition,
+    };
+    let owner = enroll(f, "session", consultation, &chosen);
+    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+    let command = handoff_command(f, consultation, &legs);
+    admit_owned_handoff_by(f, &command, 2);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(5));
+    let origin = f
+        .store
+        .owned_native_handoff_origin(&f.keys[2], command.clone(), &wait)
+        .unwrap();
+    let plan = super::super::handoff_custody::plan(f, &legs, &origin, OutgoingDisposition::Observe);
+    let authority = owner
+        .planning_read(&f.store, &origin, &legs, &wait)
+        .unwrap();
+    let lease = f
+        .store
+        .prepare_owned_native_handoff(authority, plan.clone(), &owner)
+        .unwrap()
+        .unwrap();
+    let (_, _, effect) = lease.attempt_binding();
+    assert!(
+        !f.store
+            .refuse_retired_native_handoff_candidate(&lease)
+            .unwrap(),
+        "live candidate was refused"
+    );
+    if point == RetirementPoint::Cancelled {
+        f.store
+            .execute_operation_action(
+                &f.keys[2],
+                OperationAction::Cancel {
+                    operation_id: "cancel-reserved-second-handoff".into(),
+                    target_operation_id: command.operation_id.clone(),
+                    reason: None,
+                },
+            )
+            .unwrap();
+    }
+    if matches!(point, RetirementPoint::Started | RetirementPoint::Confirmed) {
+        let attempt = loop {
+            if let Some((attempt, read)) = f
+                .store
+                .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || Ok(()))
+                .unwrap()
+            {
+                drop(read);
+                break attempt;
+            }
+            wait.pause().unwrap();
+        };
+        if point == RetirementPoint::Confirmed {
+            let reservation = lease.session_owner_reservation().unwrap();
+            reservation.with_cut(|| (), |_| true).unwrap();
+            let observed = super::super::handoff_custody::observation(&legs, &origin, &plan);
+            let metadata =
+                crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+            let applied = attempt.applied(observed, metadata).unwrap();
+            f.store.record_native_handoff_applied(&applied).unwrap();
+            f.store.complete_native_handoff(&applied).unwrap().unwrap();
+        }
+    }
+    let held = f.controlled_conversation_writer(3);
+    let retired = f.store.connection_with_authority(&held).unwrap().execute(
+        "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1 AND generation=?2 AND retired=0",
+        params![chosen[1].connection_id(),chosen[1].generation()]).unwrap();
+    assert_eq!(retired, 1);
+    drop(held);
+    // The generic preflight write may only fail an original before its reservation.
+    assert!(!f
+        .store
+        .fail_native_handoff_preflight(&f.keys[2], command.clone(), "forbidden")
+        .unwrap());
+    let get = || {
+        f.store
+            .execute_operation_action(
+                &f.keys[2],
+                OperationAction::Get {
+                    operation_id: command.operation_id.clone(),
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        f.store
+            .refuse_retired_native_handoff_candidate(&lease)
+            .unwrap(),
+        point == RetirementPoint::Prepared
+    );
+    let settled = get();
+    assert!(
+        !f.store
+            .refuse_retired_native_handoff_candidate(&lease)
+            .unwrap(),
+        "same sealed result executed twice"
+    );
+    assert_eq!(get().revision, settled.revision);
+    assert_eq!(settled.record_id, origin.record_id());
+    assert_eq!(settled.effects.len(), 1);
+    assert_eq!(settled.effects[0].id, effect);
+    let (state, effect_state, attempts) = match point {
+        RetirementPoint::Prepared => {
+            assert_eq!(settled.problem.unwrap()["code"], "forbidden");
+            (OperationState::Failed, EffectState::Cancelled, 0)
+        }
+        RetirementPoint::Cancelled => (OperationState::Cancelled, EffectState::Cancelled, 0),
+        RetirementPoint::Started => (OperationState::Preparing, EffectState::Submitting, 1),
+        RetirementPoint::Confirmed => (OperationState::Completed, EffectState::Confirmed, 1),
+    };
+    assert_eq!(settled.state, state);
+    assert_eq!(
+        (
+            settled.effects[0].state,
+            settled.effects[0].attempt,
+            settled.effects[0].submission_generation
+        ),
+        (effect_state, attempts, attempts)
+    );
+    assert_eq!(owner.published(), point == RetirementPoint::Confirmed);
 }
