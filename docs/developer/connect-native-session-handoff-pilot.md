@@ -1,5 +1,7 @@
 # One signed native Session handoff
 
+**Selective delivery pilot on the Mac Studio.** [Protocol and status](#selective-participant-updates)
+
 **December 2, 2026 · The Rust-owned Session and the SQLite control both passed.** Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. [Paired comparison and adoption recommendation](#rust-owned-session-comparison)
 
 **Earlier route-projection pilot.** The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command **128.912 ms** before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took **1.136 ms with zero SQL**. The full ready-to-publication window included **3,880 Store statement events** across traced threads. Continue the bounded prototype and keep production adoption open. [Live results](#results) · [Sanitized machine-readable evidence](orchestration-readiness/native-session-handoff-pilot.json)
@@ -149,3 +151,16 @@ The continuing Observer leg's gap **increased by 37.544 ms** with Rust ownership
 **Recommendation.** Retain the bounded Rust implementation for another comparison and defer production adoption. The paired observation demonstrates a lower reservation cost and an earlier switch and SDK result. The larger decoded gaps and 39.821 ms ready interval leave two open questions. A follow-up should vary execution order and capture sender cadence, relay ingress, route activation and receiver dequeue timing on the same monotonic clock. Repeated runs can then distinguish a scheduling difference from a repeatable media regression. One observation per implementation cannot establish a percentile or capacity across multiple Sessions. The trial collected no allocation-byte counts, query-plan row counts or disk-I/O measurements. The full Gate 6 matrix remains paused.
 
 A separate Store crash-recovery test failed before its intended fault injection. Its child tried to open an installation still owned by the parent fixture and exited with code 101 instead of 86. A cached November 28 test-support binary reproduced the same failure at the same source line. That fixture remains open independently of the two signed handoff results. [Crash fixture](https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/tasks/tests/effect_crashes.rs#L30)
+
+## Selective participant updates
+
+**Protocol registered before running.** Compare two isolated signed native Session/Observe handoffs. Use the Rust Session owner in both arms, with the same executable on the Mac Studio. Run broad delivery first and selective delivery second. Admit four additional signed identities to the Session as control-only participants. The retained caller, outgoing speaker and incoming speaker keep their three native PCMU audio paths. All seven participants subscribe before the measured operation. Give the outgoing speaker, who becomes the Observer, a deliberately delayed control consumer in both arms. Its audio decoder continues independently.
+
+| Question | Observation |
+| --- | --- |
+| Who learns of the handoff? | Record each recipient's role, update count and received bytes. Check all seven subscriptions. For selective delivery the expected recipients are the retained caller, incoming speaker and outgoing Observer. Confirm the unrelated participants are connected and can receive in the broad arm. |
+| How much control traffic crosses the boundary? | Count bytes of the participant updates delivered across the signed control connection. Identify framing included and excluded. Report subscription setup and audio outside this total. Preserve the authorization scope in both arms. |
+| How fast is the handoff? | Use SDK submission to physical media publication and SDK submission to terminal receipt on the local monotonic clock. Verify that fresh SDK recovery returns the original operation and the physical effect executes once. |
+| Does the slow Observer keep hearing the incoming speaker? | Measure the interval between its last decoded incoming marker before publication and its first one afterward. Record the marker cadence, decoded coverage and overlap with the delayed control read. A 20 ms nominal frame interval provides context. |
+
+The two observations can establish recipient selection, measured bytes and continued decoded media under the injected delay. A latency distribution and capacity at 100,000 Sessions require a separate workload.
