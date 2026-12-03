@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 72,
+  "revision": 73,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9108,7 +9108,8 @@
           "crates/connect-server/tests",
           "orchestration/native-handoff-recovery.json",
           "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption",
-          "scripts/check-native-handoff-model-recovery.py"
+          "scripts/check-native-handoff-model-recovery.py",
+          "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json"
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
         "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts. Reconnect three currently authorized participants in the original Session. Decode retained and incoming speakers at the opposite peer and both at the receive-only peer. Challenge the old sockets and replay the original while fresh audio flows. Request send/receive on the outgoing participant’s fresh Connection while the recorded handoff remains Unknown. Verify decoded outgoing-source audio at the retained caller while the incoming participant omits that subscription, then add the subscription and verify both receivers during original recovery and replay. Commit a signed Session role change for the outgoing participant while its original handoff is Unknown. Compare independently decoded audio on its already-active connection and a fresh send/receive connection. Use phase-specific source markers, ongoing duplex controls and signed replays of the original. Follow a signed refusal at a stale topology revision with a current Observer change. Check each post-acknowledgment source band for delivery, and report the longest consecutive missing control markers, including the edges of the measurement window.",
@@ -9434,6 +9435,33 @@
             "evidence_reference": "docs/developer/orchestration-readiness/observer-publication-fence.json",
             "observed": "The local Store transitions::initial_telephone::tests::signal::snapshots:: regression passed all 4 selected cases. The Store and protocol source trees match the signed native verification build.",
             "command": "cargo test --locked --offline -p connect-store --lib transitions::initial_telephone::tests::signal::snapshots:: -- --test-threads=1"
+          },
+          {
+            "id": "COS05-observer-fence-sip-1",
+            "outcome": "pass",
+            "source_identity": "c67655704780979f0b7a5bc2bac459c349157757",
+            "output_sha256": "2345ce277527fb0943930791043041daf8293603e34f801f9f31fcb4fa9117d1",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Initial local SIP/native duplex passed.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::initial::production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once -- --exact --test-threads=1"
+          },
+          {
+            "id": "COS05-observer-fence-sip-2",
+            "outcome": "unexpected-failure",
+            "source_identity": "c67655704780979f0b7a5bc2bac459c349157757",
+            "output_sha256": "e5cf8d60e3aa34970c814e43c0608e21b92fdeed3eda3fe31b1c2871bb2630e0",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The retained native peer decoded zero marked SIP packets after the phone was promoted to speaker.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1"
+          },
+          {
+            "id": "COS05-observer-fence-sip-3",
+            "outcome": "unexpected-failure",
+            "source_identity": "c67655704780979f0b7a5bc2bac459c349157757",
+            "output_sha256": "01a603b5faaeeff10c2f1ec3721c44dd9c285ebdeed6c3c7444526bef82fd308",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The promotion probe passed in both directions. Later the private-return fixture expected silence on the prepared candidate and observed a non-silent RTP payload. That assertion did not identify the source of the samples.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1"
           }
         ],
         "causal_experiments": [],
@@ -9877,7 +9905,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused.",
+  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. A separate local SIP/native invitation passed. One longer telephone run lost SIP publication after promotion to speaker. Its repeat passed promotion but failed a later private-return silence assertion; the payload source is unverified. The five signed native results stand.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

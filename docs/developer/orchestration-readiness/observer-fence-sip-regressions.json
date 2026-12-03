@@ -1,0 +1,65 @@
+{
+  "source": "c67655704780979f0b7a5bc2bac459c349157757",
+  "binary_sha256": "0128080ecfa2e34302edde579a9dd9794d6cca03b3aba55c9db2f3dd8965c41a",
+  "cases": [
+    {
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::initial::production_initial_telephone_public_invite_records_real_answer_and_guarded_admission_once",
+      "passed": true,
+      "output_sha256": "2345ce277527fb0943930791043041daf8293603e34f801f9f31fcb4fa9117d1"
+    },
+    {
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+      "passed": false,
+      "output_sha256": "e5cf8d60e3aa34970c814e43c0608e21b92fdeed3eda3fe31b1c2871bb2630e0"
+    }
+  ],
+  "scope": "Supplemental local SIP/server regressions on the source used for the five signed native Observer checks. These longer telephone cases have additional promotion and private return assertions.",
+  "platform": "Mac Studio, arm64",
+  "observations": [
+    {
+      "run": "initial-sip",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 6.14,
+      "restored_audio": [],
+      "finding": null,
+      "sha256": "2345ce277527fb0943930791043041daf8293603e34f801f9f31fcb4fa9117d1"
+    },
+    {
+      "run": "role-sip",
+      "passed": 0,
+      "failed": 1,
+      "ignored": 0,
+      "seconds": 20.55,
+      "restored_audio": [
+        {
+          "direction": "sip-to-native",
+          "decoded": 0
+        }
+      ],
+      "finding": "The retained native peer decoded zero marked SIP packets after the phone was promoted to speaker.",
+      "sha256": "e5cf8d60e3aa34970c814e43c0608e21b92fdeed3eda3fe31b1c2871bb2630e0"
+    },
+    {
+      "run": "role-sip-repeat",
+      "passed": 0,
+      "failed": 1,
+      "ignored": 0,
+      "seconds": 32.72,
+      "restored_audio": [
+        {
+          "direction": "sip-to-native",
+          "decoded": 28
+        },
+        {
+          "direction": "native-to-sip",
+          "decoded": 95
+        }
+      ],
+      "finding": "The promotion probe passed in both directions. Later the private-return fixture expected silence on the prepared candidate and observed a non-silent RTP payload. That assertion did not identify the source of the samples.",
+      "sha256": "01a603b5faaeeff10c2f1ec3721c44dd9c285ebdeed6c3c7444526bef82fd308"
+    }
+  ],
+  "fixture_source": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone"
+}
