@@ -36,27 +36,35 @@ pub(super) fn projection(database: &Path, from: &str, to: &str) -> Value {
             |r| r.get(0),
         )
         .unwrap();
-    let completed: u64 = db
-        .query_row(
+    let completed = |logical_operation: &str| -> u64 {
+        db.query_row(
             "SELECT COUNT(*) FROM journal WHERE kind='session_control'
          AND json_extract(data_json,'$.action')='session.handoff'
          AND json_extract(data_json,'$.source_id')=?1
          AND json_extract(data_json,'$.operation_id')=?2",
-            params![SID, setup::SUCCESSOR.handoff],
+            params![SID, logical_operation],
             |r| r.get(0),
         )
-        .unwrap();
+        .unwrap()
+    };
+    let first = completed(setup::FIRST.handoff);
+    let second = completed(setup::SUCCESSOR.handoff);
     assert_eq!(
-        completed, 0,
-        "second handoff emitted a completed projection"
+        first, 1,
+        "the same projection query must find H1's completed owner event"
     );
-    json!({"topology_revision":revision,"outgoing":role(from),"incoming":role(to),"completed_handoff_events":completed})
+    assert_eq!(second, 0, "second handoff emitted a completed projection");
+    json!({"topology_revision":revision,"outgoing":role(from),"incoming":role(to),"first_completed_handoff_events":first,"completed_handoff_events":second})
 }
 
 /// Match the public causal observation to the same physical attempt, effect, original
 /// and prior boot by independent SQLite access. The observation contains no new authority.
 pub(super) fn custody(database: &Path, data: &Value, effect_id: &str) -> Value {
     let db = reader(database);
+    let version: u32 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, connect_store::SCHEMA_VERSION);
     let original = data["second_original"].as_str().unwrap();
     let (attempt, applied, observation_id, digest, fact): (String, String, String, String, String) =
         db.query_row(
@@ -74,6 +82,11 @@ pub(super) fn custody(database: &Path, data: &Value, effect_id: &str) -> Value {
         [original], |r| r.get(0)
     ).unwrap();
     assert_eq!(count, 1);
+    assert_eq!(
+        hex::encode(Sha256::digest(fact.as_bytes())),
+        digest,
+        "public observation digest must match the stored canonical bytes"
+    );
     let observation: Value = serde_json::from_str(&applied).unwrap();
     let fact: Value = serde_json::from_str(&fact).unwrap();
     let role = &observation["participant_handoff"];
@@ -89,11 +102,19 @@ pub(super) fn custody(database: &Path, data: &Value, effect_id: &str) -> Value {
     assert_eq!(fact["native_handoff_applied"], true);
     assert_eq!(fact["source_participant"], role["outgoing"]);
     assert_eq!(fact["target_participant"], role["incoming"]);
-    assert_eq!(fact["outgoing_role"], "observer");
+    assert_eq!(fact["outgoing_epoch"], role["outgoing_epoch"]);
+    assert_eq!(fact["incoming_epoch"], role["incoming_epoch"]);
+    let prior = &data["precut_projection"];
+    assert_eq!(fact["outgoing_epoch"], prior["outgoing"]["epoch"]);
+    assert_eq!(fact["incoming_epoch"], prior["incoming"]["epoch"]);
+    assert_eq!(prior["topology_revision"], data["input_revision"]);
+    assert_eq!(prior["outgoing"]["role"], "participant");
+    assert_eq!(role["outgoing_role"], "observer");
+    assert_eq!(fact["outgoing_role"], role["outgoing_role"]);
     assert_eq!(fact["incoming_role"], role["incoming_role"]);
     assert_eq!(fact["participant_revision"], role["revision"]);
     assert_eq!(fact["audience_revision"], observation["audience_revision"]);
-    json!({"attempt_id":attempt,"effect_id":effect_id,"observation_id":observation_id,
+    json!({"store_schema_version":version,"attempt_id":attempt,"effect_id":effect_id,"observation_id":observation_id,
         "observation_digest":digest,"physical_receipt_sha256":hex::encode(Sha256::digest(applied.as_bytes())),
         "source":"native-handoff","observation_count":count,"fact":fact})
 }
