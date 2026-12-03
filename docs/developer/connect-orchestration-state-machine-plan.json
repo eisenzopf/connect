@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 34,
+  "revision": 35,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9014,6 +9014,30 @@
             "command": "Darwin arm64; orchestration_qualification co_r0 --nocapture --test-threads=1",
             "output_sha256": "ab3ecc7e9bc7a71884a1cd838a7bd5ed54e4f2a19b2c7747060bfad716570523",
             "observed": "Three ordinary-build signed cases passed. SQLite used one prepared Begin and one six-route projection. Rust used zero SQLite scene reads, recovered one attempt from a fresh SDK, and continued decoded audio through both held-writer windows. Candidate withdrawal refused publication. The observed cross-cut Observer gap was 81.318 ms."
+          },
+          {
+            "id": "COS07A-db8739cf-ordinary-signed-trio",
+            "outcome": "unexpected-failure",
+            "source_identity": "db8739cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "Two of three signed tests passed. The candidate-revocation fixture stopped in consultation setup. The durable original had one unknown effect. Core reported Media(NotReady) after a Store authority-busy event.",
+            "output_sha256": "1a8ed641095eaf3a01976f6eb3a6c85ddb7c42152eb88ee86b1e280fd40ab254"
+          },
+          {
+            "id": "COS07A-held-command-private-route-pre-fix",
+            "outcome": "intended-failure",
+            "source_identity": "db8739cf + isolated held-primary test patch",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "Holding the command connection after sealing the selected native consultation failed the first publish route with authority-busy, before the physical route could publish.",
+            "output_sha256": "c19f655197624a24ad080f7d55bc13fd6424d8bcbcb9984f0b19dabef8c9f361"
+          },
+          {
+            "id": "COS07A-held-command-private-route-fixed",
+            "outcome": "pass",
+            "source_identity": "390997df",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "The unchanged test staged the two publish and two receive routes under the held connection. The corrected Store refused unselected endpoints, unauthorized codec and expired authority, and honored credential withdrawal.",
+            "output_sha256": "eb763ca05bc1aadd1e42e8ae9b6aa274b5786b07256360815d622084e55bcbb1"
           }
         ],
         "causal_experiments": [],
@@ -9283,7 +9307,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "Three signed end-to-end tests passed on the Mac for the first native Session/Observe profile. The SQLite handoff used one prepared Begin and a single six-route snapshot. The Rust handoff used zero SQLite scene reads, carried audio through both held writers and recovered the same original. Revoking the candidate prevented publication. The Store passed 47 distinct ordinary tests and two SQL comparison tests. Earlier consultation setup timeouts and the deliberate signaling-dependency counter-test are still under investigation.",
+  "implementation_status": "The ordinary signed SQLite and Rust handoffs both pass their branch checks. A fresh three-case run passed two and exposed an intermittent consultation startup failure before the revocation check. Holding the command database connection reproduced a failure in private route staging. The fix in 390997df prepares all four route grants before Core publication. The same held-connection test passes locally. Signed integration on the latest change and the signaling-dependency counter-test are pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

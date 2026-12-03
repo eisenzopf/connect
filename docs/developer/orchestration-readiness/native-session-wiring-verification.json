@@ -362,5 +362,16 @@
     },
     "output_sha256": "ab3ecc7e9bc7a71884a1cd838a7bd5ed54e4f2a19b2c7747060bfad716570523",
     "scope": "One signed native mono PCMU Session/Observe per case. No approved playout non-regression margin or rollout conclusion."
+  },
+  "consultation_private_start": {
+    "before_source": "db8739cf",
+    "after_source": "390997df",
+    "test": "installed_private_audio_keeps_actual_epoch_until_original_scope_changes",
+    "test_patch_sha256": "6fe722ab0e8a883ad1bbce34db1cddbf3558f07befdfd063cee49aa48d868c8b",
+    "before_sha256": "c19f655197624a24ad080f7d55bc13fd6424d8bcbcb9984f0b19dabef8c9f361",
+    "after_sha256": "eb763ca05bc1aadd1e42e8ae9b6aa274b5786b07256360815d622084e55bcbb1",
+    "live_before_sha256": "1a8ed641095eaf3a01976f6eb3a6c85ddb7c42152eb88ee86b1e280fd40ab254",
+    "live_before": "The SQLite and Rust handoff each passed. A third consultation reached one unknown effect before candidate revocation. The client deadline followed an authority-busy Store event and a Core Media(NotReady) error. This pair did not retain a route-specific Store call site.",
+    "component": "The same test issued two publish and two receive installations under an independently held command connection. The first installation failed with authority-busy before the change. All four succeeded after moving selection and authorization to an original-bound snapshot before Core. Excluded peers, wrong codecs and expired authority were refused, and credential withdrawal invalidated the affected route."
   }
 }
