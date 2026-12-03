@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 26,
+  "revision": 27,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8815,6 +8815,15 @@
             "output_sha256": "d138162626a4ca5bc3333a3811e987fc6ad045f97f311ac019374ea35cf3eebb",
             "command": "cargo test --locked --offline -p connect-store --lib native_session_owner",
             "observed": "Three local component checks passed. The original admitted before enrollment remains on SQLite and replay/cancel retains one original. This is an early Store result."
+          },
+          {
+            "id": "COS04-eight-early-writer-controls",
+            "outcome": "pass",
+            "source_identity": "Same exploratory Store executable as COS04-initial-store-controls, 6f3e20097cba08e5",
+            "evidence_reference": "cos-02-reducer/.local/cos-04/early-store-session-owner.log",
+            "output_sha256": "1d31a4081bf8b3906ab949d11fdc10d68310f3152623fcd534d925d260db740c",
+            "command": "connect_store-6f3e20097cba08e5 session_owner --test-threads=1",
+            "observed": "Eight focused Store tests passed, including three existing prepublication writer and stale-capture controls. This expands the earlier three-test filter. The commit-abort case is separate and still pending."
           }
         ],
         "causal_experiments": [],
@@ -9216,7 +9225,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner authorized COS-04 production Session-owner wiring and focused Mac verification with parallel COS-07A media fixture work. The full matrix requires separate approval.",
-  "implementation_status": "COS-04 production wiring is in progress. Three early Store checks passed for affected writer keys, preservation of an admitted SQLite original, and duplicate/cancel handling. COS-07A has a signed three-peer fixture under construction. Its listener uses ordinary server dependencies and its handoff starts at public consultation completion. Integrated continuity and rollback are awaiting local proof.",
+  "implementation_status": "The production candidate now connects signed admission, a Rust Session owner, scoped effect capacity and a statechart decision before the rvoip cut. Eight early Store checks passed locally. Independent review found a precommit rollback gap and a signed-versus-HTTP scope gap. Those repairs and the ordinary-build signed media proof are in progress. No matrix credit.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
