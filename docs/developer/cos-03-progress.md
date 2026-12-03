@@ -2,6 +2,8 @@
 
 **December 2, 2026 · COS-03 is in progress.** A stalled publication allowed a second, disjoint handoff to complete in the same Conversation. The control-reader change cleared the initial and refreshed scene SQL refusals. The next native run completed both Session cases, then Conversation/Observe reached `Unknown` after Store had begun the original attempt. The final writer and deadline fixes are under verification.
 
+[Review the proposed Rust runtime for 100,000 Sessions](connect-session-runtime-proposal.md) · [Open the local HTML version](connect-session-runtime-proposal.html). The proposal includes measured query work, latency targets, and the persistence boundary.
+
 | Work | Assigned to | Verification |
 | --- | --- | --- |
 | Conversation ownership and conflict detection | Scoped-owner agent | Check disjoint footprints and conflicting requests |

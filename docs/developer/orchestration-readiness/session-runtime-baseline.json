@@ -1,0 +1,509 @@
+{
+  "product_commit": "4203f30e897dce0af4b32fe0323f0427d69c6d38",
+  "qualification": "Local macOS arm64 only. Design review evidence; no 100,000-Session or latency qualification.",
+  "statement_census": {
+    "method": "Scratch-only rusqlite SQLite trace for synchronous production Store calls on primary and bounded query readers. Top-level SELECT includes SELECT-headed WITH statements. DML includes INSERT, UPDATE, DELETE, REPLACE. Counts track executions, including repeated prepared statements, not rows, disk I/O, lock time or round trips. Nested SQLite callbacks and trigger entries are separate. Physical receipt input is synthetic; physical media, command admission, status polling, harness setup and background threads are excluded. Reported range describes these eight samples only.",
+    "fixture": "Store same-original fixture, eight independent disk databases, two handoffs per scope/outgoing intersection",
+    "all_stages": {
+      "reads": {
+        "min": 5163,
+        "median": 5255.5,
+        "mean": 5255.5,
+        "max": 5348
+      },
+      "writes": {
+        "min": 31,
+        "median": 36.5,
+        "mean": 36.5,
+        "max": 42
+      },
+      "begins": {
+        "min": 18,
+        "median": 18.0,
+        "mean": 18,
+        "max": 18
+      },
+      "commits": {
+        "min": 18,
+        "median": 18.0,
+        "mean": 18,
+        "max": 18
+      },
+      "rollbacks": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "pragma": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "unclassified_top_level": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "trigger_entries": {
+        "min": 226,
+        "median": 287.0,
+        "mean": 287,
+        "max": 348
+      },
+      "nested_reads": {
+        "min": 334,
+        "median": 399.5,
+        "mean": 399.5,
+        "max": 465
+      },
+      "nested_writes": {
+        "min": 28,
+        "median": 40.0,
+        "mean": 40,
+        "max": 52
+      },
+      "nested_unclassified": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      }
+    },
+    "prepare_through_complete": {
+      "reads": {
+        "min": 3880,
+        "median": 3968.0,
+        "mean": 3968,
+        "max": 4056
+      },
+      "writes": {
+        "min": 31,
+        "median": 36.5,
+        "mean": 36.5,
+        "max": 42
+      },
+      "begins": {
+        "min": 8,
+        "median": 8.0,
+        "mean": 8,
+        "max": 8
+      },
+      "commits": {
+        "min": 8,
+        "median": 8.0,
+        "mean": 8,
+        "max": 8
+      },
+      "rollbacks": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "pragma": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "unclassified_top_level": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      },
+      "trigger_entries": {
+        "min": 226,
+        "median": 287.0,
+        "mean": 287,
+        "max": 348
+      },
+      "nested_reads": {
+        "min": 334,
+        "median": 399.5,
+        "mean": 399.5,
+        "max": 465
+      },
+      "nested_writes": {
+        "min": 28,
+        "median": 40.0,
+        "mean": 40,
+        "max": 52
+      },
+      "nested_unclassified": {
+        "min": 0,
+        "median": 0.0,
+        "mean": 0,
+        "max": 0
+      }
+    },
+    "samples": [
+      {
+        "sample": 0,
+        "case": "Session/Observe",
+        "totals": {
+          "reads": 5303,
+          "writes": 31,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 226,
+          "nested_reads": 334,
+          "nested_writes": 28,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 1,
+        "case": "Session/Leave",
+        "totals": {
+          "reads": 5163,
+          "writes": 32,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 228,
+          "nested_reads": 343,
+          "nested_writes": 28,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 2,
+        "case": "Conversation/Observe",
+        "totals": {
+          "reads": 5348,
+          "writes": 41,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 346,
+          "nested_reads": 456,
+          "nested_writes": 52,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 3,
+        "case": "Conversation/Leave",
+        "totals": {
+          "reads": 5208,
+          "writes": 42,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 348,
+          "nested_reads": 465,
+          "nested_writes": 52,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 4,
+        "case": "Session/Observe",
+        "totals": {
+          "reads": 5303,
+          "writes": 31,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 226,
+          "nested_reads": 334,
+          "nested_writes": 28,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 5,
+        "case": "Session/Leave",
+        "totals": {
+          "reads": 5163,
+          "writes": 32,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 228,
+          "nested_reads": 343,
+          "nested_writes": 28,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 6,
+        "case": "Conversation/Observe",
+        "totals": {
+          "reads": 5348,
+          "writes": 41,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 346,
+          "nested_reads": 456,
+          "nested_writes": 52,
+          "nested_unclassified": 0
+        }
+      },
+      {
+        "sample": 7,
+        "case": "Conversation/Leave",
+        "totals": {
+          "reads": 5208,
+          "writes": 42,
+          "begins": 18,
+          "commits": 18,
+          "rollbacks": 0,
+          "pragma": 0,
+          "unclassified_top_level": 0,
+          "trigger_entries": 348,
+          "nested_reads": 465,
+          "nested_writes": 52,
+          "nested_unclassified": 0
+        }
+      }
+    ],
+    "local_summary_sha256": "f4690b1d4ef9c473ee3ceaac9c5a6281afd39439c9cc4897951f772033a5c08b"
+  },
+  "bundled_sqlite_version": "3.46.0",
+  "query_work": {
+    "bundled-base": {
+      "sha256": "422c5cc2ea4ecfc8e858cdb5e98715736d23c8476915ceb0626d50e347815c1b",
+      "results": {
+        "operation-natural-key": {
+          "vm": 17,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-count": {
+          "vm": 789,
+          "fullscan": 3,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-page": {
+          "vm": 806,
+          "fullscan": 3,
+          "sort": 1,
+          "rows": 2
+        },
+        "scene-installed": {
+          "vm": 83,
+          "fullscan": 2,
+          "sort": 0,
+          "rows": 3
+        },
+        "scene-held-elsewhere": {
+          "vm": 21,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "handoff-original-disposition": {
+          "vm": 14,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        }
+      }
+    },
+    "bundled-plus1000": {
+      "sha256": "5d36faadad19336e555a21f0781207881844b6b7d50d6f7edde7792f4417776b",
+      "results": {
+        "operation-natural-key": {
+          "vm": 17,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-count": {
+          "vm": 11789,
+          "fullscan": 3,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-page": {
+          "vm": 11806,
+          "fullscan": 3,
+          "sort": 1,
+          "rows": 2
+        },
+        "scene-installed": {
+          "vm": 83,
+          "fullscan": 2,
+          "sort": 0,
+          "rows": 3
+        },
+        "scene-held-elsewhere": {
+          "vm": 21,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "handoff-original-disposition": {
+          "vm": 14,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        }
+      }
+    },
+    "bundled-plus10000": {
+      "sha256": "4dc554f8c70b97c9eb11e332ebdd94fde339b2318e8340f9071a9bb61ec211b2",
+      "results": {
+        "operation-natural-key": {
+          "vm": 17,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-count": {
+          "vm": 110789,
+          "fullscan": 3,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-page": {
+          "vm": 110806,
+          "fullscan": 3,
+          "sort": 1,
+          "rows": 2
+        },
+        "scene-installed": {
+          "vm": 83,
+          "fullscan": 2,
+          "sort": 0,
+          "rows": 3
+        },
+        "scene-held-elsewhere": {
+          "vm": 21,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "handoff-original-disposition": {
+          "vm": 14,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        }
+      }
+    },
+    "bundled-scene10000-analyzed": {
+      "sha256": "7f22015ad60962e6973506900cbc1aceb89630e6331151a44d544be348f8b6c5",
+      "results": {
+        "operation-natural-key": {
+          "vm": 17,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-count": {
+          "vm": 201004,
+          "fullscan": 10045,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-page": {
+          "vm": 201021,
+          "fullscan": 10045,
+          "sort": 1,
+          "rows": 2
+        },
+        "scene-installed": {
+          "vm": 120084,
+          "fullscan": 10002,
+          "sort": 0,
+          "rows": 3
+        },
+        "scene-held-elsewhere": {
+          "vm": 75,
+          "fullscan": 3,
+          "sort": 0,
+          "rows": 1
+        },
+        "handoff-original-disposition": {
+          "vm": 14,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        }
+      }
+    },
+    "bundled-scene10000-session-index": {
+      "sha256": "22ed56a000b2e3a612c6902d152aa0075378ead185441169ab3fc9534b888f1a",
+      "results": {
+        "operation-natural-key": {
+          "vm": 17,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-count": {
+          "vm": 201004,
+          "fullscan": 10045,
+          "sort": 0,
+          "rows": 1
+        },
+        "operation-causal-page": {
+          "vm": 201021,
+          "fullscan": 10045,
+          "sort": 1,
+          "rows": 2
+        },
+        "scene-installed": {
+          "vm": 86,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 3
+        },
+        "scene-held-elsewhere": {
+          "vm": 75,
+          "fullscan": 3,
+          "sort": 0,
+          "rows": 1
+        },
+        "handoff-original-disposition": {
+          "vm": 14,
+          "fullscan": 0,
+          "sort": 0,
+          "rows": 1
+        }
+      }
+    }
+  },
+  "normal_native_audio": {
+    "control-reader-native": {
+      "sha256": "3b6694d3181950431ec421b11a536f72437fbb67207c23713ae5648749ce9598",
+      "completed": 2,
+      "unknown": 1,
+      "unstarted": 1
+    },
+    "started-writer-live-trace": {
+      "sha256": "4521106937a01bc30b08cd28c13eb5bbba8eec826f0633369cb1ae608383f757",
+      "completed": 4,
+      "unknown": 0,
+      "unstarted": 0
+    }
+  },
+  "unmeasured": [
+    "carrier traffic, capacity, end-to-end latency percentiles",
+    "cost of unrelated application APIs or historical retention queries under production distributions"
+  ]
+}
