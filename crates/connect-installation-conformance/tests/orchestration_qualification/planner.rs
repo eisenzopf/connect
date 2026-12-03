@@ -12,6 +12,7 @@ use tracing_subscriber::{filter::Targets, layer::Context, prelude::*, Layer};
 #[derive(Clone, Default, Debug)]
 pub(super) struct Counts {
     pub(super) rust_scenes: u64,
+    pub(super) missing_candidate_audio: u64,
     pub(super) sqlite_scenes: u64,
     prepared_begins: u64,
     legacy_begins: u64,
@@ -63,10 +64,14 @@ pub(super) fn observe() -> &'static Planners {
     let counts = COUNTERS.get_or_init(|| Planners(Mutex::default()));
     static SUBSCRIBER: std::sync::Once = std::sync::Once::new();
     SUBSCRIBER.call_once(|| {
-        let events = CounterLayer(counts).with_filter(Targets::new().with_target(
-            "connect_store::native_handoff_planner",
-            tracing::Level::DEBUG,
-        ));
+        let events = CounterLayer(counts).with_filter(
+            Targets::new()
+                .with_target(
+                    "connect_store::native_handoff_planner",
+                    tracing::Level::DEBUG,
+                )
+                .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG),
+        );
         // Keep failure-only control diagnostics separate from original-keyed
         // planner counters and from packet-path tracing.
         let diagnostics = tracing_subscriber::fmt::layer()
@@ -116,12 +121,18 @@ struct Fields {
     record: String,
     lane: String,
     routes: Option<u64>,
+    phase: String,
+    code: String,
+    detail: String,
 }
 impl Visit for Fields {
     fn record_str(&mut self, key: &Field, value: &str) {
         match key.name() {
             "record" => self.record = value.into(),
             "lane" => self.lane = value.into(),
+            "phase" => self.phase = value.into(),
+            "code" => self.code = value.into(),
+            "detail" => self.detail = value.into(),
             _ => {}
         }
     }
@@ -130,13 +141,32 @@ impl Visit for Fields {
             self.routes = Some(value);
         }
     }
-    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+    fn record_debug(&mut self, key: &Field, value: &dyn std::fmt::Debug) {
+        if matches!(key.name(), "record" | "phase" | "code" | "detail") {
+            self.record_str(key, &format!("{value:?}"));
+        }
+    }
 }
 struct CounterLayer(&'static Planners);
 impl<S: Subscriber> Layer<S> for CounterLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
+        if event.metadata().target() == "connect_service::canonical_handoff" {
+            if fields.phase == "core-cold-plan"
+                && fields.code == "not-ready"
+                && fields.detail == "Incoming native audio is not ready for handoff"
+            {
+                self.0
+                     .0
+                    .lock()
+                    .unwrap()
+                    .entry(fields.record)
+                    .or_default()
+                    .missing_candidate_audio += 1;
+            }
+            return;
+        }
         assert!(
             !fields.record.is_empty(),
             "planner must record its durable original ID"

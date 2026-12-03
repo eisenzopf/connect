@@ -47,6 +47,8 @@ use audio::{Audio, Programme};
 mod planner;
 #[path = "orchestration_qualification/setup.rs"]
 mod setup;
+#[path = "orchestration_qualification/sibling_sessions.rs"]
+mod sibling_sessions;
 
 const SID: &str = "native-session";
 const CONSULT: &str = "qualification-consult";
@@ -91,6 +93,7 @@ async fn signed_handoff(cohort: Cohort) {
         credential,
         admin,
         mut programme,
+        ..
     } = setup::open(&f, stamp).await;
     let cid = &conversation;
     let private = CONNECTIONS[2];

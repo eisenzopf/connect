@@ -1,7 +1,32 @@
 //! Prepare a real three-party private consultation through signed native clients.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct Scene {
+    pub session: &'static str,
+    pub consult: &'static str,
+    pub handoff: &'static str,
+    pub connections: [&'static str; 3],
+    prefix: &'static str,
+}
+pub(super) const FIRST: Scene = Scene {
+    session: SID,
+    consult: CONSULT,
+    handoff: HANDOFF,
+    connections: CONNECTIONS,
+    prefix: "",
+};
+pub(super) const SECOND: Scene = Scene {
+    session: "native-session-b",
+    consult: "qualification-consult-b",
+    handoff: "qualification-handoff-b",
+    connections: ["retained-b", "outgoing-b", "candidate-b"],
+    prefix: "b-",
+};
 pub(super) struct Consultation {
+    retained: CanonicalClientConfig,
+    retained_pid: String,
+    candidate_endpoint: String,
     pub conversation: String,
     pub control_config: CanonicalClientConfig,
     pub owner: CanonicalClient,
@@ -20,10 +45,10 @@ fn offer(connection: &str) -> Value {
     json!({"substrate":"quic","capabilities":{"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"},
            "streams_offered":[{"id":format!("{connection}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]})
 }
-fn offer_scope(cid: &str, connection: &str) -> CommandScope {
+fn offer_scope(scene: Scene, cid: &str, connection: &str) -> CommandScope {
     CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SID.into()),
+        session_id: Some(scene.session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(format!("offer-{connection}")),
         expected_revision: Some(0),
@@ -33,17 +58,19 @@ async fn signed(config: &CanonicalClientConfig) -> CanonicalClient {
     CanonicalClient::open(config.clone()).await.unwrap()
 }
 async fn establish_public(
+    scene: Scene,
     config: &CanonicalClientConfig,
     cid: &str,
     conn: &str,
 ) -> connect_client::canonical::PublicNativeAudio {
     signed(config)
         .await
-        .prepare_public_native_audio(offer_scope(cid, conn), offer(conn))
+        .prepare_public_native_audio(offer_scope(scene, cid, conn), offer(conn))
         .await
         .unwrap()
 }
 async fn invite(
+    scene: Scene,
     owner: &mut CanonicalClient,
     peer: &mut CanonicalClient,
     cid: &str,
@@ -53,9 +80,9 @@ async fn invite(
     let capabilities = json!({"audio":["g.711-mu","g.711-a"]});
     let connect_client::Outcome::SessionControl(invited) = owner
         .session_command(Request {
-            operation_id: format!("invite-{pid}"),
+            operation_id: format!("{}invite-{pid}", scene.prefix),
             conversation_id: cid.into(),
-            session_id: SID.into(),
+            session_id: scene.session.into(),
             by_participant: None,
             expected_revision,
             action: Action::Invite {
@@ -72,9 +99,9 @@ async fn invite(
     };
     let connect_client::Outcome::SessionControl(accepted) = peer
         .session_command(Request {
-            operation_id: format!("accept-{pid}"),
+            operation_id: format!("{}accept-{pid}", scene.prefix),
             conversation_id: cid.into(),
-            session_id: SID.into(),
+            session_id: scene.session.into(),
             by_participant: None,
             expected_revision: Some(invited.session.topology_revision),
             action: Action::Accept { capabilities },
@@ -88,65 +115,93 @@ async fn invite(
 }
 
 pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
-    identities::ready_endpoint_with_capabilities(f, vec!["audio".into()]).await;
+    open_scene(f, stamp, FIRST, None).await
+}
+
+pub(super) async fn open_second(f: &Fixture, stamp: Instant, first: &Consultation) -> Consultation {
+    open_scene(f, stamp, SECOND, Some(first)).await
+}
+
+async fn open_scene(
+    f: &Fixture,
+    stamp: Instant,
+    scene: Scene,
+    existing: Option<&Consultation>,
+) -> Consultation {
     let mut grant = Scope::collaboration(vec!["*".into()]);
     grant.operations.extend([
         "stream.subscribe".into(),
         "stream.unsubscribe".into(),
         "session.handoff".into(),
     ]);
-    let retained = identities::party_with_scope(
-        f,
-        &f.peer.identity_id,
-        99,
-        vec!["audio".into()],
-        grant.clone(),
-    );
-    let mut control_grant = grant.clone();
-    control_grant.operations.extend([
-        "session.consult".into(),
-        "session.consult.return".into(),
-        "operation.cancel".into(),
-    ]);
-    let control_config = identities::party_with_scope(
-        f,
-        &f.client.identity_id,
-        911,
-        vec!["audio".into()],
-        control_grant,
-    );
-    let mut owner = signed(&control_config).await;
-    let mut create = connect_client::conversations::CreateRequest::persistent(vec![retained
-        .identity_id
-        .clone()]);
-    create.tenant_id = Some("tnt_default".into());
-    let room = owner
-        .create_conversation("qualification-room", create)
-        .await
-        .unwrap();
-    let cid = &room.id;
-    let member = |identity: &str| {
-        room.participants
-            .iter()
-            .find(|p| p.identity_id == identity)
-            .unwrap()
-            .participant_id
-            .clone()
+    let (retained, control_config) = if let Some(first) = existing {
+        (first.retained.clone(), first.control_config.clone())
+    } else {
+        identities::ready_endpoint_with_capabilities(f, vec!["audio".into()]).await;
+        let retained = identities::party_with_scope(
+            f,
+            &f.peer.identity_id,
+            99,
+            vec!["audio".into()],
+            grant.clone(),
+        );
+        let mut control_grant = grant.clone();
+        control_grant.operations.extend([
+            "session.consult".into(),
+            "session.consult.return".into(),
+            "operation.cancel".into(),
+        ]);
+        let control_config = identities::party_with_scope(
+            f,
+            &f.client.identity_id,
+            911,
+            vec!["audio".into()],
+            control_grant,
+        );
+        (retained, control_config)
     };
-    let outgoing_pid = member(&f.client.identity_id);
+    let mut owner = signed(&control_config).await;
+    let (conversation, outgoing_pid, retained_pid) = if let Some(first) = existing {
+        (
+            first.conversation.clone(),
+            first.outgoing_pid.clone(),
+            first.retained_pid.clone(),
+        )
+    } else {
+        let mut create = connect_client::conversations::CreateRequest::persistent(vec![retained
+            .identity_id
+            .clone()]);
+        create.tenant_id = Some("tnt_default".into());
+        let room = owner
+            .create_conversation("qualification-room", create)
+            .await
+            .unwrap();
+        let member = |identity: &str| {
+            room.participants
+                .iter()
+                .find(|p| p.identity_id == identity)
+                .unwrap()
+                .participant_id
+                .clone()
+        };
+        let parties = (member(&f.client.identity_id), member(&retained.identity_id));
+        (room.id, parties.0, parties.1)
+    };
+    let cid = &conversation;
     invite(
+        scene,
         &mut owner,
         &mut signed(&retained).await,
         cid,
-        &member(&retained.identity_id),
+        &retained_pid,
         None,
     )
     .await;
-    let mut outgoing_audio = establish_public(&f.client, cid, CONNECTIONS[1]).await;
-    let mut retained_audio = establish_public(&retained, cid, CONNECTIONS[0]).await;
+    let mut outgoing_audio = establish_public(scene, &f.client, cid, scene.connections[1]).await;
+    let mut retained_audio = establish_public(scene, &retained, cid, scene.connections[0]).await;
     for (peer, source) in [
-        (&mut outgoing_audio, CONNECTIONS[0]),
-        (&mut retained_audio, CONNECTIONS[1]),
+        (&mut outgoing_audio, scene.connections[0]),
+        (&mut retained_audio, scene.connections[1]),
     ] {
         peer.subscribe_audio(
             &format!("select-{source}"),
@@ -157,83 +212,93 @@ pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
         .unwrap();
     }
     let admin = f.server.store.authenticate(&f.admin).unwrap();
-    let ProvisioningOutcome::Identity {
-        identity_id: identity,
-        ..
-    } = f
-        .server
-        .store
-        .execute_provisioning(
-            &admin.credential_id,
-            ProvisioningCommand::Identity {
-                operation_id: "create-incoming-human".into(),
-                alias: "incoming-human".into(),
-                kind: IdentityKind::Human,
-                display_name: None,
-            },
+    let (candidate, endpoint, incoming_pid) = if let Some(first) = existing {
+        (
+            first.candidate.clone(),
+            first.candidate_endpoint.clone(),
+            first.incoming_pid.clone(),
         )
-        .unwrap()
-    else {
-        panic!("incoming identity")
+    } else {
+        let ProvisioningOutcome::Identity {
+            identity_id: identity,
+            ..
+        } = f
+            .server
+            .store
+            .execute_provisioning(
+                &admin.credential_id,
+                ProvisioningCommand::Identity {
+                    operation_id: "create-incoming-human".into(),
+                    alias: "incoming-human".into(),
+                    kind: IdentityKind::Human,
+                    display_name: None,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("incoming identity")
+        };
+        let current_room = owner
+            .list_conversations(Default::default())
+            .await
+            .unwrap()
+            .conversations
+            .into_iter()
+            .find(|current| current.id == *cid)
+            .unwrap();
+        let addition = json!({"type":"conversation.participant.add","payload":{"identity_id":identity,"kind":"human","role":"consultant"}});
+        let added = owner
+            .participant_change(
+                cid,
+                "add-incoming",
+                Some(current_room.revision),
+                serde_json::from_value(addition).unwrap(),
+            )
+            .await
+            .unwrap();
+        let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
+        else {
+            panic!("incoming Participant")
+        };
+        let (candidate, endpoint) = identities::provision_native_party(
+            f,
+            &identity,
+            221,
+            vec!["audio".into()],
+            grant,
+            chrono::Utc::now().timestamp() + 600,
+        );
+        (candidate, endpoint, participant.participant_id)
     };
-    let current_room = owner
-        .list_conversations(Default::default())
-        .await
-        .unwrap()
-        .conversations
-        .into_iter()
-        .find(|current| current.id == *cid)
-        .unwrap();
-    let addition = json!({"type":"conversation.participant.add","payload":{"identity_id":identity,"kind":"human","role":"consultant"}});
-    let added = owner
-        .participant_change(
-            cid,
-            "add-incoming",
-            Some(current_room.revision),
-            serde_json::from_value(addition).unwrap(),
-        )
-        .await
-        .unwrap();
-    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
-    else {
-        panic!("incoming Participant")
-    };
-    let (candidate, endpoint) = identities::provision_native_party(
-        f,
-        &identity,
-        221,
-        vec!["audio".into()],
-        grant,
-        chrono::Utc::now().timestamp() + 600,
-    );
     let mut incoming_control = signed(&candidate).await;
     let observer = Client::connect(control_config.clone(), "tnt_default".parse().unwrap())
         .await
         .unwrap();
     let current = observer
         .conversation_by_id(cid.parse().unwrap())
-        .session_by_id(SID.parse().unwrap())
+        .session_by_id(scene.session.parse().unwrap())
         .refresh(options())
         .await
         .unwrap();
     observer.close(options()).await.unwrap();
     let accepted_topology = invite(
+        scene,
         &mut owner,
         &mut incoming_control,
         cid,
-        &participant.participant_id,
+        &incoming_pid,
         Some(current.topology_revision.get()),
     )
     .await;
     let command = TransitionCommand {
-        operation_id: CONSULT.into(),
+        operation_id: scene.consult.into(),
         conversation_id: cid.clone(),
-        session_id: SID.into(),
-        connection_id: Some(CONNECTIONS[1].into()),
+        session_id: scene.session.into(),
+        connection_id: Some(scene.connections[1].into()),
         expected_revision: accepted_topology,
         intent: TransitionIntent::Consult {
-            retained_connid: CONNECTIONS[0].into(),
-            private_participants: vec![outgoing_pid.clone(), participant.participant_id.clone()],
+            retained_connid: scene.connections[0].into(),
+            private_participants: vec![outgoing_pid.clone(), incoming_pid.clone()],
             hold_treatment: HoldTreatment::Silence,
         },
         payload_extensions: Default::default(),
@@ -250,8 +315,8 @@ pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
         .store
         .native_consultation_origin(&credential, command.clone())
         .unwrap();
-    let private = CONNECTIONS[2];
-    let scope = offer_scope(cid, private);
+    let private = scene.connections[2];
+    let scope = offer_scope(scene, cid, private);
     let mut private_offer = offer(private);
     private_offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
@@ -263,7 +328,7 @@ pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
             OfferIntent {
                 operation_id: scope.operation_id.clone().unwrap(),
                 conversation_id: cid.clone(),
-                session_id: SID.into(),
+                session_id: scene.session.into(),
                 connection_id: private.into(),
                 by_participant: None,
                 expected_revision: Some(0),
@@ -305,7 +370,10 @@ pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
         incoming_control,
         candidate,
         outgoing_pid,
-        incoming_pid: participant.participant_id,
+        incoming_pid,
+        retained,
+        retained_pid,
+        candidate_endpoint: endpoint,
         original: origin.record_id().into(),
         offer_record: offer_record.as_str().into(),
         credential,

@@ -38,6 +38,8 @@ pub(super) struct Programme {
     started: Instant,
     observer_revoked: bool,
     observer_closed: bool,
+    marker_lane: Option<usize>,
+    outgoing_silent: bool,
 }
 pub(super) struct Window {
     first: usize,
@@ -59,10 +61,19 @@ impl Programme {
             started,
             observer_revoked: false,
             observer_closed: false,
+            marker_lane: None,
+            outgoing_silent: false,
         }
     }
     pub(super) fn withdraw_observer(&mut self) {
         self.observer_revoked = true;
+    }
+    pub(super) fn mark_session(&mut self, lane: usize) {
+        assert!(lane < 2 && self.submitted.is_empty());
+        self.marker_lane = Some(lane);
+    }
+    pub(super) fn set_outgoing_silent(&mut self, silent: bool) {
+        self.outgoing_silent = silent;
     }
     pub(super) fn mark(&self) -> (usize, usize, Instant) {
         (self.submitted.len(), self.decoded.len(), Instant::now())
@@ -99,8 +110,10 @@ impl Programme {
                 _=self.cadence.tick()=>{
                     let mut submitted=[None;3];
                     for (source,peer) in self.peers.iter_mut().enumerate(){
-                        if source != 1 || !self.observer_revoked {
-                            let bytes=sequence::payload(source,self.submitted.len());
+                        if source != 1 || !(self.observer_revoked || self.outgoing_silent) {
+                            let local = self.submitted.len();
+                            let wire = self.marker_lane.map_or(local, |lane| local * 2 + lane);
+                            let bytes=sequence::payload(source, wire);
                             submitted[source]=Some(Instant::now());
                             peer.send(&bytes);
                         }
@@ -127,10 +140,18 @@ impl Programme {
             let frame: [u8; sequence::SAMPLES] = data.try_into().expect("one native PCMU quantum");
             let pcm = frame.map(|sample| decode_ulaw(sample) as f32);
             for source in 0..3 {
-                if let Some(ordinal) = sequence::ordinal(&pcm, source) {
+                if let Some(wire) = sequence::ordinal(&pcm, source) {
+                    let ordinal = self.marker_lane.map_or(wire, |lane| {
+                        assert_eq!(wire % 2, lane, "decoded a different Session’s audio: source={source} receiver={receiver} wire={wire}");
+                        wire / 2
+                    });
                     assert!(
                         ordinal < self.submitted.len(),
                         "received an unsubmitted sequence {source}/{ordinal}"
+                    );
+                    assert!(
+                        self.submitted[ordinal][source].is_some(),
+                        "decoded an unsent source"
                     );
                     self.decoded.push(Decoded {
                         source,
