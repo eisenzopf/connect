@@ -1,0 +1,814 @@
+{
+  "scope": "COS-05: signed native Session/Observe handoff on the Mac Studio, mono PCMU over local QUIC, second physical switch captured before role projection; independent signed clients and a real SIGKILL.",
+  "date": "2026-12-03",
+  "host": {
+    "architecture": "arm64",
+    "macOS": "26.6.2"
+  },
+  "fixture": "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+  "reproduce": "python3 scripts/check-native-handoff-model-recovery.py --work-dir .local/cos-05/model-recovery",
+  "product_source": "2b78040b92316daeb5d1875c2eb7612db2168141",
+  "product_tree": "ccccd67c6cf298ebb7c4e0ef555b36645fedb351",
+  "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+  "cargo_lock_sha256": "3d86d51f2f365d59c7d4c2a27544f9cb77030d064e415ee3f133b7ddbdd0af89",
+  "builds": {
+    "1": {
+      "model_version": 1,
+      "model_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+      "model_format": "connect-orchestration-design/1",
+      "readable_predecessors": [],
+      "binary_sha256": "bf5f9ca4b3ff984f37301b3d3adb77504a50cb9ec0745174960be5968b23fca6",
+      "cargo_trace_sha256": "5f597a388eb61fa53158c90d6af9459fd82e23fe1b2a48723ac12b5799f9d423",
+      "features": {
+        "connect_orchestration": [],
+        "connect_store": [],
+        "connect_client": [],
+        "connect_service": [],
+        "connect_server": [
+          "cli",
+          "default"
+        ],
+        "orchestration_qualification": []
+      }
+    },
+    "2": {
+      "model_version": 2,
+      "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+      "model_format": "connect-orchestration-design/1",
+      "readable_predecessors": [
+        1
+      ],
+      "binary_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43",
+      "cargo_trace_sha256": "3ecdf76081a5aac4d99d6daa97ee6eae6fca59fcef2e12f953e88f1e748681bb",
+      "features": {
+        "connect_orchestration": [],
+        "connect_client": [],
+        "connect_store": [],
+        "connect_service": [],
+        "connect_server": [
+          "cli",
+          "default"
+        ],
+        "orchestration_qualification": []
+      }
+    }
+  },
+  "qualification_bounds": [
+    "Two pin-capable builds of the same runtime source with distinct reviewed chart identities and Store schema 135. The historical V1 chart and the V2 chart have identical native handoff rules.",
+    "A supported reader recovers the original journal as Unknown with one confirmed effect after the crash. The dead Session owner cannot attest the unfinished role projection.",
+    "The unsupported reader exposes a currently authorized read-only Unknown view, preserves the durable Preparing revision, and leaves other operations available. A compatible server subsequently recovers the same original.",
+    "The two pre-crash endpoints probe their existing media connections. Reacquiring new media connections, different handoff semantics, Store schema migrations, other transports, and the G6-058 matrix are outside this qualification."
+  ],
+  "signed_runs": [
+    [
+      {
+        "direction": "supported",
+        "reader_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43",
+        "writer_sha256": "bf5f9ca4b3ff984f37301b3d3adb77504a50cb9ec0745174960be5968b23fca6",
+        "log_sha256": "de8b201a00ea17bb635d03eefd2a37f00c2900955fe930a4ea8387a5ee5f3785",
+        "receipt": {
+          "compatible_reopen": null,
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 71,
+          "first_effect_attempt": 1,
+          "first_original": "opr_9dc7acf7-83f1-4e69-8a4e-900891e90804",
+          "fresh_runtime": true,
+          "independent_operation": null,
+          "initial_post_restart_state": "unknown",
+          "interruption": "applied-recorded-pending-completion",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "model_recovery": {
+            "expected": "supported",
+            "reader": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            },
+            "writer": {
+              "sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "version": 1
+            }
+          },
+          "original_admission": {
+            "admission_digest": "b03e0136e36005c67c0661a706626d73cc287b809cc2ff9946b2405e5bc78c7d",
+            "admission_observation_id": "obs_3a0e3a47-a313-4937-8d93-18197b12db3b",
+            "fact": {
+              "incarnation": "ecdd8a5f-82c9-4147-969a-fc5911b8a743",
+              "model_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "model_version": 1,
+              "store_schema_version": 135
+            },
+            "record_id": "opr_88e2c5ba-74a8-459f-9bf7-f809dbedbf81"
+          },
+          "postrestart_publications": 0,
+          "precut_projection": {
+            "completed_handoff_events": 0,
+            "first_completed_handoff_events": 1,
+            "incoming": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "outgoing": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "topology_revision": 8
+          },
+          "prekill_original_state": "preparing",
+          "prekill_publications": 1,
+          "prekill_revision": 3,
+          "prekill_routes": {
+            "begin_us": 6249694,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                21,
+                21
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                21,
+                21,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 271,
+            "end_us": 6701436,
+            "first_source_quantum": 248,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recorded_observation": {
+            "attempt_id": "nha_7ef5a103-f98a-4fa4-92e6-84adf2df9b00",
+            "effect_id": "nhe_266cf608-98a7-42ce-b6b6-37a15e6ccfc1",
+            "fact": {
+              "audience_revision": 6,
+              "incoming_epoch": 1,
+              "incoming_role": "participant",
+              "native_handoff_applied": true,
+              "operation_id": "qualification-handoff-successor",
+              "outgoing_epoch": 1,
+              "outgoing_role": "observer",
+              "participant_revision": 8,
+              "source_participant": "part_39344727-a0ba-43d7-a089-5d97fe96b69e",
+              "target_participant": "part_72392fb1-8f7a-43ad-9e0b-1e2f35b403f0"
+            },
+            "observation_count": 1,
+            "observation_digest": "75301d292493824d87716609869f1c4628d0baadc18e14d100c38af6dbdd7afd",
+            "observation_id": "nho_8158331c-8033-4f61-b97f-0b67e0563595",
+            "physical_receipt_sha256": "b638d3d5cbc6262117bd1ff733463ff5326f663442c79d74de00050fd20c0773",
+            "source": "native-handoff",
+            "store_schema_version": 135
+          },
+          "recovered_state": "unknown",
+          "recovery_problem": null,
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_88e2c5ba-74a8-459f-9bf7-f809dbedbf81",
+              "id": "nhe_266cf608-98a7-42ce-b6b6-37a15e6ccfc1",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "confirmed",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_88e2c5ba-74a8-459f-9bf7-f809dbedbf81",
+          "signed_status_revisions": [
+            4,
+            4
+          ]
+        },
+        "seconds": 14.02
+      },
+      {
+        "direction": "unsupported",
+        "reader_sha256": "bf5f9ca4b3ff984f37301b3d3adb77504a50cb9ec0745174960be5968b23fca6",
+        "writer_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43",
+        "log_sha256": "deb75b252b9890405460b98de96d888bf9bc0d19d7a7cc53dbf0bf43b0fbee02",
+        "receipt": {
+          "compatible_reopen": {
+            "first_effect_attempt": 1,
+            "independent_operation": null,
+            "initial_post_restart_state": "unknown",
+            "model": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            },
+            "old_connection_probes": {
+              "fresh_markers_decoded": 0,
+              "local_send_accepted": 12,
+              "local_send_refused": false,
+              "probes_attempted": 12,
+              "receiver_connection_ended": false
+            },
+            "physical_publications": 0,
+            "recovered_state": "unknown",
+            "recovery_problem": null,
+            "same_id_resubmission_returned_original": true,
+            "second_effects": [
+              {
+                "attempt": 1,
+                "compensates_effect_id": null,
+                "correlation_key": "opr_1bab2885-9a35-43f4-a970-bc685a7ab077",
+                "id": "nhe_401dd325-6864-4eaa-84b6-2858aefb3ee1",
+                "idempotency": "none",
+                "provider": "native-handoff",
+                "state": "confirmed",
+                "submission_generation": 1
+              }
+            ],
+            "second_original": "opr_1bab2885-9a35-43f4-a970-bc685a7ab077",
+            "signed_status_revisions": [
+              4,
+              4
+            ]
+          },
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 69,
+          "first_effect_attempt": 1,
+          "first_original": "opr_c95d8ac3-3107-4e36-b8ce-8a6b2d8dc8c5",
+          "fresh_runtime": true,
+          "independent_operation": {
+            "command": "conversation.create",
+            "original": "opr_96f7ca48-cc03-41a3-9af2-cab9b5562bcf",
+            "room": "conv_741452a69b724dd5a27c129da1eafb5e",
+            "state": "completed"
+          },
+          "initial_post_restart_state": "unknown",
+          "interruption": "applied-recorded-pending-completion",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "model_recovery": {
+            "expected": "unsupported",
+            "reader": {
+              "sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "version": 1
+            },
+            "writer": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            }
+          },
+          "original_admission": {
+            "admission_digest": "228517142aabcedf5fb034e24fecab30f34e5e3001414d530dbc5f491147f5d0",
+            "admission_observation_id": "obs_4af5a591-d2de-421c-ba1e-5c28a8f9a609",
+            "fact": {
+              "incarnation": "b333eb48-7029-4e5f-bda7-75259b6cbacd",
+              "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "model_version": 2,
+              "store_schema_version": 135
+            },
+            "record_id": "opr_1bab2885-9a35-43f4-a970-bc685a7ab077"
+          },
+          "postrestart_publications": 0,
+          "precut_projection": {
+            "completed_handoff_events": 0,
+            "first_completed_handoff_events": 1,
+            "incoming": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "outgoing": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "topology_revision": 8
+          },
+          "prekill_original_state": "preparing",
+          "prekill_publications": 1,
+          "prekill_revision": 3,
+          "prekill_routes": {
+            "begin_us": 6088703,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                22,
+                22
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                22,
+                22,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 263,
+            "end_us": 6539354,
+            "first_source_quantum": 240,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recorded_observation": {
+            "attempt_id": "nha_a738cc75-fd0c-453f-aed5-68b455e274ed",
+            "effect_id": "nhe_401dd325-6864-4eaa-84b6-2858aefb3ee1",
+            "fact": {
+              "audience_revision": 6,
+              "incoming_epoch": 1,
+              "incoming_role": "participant",
+              "native_handoff_applied": true,
+              "operation_id": "qualification-handoff-successor",
+              "outgoing_epoch": 1,
+              "outgoing_role": "observer",
+              "participant_revision": 8,
+              "source_participant": "part_554d16fc-6cc4-4fb6-872a-0144b1c95e06",
+              "target_participant": "part_d950a2a4-233d-4811-a6ae-bf56eb95cf14"
+            },
+            "observation_count": 1,
+            "observation_digest": "a3ceadd57828777f52be1d132c36998c34db60797c7b915e3ebf6c6209a4238f",
+            "observation_id": "nho_6994cba3-dbc3-4b9b-a3c6-247926a91575",
+            "physical_receipt_sha256": "e91db66051d02c431cbed4a76f0bf91c49746584f067a9b93e7cac0d5cef938b",
+            "source": "native-handoff",
+            "store_schema_version": 135
+          },
+          "recovered_state": "unknown",
+          "recovery_problem": {
+            "code": "unsupported-orchestration-model",
+            "source": "native-handoff"
+          },
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_1bab2885-9a35-43f4-a970-bc685a7ab077",
+              "id": "nhe_401dd325-6864-4eaa-84b6-2858aefb3ee1",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "confirmed",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_1bab2885-9a35-43f4-a970-bc685a7ab077",
+          "signed_status_revisions": [
+            3,
+            3
+          ]
+        },
+        "seconds": 13.3
+      }
+    ],
+    [
+      {
+        "direction": "supported",
+        "reader_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43",
+        "writer_sha256": "bf5f9ca4b3ff984f37301b3d3adb77504a50cb9ec0745174960be5968b23fca6",
+        "log_sha256": "96002ad4b609273cc0efe02a7a581226c8c5d54bf6edfaee12de09c9d5d18f82",
+        "receipt": {
+          "compatible_reopen": null,
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 70,
+          "first_effect_attempt": 1,
+          "first_original": "opr_43835c1e-a95b-4238-aae3-ec79da6acb90",
+          "fresh_runtime": true,
+          "independent_operation": null,
+          "initial_post_restart_state": "unknown",
+          "interruption": "applied-recorded-pending-completion",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "model_recovery": {
+            "expected": "supported",
+            "reader": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            },
+            "writer": {
+              "sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "version": 1
+            }
+          },
+          "original_admission": {
+            "admission_digest": "f01dc625475cd0b5793f413f9779d884b8d53e70cd3f1c9e8d2d87d38cf7b42a",
+            "admission_observation_id": "obs_393ac37b-910a-4c6c-8895-a1c075b53d31",
+            "fact": {
+              "incarnation": "fdb4c995-c363-4aba-9608-2d0ba6ed0e06",
+              "model_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "model_version": 1,
+              "store_schema_version": 135
+            },
+            "record_id": "opr_7144a141-3ea5-473a-8c43-9c91f9a83431"
+          },
+          "postrestart_publications": 0,
+          "precut_projection": {
+            "completed_handoff_events": 0,
+            "first_completed_handoff_events": 1,
+            "incoming": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "outgoing": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "topology_revision": 8
+          },
+          "prekill_original_state": "preparing",
+          "prekill_publications": 1,
+          "prekill_revision": 3,
+          "prekill_routes": {
+            "begin_us": 5928645,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                21,
+                21
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                21,
+                21,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 255,
+            "end_us": 6379482,
+            "first_source_quantum": 232,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recorded_observation": {
+            "attempt_id": "nha_7bb31a6a-1400-47f6-934e-a98a1c233b00",
+            "effect_id": "nhe_5411325c-19b3-40c0-ac46-3e1de3f69805",
+            "fact": {
+              "audience_revision": 6,
+              "incoming_epoch": 1,
+              "incoming_role": "participant",
+              "native_handoff_applied": true,
+              "operation_id": "qualification-handoff-successor",
+              "outgoing_epoch": 1,
+              "outgoing_role": "observer",
+              "participant_revision": 8,
+              "source_participant": "part_a6b59ab2-7951-46c3-8781-a70be7af1fcb",
+              "target_participant": "part_6442a240-a01d-4288-8f9c-bb6e8fbc7f0e"
+            },
+            "observation_count": 1,
+            "observation_digest": "b86bfbac24491bb1045cc51adea8b604f5b326ad4e9afd7317d468bbdf8f44fd",
+            "observation_id": "nho_5d341015-0190-4e7f-8956-53b0e4c25e94",
+            "physical_receipt_sha256": "a551138fff57ffb3cf769dedab73bf61a3b68e4937af06638e0e1a29d6f0b69b",
+            "source": "native-handoff",
+            "store_schema_version": 135
+          },
+          "recovered_state": "unknown",
+          "recovery_problem": null,
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_7144a141-3ea5-473a-8c43-9c91f9a83431",
+              "id": "nhe_5411325c-19b3-40c0-ac46-3e1de3f69805",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "confirmed",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_7144a141-3ea5-473a-8c43-9c91f9a83431",
+          "signed_status_revisions": [
+            4,
+            4
+          ]
+        },
+        "seconds": 11.0
+      },
+      {
+        "direction": "unsupported",
+        "reader_sha256": "bf5f9ca4b3ff984f37301b3d3adb77504a50cb9ec0745174960be5968b23fca6",
+        "writer_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43",
+        "log_sha256": "e9fa44a33b0b377be6b20295c1d5b46ad992c11e3d1d3e7cda526e2cda1260f3",
+        "receipt": {
+          "compatible_reopen": {
+            "first_effect_attempt": 1,
+            "independent_operation": null,
+            "initial_post_restart_state": "unknown",
+            "model": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            },
+            "old_connection_probes": {
+              "fresh_markers_decoded": 0,
+              "local_send_accepted": 12,
+              "local_send_refused": false,
+              "probes_attempted": 12,
+              "receiver_connection_ended": false
+            },
+            "physical_publications": 0,
+            "recovered_state": "unknown",
+            "recovery_problem": null,
+            "same_id_resubmission_returned_original": true,
+            "second_effects": [
+              {
+                "attempt": 1,
+                "compensates_effect_id": null,
+                "correlation_key": "opr_b4e3e5b4-e320-4d0a-98ad-4d93f7dc3e18",
+                "id": "nhe_0376d1a4-8af5-4a91-86e3-f488d14c3901",
+                "idempotency": "none",
+                "provider": "native-handoff",
+                "state": "confirmed",
+                "submission_generation": 1
+              }
+            ],
+            "second_original": "opr_b4e3e5b4-e320-4d0a-98ad-4d93f7dc3e18",
+            "signed_status_revisions": [
+              4,
+              4
+            ]
+          },
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 69,
+          "first_effect_attempt": 1,
+          "first_original": "opr_e5c518bd-c3f2-4caf-81db-c6110b670373",
+          "fresh_runtime": true,
+          "independent_operation": {
+            "command": "conversation.create",
+            "original": "opr_427df73e-d62c-4e6e-bed8-a6b168f6d887",
+            "room": "conv_4d37f14e1e204ac688bc36d549642938",
+            "state": "completed"
+          },
+          "initial_post_restart_state": "unknown",
+          "interruption": "applied-recorded-pending-completion",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "model_recovery": {
+            "expected": "unsupported",
+            "reader": {
+              "sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+              "version": 1
+            },
+            "writer": {
+              "sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "version": 2
+            }
+          },
+          "original_admission": {
+            "admission_digest": "cb33141083d7c90df6b1d2b564d61c60f03849ab58d8e34fcbad223f0f1f27db",
+            "admission_observation_id": "obs_280c98c0-fc4a-4ff1-96ff-4f00f29c7bad",
+            "fact": {
+              "incarnation": "17af016c-a39c-446b-a3af-fa73d5542398",
+              "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+              "model_version": 2,
+              "store_schema_version": 135
+            },
+            "record_id": "opr_b4e3e5b4-e320-4d0a-98ad-4d93f7dc3e18"
+          },
+          "postrestart_publications": 0,
+          "precut_projection": {
+            "completed_handoff_events": 0,
+            "first_completed_handoff_events": 1,
+            "incoming": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "outgoing": {
+              "epoch": 1,
+              "role": "participant"
+            },
+            "topology_revision": 8
+          },
+          "prekill_original_state": "preparing",
+          "prekill_publications": 1,
+          "prekill_revision": 3,
+          "prekill_routes": {
+            "begin_us": 6126239,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                22,
+                22
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                22,
+                22,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 255,
+            "end_us": 6577057,
+            "first_source_quantum": 232,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recorded_observation": {
+            "attempt_id": "nha_d1b3603c-b822-40a1-94ca-19bfd3530ea6",
+            "effect_id": "nhe_0376d1a4-8af5-4a91-86e3-f488d14c3901",
+            "fact": {
+              "audience_revision": 6,
+              "incoming_epoch": 1,
+              "incoming_role": "participant",
+              "native_handoff_applied": true,
+              "operation_id": "qualification-handoff-successor",
+              "outgoing_epoch": 1,
+              "outgoing_role": "observer",
+              "participant_revision": 8,
+              "source_participant": "part_2d55c72a-288d-4292-a9ca-568e00e4d58d",
+              "target_participant": "part_66261a2e-20b6-41f7-88cb-a74f9bfc902c"
+            },
+            "observation_count": 1,
+            "observation_digest": "3f312f0f9c6ec0fd80ea42529511b79db7e96413edd8054d819a65d11f8c329e",
+            "observation_id": "nho_38ad2102-1f14-41cf-a36f-ba7b8b184053",
+            "physical_receipt_sha256": "eb5de7c91ac87e4e4241b2e1f84d3340ed8980481678913356e49879ccc715a6",
+            "source": "native-handoff",
+            "store_schema_version": 135
+          },
+          "recovered_state": "unknown",
+          "recovery_problem": {
+            "code": "unsupported-orchestration-model",
+            "source": "native-handoff"
+          },
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_b4e3e5b4-e320-4d0a-98ad-4d93f7dc3e18",
+              "id": "nhe_0376d1a4-8af5-4a91-86e3-f488d14c3901",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "confirmed",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_b4e3e5b4-e320-4d0a-98ad-4d93f7dc3e18",
+          "signed_status_revisions": [
+            3,
+            3
+          ]
+        },
+        "seconds": 13.26
+      }
+    ]
+  ],
+  "same_version_v2_regression": {
+    "passed": 14,
+    "failed": 0,
+    "ignored": 0,
+    "seconds": 105.38,
+    "log_sha256": "b9b7dfbfea357e6350c8247e2dddd713ef3aa05d159fa561f4084185e3f8738d",
+    "selectors": [
+      "co_r025_legacy_scene_planner_positive_control",
+      "co_r025_native_session_owner_handoff",
+      "co_r026_candidate_revocation_refuses_publication",
+      "pcmu::alaw_transport_markers_reject_the_other_speakers_and_both_silences",
+      "pcmu::captured_marker_rejects_another_frequency_and_silence",
+      "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex",
+      "successive::co_r025_successive_signed_handoffs_keep_the_retained_physical_connection",
+      "successive_cancel::cancelled_second_handoff_keeps_its_private_audio_and_original",
+      "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+      "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement",
+      "successive_interruption::co_r025_server_death_before_second_handoff_effect",
+      "successive_reserved_stale::co_r025_lost_candidate_after_reservation_settles_only_the_unstarted_intent",
+      "successive_reserved_stale::co_r025_reserved_handoff_waits_for_delayed_candidate_retirement",
+      "successive_stale::co_r025_second_handoff_refuses_previously_ready_disconnected_candidate"
+    ],
+    "source": "2b78040b92316daeb5d1875c2eb7612db2168141",
+    "binary_sha256": "fd9c7eb0e760b7f50b5572181bb1c981a7a947611a81c36530aac7405291cb43"
+  },
+  "store_checks": [
+    {
+      "label": "store-suite",
+      "passed": 15,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 34.23,
+      "log_sha256": "9dac2ecfb8f2bd5e199272e13b19994312cc6c0f0b73b73becca13213f6cb1e7"
+    },
+    {
+      "label": "pin-test",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 0.0,
+      "log_sha256": "a197bef7bcbf96acbbcd60c7b8377821a6013dd5e9ef4b1862add46651b0aeaf"
+    },
+    {
+      "label": "indexes",
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 6.7,
+      "log_sha256": "c587b1ae6da367bef1dad0414a75a22dbb0ea579f479f03977ee466641149f9a"
+    },
+    {
+      "label": "fair-queue",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 0.89,
+      "log_sha256": "06a123d79f0cc8b4a9beeb07c9d524af9e6e8f9d4a81f1986e0e97f7e17cf409"
+    },
+    {
+      "label": "current-reader",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 2.95,
+      "log_sha256": "473bce0afabd69ea87d69c14760c44d1b3c178847346cc9b031b7db1166d26da"
+    }
+  ],
+  "model_component_checks": {
+    "passed": 37,
+    "failed": 0,
+    "ignored": 0,
+    "seconds": 0.33,
+    "log_sha256": "a427975215bd7cf3873ba99c247e830c4b8a9bc75aa0404746776a28053b497e"
+  }
+}
