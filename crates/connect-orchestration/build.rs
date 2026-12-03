@@ -2,6 +2,8 @@
 mod generate;
 #[path = "build_support/model.rs"]
 mod model;
+#[path = "build_support/recovery.rs"]
+mod recovery;
 
 use sha2::{Digest, Sha256};
 use std::env;
@@ -42,9 +44,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let digest = format!("{:x}", Sha256::digest(&source));
+    let catalog: recovery::Catalog = serde_json::from_slice(&read_input(
+        root,
+        "orchestration/native-handoff-recovery.json",
+    )?)?;
+    let version = chart.model_version;
+    let predecessors = catalog.predecessors(version, &digest)?;
+    let policy = format!(
+        "pub const MODEL_VERSION: u32 = {version};\nconst NATIVE_HANDOFF_PREDECESSORS: &[(u32, &str)] = &{predecessors:?};\n"
+    );
     let output = generate::generate(&chart, &digest)?;
     let dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo OUT_DIR")?);
     fs::write(dir.join("model.rs"), output.dispatch)?;
+    fs::write(dir.join("native_handoff_recovery.rs"), policy)?;
     fs::write(dir.join("registry.json"), output.registry)?;
     fs::write(dir.join("transitions.md"), output.table)?;
     fs::write(dir.join("regions.mmd"), output.diagram)?;

@@ -361,7 +361,7 @@ fn html(m: &Chart, digest: &str) -> String {
 
 pub fn generate(m: &Chart, digest: &str) -> Result<Generated, String> {
     let registry = serde_json::json!({
-        "model_sha256": digest, "format": m.format, "regions": m.regions, "events": m.events,
+        "model_version": m.model_version, "model_sha256": digest, "format": m.format, "regions": m.regions, "events": m.events,
         "facts": m.facts, "guards": m.guards, "effects": m.effects, "transitions": m.transitions,
         "wire_bindings": m.wire_bindings,
     });

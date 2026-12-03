@@ -699,3 +699,73 @@ fn changed_decision_target_conflicts_without_borrowing_another_conversation_fenc
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
 }
+
+#[test]
+fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
+    let f = Fixture::new();
+    let supported = f.admit("later-supported-operation");
+    let (lease, _) = f
+        .store
+        .claim_transition(&f.keys[0], &supported.operation_id, 60)
+        .unwrap()
+        .unwrap();
+    {
+        let db = fixture_write(&f.store, &f.cid);
+        db.execute(
+            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1 AND lease_owner=?3",
+            params![supported.record_id, crate::now() - 1, lease.worker],
+        )
+        .unwrap();
+        // Seed a historical, earlier, expired Rust original on the same Session.
+        // Its provenance predates model pins. Only recovery queue selection is under test.
+        let mut request = f.request("older-unsupported-operation");
+        request.expires_at = crate::now() - 1;
+        request.intent = TransitionIntent::Handoff {
+            source_participant: f.parts[0].clone(),
+            target_participant: f.parts[2].clone(),
+            retained_connid: "conn-bob".into(),
+            candidate_connid: None,
+            outgoing: OutgoingDisposition::Observe,
+            role_scope: RoleScope::Session,
+            expected_conversation_revision: None,
+        };
+        let mut intent = serde_json::to_value(&request).unwrap();
+        intent.as_object_mut().unwrap().remove("operation_id");
+        let (hash, data) = digest(&intent).unwrap();
+        db.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,
+            conversation_id,session_id,intent_json,state,created_at,updated_at,expires_at,ledger_version)
+            SELECT 'older-unsupported',tenant_id,owner_id,?2,?3,'session.handoff',conversation_id,
+            session_id,?4,'accepted',created_at-300,updated_at-300,?5,1 FROM operations WHERE record_id=?1",
+            params![supported.record_id,request.operation_id,hash,data,request.expires_at]).unwrap();
+        let (hash, data) = digest(&serde_json::json!({"incarnation":"prior-incarnation"})).unwrap();
+        db.execute(
+            "INSERT INTO operation_observations VALUES('prior-admission','older-unsupported',
+            'native-session-owner-admission','older-unsupported',?1,?2,?3,?4)",
+            params![hash, f.ids[0], data, crate::now() - 300],
+        )
+        .unwrap();
+    }
+    let (ids, guard) = f
+        .store
+        .transition_batch_authority(super::super::admission::BatchKind::Recover, 1)
+        .unwrap();
+    assert_eq!(ids, [supported.record_id]);
+    drop(guard);
+    assert_eq!(f.store.recover_transition_work(1).unwrap(), 1);
+    assert_eq!(
+        f.get("later-supported-operation").state,
+        OperationState::Interrupted
+    );
+    assert_eq!(f.store.recover_transition_work(1).unwrap(), 0);
+    let state: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT state FROM operations WHERE record_id='older-unsupported'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "accepted");
+}

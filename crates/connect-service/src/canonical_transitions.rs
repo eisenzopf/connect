@@ -132,6 +132,12 @@ impl Service {
             let queue_credential = result
                 .as_ref()
                 .ok()
+                // An exact replay can read an unsupported historical handoff.
+                // Only compatible originals may enter a physical worker.
+                .filter(|r| {
+                    r.problem.as_ref().and_then(|p| p["code"].as_str())
+                        != Some(UNSUPPORTED_ORCHESTRATION_MODEL)
+                })
                 .filter(|r| {
                     matches!(
                         r.command_type.as_str(),

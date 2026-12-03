@@ -135,7 +135,7 @@ pub(super) fn recovery_started(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<bool>> {
-    if row.record.state.terminal() || row.record.state == OperationState::Unknown {
+    if row.unsupported_handoff_model || row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
     let (started, runtime): (bool, String) = c
@@ -160,6 +160,7 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
 pub(super) fn apply_recovery(
     c: &Connection, row: &rows::Saved, store: &Store, started: bool,
 ) -> Result<()> {
+    row.require_handoff_model()?;
     c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
     c.execute(
         "UPDATE operations SET state=?2 WHERE record_id=?1",
@@ -444,6 +445,7 @@ impl Store {
         if row.record.state == OperationState::Completed {
             return Ok(Some(row.record));
         }
+        row.require_handoff_model()?;
         if !matches!(
             row.record.state,
             OperationState::Preparing | OperationState::Unknown
@@ -655,7 +657,9 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     if !matches || crate::now() >= lease.expires_at {
         return Err(Error::forbidden());
     }
-    rows::by_record(c, &origin.record)
+    let row = rows::by_record(c, &origin.record)?;
+    row.require_handoff_model()?;
+    Ok(row)
 }
 pub(super) fn event(c: &Connection, record: &str, store: &Store) -> Result<()> {
     // This internal append needs the current row and its original recipient
@@ -1234,6 +1238,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &origin.record)?;
+        row.require_handoff_model()?;
         admission::require_row(self, &held, &row)?;
         let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact
@@ -1288,6 +1293,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &receipt.record)?;
+        if !row.record.state.terminal() {
+            row.require_handoff_model()?;
+        }
         admission::require_row(self, &held, &row)?;
         let existing:Option<Option<String>>=tx.query_row("SELECT applied_json FROM native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND plan_digest=?4 AND runtime_epoch=?5 AND started=1",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         let existing = existing.ok_or_else(Error::forbidden)?;

@@ -32,17 +32,21 @@ impl Store {
         let actor = actor_from_connection(&tx, credential)?;
         actor.require("session.handoff")?;
         let tenant = authority::tenant(&tx, &actor)?;
-        let enrolled: Option<Option<String>> = tx.query_row(
-            "SELECT json_extract(b.data_json,'$.incarnation') FROM operations o
+        let enrolled: Option<(Option<String>, Option<String>)> = tx.query_row(
+            "SELECT b.digest,b.data_json FROM operations o
              LEFT JOIN operation_observations b ON b.source=?1 AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
              WHERE o.tenant_id=?2 AND o.owner_id=?3 AND o.operation_id=?4 AND o.command_type='session.handoff' AND o.session_id=?5 AND o.conversation_id=?6",
-            params![OWNER_ADMISSION, tenant, actor.identity_id, command.operation_id, command.session_id,command.conversation_id], |r|r.get(0)
+            params![OWNER_ADMISSION, tenant, actor.identity_id, command.operation_id, command.session_id,command.conversation_id], |r|Ok((r.get(0)?,r.get(1)?))
         ).optional().map_err(|_|Error::storage())?;
         match enrolled {
-            Some(Some(id)) => self.media_authorization.session_owners.get(&command.session_id)?
+            Some((Some(hash),Some(data))) => {
+                let id = handoff_model::incarnation(&hash, &data).ok_or_else(handoff_model::unsupported)?;
+                self.media_authorization.session_owners.get(&command.session_id)?
                 .filter(|o| o.tenant()==tenant && o.incarnation()==id).map(Some)
-                .ok_or_else(|| Error::new("reconciliation-required","The original Session owner is no longer installed")),
-            Some(None) => Ok(None),
+                .ok_or_else(|| Error::new("reconciliation-required","The original Session owner is no longer installed"))
+            },
+            Some((None,None)) => Ok(None),
+            Some(_) => Err(handoff_model::unsupported()),
             None => Err(Error::forbidden()),
         }
     }
@@ -50,7 +54,7 @@ impl Store {
     pub(in crate::transitions) fn journal_session_owner_admission(
         tx: &Connection, record: &str, identity: &str, incarnation: &str,
     ) -> Result<()> {
-        let (hash, data) = digest(&serde_json::json!({"incarnation":incarnation}))?;
+        let (hash, data) = digest(&handoff_model::admission(incarnation))?;
         tx.execute("INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,actor_id,data_json,observed_at)
                     VALUES(?1,?2,?3,?2,?4,?5,?6,?7)",params![format!("obs_{}",uuid::Uuid::new_v4()),record,OWNER_ADMISSION,hash,identity,data,crate::now()]).map_err(|_|Error::storage())?;
         Ok(())
@@ -107,6 +111,7 @@ impl Store {
         let tenant = authority::tenant(&tx, &actor)?;
         let row = rows::find(&tx, &tenant, &identity, &command.operation_id)?
             .ok_or_else(Error::forbidden)?;
+        row.require_handoff_model()?;
         let bound: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM operation_observations WHERE source=?1 AND source_event_id=?2 AND operation_record_id=?2 AND json_extract(data_json,'$.incarnation')=?3)",
             params![OWNER_ADMISSION,row.record.record_id,owner.incarnation()], |r|r.get(0)

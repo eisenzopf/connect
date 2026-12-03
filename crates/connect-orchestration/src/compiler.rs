@@ -72,6 +72,15 @@ pub(crate) enum Operator {
 }
 
 include!(concat!(env!("OUT_DIR"), "/model.rs"));
+include!(concat!(env!("OUT_DIR"), "/native_handoff_recovery.rs"));
+
+/// Whether this binary can read the original native handoff's historical
+/// witness under its recorded model. This grants no permission to issue an
+/// effect or restore a physical owner from an earlier runtime.
+pub fn supports_native_handoff_recovery(version: u32, sha256: &str) -> bool {
+    (version == MODEL_VERSION && sha256 == MODEL_HASH)
+        || NATIVE_HANDOFF_PREDECESSORS.contains(&(version, sha256))
+}
 
 /// The checked-in chart compiled into this library.
 pub const fn production_model() -> &'static Model {

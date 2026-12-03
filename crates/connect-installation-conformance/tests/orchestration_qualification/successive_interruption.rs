@@ -8,6 +8,10 @@ use std::{path::PathBuf, sync::OnceLock};
 mod applied;
 #[path = "successive_interruption/external_audio.rs"]
 mod external_audio;
+#[path = "successive_interruption/model.rs"]
+mod model;
+#[path = "successive_interruption/recovery.rs"]
+mod recovery;
 pub(super) use external_audio::ExternalAudio;
 use external_audio::ExternalPeer;
 
@@ -75,7 +79,20 @@ async fn run_worker(dir: PathBuf, point: &str) {
     let mut config = f.config.clone();
     assert!(config.ephemeral_bootstrap_directory.is_none());
     config.bind = f.server.address;
+    let writer_model = model::compiled();
+    let admission_pin = model::original_pin(
+        &config.database,
+        &h.second_original,
+        h.successor.incarnation(),
+        &writer_model,
+    );
+    // This is the state independently observed before the fixture enables duplex.
+    let pending = handoff::original(&f, &h.credential, setup::SUCCESSOR.handoff);
+    assert_eq!(pending.record_id, h.second_original);
+    assert_eq!(pending.state, OperationState::Accepted);
+    assert!(pending.effects.is_empty());
     let checkpoint = json!({
+        "writer_model":writer_model,"admission_pin":admission_pin,"owner_incarnation":h.successor.incarnation(),
         "server":config,"first_client":h.first.config,"second_client":h.next.config,
         "first_reference":h.first_ref,"second_reference":h.second_ref,
         "first_original":h.first_original,"second_original":h.second_original,
@@ -168,7 +185,7 @@ async fn signed_snapshot(
 }
 
 async fn supervise(point: &str) {
-    let counts = planner::observe();
+    planner::observe();
     let mut builder = tempfile::Builder::new();
     builder.prefix("cos05-crash-");
     #[cfg(unix)]
@@ -178,7 +195,8 @@ async fn supervise(point: &str) {
     }
     let dir = builder.tempdir().unwrap();
     let root = dir.path();
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+    let (model_recovery, writer) = model::Recovery::configure(point);
+    let mut child = tokio::process::Command::new(&writer)
         .args([
             "--exact",
             match point {
@@ -217,35 +235,8 @@ async fn supervise(point: &str) {
     );
     let live = d.probe(&b, 0, true).await;
     let config: CanonicalServerConfig = serde_json::from_value(data["server"].clone()).unwrap();
-    let check_captured = || {
-        if point == RECORDED {
-            let receipt = applied::custody(
-                &config.database,
-                &data,
-                ready["effects"][0]["id"].as_str().unwrap(),
-            );
-            assert_eq!(receipt, ready["recorded_observation"]);
-            assert_eq!(
-                applied::projection(
-                    &config.database,
-                    data["from"].as_str().unwrap(),
-                    data["to"].as_str().unwrap()
-                ),
-                data["precut_projection"]
-            );
-        }
-    };
-    let check_unfinished = || {
-        check_captured();
-        if point == RECORDED {
-            applied::assert_pending(
-                &config.database,
-                data["second_original"].as_str().unwrap(),
-                ready["revision"].as_u64().unwrap(),
-            );
-        }
-    };
-    check_unfinished();
+    let model_qualification = model_recovery.verify_reader(&data["writer_model"]);
+    recovery::check_unfinished(point, &config.database, &data, &ready);
     child.start_kill().unwrap();
     let exited = child.wait().await.unwrap();
     #[cfg(unix)]
@@ -256,152 +247,43 @@ async fn supervise(point: &str) {
     assert!(!exited.success());
     let down = d.probe(&b, 1, false).await;
     // A fresh reader also sees the committed pre-projection record after SIGKILL.
-    check_unfinished();
-    let restarted = RunningCanonicalServer::start(config.clone()).await.unwrap();
-    assert_eq!(restarted.address, config.bind);
-    assert_ne!(
-        restarted.store.runtime_epoch(),
-        data["prior_runtime"].as_str().unwrap()
-    );
-    assert!(
-        restarted.store.native_session_owner(SID).is_err(),
-        "a dead physical owner was reinstalled"
-    );
-    let first_client: CanonicalClientConfig =
-        serde_json::from_value(data["first_client"].clone()).unwrap();
-    let second_client: CanonicalClientConfig =
-        serde_json::from_value(data["second_client"].clone()).unwrap();
-    let first = signed_snapshot(&first_client, data["first_reference"].clone()).await;
-    assert_eq!(first.state, sdk::OperationState::Completed);
-    assert_eq!(
-        first.record_id.unwrap().as_str(),
-        data["first_original"].as_str().unwrap()
-    );
-    let expected = if point != PENDING {
-        sdk::OperationState::Unknown
-    } else {
-        sdk::OperationState::Failed
-    };
-    let initial = signed_snapshot(&second_client, data["second_reference"].clone()).await;
-    assert_eq!(
-        initial.record_id.as_ref().unwrap().as_str(),
-        data["second_original"].as_str().unwrap()
-    );
-    println!("interruption-first-recovery {point} {:?}", initial.state);
-    assert_eq!(
-        initial.state, expected,
-        "the fresh listener must already have decided the old original"
-    );
-    if point == PENDING {
-        assert_eq!(
-            initial.problem.as_ref().and_then(|p| p["code"].as_str()),
-            Some("runtime-interrupted")
-        );
-    }
-    let text = |key: &str| data[key].as_str().unwrap().to_owned();
-    let next = handoff::Handoff {
-        scene: setup::SUCCESSOR,
-        room: text("room"),
-        config: second_client.clone(),
-        from: text("from"),
-        to: text("to"),
-        consult_record: text("consult"),
-        offer: text("offer"),
-    };
-    check_captured();
-    let input = next.input().await;
-    assert_eq!(
-        input.expected_topology_revision.get(),
-        data["input_revision"].as_u64().unwrap()
-    );
-    let replay = next.submit(input).await;
-    assert_eq!(replay, data["second_reference"]);
-    let mut revisions = Vec::new();
-    for _ in 0..2 {
-        let second = signed_snapshot(&second_client, data["second_reference"].clone()).await;
-        assert_eq!(
-            second.record_id.unwrap().as_str(),
-            data["second_original"].as_str().unwrap()
-        );
-        assert_eq!(second.state, expected);
-        revisions.push(second.revision);
-    }
-    assert_eq!(
-        revisions,
-        [initial.revision, initial.revision],
-        "replay modified a settled original"
-    );
-    let read = |client: &CanonicalClientConfig, key: &str| {
-        let actor = restarted.store.authenticate(&client.credential).unwrap();
-        restarted
-            .store
-            .execute_operation_action(
-                &actor.credential_id,
-                OperationAction::Get {
-                    operation_id: key.into(),
-                },
-            )
-            .unwrap()
-    };
-    let prior = read(&first_client, setup::FIRST.handoff);
-    assert_eq!(prior.effects.len(), 1);
-    assert_eq!(prior.effects[0].state, EffectState::Confirmed);
-    assert_eq!(prior.effects[0].attempt, 1);
-    let second = read(&second_client, setup::SUCCESSOR.handoff);
-    if point != PENDING {
-        assert_eq!(second.effects.len(), 1);
-        assert_eq!(
-            second.effects[0].id,
-            ready["effects"][0]["id"].as_str().unwrap()
-        );
-        assert_eq!(
-            second.effects[0].state,
-            if point == RECORDED {
-                EffectState::Confirmed
-            } else {
-                EffectState::Unknown
-            }
-        );
-        assert_eq!(second.effects[0].attempt, 1);
-        assert_eq!(second.effects[0].submission_generation, 1);
-        if point == RECORDED {
-            assert!(second.result.is_none());
-            assert!(second.causal_event_ids.iter().any(|id| {
-                id == ready["recorded_observation"]["observation_id"]
-                    .as_str()
-                    .unwrap()
-            }));
-            check_captured();
-        }
-    } else {
-        assert!(second.effects.is_empty());
-    }
+    recovery::check_unfinished(point, &config.database, &data, &ready);
+    let (restarted, mut receipt) =
+        recovery::open(point, model_recovery, &config, &data, &ready).await;
     let after = d.probe(&b, 2, false).await;
-    let publications = counts.counts(&second.record_id).physical_publications;
-    assert_eq!(
-        publications, 0,
-        "recovery or exact signed replay published a second switch"
-    );
-    println!(
-        "successive-interruption-receipt {}",
-        json!({
-            "prekill_original_state":ready["state"],"prekill_revision":ready["revision"],"recorded_observation":ready["recorded_observation"],
-            "precut_projection":data["precut_projection"],"prekill_publications":ready["physical_publications"],"postrestart_publications":publications,
-            "interruption":point,"exit_signal":9,"same_listener_address":true,"fresh_runtime":true,
-            "first_original":data["first_original"],"first_effect_attempt":prior.effects[0].attempt,
-            "second_original":second.record_id,"recovered_state":second.state,"second_effects":second.effects,
-            "initial_post_restart_state":initial.state,"same_id_resubmission_returned_original":true,"signed_status_revisions":revisions,"prekill_routes":ready["media"],
-            "external_receiver_distinct_precrash_candidate_markers":live_decodes,
-            "live_listener":live,"dead_listener":down,"restarted_listener_old_media":after,"prior_owner_reinstalled":false,
-        })
-    );
+    let publications = model::assert_no_second_switch(&data);
     restarted.shutdown().await.unwrap();
+    let restored = if model_recovery == model::Recovery::Unsupported {
+        recovery::check_unfinished(point, &config.database, &data, &ready);
+        Some(model::reopen(&writer, root, &d, &b).await)
+    } else {
+        None
+    };
+    let extra = json!({
+        "model_recovery":model_qualification,"original_admission":data["admission_pin"],"compatible_reopen":restored,
+        "prekill_original_state":ready["state"],"prekill_revision":ready["revision"],"recorded_observation":ready["recorded_observation"],
+        "precut_projection":data["precut_projection"],"prekill_publications":ready["physical_publications"],"postrestart_publications":publications,
+        "interruption":point,"exit_signal":9,"same_listener_address":true,"fresh_runtime":true,
+        "first_original":data["first_original"],"prekill_routes":ready["media"],
+        "external_receiver_distinct_precrash_candidate_markers":live_decodes,
+        "live_listener":live,"dead_listener":down,"restarted_listener_old_media":after,"prior_owner_reinstalled":false,
+    });
+    receipt
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    println!("successive-interruption-receipt {receipt}");
 }
 
 async fn run(point: &str) {
     if let Some(dir) = child_directory() {
-        assert_eq!(std::env::var(WORKER_POINT).unwrap(), point);
-        run_worker(dir, point).await;
+        if std::env::var(WORKER_POINT).unwrap() == model::REOPEN {
+            assert_eq!(point, RECORDED);
+            model::reopen_worker(&dir).await;
+        } else {
+            assert_eq!(std::env::var(WORKER_POINT).unwrap(), point);
+            run_worker(dir, point).await;
+        }
     } else {
         supervise(point).await;
     }

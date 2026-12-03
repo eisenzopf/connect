@@ -269,3 +269,31 @@ input then completes one native attempt. Stale topology requests are refused.
 Cancellation, stale topology, policy denial and uncertainty are not readiness retries. The complete Gate 6 qualification matrix remains in its assigned tasks. A model tool
 request, declared ready row or generic receipt cannot stand in for actual decoded
 duplex readiness, current policy or the actual role/media commit.
+
+### Recovering an original under a different model
+
+For a Rust Session-owned native Observe handoff, the admission transaction records
+the compiled model version, the SHA-256 of the exact chart bytes, the Store schema
+version and the Session incarnation on the original operation. The original's
+protected admission observation has its own digest. The server checks this
+binding on control recovery. Established media has no dependency on this lookup.
+
+The reader accepts the exact identities in its compiled recovery policy for its
+own version. V2 recognizes V1 and V2. V1 recognizes V1 alone. The two charts
+have the same handoff rules. Changing those rules requires separate review and
+qualification before adding a compatibility edge.
+[Reviewed model identities and directions](../../orchestration/native-handoff-recovery.json)
+
+If a compatible server finds a confirmed physical switch with unfinished Session
+role projection after process death, the signed caller recovers the original as
+`unknown` with the confirmed effect. A reader that cannot interpret the admission
+binding returns `unknown` with `problem.code=unsupported-orchestration-model`
+to a currently authorized caller. The unfinished original, its revision and its
+applied observation remain available for a compatible server. This also applies
+to Rust-owned originals whose older admission observation lacks a model pin.
+Retry using the same logical operation ID.
+
+This compatibility policy starts with pin-aware server binaries. Both qualification
+binaries contain the admission and recovery checks. A server built before those
+checks has no way to enforce the policy when it opens an installation. Keep an
+installation with pinned originals on pin-aware builds during rollout.

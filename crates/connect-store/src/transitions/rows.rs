@@ -20,6 +20,7 @@ pub(crate) struct Saved {
     pub native_provider: bool,
     pub native_return: bool,
     pub native_handoff: bool,
+    pub unsupported_handoff_model: bool,
     pub native_replacement: bool,
     pub telephone_commit_attempt: bool,
     pub native_decision: bool,
@@ -29,6 +30,25 @@ pub(crate) struct Saved {
     pub lease_until: Option<i64>,
     pub runtime: Option<String>,
     pub cleanup: bool,
+}
+impl Saved {
+    pub(super) fn historical(mut self) -> OperationRecord {
+        if self.unsupported_handoff_model && !self.record.state.terminal() {
+            // A reader cannot settle a model it cannot interpret. Preserve the durable
+            // revision, individual effect states and original for a compatible reader.
+            self.record.state = OperationState::Unknown;
+            self.record.problem = Some(serde_json::json!({
+                "source":"native-handoff","code":connect_protocol::transitions::UNSUPPORTED_ORCHESTRATION_MODEL
+            }));
+        }
+        self.record
+    }
+    pub(super) fn require_handoff_model(&self) -> Result<()> {
+        if self.unsupported_handoff_model {
+            return Err(handoff_model::unsupported());
+        }
+        Ok(())
+    }
 }
 // Cache compiled SQL only. Each invocation rebinds every argument and executes
 // against its caller's current connection/transaction; no row or grant is kept.
@@ -181,13 +201,23 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
             },
         )
         .collect::<Result<Vec<_>>>()?;
-    let cleanup = cached_row(
-        c,
-        "SELECT worker_cleanup FROM operations WHERE record_id=?1",
-        [id],
-        |r| r.get(0),
-    )
-    .map_err(|_| Error::storage())?;
+    let (cleanup,unsupported_handoff_model) = if command_type == "session.handoff" {
+        cached_row(c, "SELECT o.worker_cleanup,b.digest,b.data_json FROM operations o
+            LEFT JOIN operation_observations b ON b.source='native-session-owner-admission'
+              AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id WHERE o.record_id=?1",
+            [id], |r| {
+                let hash: Option<String> = r.get(1)?;
+                let data: Option<String> = r.get(2)?;
+                let unsupported = match (hash,data) {
+                    (None,None) => false, // Original admitted on the SQL lane.
+                    (Some(hash),Some(data)) => handoff_model::incarnation(&hash,&data).is_none(),
+                    _ => true,
+                };
+                Ok((r.get(0)?,unsupported))
+            })
+    } else {
+        cached_row(c, "SELECT worker_cleanup FROM operations WHERE record_id=?1", [id], |r| Ok((r.get(0)?,false)))
+    }.map_err(|_| Error::storage())?;
     let (causal_event_ids, events_omitted) = if render_causal_page {
         let mut events = c.prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
             .map_err(|_| Error::storage())?;
@@ -244,6 +274,7 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
         native_consultation:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         native_return:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         native_replacement,
+        unsupported_handoff_model,
         telephone_commit_attempt,
         native_handoff:cached_row(c, "SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
         session_codecs: cached_row(c, "SELECT EXISTS(SELECT 1 FROM session_codec_batches WHERE operation_record_id=?1)",[id],|r|r.get(0)).map_err(|_|Error::storage())?,
@@ -283,7 +314,7 @@ pub(super) fn view(c: &Connection, actor: &Actor, mut row: Saved) -> Result<Oper
     if !row.ledger {
         row.record.result = authority::local_result(c, actor, &row)?;
     }
-    Ok(row.record)
+    Ok(row.historical())
 }
 pub(super) fn change(
     c: &Connection,

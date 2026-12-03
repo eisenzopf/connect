@@ -15,6 +15,7 @@ test-support = ["rusqlite/trace"]
 arc-swap.workspace = true
 ring.workspace = true
 connect-connector-api.workspace = true
+connect-orchestration = { path = "../connect-orchestration" }
 connect-protocol.workspace = true
 rusqlite = { workspace = true, features = ["blob"] }
 serde.workspace = true

@@ -57,7 +57,7 @@ pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
 }
 
 pub(super) fn read_only_handoff_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
-    if fresh_handoff_status(row) {
+    if row.unsupported_handoff_model || fresh_handoff_status(row) {
         return Ok(true);
     }
     let live_attempt = row.native_handoff
@@ -83,7 +83,7 @@ pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<Au
 }
 
 pub(super) fn status_scopes(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
-    if fresh_handoff_status(row) {
+    if row.unsupported_handoff_model || fresh_handoff_status(row) {
         owner_and_conversation_readers(row)
     } else {
         row_scopes(row)
@@ -510,7 +510,14 @@ fn select(
             _ => " ORDER BY o.created_at,o.record_id LIMIT ?4",
         }
     };
-    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM operations o WHERE {}{}", kind.predicate(), suffix);
+    let compatible = match kind {
+        BatchKind::Recover | BatchKind::Fence => " AND (o.command_type<>'session.handoff' OR NOT EXISTS(
+            SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
+              AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
+              AND NOT connect_handoff_model_supported(b.digest,b.data_json)))",
+        BatchKind::Purge { .. } => "",
+    };
+    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM operations o WHERE {}{compatible}{}", kind.predicate(), suffix);
     let fourth = record
         .map(|value| rusqlite::types::Value::Text(value.to_owned()))
         .unwrap_or_else(|| i64::from(limit).into());

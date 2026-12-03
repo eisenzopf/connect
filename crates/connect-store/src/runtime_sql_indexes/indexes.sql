@@ -17,3 +17,6 @@ CREATE INDEX IF NOT EXISTS unreserved_session_handoffs
     ON operations(record_id)
     WHERE command_type='session.handoff' AND ledger_version=1 AND state='accepted'
       AND worker_generation=0 AND lease_owner IS NULL AND cancel_requested=0 AND tombstoned=0;
+CREATE INDEX IF NOT EXISTS pending_transition_recovery
+    ON operations(created_at, record_id)
+    WHERE ledger_version=1 AND state NOT IN ('completed','cancelled','failed','unknown');

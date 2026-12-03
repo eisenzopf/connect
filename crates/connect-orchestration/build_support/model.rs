@@ -117,6 +117,10 @@ pub struct Row {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chart {
+    // The initial frozen chart predates the explicit release number. Its byte
+    // digest must still match the reviewed release catalog at compile time.
+    #[serde(default = "initial_version")]
+    pub model_version: u32,
     pub format: String,
     pub encoding: String,
     #[serde(deserialize_with = "unique")]
@@ -134,6 +138,10 @@ pub struct Chart {
     pub facts: Table<Kind>,
     #[serde(deserialize_with = "unique")]
     pub wire_bindings: Table<String>,
+}
+
+fn initial_version() -> u32 {
+    1
 }
 
 #[derive(Deserialize)]

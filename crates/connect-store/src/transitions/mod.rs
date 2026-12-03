@@ -17,6 +17,7 @@ pub use initial_telephone::{
 };
 pub(crate) mod consultation_source;
 pub use consultation_source::{NativeConsultationOrigin, NativeConsultationTarget};
+pub(crate) mod handoff_model;
 mod handoff_source;
 mod handoff_status;
 pub(crate) use handoff_status::OperationSql;

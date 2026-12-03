@@ -29,6 +29,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
+        row.require_handoff_model()?;
         recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
         row = rows::by_record(&tx, &row.record.record_id)?;
         if !row.ledger
@@ -280,6 +281,7 @@ pub(super) fn lease_authority(
     actor.require("operation.execute")?;
     let row = rows::by_record(c, &lease.record_id)?;
     authority::read(c, actor, &row)?;
+    row.require_handoff_model()?;
     if (row.initial_telephone || row.native_consultation || row.native_provider)
         || (row.native_return
             || row.native_handoff
@@ -320,6 +322,9 @@ pub(super) fn recover_one(
     store: &Store,
     authority: &crate::AuthorityGuardSet,
 ) -> Result<bool> {
+    if row.unsupported_handoff_model {
+        return Ok(false);
+    }
     if row.received_dtmf {
         return super::received_dtmf::recover_one(c, row, store);
     }
@@ -579,6 +584,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
+        row.require_handoff_model()?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider) || (row.native_return || row.native_handoff || row.native_replacement || admission::candidate_row(&row)?)
             || tx.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1)",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
@@ -710,6 +716,7 @@ impl Store {
         let row = rows::find(&tx, &tenant, &actor.identity_id, operation)?
             .ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
+        row.require_handoff_model()?;
         crate::operations::reject_control_id(&tx, &actor, decision)?;
         let action = OperationAction::Reconcile {
             operation_id: decision.into(),

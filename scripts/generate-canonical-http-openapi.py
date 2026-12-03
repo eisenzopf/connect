@@ -92,6 +92,11 @@ def render():
         'uncertain':{'code':409,'category':'state','reason':'reconciliation_required'},
         'evidence':'Reconciliation references existing protected evidence bound to the current operation revision and worker generation. A caller-declared evidence ID or operator attestation cannot manufacture provider termination or physical completion.',
         'retry':'Preserve original logical IDs and unresolved conflicting reservations. A new ID does not authorize another external submission.'}
+    operation['x-connect-operation-recovery']['native_session_handoff_model'] = {
+        'scope': 'Rust-owned native Session/Observe handoff. The server pins the model version, exact chart digest and Store schema on the original at admission.',
+        'supported': 'Authorized recovery preserves the original effect and its physical observation. A captured switch whose Session roles were never committed remains unknown after restart.',
+        'unsupported': 'An authorized read or exact replay of an unresolved original reports state unknown with problem.code unsupported-orchestration-model. The reader preserves the recorded history and does not execute the handoff.',
+    }
     operation['x-native-subscriptions']={
         'transport':'Signed current original native QUIC peer only; HTTP may inspect operation outcomes but cannot install a native receive route.',
         'selectors':'Exact strm_id, from_participant, or from_participant with an explicit kinds list. Omitted kinds selects compatible declared receiver kinds within the installed profile, including later admitted sources of that pinned member epoch. A source supporting fewer kinds does not reject the wildcard when at least one kind is compatible and authorized. Unsupported source kinds remain future intent, without granting IO; explicit kinds are required exactly. It does not request unsupported screen/data or grant media capability.',
