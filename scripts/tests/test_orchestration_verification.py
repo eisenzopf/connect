@@ -24,7 +24,10 @@ class VerificationChecks(unittest.TestCase):
         folder = Path(checker.LEDGER).parent
         paths.add(str(folder / cls.base['html']))
         paths.update(str(folder / a['path']) for a in cls.base['design_artifacts'])
-        paths.update(c for r in cls.base['verification']['requirements'] for c in r['contract_refs'])
+        for requirement in cls.base['verification']['requirements']:
+            paths.update(requirement['contract_refs'])
+            paths.update(binding['path'] for binding in requirement['production_bindings'])
+            paths.update(case['binding']['path'] for case in requirement['test_cases'] if case['binding'])
         paths.update(g['contract'] for g in cls.base['verification']['gate_impact'])
         paths.update(g['acceptance_source'] for g in cls.base['verification']['gate_impact'])
         for name in paths:

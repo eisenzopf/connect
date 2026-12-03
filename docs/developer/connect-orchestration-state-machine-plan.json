@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 41,
+  "revision": 42,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "a0ea4daccb2ce0aed798b51d1261efde8630a79a58c8b7766beec0b26f7011ca",
+  "html_sha256": "198cfd2655d0fe423bc1c1938311ab16c3a9f76ae30e10bb5601026fe5a124c3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -855,7 +855,7 @@
     },
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "e9a0b7d7dc1611c47bbce612c3143353ff3d39f2ca75e073cd16e4da54e78430"
+      "sha256": "e94b1d69887769928882fdbf2513ba64e3533d7d916161fb85d9e96639440df4"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -1985,7 +1985,14 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/peer_authority/connection_media/established.rs",
+            "symbol": "self.route.epoch.current()",
+            "boundary": "Installed native PCMU media route",
+            "entry_point": "The signed native media adapter calls NativeEstablishedMedia::admit on its retained route epoch after publication."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R025-P",
@@ -2023,7 +2030,14 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs",
+            "symbol": "fn revoke_if_changed",
+            "boundary": "Selected native Session owner and exact writer keys",
+            "entry_point": "An affected control write reconciles its retained keys with the Session owner before another publication."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R026-P",
@@ -2638,7 +2652,14 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-service/src/canonical_handoff/managed_final.rs",
+            "symbol": "reservation.with_cut(commit, published)",
+            "boundary": "Native Session/Observe handoff final physical cut",
+            "entry_point": "The signed handoff worker commits the Core cut inside the selected original reservation."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R042-P",
@@ -3068,7 +3089,14 @@
         "reviewer": "/root/mac_fixture_readiness",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/transitions/handoff_source/owned.rs",
+            "symbol": "fn native_session_owner_for_command_with_wait",
+            "boundary": "Signed native original and bound Session incarnation",
+            "entry_point": "The signed handoff Service resolves the original owner marker under its authority deadline before applying the command."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R053-P",
@@ -3467,7 +3495,7 @@
     "section_coverage": [
       {
         "section": "orchestration-strategy",
-        "sha256": "72956f9389f062e70688546507edfed354d843829ec6d53f8cf8d22da7b7c54b",
+        "sha256": "3e17b3f662673db8716aaea377f45dab597e349edd9158feaf489fdf1af02170",
         "requirements": [
           "CO-R001",
           "CO-R002",
@@ -3475,7 +3503,8 @@
           "CO-R004"
         ],
         "classification": "requirements",
-        "review_status": "mapped-awaiting-independent-review"
+        "review_status": "mapped-awaiting-independent-review",
+        "source_reassessment": "At 1edcef1b only the implementation-status paragraph changed in this design section. The normative statechart, executor, adapter and autonomous-media boundaries retain the same four mappings."
       },
       {
         "section": "reviewed",
@@ -7780,6 +7809,14 @@
             "command": "cargo test --locked --offline -p connect-orchestration",
             "observed": "All 16 named Rust scenario tests passed, covering 102 ordered decisions.",
             "output_sha256": "699344759f5d35301a7d8fa7e3524013c5921edd34da48702ecdc9792e273f8d"
+          },
+          {
+            "id": "COS02-9bb17f0e-reducer-recheck",
+            "outcome": "pass",
+            "source_identity": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "1bdcdabb87134770bd39f8835c198803d1a1632186ae64fe4c1e43372e600287",
+            "observed": "All 16 reviewed reducer traces and both negative authority controls passed against the updated product. This is typed reducer coverage."
           }
         ],
         "causal_experiments": [
@@ -8671,6 +8708,22 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "output_sha256": "bf74f084229230e3c703f916be3b61fc385c4e6cd0d35d84ad2b9c3b3d1c0f69",
             "observed": "44 Service component tests passed, including four private RTP registration and three readiness scheduling controls. A paused proposal permitted disjoint registration. A sole readiness wake arriving during worker retirement requeued the same original. Conflicting aliases and withdrawal retained their boundaries."
+          },
+          {
+            "id": "COS03-sibling-signed-initial",
+            "outcome": "pass",
+            "source_identity": "Store ef973a61 and Service 228913b1 with signed fixture 9bb17f0e",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "78ddb653bf494919eb0c1bf97b253ad0e061f54e9d90fb7fd0b4be3fb66558ea",
+            "observed": "Four ordinary signed tests passed. B published and decoded 24 fresh markers on each eligible route while A remained Accepted and its candidate lacked duplex. A later resumed its exact original. Both completed at attempt one. This binary predates the additional lifecycle journal writes."
+          },
+          {
+            "id": "COS03-sibling-signed-repeat",
+            "outcome": "pass",
+            "source_identity": "Store ef973a61 and Service 228913b1 with signed fixture 9bb17f0e",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "389bec7b24b0e1dbbc1f0cfb721d24526a4486e1539fe6ddf6d56a8bc6101075",
+            "observed": "The same frozen ordinary binary passed all four signed tests again. Each original completed once at attempt one. The receiver matrices and both owner-incarnation checks are in the linked receipt."
           }
         ],
         "causal_experiments": [
@@ -8774,7 +8827,7 @@
           ],
           "reference": "docs/developer/cos-03-progress.md"
         },
-        "next_action": "Run the signed sibling-Session fixture to observe ordinary server, SDK and audio routes independently of the two scheduler and registry component schedules."
+        "next_action": "Repeat the signed sibling-Session test on the exact combined source including the lifecycle writers. Keep the signed duplex hold and deterministic CAS and wake controls independently attributed."
       },
       {
         "id": "COS-04-session-authority-fence",
@@ -8898,11 +8951,19 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "output_sha256": "70ccb44acbab03388b078528e0be01c9e0f09da9842402e0f2c44f41f6ae7816",
             "observed": "The 87 Store component tests passed. In equivalent SQLite handoffs reservation SQL fell from 981 to 278 statements and Begin from 1,675 to 417. For 10,000 unrelated effects, the absence check fell from 30,020 to 16 VM steps. Ordered effect recovery fell from 40,035 to 35. Both eliminated 10,001 full-scan steps. The stale candidate, invalid public history, 259-recipient rollback and exact-fit quota controls passed."
+          },
+          {
+            "id": "COS04-4a8b183c-session-connection-lifecycle-journal",
+            "outcome": "pass",
+            "source_identity": "4a8b183cb0e1c9f0a1c20d2349446b437b99f583",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "840aa7af37011807d79b802b932d4454b9665e25a6b99e0b456c5ce60a180997",
+            "observed": "104 lifecycle, privacy, native and Conversation Store regression cases passed. A focused instrumented check counted three INSERTs for 259 ordered facts, preserving recipient identity and epoch, public source correlation and private owner-only operation correlation. Five Session and connection call sites use the common writer."
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Verify the new signed two-Session path and the pending four-writer lifecycle extension. Preserve the matched first native checkpoint and the additional 87 Store component results.",
+        "next_action": "Verify the ordinary signed and decoder controls on the exact combined build. The four additional lifecycle writers have passed the 104-case Store cohort.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -8982,7 +9043,7 @@
         "attempts": [],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Port a signed Session/Observe native cohort and its replay/crash oracle, then extend only to the explicitly supported scopes.",
+        "next_action": "Prove two successive handoffs within one Session. Establish a fresh consultation with a registered next candidate. Explicitly release or transfer the old private authority before allowing the second cut. Recover both originals and verify uninterrupted incumbent media, exact revocation and distinct witness identities.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9150,7 +9211,7 @@
           ],
           "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json"
         },
-        "next_action": "Verify the ordinary two-Session signed audio fixture on the newly integrated source. Retain separate obligations for video, additional adapters and more than one handoff per Session.",
+        "next_action": "Confirm the signed sibling audio response on the exact combined executable. Video, additional adapters and another handoff within the same Session remain separate obligations.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9243,7 +9304,8 @@
         "storage_prerequisite": {
           "source": "ef973a6174955e9f2d37badb9dc62023662ced87",
           "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
-          "status": "Atomic per-recipient journal batching and count-accurate authorization facts are implemented. Subscriber interest selection, control delivery and measured bytes through the normal server remain separate obligations."
+          "status": "Atomic per-recipient journal batching and count-accurate authorization facts are implemented. Subscriber interest selection, control delivery and measured bytes through the normal server remain separate obligations.",
+          "lifecycle_followup": "4a8b183cb0e1c9f0a1c20d2349446b437b99f583"
         }
       },
       {
@@ -9420,7 +9482,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "On main through 274c4bf7, 87 Store components, 44 Service components and ten Conversation-control cases passed. The opt-in native owner and retained SQLite path have a signed checkpoint on 46a88711. The new Service registry and readiness scheduler have component evidence. Signed two-Session verification and tests for four additional lifecycle writers are pending. The full matrix stays paused.",
+  "implementation_status": "The ordinary signed sibling-Session fixture passed 4 of 4 twice on one frozen Mac executable. B published and decoded audio while A waited for duplex, then A resumed its original. That executable used Store ef973a61 and Service 228913b1. The subsequent four-writer lifecycle change at 4a8b183c passed 104 Store tests. All 16 reducer scenarios and both negative controls passed on 9bb17f0e. Signed verification on the exact combined product is pending. The full matrix stays paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9463,10 +9525,11 @@
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
         "COS-05 and COS-06": "Qualify sequential handoffs, original replay and crash recovery. Migrate replacement, consultation and return across the supported lifecycle.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
-        "COS-08": "Complete normal server, SDK and fixture wiring. Production selective subscriber hints and byte accounting remain open. Journal batching covers membership, Session control and native handoff role defaults. Session and connection lifecycle still write facts per recipient.",
+        "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
       },
-      "as_of_main": "274c4bf7867f7a372d59a07f4817dfcfb957b614"
+      "as_of_main": "274c4bf7867f7a372d59a07f4817dfcfb957b614",
+      "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance."
     }
   }
 }

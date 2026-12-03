@@ -472,7 +472,7 @@
   },
   "proposed_concurrent_control_scenarios": {
     "reviewed_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
-    "status": "Originally identified in source review at 46a88711. The corresponding Service repairs now have four registration and three scheduler component checks at 228913b1. Signed two-Session coverage is pending. Neither condition was established as the cause of the earlier single-Session startup.",
+    "status": "Originally identified in source review at 46a88711. Four registration and three scheduler component tests at 228913b1 cover the precise interleavings. The signed sibling schedule then passed twice with Store ef973a61 and Service 228913b1. Neither condition was established as the cause of the prior single-Session startup incident.",
     "scenarios": [
       {
         "id": "COS04-private-group-writer",
@@ -515,7 +515,7 @@
       }
     ],
     "next_rollout_tasks": [
-      "Verify the two-Session signed handoff on the ordinary local Mac build, including decoded audio on the incumbent and the independently completing Session. Retain the deterministic Service tests as separate evidence of the two precise schedules.",
+      "Run the complete signed and decoder target on the exact combined 9bb17f0e product, including the five Session/connection lifecycle writer bindings. Keep the signed two-Session readiness hold separate from deterministic internal race checks.",
       "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility.",
       "Qualify additional adapters, video and selective delivery independently, then verify the 100,000-Session capacity target. The full transport matrix remains paused pending explicit approval."
     ]
@@ -840,9 +840,30 @@
         "per_recipient_remaining": [
           "Session start and participant lifecycle in session_lifecycle.rs and session_participant_lifecycle.rs",
           "connection lifecycle in connection_control.rs"
-        ]
+        ],
+        "scope_at_source": "ef973a6174955e9f2d37badb9dc62023662ced87"
       },
-      "lifecycle_followup": "Four additional Session/connection lifecycle writers are under implementation. Their integrated proof follows separately."
+      "lifecycle_followup": {
+        "source": "4a8b183cb0e1c9f0a1c20d2349446b437b99f583",
+        "helper": "crates/connect-store/src/events/session_journal.rs#SessionJournal::append",
+        "call_sites": [
+          "crates/connect-store/src/session_control.rs",
+          "crates/connect-store/src/session_lifecycle.rs",
+          "crates/connect-store/src/session_participant_lifecycle.rs",
+          "crates/connect-store/src/connection_control.rs",
+          "crates/connect-store/src/peer_authority/connection_media/admission.rs"
+        ],
+        "selection": "The surrounding mutation selects and authorizes the recipients. Explicitly bound participants retain their epoch. Each recipient gets a distinct event ID. Only the operation owner sees the private operation ID in the event body.",
+        "cohort_passed": 104,
+        "cohort_failed": 0,
+        "cohort_output_sha256": "840aa7af37011807d79b802b932d4454b9665e25a6b99e0b456c5ce60a180997",
+        "binary_sha256": "8cbd5ed62bff4faec8cea72ac0e8338d516939828d13250e197f0c76a376b922",
+        "identity_manifest_sha256": "badb4908d7fbb2ac98f9ac25b17b6f9a28b30026495b6df9dc512f84a0c6e2a7",
+        "counter_selector": "events::session_journal::tests::multi_chunk_session_facts_preserve_order_original_privacy_epoch_and_source",
+        "counter_output_sha256": "46dc2f18327e00893f3b047d339d61828bdbf381eff80f0e21567aa8dfedbe4c",
+        "counter_assertion": "Exactly three top-level journal INSERT statements for 259 ordered recipient facts with the 128-row batch bound.",
+        "scope": "Five Session and connection writer call sites converged on this helper, four added beyond Session control. Provider-specific, messaging and file lifecycles retain independent contracts."
+      }
     },
     "history_share_quota": {
       "manifest_sha256": "241cc09387311b2d3774325609bdc711514288353b2fe43baa9d28a7f7bf8b62",
@@ -905,13 +926,13 @@
       },
       "session_lifecycle": {
         "path": "crates/connect-store/src/session_lifecycle.rs",
-        "symbol": "INSERT INTO journal",
-        "scope": "Existing lifecycle path still writes one fact per recipient."
+        "symbol": "crate::events::session_journal::SessionJournal",
+        "scope": "Writes authorized recipient facts in bounded batches inside the owning mutation at 4a8b183c."
       },
       "connection_lifecycle": {
         "path": "crates/connect-store/src/connection_control.rs",
-        "symbol": "INSERT INTO journal",
-        "scope": "Existing lifecycle path still writes one fact per recipient."
+        "symbol": "crate::events::session_journal::SessionJournal",
+        "scope": "Writes authorized recipient facts in bounded batches inside the owning mutation at 4a8b183c."
       },
       "private_route_publish": {
         "path": "crates/connect-service/src/canonical_media/established_native/private_rtp/registry.rs",
@@ -943,7 +964,7 @@
       "output_sha256": "bf74f084229230e3c703f916be3b61fc385c4e6cd0d35d84ad2b9c3b3d1c0f69",
       "register": "Private groups publish an immutable member/record index using compare-and-swap and repeat validation against the current snapshot on collision. Disjoint registration proceeds while another proposal is paused. The four registration controls include conflicting aliases, exact predecessor and successor, and bounded recovery of an aborted group.",
       "wake": "A worker retains a candidate-ready wake across a no-candidate result. Three scheduler controls verify same-original replanning, coalescing, ownership of cleanup and refusal after withdrawal.",
-      "scope": "Component barriers cover both harmful interleavings. The new signed two-Session datapath confirmation is pending. The old single-Session startup incident has an independent Store reproduction."
+      "scope": "Component barriers cover both harmful interleavings. Two ordinary signed runs subsequently passed on a frozen binary with Store ef973a61, Service 228913b1 and the new sibling fixture. That binary predates the four lifecycle writers at 4a8b183c."
     },
     "conversation_fixture": {
       "source": "274c4bf7867f7a372d59a07f4817dfcfb957b614",
@@ -952,6 +973,192 @@
       "guarded_store_cases": 4,
       "guarded_output_sha256": "f06a07a3b62996ff96a52da09a08bb0b418aa1593d06710b8544cf89ec792296",
       "status": "All ten passed through public and scoped Store writers."
+    },
+    "sibling_signed_native": {
+      "fixture_source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+      "first_build_sources": {
+        "store": "ef973a6174955e9f2d37badb9dc62023662ced87",
+        "service": "228913b176f3254e219fb73075e61a4a58f631aa",
+        "binary_sha256": "77edb5cbc5ccbf185f6a34636c1d3edd5a0f7f1feba6978c55db7cf736ec0c39",
+        "identity_sha256": "1a53f055dd43cf9eedc39004df95b4e2605cbe33f4c68744f2d43fb661bdbf56"
+      },
+      "selector": "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex",
+      "runs": [
+        {
+          "log": "combined-sibling-first.log",
+          "output_sha256": "78ddb653bf494919eb0c1bf97b253ad0e061f54e9d90fb7fd0b4be3fb66558ea",
+          "scope": "ordinary signed binary prepared before 4a8b183c lifecycle changes",
+          "passed": 4,
+          "failed": 0,
+          "duration_seconds": 32.19,
+          "pending_candidate_audio_refusals": 10,
+          "distinct_originals": true,
+          "distinct_owner_incarnations": true,
+          "fresh_decoded_counts": {
+            "a_private_during_b": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                43,
+                0
+              ]
+            ],
+            "a_public_after_resume": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "b_public_during_a": [
+              [
+                0,
+                48,
+                48
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                48,
+                48,
+                0
+              ]
+            ],
+            "b_public_while_a_waits": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ]
+          }
+        },
+        {
+          "log": "combined-sibling-repeat.log",
+          "output_sha256": "389bec7b24b0e1dbbc1f0cfb721d24526a4486e1539fe6ddf6d56a8bc6101075",
+          "scope": "ordinary signed binary prepared before 4a8b183c lifecycle changes",
+          "passed": 4,
+          "failed": 0,
+          "duration_seconds": 23.51,
+          "pending_candidate_audio_refusals": 10,
+          "distinct_originals": true,
+          "distinct_owner_incarnations": true,
+          "fresh_decoded_counts": {
+            "a_private_during_b": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                43,
+                0
+              ]
+            ],
+            "a_public_after_resume": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "b_public_during_a": [
+              [
+                0,
+                39,
+                39
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                39,
+                39,
+                0
+              ]
+            ],
+            "b_public_while_a_waits": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ]
+          }
+        }
+      ],
+      "observed": "Two Sessions share one Conversation. With A still Accepted and its candidate lacking duplex, B recovered its own original and published, decoding fresh audio on its four public routes. A resumed its original when duplex became available. Both originals reached Completed with one effect at attempt one.",
+      "limit": "This signed test controls candidate duplex in one Session. It does not force the internal CAS collision or the readiness-wake retirement instant. Those remain separate component checks."
+    },
+    "reducer_recheck": {
+      "source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+      "scenarios_passed": 16,
+      "negative_controls_passed": 2,
+      "negative_controls": [
+        "missing_or_mistyped_authority_cannot_authorize_a_transition",
+        "ready_candidate_rejects_stale_operation_binding_and_revision"
+      ],
+      "output_sha256": "1bdcdabb87134770bd39f8835c198803d1a1632186ae64fe4c1e43372e600287"
     }
   }
 }
