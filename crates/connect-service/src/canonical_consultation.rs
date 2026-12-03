@@ -21,6 +21,8 @@ pub(crate) struct AppliedAudience {
     pub receipt: Arc<connect_store::NativeConsultationApplied>,
     confirmation_carried: bool,
     source_expires_at: i64,
+    #[cfg(feature = "test-support")]
+    session_owner_endpoints: Option<[String; 3]>,
     pub original_receivers: std::collections::BTreeSet<String>,
 }
 fn denied<T>(_: T) -> Error {
@@ -238,6 +240,41 @@ impl Runtime {
             .map_err(denied)?;
         Ok(Some((read, plan)))
     }
+    /// Select from the actual native consultation plan before its Core handle is
+    /// moved. The owner is installed only after this consultation is decoded
+    /// and the active private routes have been promoted.
+    #[cfg(feature = "test-support")]
+    fn session_owner_endpoints(
+        &self,
+        origin: &connect_store::NativeConsultationOrigin,
+        plan: &rvoip_core::staged_streams::consultation::PrivateConsultationPlan,
+    ) -> Result<Option<[String; 3]>> {
+        if std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref()
+            != Ok("rust-owner")
+        {
+            return Ok(None);
+        }
+        let request = origin.request();
+        let outgoing = request.connection_id.as_deref().ok_or_else(Error::forbidden)?;
+        let retained = request.intent.retained();
+        let sources = self.media.scene_origins(&request.session_id).map_err(denied)?;
+        let private = &plan.audience().request().private_connections;
+        let incoming = sources.iter().find(|s| {
+            s.connection_id() != outgoing
+                && private.iter().any(|id| id.as_str() == s.runtime_connection_id())
+        });
+        let Some(incoming) = incoming else { return Ok(None) };
+        if sources.len() != 3 || private.len() != 2
+            || outgoing == retained || incoming.connection_id() == retained
+            || !sources.iter().any(|s| s.connection_id() == retained)
+            || !sources.iter().any(|s| s.connection_id() == outgoing
+                && private.iter().any(|id| id.as_str() == s.runtime_connection_id()))
+        {
+            return Ok(None);
+        }
+        Ok(Some([outgoing.to_owned(), incoming.connection_id().to_owned(), retained.to_owned()]))
+    }
+
     async fn apply_consultation(
         self: &Arc<Self>,
         credential: String,
@@ -317,6 +354,8 @@ impl Runtime {
             return Ok(());
         };
         let sid = SessionId::from_string(origin.request().session_id.clone());
+        #[cfg(feature = "test-support")]
+        let session_owner_endpoints = self.session_owner_endpoints(&origin, &plan)?;
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
@@ -446,6 +485,8 @@ impl Runtime {
                     receipt: receipt.clone(),
                     original_receivers,
                     source_expires_at: origin.request().expires_at,
+                    #[cfg(feature = "test-support")]
+                    session_owner_endpoints,
                     confirmation_carried: false,
                 },
             );
@@ -559,6 +600,30 @@ impl Runtime {
                 let record = record.to_owned();
                 store_call(move || media.promote_active_private_routes(&record))
             }).await?;
+            #[cfg(feature = "test-support")]
+            {
+                let endpoints = self.consultation_audiences.lock()
+                    .map_err(|_| Error::storage())?.get(record)
+                    .and_then(|a| a.session_owner_endpoints.clone());
+                if let Some([outgoing, incoming, retained]) = endpoints {
+                    let sources = self.media.scene_origins(session.as_str()).map_err(denied)?;
+                    let store = self.media.store.clone();
+                    let record = record.to_owned();
+                    store_call(move || {
+                        let result = connect_store::native_handoff_pilot_for_test::scope(
+                            "rust_owner_install",
+                            || store.install_native_session_owner(
+                                session.as_str(), &record, &outgoing, &incoming,
+                                &retained, &sources,
+                            ),
+                        );
+                        if result.is_ok() {
+                            connect_store::native_handoff_pilot_for_test::mark("rust_session_owner_installed");
+                        }
+                        result
+                    }).await?;
+                }
+            }
         }
         Ok(())
     }

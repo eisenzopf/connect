@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 #[cfg(feature = "test-support")]
-pub(crate) fn pilot_command(command: &TransitionCommand) -> bool {
+fn session_observe(command: &TransitionCommand) -> bool {
     use connect_protocol::transitions::{RoleScope, TransitionIntent};
     matches!(
         &command.intent,
@@ -35,8 +35,30 @@ pub(crate) fn pilot_command(command: &TransitionCommand) -> bool {
             outgoing: OutgoingDisposition::Observe,
             ..
         }
-    ) && std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
+    )
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum HandoffTrial {
+    Current,
+    RouteProjection,
+    RustOwner,
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn handoff_trial(command: &TransitionCommand) -> Option<HandoffTrial> {
+    if !session_observe(command) {
+        return None;
+    }
+    match std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() {
+        Ok("current") => Some(HandoffTrial::Current),
+        Ok("rust-owner") => Some(HandoffTrial::RustOwner),
+        Err(std::env::VarError::NotPresent)
+            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref()
+                == Some(std::ffi::OsStr::new("1")) => Some(HandoffTrial::RouteProjection),
+        _ => None,
+    }
 }
 
 fn pilot_mark(_name: &'static str) {
@@ -311,11 +333,20 @@ impl Runtime {
             .scene_origins(&command.session_id)
             .map_err(denied)?;
         let store = &self.media.store;
-        let read = preflight_read(
-            record,
-            "initial-scene-read",
-            store.native_handoff_planning_read(origin, &sources, wait),
-        )?;
+        #[cfg(feature = "test-support")]
+        let session_owner = if handoff_trial(command) == Some(HandoffTrial::RustOwner) {
+            Some(store.native_session_owner(&command.session_id)?)
+        } else {
+            None
+        };
+        let initial_read = || {
+            #[cfg(feature = "test-support")]
+            if let Some(owner) = &session_owner {
+                return owner.planning_read(store, origin, &sources, wait);
+            }
+            store.native_handoff_planning_read(origin, &sources, wait)
+        };
+        let read = preflight_read(record, "initial-scene-read", initial_read())?;
         let actor = read.caller().actor.identity_id.clone();
         let ctx = read.context().clone();
         let source = sources
@@ -427,13 +458,23 @@ impl Runtime {
         pilot_mark("command_ready");
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
-        let principal = canonical_principal(&preflight_read(
-            record,
-            "credential",
-            store.native_handoff_credential(origin, wait),
-        )?)
-        .map_err(denied)?;
-        let fresh = preflight_read(record, "refreshed-scene-read", selection.planning_read(store, wait))?;
+        let credential = || {
+            #[cfg(feature = "test-support")]
+            if session_owner.is_some() {
+                return store.owned_native_handoff_credential(origin, wait);
+            }
+            store.native_handoff_credential(origin, wait)
+        };
+        let principal = canonical_principal(&preflight_read(record, "credential", credential())?)
+            .map_err(denied)?;
+        let refreshed_read = || {
+            #[cfg(feature = "test-support")]
+            if let Some(owner) = &session_owner {
+                return owner.planning_read(store, origin, &sources, wait);
+            }
+            selection.planning_read(store, wait)
+        };
+        let fresh = preflight_read(record, "refreshed-scene-read", refreshed_read())?;
         let same_role = fresh
             .media(source.connection_id(), None)
             .is_some_and(|view| view.target().presence_role == desired);
@@ -484,6 +525,13 @@ impl Runtime {
             let c = command.clone();
             let record = record.clone();
             handoff_store_call("origin_context", move || {
+                #[cfg(feature = "test-support")]
+                if handoff_trial(&c) == Some(HandoffTrial::RustOwner) {
+                    let owner = store.native_session_owner(&c.session_id)?;
+                    let origin = store.owned_native_handoff_origin(&key, c, &wait)?;
+                    let context = owner.context(&origin)?;
+                    return Ok((origin, context));
+                }
                 let origin = preflight_read(
                     &record,
                     "original-identity",
@@ -592,12 +640,23 @@ impl Runtime {
         if tokio::time::Instant::now() >= until { return Err(preflight_timeout()); }
         let pin = permit.worker_pin();
         #[cfg(feature = "test-support")]
-        let pilot = pilot_command(&command);
+        let trial = handoff_trial(&command);
         let Some(lease) = handoff_store_call("reserve_original", move || {
             let _pin = pin;
             #[cfg(feature = "test-support")]
-            if pilot {
-                return store.prepare_native_handoff_pilot(read, intent);
+            match trial {
+                Some(HandoffTrial::RustOwner) => {
+                    let owner = store.native_session_owner(&read.context().session_id)?;
+                    let lease = store.prepare_owned_native_handoff(read, intent, &owner)?;
+                    if lease.is_some() {
+                        pilot_mark("rust_session_owner_reserved");
+                    }
+                    return Ok(lease);
+                }
+                Some(HandoffTrial::RouteProjection) => {
+                    return store.prepare_native_handoff_pilot(read, intent);
+                }
+                _ => {}
             }
             store.prepare_native_handoff(read, intent)
         }).await?

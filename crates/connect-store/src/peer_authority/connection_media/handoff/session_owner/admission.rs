@@ -1,0 +1,152 @@
+//! Freeze the signed command admission inputs when the Session is transferred.
+//! Peer identity and signature validation still precede the normal intent journal.
+use super::*;
+use crate::transitions::authority::{self, Sources};
+use connect_protocol::{membership::ContentKind, transitions::TransitionRequest};
+
+pub(super) struct AdmissionFacts {
+    initiator: String,
+    resource_owner: String,
+    topology: u64,
+    endpoint_revisions: BTreeMap<String, u64>,
+    original_members: BTreeSet<String>,
+    established: BTreeSet<String>,
+}
+
+impl AdmissionFacts {
+    pub(super) fn capture(
+        store: &Store,
+        c: &Connection,
+        sources: &[Arc<NativeMediaOrigin>],
+        session: &str,
+    ) -> Result<Self> {
+        let conversation = sources
+            .first()
+            .ok_or_else(Error::forbidden)?
+            .conversation_id();
+        let (initiator, topology) = c.query_row(
+            "SELECT s.initiator_id,s.topology_revision FROM sessions s JOIN conversations v ON v.id=s.conversation_id WHERE s.id=?1 AND s.conversation_id=?2 AND v.closed=0 AND s.state IN ('active','accepted','ready')",
+            params![session, conversation],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)),
+        ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+        let resource_owner =
+            crate::audience::source_owner(c, conversation, ContentKind::Session, session)?
+                .ok_or_else(Error::forbidden)?;
+        let mut facts = Self {
+            initiator,
+            resource_owner,
+            topology,
+            endpoint_revisions: BTreeMap::new(),
+            original_members: BTreeSet::new(),
+            established: BTreeSet::new(),
+        };
+        for src in sources {
+            let (identity, state, revision) = c.query_row(
+                "SELECT n.identity_id,n.state,e.revision FROM connections n JOIN endpoints e ON e.id=n.endpoint_id AND e.identity_id=n.identity_id JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE n.id=?1 AND n.session_id=?2 AND n.observed_runtime_id=?3 AND n.endpoint_id=?4 AND n.participant_id=?5 AND n.generation=?6 AND n.membership_epoch=?7 AND e.verification_state='verified' AND i.revoked=0",
+                params![src.connection_id(), session, store.runtime_epoch(), src.endpoint_id, src.participant_id, src.generation, src.membership_epoch],
+                |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?)),
+            ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+            facts
+                .endpoint_revisions
+                .insert(src.endpoint_id.clone(), revision);
+            if crate::audience::original_to_identity(
+                c,
+                &identity,
+                conversation,
+                ContentKind::Session,
+                session,
+            )? {
+                facts.original_members.insert(identity);
+            }
+            if authority::retained_ready(c, src.connection_id(), &state, store)? {
+                facts.established.insert(src.connection_id().to_owned());
+            }
+        }
+        Ok(facts)
+    }
+}
+
+impl NativeSessionOwner {
+    /// Produce exactly the source generations/epochs for the original journal.
+    /// This pilot supports a signed outgoing participant with an explicit
+    /// incoming native connection in a completed private consultation.
+    pub(crate) fn admit_sources(
+        &self,
+        actor: &crate::Actor,
+        request: &TransitionRequest,
+    ) -> Result<Sources> {
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            retained_connid,
+            candidate_connid,
+            role_scope: RoleScope::Session,
+            outgoing: OutgoingDisposition::Observe,
+            ..
+        } = &request.intent
+        else {
+            return Err(Error::forbidden());
+        };
+        let frozen = &self.admission;
+        if !self.live()
+            || self.conversation != request.conversation_id
+            || self.session != request.session_id
+            || self.outgoing.actor.identity_id != actor.identity_id
+            || crate::now() >= actor.expires_at
+            || !actor.permits("session.handoff")
+            || !frozen.original_members.contains(&actor.identity_id)
+            || !actor.permits_recipient(&frozen.resource_owner)
+            || source_participant != self.outgoing.source.participant_id()
+            || target_participant != self.incoming.source.participant_id()
+            || retained_connid != self.retained.source.connection_id()
+            || request.connection_id.as_deref() != Some(self.outgoing.source.connection_id())
+            || candidate_connid.as_deref() != Some(self.incoming.source.connection_id())
+            || !self.outgoing.view.session.present
+            || !["ready", "active", "preparing"]
+                .contains(&self.incoming.view.connection.state.as_str())
+            || !frozen
+                .established
+                .contains(self.outgoing.source.connection_id())
+            || !frozen
+                .established
+                .contains(self.retained.source.connection_id())
+            || !self
+                .endpoints()
+                .iter()
+                .any(|e| e.actor.identity_id == frozen.initiator)
+        {
+            return Err(Error::forbidden());
+        }
+        if request.expected_revision != frozen.topology {
+            return Err(Error::new("conflict", "Session topology changed"));
+        }
+        let state = self.decisions.lock().map_err(|_| Error::storage())?;
+        if state.revoked || state.published {
+            return Err(Error::forbidden());
+        }
+        let mut members = BTreeMap::new();
+        let mut connections = BTreeMap::new();
+        for endpoint in self.endpoints() {
+            let source = &endpoint.source;
+            let member = &endpoint.view.session.actor;
+            if !member.active
+                || !actor.permits_recipient(&member.identity_id)
+                || member.identity_id != endpoint.actor.identity_id
+                || member.participant_id != source.participant_id
+                || member.membership_epoch != source.membership_epoch
+            {
+                return Err(Error::forbidden());
+            }
+            members.insert(
+                member.participant_id.clone(),
+                (member.identity_id.clone(), member.membership_epoch),
+            );
+            connections.insert(source.connection_id().to_owned(), source.generation);
+        }
+        Ok(Sources::from_session_owner(
+            members,
+            connections,
+            frozen.endpoint_revisions.clone(),
+        ))
+    }
+}

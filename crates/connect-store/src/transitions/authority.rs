@@ -1,11 +1,21 @@
 use super::*;
 use connect_protocol::{membership::ContentKind, membership::MemberView};
 use std::collections::BTreeMap;
-pub(super) struct Sources {
+pub(crate) struct Sources {
     members: BTreeMap<String, (String, u64)>,
     connections: BTreeMap<String, u64>,
     endpoints: BTreeMap<String, u64>,
     additional_readers: Vec<crate::AuthorityScope>,
+}
+#[cfg(feature = "test-support")]
+impl Sources {
+    pub(crate) fn from_session_owner(
+        members: BTreeMap<String, (String, u64)>,
+        connections: BTreeMap<String, u64>,
+        endpoints: BTreeMap<String, u64>,
+    ) -> Self {
+        Self { members, connections, endpoints, additional_readers: Vec::new() }
+    }
 }
 pub(super) fn admission_readers(
     c: &Connection,
@@ -71,7 +81,7 @@ fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) ->
 /// A current native activation or captured telephone compound move records `ready`.
 /// A declared ready row alone is not a settled retained route. This recognizes
 /// the original still-live local observation, without granting media authority.
-pub(super) fn retained_ready(c: &Connection, id: &str, state: &str, store: &Store) -> Result<bool> {
+pub(crate) fn retained_ready(c: &Connection, id: &str, state: &str, store: &Store) -> Result<bool> {
     if ["active", "held"].contains(&state) {
         return Ok(true);
     }
@@ -116,6 +126,17 @@ pub(super) fn admission(
     r: &TransitionRequest,
     store: &Store,
 ) -> Result<Sources> {
+    #[cfg(feature = "test-support")]
+    if matches!(&r.intent, TransitionIntent::Handoff {
+        role_scope: RoleScope::Session,
+        outgoing: connect_protocol::transitions::OutgoingDisposition::Observe,
+        ..
+    }) && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
+        let owner = store.native_session_owner(&r.session_id)?;
+        return crate::native_handoff_pilot_for_test::scope(
+            "rust_owner_signed_admission", || owner.admit_sources(actor, r),
+        );
+    }
     crate::audience::require_original(
         c,
         actor,

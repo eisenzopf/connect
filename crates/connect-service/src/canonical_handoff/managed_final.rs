@@ -550,9 +550,9 @@ impl Runtime {
                 phase = "final-role-grant";
                 let authority = i.current(&scope).map_err(plan_error)?;
                 phase = "core-managed-cut";
-                pilot_mark("physical_enter");
-                let physical = pilot_scope("physical_cut", || {
-                    self.core.try_commit_prepared_managed_cut(
+                let mut commit = || {
+                    pilot_mark("physical_enter");
+                    pilot_scope("physical_cut", || self.core.try_commit_prepared_managed_cut(
                         prepared.take().expect("one linear handoff cut"),
                         FinalControlGrant::Handoff {
                             authority: &authority,
@@ -566,8 +566,24 @@ impl Runtime {
                             cancellation: &cancel,
                             deadline: until,
                         },
-                    )
-                });
+                    ))
+                };
+                #[cfg(feature = "test-support")]
+                let physical = if let Some(reservation) = lease.session_owner_reservation() {
+                    let published = |result: &ManagedCutAttempt| matches!(
+                        result,
+                        ManagedCutAttempt::Published(ManagedCutPublished::Handoff { .. })
+                    );
+                    let result = reservation.with_cut(commit, published)?;
+                    if published(&result) {
+                        pilot_mark("rust_session_owner_published");
+                    }
+                    result
+                } else {
+                    commit()
+                };
+                #[cfg(not(feature = "test-support"))]
+                let physical = commit();
                 let result = match physical {
                     ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
                     ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
