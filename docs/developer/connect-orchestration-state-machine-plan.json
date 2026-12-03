@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 37,
+  "revision": 38,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8884,7 +8884,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Confirm the three signed integration cases and matched signaling counter on the frozen source. Exercise disjoint registration and the candidate-ready wake before broadening eligibility. The readiness evidence file gives the race schedules, controls and rollout order.",
+        "next_action": "Review the two passing ordinary signed runs and complete the matched signaling challenge. Exercise disjoint registration and the candidate-ready wake before broadening eligibility.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9062,11 +9062,27 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "observed": "The exact held-command regression passed. Two publish and two receive routes staged while the primary command connection was held. Excluded peers, codec mismatch, expiry and withdrawal retained their fences. The encompassing consultation audience cohort passed 18 of 18.",
             "output_sha256": "b0281c1b8a1c7b977972a8527d556dc2e1c1a79f03228fb98d8cf697cddef51c"
+          },
+          {
+            "id": "COS07A-46a88711-signed-clean",
+            "outcome": "pass",
+            "source_identity": "46a88711e3d103243d84e7e977425d390d54f9c1",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "All three signed native cases passed. SQLite committed one prepared Begin and one projection selecting six routes. Rust recorded four Rust scene reads and zero SQLite scene reads. Each eligible route decoded 24 fresh markers with signaling held. The continuing Observer gap was 57.778 ms. The revoked candidate was refused before publication.",
+            "output_sha256": "17dd34386ea792787ac98560aac1354cb0f6070e5887fd34c70059d2215cb251"
+          },
+          {
+            "id": "COS07A-46a88711-signed-clean-repeat",
+            "outcome": "pass",
+            "source_identity": "46a88711e3d103243d84e7e977425d390d54f9c1",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "All three signed native cases passed. SQLite committed one prepared Begin and one projection selecting six routes. Rust recorded four Rust scene reads and zero SQLite scene reads. Each eligible route decoded 24 fresh markers with signaling held. The continuing Observer gap was 37.668 ms. The revoked candidate was refused before publication.",
+            "output_sha256": "47eb8a2ff00adafd47b557c4e505176e028eccdb27101059632be94e001a52ee"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Confirm signed consultation startup and candidate revocation on 46a88711. Match the post-publication signaling fault and restored clean run on that source. Video remains a separate obligation.",
+        "next_action": "Complete the matched signaling-dependency fault challenge and restored ordinary run on 46a88711. Video remains a separate obligation.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9331,7 +9347,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "On the Mac, 46a88711 passed 58 distinct Store tests in 68 executions. All 18 consultation audience tests passed, including four private route installations under the held command connection. In a derived c4503fad build, restoring a signaling read after publication stopped fresh decoded audio under a held Conversation writer. Signed integration and a matched signaling challenge and restored run on 46a88711 remain pending. The full matrix stays paused. Two further control-path risks from source review await concurrent reproduction. Their schedules are recorded under COS-03 and COS-04.",
+  "implementation_status": "On the local Mac, all three signed native audio cases passed twice on 46a88711. SQLite used one prepared Begin and one projection of six routes. The Rust handoff kept all four eligible routes decoding while signaling was held. Candidate revocation prevented publication. The Store passed 58 distinct tests in 68 executions. The matched signaling fault and restored run on this source are pending. Two additional concurrency risks await reproduction. The full matrix stays paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
