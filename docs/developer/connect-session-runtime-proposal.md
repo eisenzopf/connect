@@ -2,7 +2,7 @@
 
 **Proposed for owner review · December 2, 2026.** Make Rust the authority for live Session state. A warm handoff should switch locally in tens of milliseconds. Qualify 100,000 concurrent Sessions under declared media and control loads before making a capacity claim.
 
-[One signed native handoff pilot](connect-native-session-handoff-pilot.md) · [What is shared and what stays local](#how-a-change-reaches-participants) · [Walk through four Connect operations](#statechart-review-and-worked-operations) · [Current COS-03 verification](cos-03-progress.md) · [Governing orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
+[One signed native handoff pilot](connect-native-session-handoff-pilot.md) · [Offline pilot report](connect-native-session-handoff-pilot.html) · [What is shared and what stays local](#how-a-change-reaches-participants) · [Walk through four Connect operations](#statechart-review-and-worked-operations) · [Current COS-03 verification](cos-03-progress.md) · [Governing orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
 ## What the measurements say
 
