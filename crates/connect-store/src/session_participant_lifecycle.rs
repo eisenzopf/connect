@@ -94,16 +94,21 @@ fn append(c: &Connection, store: &Store, data: JournalData, subject: &MemberView
         )
         .optional()
         .map_err(|_| Error::storage())?;
-    for member in members {
-        let mut body = serde_json::json!({"source_kind":"session","source_id":session.id,"session_id":session.id,"participant_id":pid,"participant_fact_id":id,"participant_fact":data});
-        if let Some((owner, operation)) = &correlation {
-            if owner == &member.identity_id {
-                body["operation_id"] = serde_json::json!(operation);
-            }
-        }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,data_json,source_json,recipient_participant_id,recipient_epoch) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),member.identity_id,session.conversation_id,kind,session.revision,body.to_string(),serde_json::json!({"kind":"connect-session-lifecycle","correlation_id":id}).to_string(),member.participant_id,member.membership_epoch]).map_err(|_|Error::storage())?;
+    crate::events::session_journal::SessionJournal {
+        conversation: &session.conversation_id,
+        kind,
+        revision: session.revision,
+        data: serde_json::json!({"source_kind":"session","source_id":session.id,"session_id":session.id,"participant_id":pid,"participant_fact_id":id,"participant_fact":data}),
+        source: serde_json::json!({"kind":"connect-session-lifecycle","correlation_id":id}),
+        record: None,
     }
-    Ok(())
+    .append(
+        c,
+        members.iter().map(|member| {
+            (member.identity_id.as_str(), Some((member.participant_id.as_str(), member.membership_epoch)))
+        }),
+        correlation.as_ref().map(|(owner, operation)| (owner.as_str(), operation.as_str())),
+    )
 }
 pub(crate) fn joined(
     c: &Connection,

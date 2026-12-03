@@ -1,5 +1,5 @@
 //! General Session commands run in the ordinary mutation/receipt transaction.
-use crate::{events::JOURNAL_WRITE_BATCH, Actor, Store};
+use crate::{Actor, Store};
 use connect_protocol::{membership::ContentKind, session_control::*, Error, Outcome, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -684,13 +684,9 @@ fn emit_transition_inner(
     }
     let data =
         json!({"source_kind":"session","source_id":session_id,"session":session,"action":action});
-    let data_json = serde_json::to_string(&data).map_err(|_| Error::storage())?;
-    let source = json!({"kind":"connect-session-control","correlation_id":session_id});
-    let source_json = serde_json::to_string(&source).map_err(|_| Error::storage())?;
-
     // Evaluate the owner's original epoch in this transaction before recording
     // the immutable facts. Only the owner's own row can disclose its operation.
-    let mut owner_data = None;
+    let mut owner_operation = None;
     if let Some(operation) = operation.filter(|_| recipients.iter().any(|id| id == owner)) {
         let original: bool = c.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM operations WHERE owner_id=?1 AND operation_id=?2 AND ledger_version=1)
@@ -702,36 +698,22 @@ fn emit_transition_inner(
             params![owner,operation], |row| row.get(0),
         ).map_err(|_| Error::storage())?;
         if original {
-            let mut correlated = data;
-            correlated["operation_id"] = json!(operation);
-            owner_data = Some(serde_json::to_string(&correlated).map_err(|_| Error::storage())?);
+            owner_operation = Some((owner, operation));
         }
     }
-    let mut insert = c.prepare_cached(
-        "INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,source_json)
-         SELECT value->>0, value->>1, ?2, 'session_control',
-                CASE WHEN value->>1=?3 THEN COALESCE(?4,?5) ELSE ?5 END, ?6, ?7
-         FROM json_each(?1) ORDER BY key",
-    ).map_err(|_| Error::storage())?;
-    for batch in recipients.chunks(JOURNAL_WRITE_BATCH) {
-        let rows: Vec<_> = batch
-            .iter()
-            .map(|recipient| (format!("evt_{}", uuid::Uuid::new_v4().simple()), recipient))
-            .collect();
-        let rows = serde_json::to_string(&rows).map_err(|_| Error::storage())?;
-        insert
-            .execute(params![
-                rows,
-                conversation,
-                owner,
-                owner_data,
-                data_json,
-                session.revision,
-                source_json
-            ])
-            .map_err(|_| Error::storage())?;
+    crate::events::session_journal::SessionJournal {
+        conversation,
+        kind: "session_control",
+        revision: session.revision,
+        data,
+        source: json!({"kind":"connect-session-control","correlation_id":session_id}),
+        record: None,
     }
-    Ok(())
+    .append(
+        c,
+        recipients.iter().map(|id| (id.as_str(), None)),
+        owner_operation,
+    )
 }
 impl Store {
     pub fn session_view(&self, credential: &str, cid: &str, sid: &str) -> Result<SessionView> {

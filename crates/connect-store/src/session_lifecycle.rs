@@ -109,10 +109,19 @@ pub(crate) fn activate(c: &Connection, store: &Store, cid: &str, sid: &str) -> R
         ],
     )
     .map_err(|_| Error::storage())?;
-    let data = serde_json::json!({"source_kind":"session","source_id":sid,"session_id":sid,"session_started":fact});
-    for member in audience {
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,resource_revision,data_json,source_json) VALUES(?1,?2,?3,'session_started',?4,?5,?6)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),member.identity_id,cid,fact.session.revision,data.to_string(),serde_json::json!({"kind":"connect-session-lifecycle","correlation_id":sid}).to_string()]).map_err(|_|Error::storage())?;
+    crate::events::session_journal::SessionJournal {
+        conversation: cid,
+        kind: "session_started",
+        revision: fact.session.revision,
+        data: serde_json::json!({"source_kind":"session","source_id":sid,"session_id":sid,"session_started":fact}),
+        source: serde_json::json!({"kind":"connect-session-lifecycle","correlation_id":sid}),
+        record: None,
     }
+    .append(
+        c,
+        audience.iter().map(|member| (member.identity_id.as_str(), None)),
+        None,
+    )?;
     for value in ready {
         crate::session_participant_lifecycle::observed_join(
             c,

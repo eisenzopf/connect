@@ -420,13 +420,19 @@ impl Store {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(|_| Error::storage())?;
-            for recipient in recipients {
-                let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":identity,"connection":value});
-                if recipient == operation_owner {
-                    data["operation_id"] = serde_json::json!(operation_id);
-                }
-                tx.execute("INSERT INTO journal(id,recipient,conversation_id,kind,operation_record_id,resource_revision,data_json,source_json) VALUES(?1,?2,?3,'connection_retired',?4,?5,?6,?7)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,conversation,record,value.revision,data.to_string(),serde_json::json!({"kind":"connect-native-runtime","correlation_id":value.connection_id}).to_string()]).map_err(|_| Error::storage())?;
+            crate::events::session_journal::SessionJournal {
+                conversation,
+                kind: "connection_retired",
+                revision: value.revision,
+                data: serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":identity,"connection":value}),
+                source: serde_json::json!({"kind":"connect-native-runtime","correlation_id":value.connection_id}),
+                record: Some(record),
             }
+            .append(
+                &tx,
+                recipients.iter().map(|id| (id.as_str(), None)),
+                Some((&operation_owner, &operation_id)),
+            )?;
         }
         if scoped_origin.is_some()
             && !crate::session_participant_lifecycle::reconcile_is_unchanged(&tx, self, session)?

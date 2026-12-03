@@ -2,6 +2,7 @@
 pub(crate) mod admission;
 mod connection_revision;
 mod journal;
+pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
 pub(crate) use journal::append_member_events;
 pub(crate) mod observations;

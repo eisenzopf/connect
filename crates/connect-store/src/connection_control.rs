@@ -231,13 +231,19 @@ pub(crate) fn apply(
         revision: 0,
         state: "preparing".into(),
     };
-    for recipient in recipients {
-        let mut data = json!({"source_kind":"session","source_id":r.intent.session_id,"session_id":r.intent.session_id,"connection_id":r.intent.connection_id,"participant_id":value.participant_id,"connection":value});
-        if recipient == actor.identity_id {
-            data["operation_id"] = json!(r.preparation_id);
-        }
-        c.execute("INSERT INTO journal(id,recipient,conversation_id,kind,data_json,resource_revision,source_json) VALUES(?1,?2,?3,'connection_preparing',?4,?5,?6)",params![format!("evt_{}",uuid::Uuid::new_v4().simple()),recipient,r.intent.conversation_id,serde_json::to_string(&data).map_err(|_|Error::storage())?,session.revision,serde_json::to_string(&json!({"kind":"connect-connection-preparation","correlation_id":r.intent.connection_id})).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
+    crate::events::session_journal::SessionJournal {
+        conversation: &r.intent.conversation_id,
+        kind: "connection_preparing",
+        revision: session.revision,
+        data: json!({"source_kind":"session","source_id":r.intent.session_id,"session_id":r.intent.session_id,"connection_id":r.intent.connection_id,"participant_id":value.participant_id,"connection":value}),
+        source: json!({"kind":"connect-connection-preparation","correlation_id":r.intent.connection_id}),
+        record: None,
     }
+    .append(
+        c,
+        recipients.iter().map(|id| (id.as_str(), None)),
+        Some((&actor.identity_id, &r.preparation_id)),
+    )?;
     Ok(Outcome::ConnectionPrepared(value))
 }
 
