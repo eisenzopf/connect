@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 70,
+  "revision": 71,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9362,7 +9362,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Prevent a newly issued route from restoring the demoted participant’s publication after the role commits. Verify existing-route invalidation, Observer listening, unrelated duplex audio, reconnect and original-operation replay on the Mac. G6-058 remains paused.",
+        "next_action": "Repeat the signed native audio case on the fixed Mac binary. Count unique source markers on the existing and fresh connections and record Observer listening and duplex controls. G6-058 remains paused.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9801,7 +9801,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Repair of active native publication after a signed Observer role change is in progress. The previous Mac check caught post-acknowledgment audio at subscribers in two of three runs. The original failures remain recorded. New verification is pending.",
+  "implementation_status": "The Observer publication fix is checked in at de138765. The Mac Store regression passed. A stale packet grant and a newly installed grant both refused the demoted source, listening and an unrelated grant stayed authorized, and a later promotion restored publication. Signed audio verification is pending. The two previous end-to-end failures remain recorded.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
