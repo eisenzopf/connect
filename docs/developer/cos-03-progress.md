@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · COS-03 is in progress.** A handoff with its publication stalled allowed a disjoint handoff to complete in the same Conversation. All four native audio cases also passed on the intermediate revision, but the two Conversation cases required hundreds of scene-read retries. The control-reader fix has passed the held-SQL checks. Its four-case native verification is pending.
+**December 2, 2026 · COS-03 is in progress.** A stalled publication allowed a second, disjoint handoff to complete in the same Conversation. The control-reader change cleared the initial and refreshed scene SQL refusals. The next native run completed both Session cases, then Conversation/Observe reached `Unknown` after Store had begun the original attempt. The final writer and deadline fixes are under verification.
 
 | Work | Assigned to | Verification |
 | --- | --- | --- |
@@ -15,10 +15,22 @@
 
 | Entry | Result | What ran |
 | --- | --- | --- |
-| Native audio handoffs | 4 of 4 passed on the intermediate `3f5c06eb` in 129.77 s. Current control-reader revision pending. | One local server fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. Each verifies the original single effect, receiver roles and decoded audio in both directions and after planning-grant expiry. |
+| Native audio handoffs | On `4203f30e`, 2 completed, 1 reached Unknown, and 1 did not start. The preceding `3f5c06eb` completed all 4 in 129.77 s with repeated scene contention. | One local server fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. Each verifies the original single effect, receiver roles and decoded audio in both directions and after planning-grant expiry. |
 | Store controls | 59 of 59 passed on the control-reader revision `4203f30e` in 98.26 s. | Scope isolation, native custody, fresh and expired status, preflight refusal and recovery. The held-primary cases exercised original identification, context, principal, both scene reads and the prepared lease. They also exhausted the observer pool, cancelled the wait and revoked the original credential. |
-| Connect Service | 36 of 36 passed on `c488fa41`. | Two installed Services, same- and different-Conversation handoffs, Session role availability, capacity, cancellation, preflight retry and original receipt custody. |
-| File APIs | 4 of 4 passed on the previous linked libraries. | Two Gate 4 authorization, resume and deletion cases, a Gate 6 single-use attachment link, and a signed UCTP/2 named Task with upload, replay and byte read. |
+| Connect Service | 36 of 36 passed on `4203f30e` in 1.34 s. | Two installed Services, same- and different-Conversation handoffs, Session role availability, capacity, cancellation, preflight retry and original receipt custody. |
+| File APIs | 4 of 4 passed on `4203f30e`. | Two Gate 4 authorization, resume and deletion cases, a Gate 6 single-use attachment link, and a signed UCTP/2 named Task with upload, replay and byte read. |
+
+## How a handoff uses the database
+
+The reducer identifies effects and their original operation IDs. Today, the native Service schedules the handoff stages explicitly. COS-05 owns binding the signed command flow to the statechart. A handoff takes more than one SQL transaction because the server cannot know the physical outcome while it records the intent.
+
+| Boundary | Work and concurrency |
+| --- | --- |
+| Admit and read | Store records the accepted intent. A bounded query-only reader captures the related inputs for each stage in one committed snapshot. It releases that snapshot before acquiring a grant, then reads again under the grant to catch cancellation, changed revisions or revoked credentials. The held-primary test verifies that command SQL can stay occupied throughout planning. |
+| Prepare | Core prepares the selected media routes outside the Conversation decision turn, using the ports and codec formats from the established connections. An independent handoff can publish and settle during this wait. Store records the selected original effect in a short transaction under the required writer. |
+| Activate and settle | Begin records the exact attempt before the physical cut. Current grants and the Session role protect the short compare-and-publish step. Store then records the observed physical outcome under the same IDs. An uncertain journal update can repeat without repeating the physical publication. |
+
+The control readers, isolated-worker and receipt-custody checks exercise these boundaries independently. The native fixture observes their combined behavior with real audio. [Local results](#current-verification-on-the-mac-studio) · [Stalled-handoff check](#held-handoff-proof)
 
 ## Held handoff proof
 
@@ -58,7 +70,13 @@ In the traced Conversation/Observe case, 506 of 531 initial scene-read refusals 
 
 A deterministic counter-test held the primary SQL mutex and required the original, context and principal to return before release. Replacing only the query-only checkouts with the primary connection reproduced the timeout at that assertion. Restoring the production reads passed. Separate counters reproduced failures for both the initial and refreshed scenes and for the prepared lease before Begin. In the corrected run all three scene reads returned the same authorized selection while primary SQL remained held.
 
-The control-reader repair in `4203f30e` uses query-only SQL observers for initial and refreshed scene reads, original identification, context, credential and the prepared scene before Begin. A fresh committed snapshot validates the original under the current grant. The original deadline bounds observer admission. It must preserve the original grant, revision and expiry, keep admitted media independent of SQL, and finish with the fixture's immediate polling. COS-T09 resource and pressure qualification remains open. On the intermediate `3f5c06eb`, immediate polling completed all four native handoffs, but Conversation/Observe still needed 287 scene-read retries (280 initial and 7 refreshed), and Conversation/Leave needed 65. The four-case verification of the control-reader repair will establish whether it removed those collisions. The earlier failing trace on `c488fa41` has SHA-256 `80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29`. [Mac Studio trace](../../../cos-02-reducer/.local/cos-03/scene-read-sql-custody.log)
+The control-reader repair in `4203f30e` uses query-only SQL observers for initial and refreshed scene reads, original identification, context, credential and the prepared scene before Begin. A fresh committed snapshot validates the original under the current grant. The original deadline bounds observer admission. It must preserve the original grant, revision and expiry, keep admitted media independent of SQL, and finish with the fixture's immediate polling. COS-T09 resource and pressure qualification remains open. On the intermediate `3f5c06eb`, immediate polling completed all four native handoffs, but Conversation/Observe still needed 287 scene-read retries (280 initial and 7 refreshed), and Conversation/Leave needed 65. The subsequent `4203f30e` fixture recorded zero busy refusals at either scene read through the first three cases. The earlier failing trace on `c488fa41` has SHA-256 `80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29`. [Mac Studio trace](../../../cos-02-reducer/.local/cos-03/scene-read-sql-custody.log)
+
+### Final writer after Store Begin
+
+On `4203f30e`, Conversation/Observe advanced through planning and Store Begin. The journal recorded one effect, attempt 1 and submission generation 1. Reacquiring the writer for that exact attempt remained busy. The Store cutoff expired before the next Core compare-and-publish. The runtime still owned the unpublished cut, reported no Core failure, confirmed cleanup and recorded `Unknown` against the same IDs. The fixture stopped there. A diagnostic repeat on the same binary, with SQL timing enabled, passed all four cases in 121.35 s. The difference between the two observations makes the final writer sensitive to timing.
+
+The last recorded wait still had 1,052 ms on its monotonic deadline. The handoff code rounded both the wall clock and the remaining duration to whole seconds before adding them. A counter-test reproduced a one-second loss in the stored deadline. Adding the remaining time first and rounding the projected deadline once passed the same test, retained the original lease ceiling and preserved an already elapsed cutoff. The Store writer and route sealing checks are being verified separately. [Mac Studio handoff log](../../../cos-02-reducer/.local/cos-03/control-reader-native.log)
 
 ## Qualification scope
 

@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 18,
+  "revision": 19,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "c14e4573c59a6be0369a0d52f334810fafb865495628bf501d8ae6f91c9502cd",
+  "html_sha256": "b1121f8da8aa5c29fe70ec76237b4d04ec9c352946211f86fe58ee8413773fdc",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8501,6 +8501,62 @@
             "source_identity": "restored handoff_source.rs SHA-256 6b1856d647ed03d0384d8e55e293303f42636ad89b710f3d83473fe079d4673c, identical to product 4203f30e",
             "observed": "The same fixture returned the original metadata and principal before primary release.",
             "output_sha256": "32b252c8ed61f9b5b5ca37342bd6693daabfc8512e586ce17666584c6e00749d"
+          },
+          {
+            "id": "COS03-control-reader-service-36",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "36/36 linked Service checks passed in 1.34s.",
+            "output_sha256": "b803200d23feeb9213f0be9e7fd0a2899fe220e34dd5c08cd48435ede28ff88c"
+          },
+          {
+            "id": "COS03-control-reader-file-api-four",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "All four Gate 4 and Gate 6 public file API tests passed.",
+            "output_sha256": "7adb56df5aff8d79ab9f1199c5ab4c046bc9fa943371bf5fbb17ccb25edde6aa"
+          },
+          {
+            "id": "COS03-control-reader-native-final-writer",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "Both Session cases completed. Conversation/Observe had zero scene-read busy refusals and retained one original started effect. The started-scene-writer cutoff expired before the cut could publish. Conversation/Leave did not start.",
+            "output_sha256": "3b6694d3181950431ec421b11a536f72437fbb67207c23713ae5648749ce9598"
+          },
+          {
+            "id": "COS03-final-epoch-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "Rust source extracted from Connect Service managed_final.rs with local Cargo dependencies",
+            "observed": "Exact-source boundary cases passed, including subsecond crossing, the original lease ceiling and expired budget.",
+            "output_sha256": "3d22d9d8619cec980fe6b84d2cf856cd03cfeb8c04bc6fd8cb4c6dc55ffda288"
+          },
+          {
+            "id": "COS03-final-epoch-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "isolated restored previous sum of two already-truncated intervals",
+            "observed": "Restoring the old double truncation returned epoch second 104 instead of 105.",
+            "output_sha256": "51a112176b5c89904eeeb557801d86129d581a716bf9254ab2f0e613c41a2d27"
+          },
+          {
+            "id": "COS03-final-epoch-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "Rust source extracted from Connect Service managed_final.rs with local Cargo dependencies",
+            "observed": "Restoring one conservative projection of the original deadline passed.",
+            "output_sha256": "3d22d9d8619cec980fe6b84d2cf856cd03cfeb8c04bc6fd8cb4c6dc55ffda288"
+          },
+          {
+            "id": "COS03-control-reader-native-sql-diagnostic",
+            "outcome": "pass",
+            "source_identity": "same 4203f30e native executable with local Store SQL custody timing enabled",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "observed": "All four original cases passed in 121.35s with extra diagnostics. The paired original run exposed the intermittent final-writer refusal.",
+            "output_sha256": "4521106937a01bc30b08cd28c13eb5bbba8eec826f0633369cb1ae608383f757"
           }
         ],
         "causal_experiments": [
@@ -8584,10 +8640,19 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
             "change": "Replace both native handoff metadata observer checkouts with the primary command connection, retaining the original grant and all revalidation."
+          },
+          {
+            "attempt_ids": [
+              "COS03-final-epoch-positive",
+              "COS03-final-epoch-negative",
+              "COS03-final-epoch-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "change": "Project wall time and remaining duration separately to whole seconds, retaining the same monotonic deadline and lease ceiling."
           }
         ],
         "review": null,
-        "next_action": "Verify the unchanged four native audio cases on 4203f30e and compare scene-read refusal counts under immediate polling. COS-T09 resource qualification and the full matrix stay separate."
+        "next_action": "Verify the final same-original writer, RTP sealing under SQL contention and corrected epoch projection locally. Then check all four native cases, including decoded audio and original receipt. Keep COS-T09 and the matrix separately qualified."
       }
     ],
     "work_packet_fields": [
@@ -8635,5 +8700,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. Intermediate 3f5c06eb passed all four native handoff cases but required 287 scene-read retries for Conversation/Observe and 65 for Conversation/Leave. Bounded control snapshots on 4203f30e passed the 59-check Store cohort. Combined-code four-case native verification is pending."
+  "implementation_status": "COS-03 in progress. Latest 4203f30e Store 59/59, Service 36/36 and public file API 4/4 passed. Native run cleared scene-read SQL contention, completed two Session cases and reached Unknown on the started Conversation/Observe attempt before publication. Repair and verification of the final writer and cutoff are in progress."
 }
