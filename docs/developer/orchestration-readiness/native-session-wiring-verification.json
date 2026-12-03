@@ -97,5 +97,28 @@
       "cause": "Missing or duplicate Store re-exports in the ordinary build. Restored and checked at 8b912a12.",
       "output_sha256": "95476b8bf4c32e239fc3ae8018cfe4b797627f2496e4a5a319a4594954a643d4"
     }
-  ]
+  ],
+  "prepared_sql_comparison": {
+    "source": "6e6670e7",
+    "runner": "Mac arm64, cargo test -p connect-store --features test-support --lib; calibrated SQL counters; public production Store methods versus explicit historical control",
+    "reservation_statements": {
+      "previous": 1011,
+      "prepared": 1011
+    },
+    "begin_statements": {
+      "previous": 1690,
+      "prepared": 432
+    },
+    "route_selection_statements": {
+      "previous": 430,
+      "projected": 177,
+      "per_edge_sql_total": 0,
+      "physical_origins": 3,
+      "routes": 6
+    },
+    "log_sha256": {
+      "store-6e6670e7-pilot_begin_sql_compares_equivalent_current_and_prepared_originals.log": "e80373c1d44ab8171f8037cc2a5b9c88311d385310dc2e1aa566df57d40a0ac3",
+      "store-6e6670e7-pilot_handoff_projection_matches_original_selected_routes_with_less_sql.log": "b15575054634767b317606221c728175dd958044939a0a54d0a4c2bfe07e1c39"
+    }
+  }
 }
