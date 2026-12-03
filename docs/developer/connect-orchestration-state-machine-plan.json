@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 29,
+  "revision": 30,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8840,6 +8840,22 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "observed": "Ten focused checks passed. A vetoed commit and a rolled-back savepoint preserved publication. A sibling Session remained live during an exact dependency change.",
             "output_sha256": "84f0926f1178e1793d4ecd2591975a96d1d72ee7ebc10d56210a60ff961929a7"
+          },
+          {
+            "id": "COS04-ordinary-store-exports-build",
+            "outcome": "unexpected-failure",
+            "source_identity": "cf0d69b8",
+            "observed": "The ordinary signed conformance build failed before test execution because Store exports had been dropped or duplicated. The corrected exports are in 8b912a12.",
+            "output_sha256": "95476b8bf4c32e239fc3ae8018cfe4b797627f2496e4a5a319a4594954a643d4",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json"
+          },
+          {
+            "id": "COS04-ordinary-store-index-and-owner",
+            "outcome": "pass",
+            "source_identity": "8b912a12",
+            "observed": "36 distinct Store tests passed in 38 executions across four overlapping filters. The checks covered successive handoffs, independent Sessions, withdrawal, rollback, indexed reads, current receipt visibility and opening existing databases. Route scans fell from 10,005 to zero and receipt scans from 40,018 to seven.",
+            "output_sha256": "42e6fba654f21b016bd36e1cc4f07397a0a9fcbdd87e3fd25ecae1d3464a5fcf",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json"
           }
         ],
         "causal_experiments": [],
@@ -9241,7 +9257,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "Priority one is the signed Rust Session handler and optimized retained SQLite queries. Ten early Store checks passed, including rollback and sibling Session isolation. On scaled data, installed-route full-scan steps fell from 10,005 to zero and causal receipt history from 40,018 to seven. Final migration, private-metadata filtering and signed media and recovery validation are in progress.",
+  "implementation_status": "Priority one is the Rust Session owner and the SQLite work that remains on the signed handoff. On the Mac, 36 distinct Store tests passed on 8b912a12. Indexed route reads used 110 VM instructions and public receipt history used 887. An ordinary server build exposed missing Store exports. They are repaired and the signed end-to-end test is rebuilding. Two additional SQLite optimizations measured in the pilot still need production verification: preparing writer scopes once and using one snapshot for all six route decisions.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

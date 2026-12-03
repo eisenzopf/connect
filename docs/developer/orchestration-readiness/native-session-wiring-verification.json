@@ -44,11 +44,58 @@
         "output_sha256": "3bb5b21d3e91331d298a18a9fd339fd4c5895f110c92973f1eb5d03d9e5fed55"
       }
     },
-    "result": "Identical three route IDs and six ordered currently visible event IDs. Preliminary SQL comparison, before the private dispatch marker was explicitly excluded."
+    "result": "Identical three route IDs and six ordered currently visible event IDs. Preliminary SQL comparison, before the private dispatch marker was explicitly excluded.",
+    "final_query": {
+      "vm_steps": 887,
+      "full_scan_steps": 7,
+      "sorts": 1,
+      "rows": 6,
+      "output_sha256": "49102b45d37c99318df58dafa5d4645d4bc120d404f0ca2a8555928a50b1f482",
+      "observed": "Combined public count and page with private owner bindings excluded. Verified through the Store on fresh and upgraded databases."
+    }
   },
   "store_rollback_and_sibling_sessions": {
     "command": "cargo test --locked --offline -p connect-store --lib session_owner -- --test-threads=1",
     "output_sha256": "84f0926f1178e1793d4ecd2591975a96d1d72ee7ebc10d56210a60ff961929a7",
     "observed": "Ten component checks passed, including a vetoed SQLite commit, rollback to a savepoint, and a second active Session in one Conversation."
-  }
+  },
+  "ordinary_store_verification": {
+    "binary": "/Volumes/LaCie/Connect-G6-058/cos-02-reducer/.local/cos-04/store-build/debug/deps/connect_store-6f3e20097cba08e5",
+    "binary_sha256": "3ec336e9e723b88b617c4290c41a085953a1581cc0a9c60bacaad2e73d79f21a",
+    "cohorts": {
+      "owner": {
+        "exit": 0,
+        "log": ".local/cos-04/store-final-owner.log",
+        "sha256": "be20066394c63e6f7ac210debc531747c50b785a9a525d3315f622a550160b8a",
+        "result": "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1985 filtered out; finished in 9.73s"
+      },
+      "indexes": {
+        "exit": 0,
+        "log": ".local/cos-04/store-final-indexes.log",
+        "sha256": "7395539ecd5800a7c28270781b520b773f6aa7e07607780938a2c330f14f994d",
+        "result": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1995 filtered out; finished in 1.51s"
+      },
+      "handoff-reads": {
+        "exit": 0,
+        "log": ".local/cos-04/store-final-handoff-reads.log",
+        "sha256": "40568af7dc0471f2a1c83f977f9bf5a9953439faa9c13f7e3f7515e40a629233",
+        "result": "test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1984 filtered out; finished in 25.04s"
+      },
+      "established-route": {
+        "exit": 0,
+        "log": ".local/cos-04/store-final-established-route.log",
+        "sha256": "d034447c352baac01bd0b4aa4f4a698d7f0882d64480e393f2a1c215284ec6a3",
+        "result": "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1986 filtered out; finished in 15.99s"
+      }
+    },
+    "source": "8b912a12"
+  },
+  "ordinary_server_attempts": [
+    {
+      "source": "cf0d69b8",
+      "outcome": "compile-failure",
+      "cause": "Missing or duplicate Store re-exports in the ordinary build. Restored and checked at 8b912a12.",
+      "output_sha256": "95476b8bf4c32e239fc3ae8018cfe4b797627f2496e4a5a319a4594954a643d4"
+    }
+  ]
 }
