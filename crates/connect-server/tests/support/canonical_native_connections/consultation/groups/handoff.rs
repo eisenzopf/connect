@@ -562,12 +562,12 @@ async fn handoff_case_with_pilot(
     .await;
     wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
     #[cfg(feature = "test-support")]
-    if pilot.is_some() && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
+    if let Some(trial) = pilot.filter(|_|std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")) {
         // The prior operation's journal can reach Completed just before the
         // private transports finish promotion. Keep sending while the actual
         // consultation publishes its owner; no fixture state is injected.
         let installed = async {
-            while f.server.store.native_session_owner(&group.command.session_id).is_err() {
+            while trial.mark_instant("rust_session_owner_installed").is_none() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };

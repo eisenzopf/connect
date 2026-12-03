@@ -5,9 +5,9 @@
 //! A queued SQL notification is a revocation signal, never a grant of authority.
 use super::*;
 
-/// These TEMP triggers belong to this coordinated primary connection only.
-/// Other Store handles holding the installation lease use its same primary.
-/// Persistently guarded tables reject uncoordinated writers.
+/// TEMP triggers are connection-local. Ownership transfer requires registration
+/// of every live primary used by the installation. Persistently guarded tables
+/// reject uncoordinated writers.
 pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<()> {
     let mut sql = String::new();
     let mut trigger = |name: &str, event: &str, table: &str, predicate: &str, select: &str| {
