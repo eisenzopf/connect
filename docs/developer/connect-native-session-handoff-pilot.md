@@ -1,6 +1,6 @@
 # One signed native Session handoff
 
-**Selective delivery pilot on the Mac Studio.** [Protocol and status](#selective-participant-updates)
+**Selective delivery on the Mac Studio.** Seven recipients fell to three with 57.1% fewer signed update bytes. [Measurements by participant and decoded audio](#selective-delivery-results)
 
 **December 2, 2026 · The Rust-owned Session and the SQLite control both passed.** Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. [Paired comparison and adoption recommendation](#rust-owned-session-comparison)
 
@@ -164,3 +164,42 @@ A separate Store crash-recovery test failed before its intended fault injection.
 | Does the slow Observer keep hearing the incoming speaker? | Measure the interval between its last decoded incoming marker before publication and its first one afterward. Record the marker cadence, decoded coverage and overlap with the delayed control read. A 20 ms nominal frame interval provides context. |
 
 The two observations can establish recipient selection, measured bytes and continued decoded media under the injected delay. A latency distribution and capacity at 100,000 Sessions require a separate workload.
+
+## Selective delivery results
+
+Both signed Session/Observe handoffs passed on the Mac Studio. Broad delivery wrote seven hints. Selective delivery wrote three, one each for the retained caller, incoming speaker and outgoing Observer. The four other Session members had the same local role and connection count after the handoff. Each remained subscribed and answered its signed drain barrier. [Sanitized paired receipts](orchestration-readiness/native-selective-update-comparison.json)
+
+| Measured on the local Mac | Broad | Selective |
+| --- | ---: | ---: |
+| Session update recipients out of seven | 7 | 3 |
+| Recipients examined by the Session owner | 7 | 3 |
+| Signed and framed Session update bytes | 3,129 | 1,341 |
+| UDP payload bytes received on seven control connections through their drain barriers | 7,919 | 5,984 |
+| SDK submission to physical media switch | 47.895 ms | 47.511 ms |
+| SDK submission to durable result | 95.277 ms | 94.749 ms |
+| SDK submission to terminal result | 185.530 ms | 169.851 ms |
+| Observer control read held | 1,873.297 ms | 1,865.042 ms |
+| Observer decoded incoming audio gap across the switch | 17.020 ms | 37.026 ms |
+| Observer distinct incoming markers / submitted | 65 / 69 | 55 / 67 |
+
+| Participant | Broad hints / signed bytes | Selective hints / signed bytes |
+| --- | ---: | ---: |
+| Retained caller | 1 / 447 | 1 / 447 |
+| Incoming speaker | 1 / 447 | 1 / 447 |
+| Outgoing speaker, then Observer | 1 / 447 | 1 / 447 |
+| Control-only participant 1 | 1 / 447 | 0 / 0 |
+| Control-only participant 2 | 1 / 447 | 0 / 0 |
+| Control-only participant 3 | 1 / 447 | 0 / 0 |
+| Control-only participant 4 | 1 / 447 | 0 / 0 |
+
+Selecting by the affected participant and original membership epoch saved **1,788 signed update bytes (57.1%)**. Both arms sent the same kind of authorized Session revision hint. The separate UDP totals include encrypted control traffic, QUIC acknowledgements and any unrelated notifications during each connection’s observation window. They exclude the IP/UDP headers and the three media connections.
+
+The selective run changed SDK-to-switch time by **-0.384 ms**, terminal time by **-15.679 ms**, and the Observer’s decoded gap by **+20.006 ms**. The owner published the media switch before dispatching the hints in both arms. The audio gap measures receiver dequeue and decode of identified incoming PCMU markers at a nominal 20 ms cadence. Speaker playout and transport-buffer saturation were outside the trial.
+
+The six healthy readers drained before the Observer resumed. A fresh signed Observer snapshot then recovered its committed role and topology revision. Each arm recovered its original signed operation and executed the media switch once. Each audio trace contains identified incoming markers on both sides of publication while the Observer reader was paused. Both traces recorded zero audience violations and zero duplicate markers.
+
+The first two setup attempts stopped before SDK submission because the fixture used underscores in new identity aliases. Connect requires lowercase letters, digits or hyphens. The reported pair used valid aliases, completed on the same code revision and ran serially.
+
+Use selective notifications for interests defined by a participant’s own role and routes. A subscriber tracking the entire Session topology has a different interest and needs its revision changes. The broad comparator is an explicit pilot mode. One ordered pair establishes the fan-out and byte difference for this handoff. It provides two timing observations. Repeat in alternating order before drawing conclusions about latency, and exercise slow or congested transport and multiple Sessions before estimating deployment capacity.
+
+[Matched runner](https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/scripts/compare-native-session-updates.py) · [Dispatcher](https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-service/src/session_update_pilot.rs) · [Signed receiver fixture](https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs)

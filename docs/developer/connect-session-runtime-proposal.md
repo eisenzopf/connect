@@ -61,6 +61,8 @@ Keep mutable control data on one owning shard and use immutable shared snapshots
 
 ## How a change reaches participants
 
+In a signed native handoff on the Mac Studio, the Rust Session owner looked up the three affected participants among seven subscribers. All three received a 447-byte revision hint. The other four kept their connections and received zero handoff hints. Broad delivery sent seven of the same hints. The SDK-to-switch measurements were 47.895 ms and 47.511 ms, and the Observer’s decoded gap was 17.020 ms and 37.026 ms, respectively. A single pair establishes the delivery difference. [Signed selective delivery results](connect-native-session-handoff-pilot.md#selective-delivery-results) · [Offline report](connect-native-session-handoff-pilot.html#selective-delivery-results)
+
 Connect needs one owner for each shared decision and a local view at each place that acts on it. A call participant need not store or approve the entire Session. Design the state of a handoff around three kinds of facts.
 
 | Kind of state | Examples | How it moves |

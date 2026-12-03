@@ -1,5 +1,5 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="source-sha256" content="7b0f61f97a7806bbd1534a3d916438524be938dfc38fee878e0b451293ac3571"><title>One signed native Session handoff</title><style>*{box-sizing:border-box}html{color-scheme:light dark;scroll-padding:1rem}body{margin:0;font:1rem/1.62 system-ui,-apple-system,sans-serif;background:#f5f8f8;color:#172f34}main{max-width:56rem;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:#fff;border:1px solid #b9c9c9;border-radius:.65rem}h1,h2{line-height:1.23}h1{font-size:clamp(2rem,5vw,3.2rem)}h2{border-top:1px solid #c5d1d1;padding-top:1rem;margin-top:1.8rem}a{color:#075767}li+li{margin-top:.65rem}th,td{text-align:left;vertical-align:top;padding:.65rem;border:1px solid #adbdbe}th{background:#ecf4f3}table{width:100%;border-collapse:collapse}code{font:.88em ui-monospace,monospace;overflow-wrap:anywhere}.cell-label{display:none}ul,ol{padding-left:1.4rem}@media(max-width:45rem){main{margin:.4rem;padding:1rem .75rem}table,tbody,tr,td{display:block;width:100%}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td{border:0;border-bottom:1px solid #bbc9cb}tr{border:1px solid #adbdbe;margin:.6rem 0}td:last-child{border-bottom:0}.cell-label{display:block;font-size:.83em;color:#075767}body{overflow-wrap:anywhere}}@media(prefers-color-scheme:dark){body{background:#162027;color:#e3eded}main{background:#1c2c33}a,.cell-label{color:#95d6e0}th{background:#29424a}}</style></head><body><main><article><h1 id="one-signed-native-session-handoff">One signed native Session handoff</h1>
-<p><strong>Selective delivery pilot on the Mac Studio.</strong> <a href="#selective-participant-updates">Protocol and status</a></p>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="source-sha256" content="532b418d9b829392b12f89754cfbbde8c1f9ac06485422635d7c4c8bf546a4c1"><title>One signed native Session handoff</title><style>*{box-sizing:border-box}html{color-scheme:light dark;scroll-padding:1rem}body{margin:0;font:1rem/1.62 system-ui,-apple-system,sans-serif;background:#f5f8f8;color:#172f34}main{max-width:56rem;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:#fff;border:1px solid #b9c9c9;border-radius:.65rem}h1,h2{line-height:1.23}h1{font-size:clamp(2rem,5vw,3.2rem)}h2{border-top:1px solid #c5d1d1;padding-top:1rem;margin-top:1.8rem}a{color:#075767}li+li{margin-top:.65rem}th,td{text-align:left;vertical-align:top;padding:.65rem;border:1px solid #adbdbe}th{background:#ecf4f3}table{width:100%;border-collapse:collapse}code{font:.88em ui-monospace,monospace;overflow-wrap:anywhere}.cell-label{display:none}ul,ol{padding-left:1.4rem}@media(max-width:45rem){main{margin:.4rem;padding:1rem .75rem}table,tbody,tr,td{display:block;width:100%}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td{border:0;border-bottom:1px solid #bbc9cb}tr{border:1px solid #adbdbe;margin:.6rem 0}td:last-child{border-bottom:0}.cell-label{display:block;font-size:.83em;color:#075767}body{overflow-wrap:anywhere}}@media(prefers-color-scheme:dark){body{background:#162027;color:#e3eded}main{background:#1c2c33}a,.cell-label{color:#95d6e0}th{background:#29424a}}</style></head><body><main><article><h1 id="one-signed-native-session-handoff">One signed native Session handoff</h1>
+<p><strong>Selective delivery on the Mac Studio.</strong> Seven recipients fell to three with 57.1% fewer signed update bytes. <a href="#selective-delivery-results">Measurements by participant and decoded audio</a></p>
 <p><strong>December 2, 2026 · The Rust-owned Session and the SQLite control both passed.</strong> Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. <a href="#rust-owned-session-comparison">Paired comparison and adoption recommendation</a></p>
 <p><strong>Earlier route-projection pilot.</strong> The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command <strong>128.912 ms</strong> before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took <strong>1.136 ms with zero SQL</strong>. The full ready-to-publication window included <strong>3,880 Store statement events</strong> across traced threads. Continue the bounded prototype and keep production adoption open. <a href="#results">Live results</a> · <a href="orchestration-readiness/native-session-handoff-pilot.json">Sanitized machine-readable evidence</a></p>
 <p><a href="connect-session-runtime-proposal.html#statechart-review-and-worked-operations">Runtime proposal and worked examples</a> · <a href="connect-native-session-handoff-pilot.html">Local HTML</a> · <a href="cos-03-progress.md">COS-03 verification</a></p>
@@ -416,4 +416,119 @@
 </tr>
 </tbody>
 </table>
-<p>The two observations can establish recipient selection, measured bytes and continued decoded media under the injected delay. A latency distribution and capacity at 100,000 Sessions require a separate workload.</p></article></main></body></html>
+<p>The two observations can establish recipient selection, measured bytes and continued decoded media under the injected delay. A latency distribution and capacity at 100,000 Sessions require a separate workload.</p>
+<h2 id="selective-delivery-results">Selective delivery results</h2>
+<p>Both signed Session/Observe handoffs passed on the Mac Studio. Broad delivery wrote seven hints. Selective delivery wrote three, one each for the retained caller, incoming speaker and outgoing Observer. The four other Session members had the same local role and connection count after the handoff. Each remained subscribed and answered its signed drain barrier. <a href="orchestration-readiness/native-selective-update-comparison.json">Sanitized paired receipts</a></p>
+<table>
+<thead>
+<tr>
+<th scope="col">Measured on the local Mac</th>
+<th style="text-align: right;" scope="col">Broad</th>
+<th style="text-align: right;" scope="col">Selective</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Session update recipients out of seven</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>3</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Recipients examined by the Session owner</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>3</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Signed and framed Session update bytes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>3,129</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>1,341</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>UDP payload bytes received on seven control connections through their drain barriers</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7,919</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>5,984</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to physical media switch</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>47.895 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>47.511 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to durable result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>95.277 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>94.749 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to terminal result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>185.530 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>169.851 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer control read held</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>1,873.297 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>1,865.042 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer decoded incoming audio gap across the switch</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>17.020 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>37.026 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer distinct incoming markers / submitted</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>65 / 69</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>55 / 67</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th scope="col">Participant</th>
+<th style="text-align: right;" scope="col">Broad hints / signed bytes</th>
+<th style="text-align: right;" scope="col">Selective hints / signed bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Retained caller</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Incoming speaker</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Outgoing speaker, then Observer</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 1</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 2</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 3</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 4</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>Selecting by the affected participant and original membership epoch saved <strong>1,788 signed update bytes (57.1%)</strong>. Both arms sent the same kind of authorized Session revision hint. The separate UDP totals include encrypted control traffic, QUIC acknowledgements and any unrelated notifications during each connection’s observation window. They exclude the IP/UDP headers and the three media connections.</p>
+<p>The selective run changed SDK-to-switch time by <strong>-0.384 ms</strong>, terminal time by <strong>-15.679 ms</strong>, and the Observer’s decoded gap by <strong>+20.006 ms</strong>. The owner published the media switch before dispatching the hints in both arms. The audio gap measures receiver dequeue and decode of identified incoming PCMU markers at a nominal 20 ms cadence. Speaker playout and transport-buffer saturation were outside the trial.</p>
+<p>The six healthy readers drained before the Observer resumed. A fresh signed Observer snapshot then recovered its committed role and topology revision. Each arm recovered its original signed operation and executed the media switch once. Each audio trace contains identified incoming markers on both sides of publication while the Observer reader was paused. Both traces recorded zero audience violations and zero duplicate markers.</p>
+<p>The first two setup attempts stopped before SDK submission because the fixture used underscores in new identity aliases. Connect requires lowercase letters, digits or hyphens. The reported pair used valid aliases, completed on the same code revision and ran serially.</p>
+<p>Use selective notifications for interests defined by a participant’s own role and routes. A subscriber tracking the entire Session topology has a different interest and needs its revision changes. The broad comparator is an explicit pilot mode. One ordered pair establishes the fan-out and byte difference for this handoff. It provides two timing observations. Repeat in alternating order before drawing conclusions about latency, and exercise slow or congested transport and multiple Sessions before estimating deployment capacity.</p>
+<p><a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/scripts/compare-native-session-updates.py">Matched runner</a> · <a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-service/src/session_update_pilot.rs">Dispatcher</a> · <a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs">Signed receiver fixture</a></p></article></main></body></html>

@@ -1,0 +1,223 @@
+{
+  "format": "connect-signed-native-selective-updates/1",
+  "host": "macOS arm64",
+  "revision": "005a3471e358837eed838338d618b3d0bbd030dd",
+  "binary_sha256": "5cfdb98f41439ea8b82104f956345a08cb2223c99a7a936d7eff8706ef740227",
+  "bytes": "Verified signed Session update envelopes on ordered QUIC streams, including four-byte length prefixes.",
+  "arms": [
+    {
+      "mode": "broad",
+      "test_passed": true,
+      "started_utc": "2026-12-03T06:06:07.358274+00:00",
+      "ended_utc": "2026-12-03T06:06:43.359902+00:00",
+      "raw_log_sha256": "52678b1619dac2e2507ef24534c38d405f9441389ae26889707ef02f7144e406",
+      "updates": {
+        "accepted_control_only_members": 4,
+        "active_media_endpoints": 3,
+        "dispatcher": {
+          "closed": 0,
+          "considered": 7,
+          "enqueued": 7,
+          "full": 0,
+          "registered": 7
+        },
+        "fresh_observer_snapshot_recovered": true,
+        "healthy_readers_drained_before_observer": 6,
+        "mode": "broad",
+        "observer_control_hold_through_terminal": true,
+        "observer_control_hold_us": 1873297,
+        "observer_decoded_audio_across_publication": true,
+        "per_recipient": [
+          {
+            "control_received_udp_bytes": 1028,
+            "participant": "retained",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "incoming",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "unrelated-1",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "unrelated-2",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "unrelated-3",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "unrelated-4",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1746,
+            "participant": "outgoing_observer",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 1,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          }
+        ],
+        "revision": 13,
+        "sessions": 1,
+        "total_control_received_udp_bytes": 7919,
+        "total_signed_framed_bytes": 3129,
+        "unrelated_local_roles_and_connection_counts_unchanged": true,
+        "written_updates": 7
+      },
+      "sdk_submit_to_physical_us": 47895,
+      "sdk_submit_to_terminal_us": 185530,
+      "sdk_submit_to_durable_result_us": 95277,
+      "observer_audio_gap_us": 17020,
+      "observer_distinct_incoming_markers": 65,
+      "incoming_markers_submitted": 69,
+      "audio_quantum_ms": 20,
+      "audience_violations": 0,
+      "duplicate_markers": 0,
+      "observer_before_cut_us": 570116,
+      "observer_after_cut_us": 587136,
+      "physical_cut_audio_clock_us": 575792,
+      "witness_hits": {
+        "rust_session_owner_reserved": 1,
+        "rust_session_owner_published": 1,
+        "physical_published": 1,
+        "required_media_observed": 1,
+        "fresh_sdk_recovered": 1
+      }
+    },
+    {
+      "mode": "selective",
+      "test_passed": true,
+      "started_utc": "2026-12-03T06:06:43.361818+00:00",
+      "ended_utc": "2026-12-03T06:07:19.331792+00:00",
+      "raw_log_sha256": "77db9920bf1f6debb484353e249dcf03e015c8ce7abf356b5c3310ac5d92f128",
+      "updates": {
+        "accepted_control_only_members": 4,
+        "active_media_endpoints": 3,
+        "dispatcher": {
+          "closed": 0,
+          "considered": 3,
+          "enqueued": 3,
+          "full": 0,
+          "registered": 7
+        },
+        "fresh_observer_snapshot_recovered": true,
+        "healthy_readers_drained_before_observer": 6,
+        "mode": "selective",
+        "observer_control_hold_through_terminal": true,
+        "observer_control_hold_us": 1865042,
+        "observer_decoded_audio_across_publication": true,
+        "per_recipient": [
+          {
+            "control_received_udp_bytes": 1028,
+            "participant": "retained",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 1029,
+            "participant": "incoming",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          },
+          {
+            "control_received_udp_bytes": 539,
+            "participant": "unrelated-1",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 0,
+            "signed_updates": 0
+          },
+          {
+            "control_received_udp_bytes": 539,
+            "participant": "unrelated-2",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 0,
+            "signed_updates": 0
+          },
+          {
+            "control_received_udp_bytes": 539,
+            "participant": "unrelated-3",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 0,
+            "signed_updates": 0
+          },
+          {
+            "control_received_udp_bytes": 539,
+            "participant": "unrelated-4",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 0,
+            "signed_framed_bytes": 0,
+            "signed_updates": 0
+          },
+          {
+            "control_received_udp_bytes": 1771,
+            "participant": "outgoing_observer",
+            "same_stream_barrier_ack": true,
+            "setup_lifecycle_frames": 1,
+            "signed_framed_bytes": 447,
+            "signed_updates": 1
+          }
+        ],
+        "revision": 13,
+        "sessions": 1,
+        "total_control_received_udp_bytes": 5984,
+        "total_signed_framed_bytes": 1341,
+        "unrelated_local_roles_and_connection_counts_unchanged": true,
+        "written_updates": 3
+      },
+      "sdk_submit_to_physical_us": 47511,
+      "sdk_submit_to_terminal_us": 169851,
+      "sdk_submit_to_durable_result_us": 94749,
+      "observer_audio_gap_us": 37026,
+      "observer_distinct_incoming_markers": 55,
+      "incoming_markers_submitted": 67,
+      "audio_quantum_ms": 20,
+      "audience_violations": 0,
+      "duplicate_markers": 0,
+      "observer_before_cut_us": 568781,
+      "observer_after_cut_us": 605807,
+      "physical_cut_audio_clock_us": 583318,
+      "witness_hits": {
+        "rust_session_owner_reserved": 1,
+        "rust_session_owner_published": 1,
+        "physical_published": 1,
+        "required_media_observed": 1,
+        "fresh_sdk_recovered": 1
+      }
+    }
+  ]
+}
