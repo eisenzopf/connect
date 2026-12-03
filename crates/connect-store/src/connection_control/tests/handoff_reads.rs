@@ -571,3 +571,60 @@ fn handoff_read_has_no_authority_without_an_owned_interval_and_rechecks_contenti
         .unwrap()
         .current());
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
+    let (f, public, candidate, private, _, receipt) = consultation_audiences::established_owner_fixture();
+    f.store.record_native_consultation_decoded(&receipt).unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap().unwrap();
+    add_policy(&f, 0);
+    add_policy(&f, 2);
+    // The generic consultation fixture also has another unselected public
+    // port for the candidate. Only the three live handoff endpoints transfer.
+    {
+        let writer = f.controlled_conversation_writer(2);
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            [public[2].connection_id()]).unwrap();
+    }
+    let sources = vec![public[0].clone(), public[1].clone(), candidate];
+    let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
+    command.payload_extensions.insert("consultation_record_id".into(), json!(private.record_id()));
+    f.store.install_native_session_owner("session", private.record_id(), sources[0].connection_id(),
+        sources[2].connection_id(), sources[1].connection_id(), &sources).unwrap();
+    let owner = f.store.native_session_owner("session").unwrap();
+    let signer = f.store.revalidate(&f.keys[0]).unwrap();
+    let valid = command.clone().with_expiry(crate::now() + 30);
+    assert!(owner.admit_sources(&signer, &valid).is_ok());
+    let mut stale = valid.clone();
+    stale.expected_revision += 1;
+    assert_eq!(owner.admit_sources(&signer, &stale).err().unwrap().code, "conflict");
+    let foreign = f.store.revalidate(&f.keys[2]).unwrap();
+    assert_eq!(owner.admit_sources(&foreign, &valid).err().unwrap().code, "forbidden");
+    let mut wrong_source = valid.clone();
+    wrong_source.connection_id = Some(sources[1].connection_id().to_owned());
+    assert_eq!(owner.admit_sources(&signer, &wrong_source).err().unwrap().code, "forbidden");
+
+    f.store.admit_transition_command(&f.keys[0], command.clone()).unwrap();
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
+    let origin = f.store.owned_native_handoff_origin(&f.keys[0], command, &wait).unwrap();
+    let plan = handoff_custody::plan(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let reserve = || {
+        let view = owner.planning_read(&f.store, &origin, &sources, &wait).unwrap();
+        f.store.prepare_owned_native_handoff(view, plan.clone(), &owner).unwrap().unwrap()
+    };
+    let first = reserve();
+    let same = reserve();
+    assert_eq!(first.attempt_binding(), same.attempt_binding());
+    assert_eq!(f.count("native_handoffs"), 1);
+    let no_cut = || -> connect_protocol::Result<()> { panic!("cancelled original reached Begin") };
+    f.store.execute_operation_action(&f.keys[0],
+        connect_protocol::transitions::OperationAction::Cancel {
+            operation_id: "owner-cancel".into(),
+            target_operation_id: origin.request().operation_id.clone(),
+            reason: None,
+        }).unwrap();
+    assert!(f.store.try_begin_prepared_native_handoff_pilot(&first, first.expires_at(), &wait, no_cut).is_err());
+    assert!(!same.session_owner_reservation().unwrap().current());
+}

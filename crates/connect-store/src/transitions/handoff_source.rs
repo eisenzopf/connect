@@ -1,9 +1,13 @@
 //! Handoff intention identity and current source metadata, never native IO authority.
 use super::*;
+#[cfg(feature = "test-support")]
+mod owned;
 use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct NativeHandoffOrigin {
+    #[cfg(feature = "test-support")]
+    pub(crate) owner_actor: Option<Actor>,
     tenant: String,
     pub(crate) owner: Weak<crate::InstallationOwnership>,
     pub(crate) runtime: String,
@@ -60,6 +64,12 @@ impl NativeHandoffOrigin {
     /// Authenticated tenant that owns the original journal operation.
     pub fn tenant(&self) -> &str { &self.tenant }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn owner_current(&self, store: &Store) -> Result<bool> {
+        let owner = store.require_runtime_owner()?;
+        Ok(self.runtime == store.runtime_epoch() && owner.current()
+            && self.owner.upgrade().is_some_and(|same| Arc::ptr_eq(&same, &owner)))
+    }
     pub fn record_id(&self) -> &str {
         &self.record
     }
@@ -249,6 +259,8 @@ impl Store {
             let consultation = reference(&request, "consultation_record_id", false)?;
             let owner = self.require_runtime_owner()?;
             let origin = NativeHandoffOrigin {
+                #[cfg(feature = "test-support")]
+                owner_actor: None,
                 tenant,
                 owner: Arc::downgrade(&owner),
                 runtime: self.runtime_epoch().into(),

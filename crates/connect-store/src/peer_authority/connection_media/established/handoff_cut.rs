@@ -278,6 +278,10 @@ impl HandoffSeal {
     }
 }
 
+#[cfg(feature = "test-support")]
+mod session_owner;
+#[cfg(feature = "test-support")]
+pub(crate) use session_owner::OwnerSealFacts;
 mod route_projection;
 use route_projection::HandoffRouteProjection;
 
@@ -319,6 +323,17 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        #[cfg(feature = "test-support")]
+        if let Some(reservation) = attempt.session_owner_reservation() {
+            if !reservation.current() { return Err(Error::forbidden()); }
+            let handoff = Arc::new(attempt.owner_installed_seal(self)?);
+            let facts = reservation.owner().seal_facts();
+            return self.install_handoff_routes(read, requests, &handoff, |target, source, held| {
+                crate::native_handoff_pilot_for_test::scope("pilot_selected_route_decision", || {
+                    facts.checked_route(&handoff, target, source, &held.owner)
+                })
+            });
+        }
         // The exact cut Writer is already held. Use one committed control
         // snapshot for the original and every staged route. Do not wait here.
         let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
@@ -331,6 +346,31 @@ impl Store {
         } else {
             None
         };
+        let permits = self.install_handoff_routes(read, requests, &handoff, |target, source, held| {
+            match &projection {
+                    Some(projection) => {
+                        let decide = || projection.checked_route(target, source, &held.owner);
+                        #[cfg(feature = "test-support")]
+                        let result = crate::native_handoff_pilot_for_test::scope(
+                            "pilot_selected_route_decision",
+                            decide,
+                        );
+                        #[cfg(not(feature = "test-support"))]
+                        let result = decide();
+                        result
+                    }
+                    None => handoff.checked_route(self, &c, target, source, &held.owner),
+                }
+        })?;
+        c.commit().map_err(|_| Error::storage())?;
+        Ok(permits)
+    }
+
+    fn install_handoff_routes(
+        &self, read: &crate::NativeHandoffRead, requests: Vec<NativeEstablishedRouteRequest>,
+        handoff: &Arc<HandoffSeal>,
+        mut route_facts: impl FnMut(&NativeMediaOrigin, Option<&NativeMediaOrigin>, &NativeMediaRead) -> Result<CheckedFacts>,
+    ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         let mut seen = BTreeSet::new();
         let permits = requests
             .into_iter()
@@ -352,20 +392,7 @@ impl Store {
                 {
                     return Err(Error::forbidden());
                 }
-                let facts = match &projection {
-                    Some(projection) => {
-                        let decide = || projection.checked_route(target, source, &held.owner);
-                        #[cfg(feature = "test-support")]
-                        let result = crate::native_handoff_pilot_for_test::scope(
-                            "pilot_selected_route_decision",
-                            decide,
-                        );
-                        #[cfg(not(feature = "test-support"))]
-                        let result = decide();
-                        result?
-                    }
-                    None => handoff.checked_route(self, &c, target, source, &held.owner)?,
-                };
+                let facts = route_facts(target, source, held)?;
                 if !self.authority_covers(held.interval(), &facts.scopes)
                     || facts.target.runtime_connection_id != held.target().runtime_connection_id
                     || facts.source.as_ref().map(|v| &v.runtime_connection_id)
@@ -397,7 +424,6 @@ impl Store {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        c.commit().map_err(|_| Error::storage())?;
         if !read.current() {
             return Err(Error::forbidden());
         }

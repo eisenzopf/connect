@@ -1,5 +1,7 @@
 //! Exactly one native handoff attempt; captured results only authorize recording.
 use super::*;
+#[cfg(feature = "test-support")]
+mod owned_journal;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
 fn emit_role_defaults(
@@ -162,6 +164,8 @@ pub(super) fn apply_recovery(
     workers::invalidate(c, &row.record.record_id)
 }
 pub struct NativeHandoffLease {
+    #[cfg(feature = "test-support")]
+    session_owner: Option<crate::NativeSessionReservation>,
     // Original-bound scope names only. They grant no authority and hold no
     // readers. The final Writer must cover the fresh, complete Session scene.
     pilot_writer_scopes: Option<Arc<[crate::AuthorityScope]>>,
@@ -189,6 +193,8 @@ impl std::fmt::Debug for NativeHandoffAdmission {
     }
 }
 pub struct NativeHandoffApplied {
+    #[cfg(feature = "test-support")]
+    session_owner: Option<crate::NativeSessionReservation>,
     owner: Weak<crate::InstallationOwnership>,
     runtime: String,
     record: String,
@@ -223,12 +229,19 @@ impl NativeHandoffApplied {
     }
 }
 impl NativeHandoffLease {
+    #[cfg(feature = "test-support")]
+    pub fn session_owner_reservation(&self) -> Option<&crate::NativeSessionReservation> {
+        self.session_owner.as_ref()
+    }
+
     pub fn has_prepared_writer_scopes(&self) -> bool {
         self.pilot_writer_scopes.is_some()
     }
 
     fn preparation_copy(&self) -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            session_owner: self.session_owner.clone(),
             pilot_writer_scopes: self.pilot_writer_scopes.clone(),
             selection: self.selection.clone(),
             attempt: self.attempt.clone(),
@@ -254,6 +267,11 @@ impl NativeHandoffLease {
     }
 }
 impl NativeHandoffAdmission {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn session_owner_reservation(&self) -> Option<&crate::NativeSessionReservation> {
+        self.lease.session_owner_reservation()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn has_prepared_writer_scopes(&self) -> bool {
         self.lease.has_prepared_writer_scopes()
@@ -275,12 +293,24 @@ impl NativeHandoffAdmission {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn owner_installed_seal(&self, store: &Store) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
+        let reservation = self.session_owner_reservation().ok_or_else(Error::forbidden)?;
+        if !reservation.current() || crate::now() >= self.expires_at() || !self.lease.selection.origin.owner_current(store)? {
+            return Err(Error::forbidden());
+        }
+        self.capture_installed_seal(store)
+    }
+
     pub(crate) fn installed_seal(
         &self,
         store: &Store,
         c: &Connection,
     ) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
         self.require_unpublished(store, c)?;
+        self.capture_installed_seal(store)
+    }
+    fn capture_installed_seal(&self, store: &Store) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
         crate::peer_authority::NativeInstalledHandoffSeal::capture(
             store,
             self.record_id(),
@@ -342,7 +372,13 @@ impl NativeHandoffAttempt {
             return Err(invalid());
         }
         let origin = &self.lease.selection.origin;
+        #[cfg(feature = "test-support")]
+        if self.lease.session_owner.as_ref().is_some_and(|r| !r.was_published()) {
+            return Err(Error::forbidden());
+        }
         Ok(NativeHandoffApplied {
+            #[cfg(feature = "test-support")]
+            session_owner: self.lease.session_owner,
             owner: origin.owner.clone(),
             runtime: origin.runtime.clone(),
             record: origin.record.clone(),
@@ -432,6 +468,22 @@ impl Store {
         let observed: serde_json::Value =
             serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
         let role = &observed["participant_handoff"];
+        #[cfg(feature = "test-support")]
+        let owned_publication = receipt.session_owner.as_ref().map(|r| r.was_published());
+        #[cfg(not(feature = "test-support"))]
+        let owned_publication: Option<bool> = None;
+        let (admitted, retired) = if let Some(published) = owned_publication {
+            // The owned cut was published in Rust and that fact cannot be
+            // revoked retroactively. Project its exact role observation; the
+            // row counts and expected revision below detect a diverged mirror.
+            if !published || *role_scope != RoleScope::Session || *outgoing != OutgoingDisposition::Observe {
+                return Err(Error::forbidden());
+            }
+            let incoming = selected.as_array().ok_or_else(Error::storage)?.iter()
+                .find(|slot| slot["runtime_connection_id"] == role["admitted"])
+                .and_then(|slot| slot["connection_id"].as_str()).ok_or_else(Error::storage)?;
+            (incoming.to_owned(), Vec::new())
+        } else {
         let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN conversations room ON room.id=s.conversation_id AND room.closed=0 WHERE s.id=?1 AND s.conversation_id=?2 AND s.topology_revision=?3 AND s.state IN ('accepted','ready','active')) AND NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?4 AND p.participant_id IS NULL)",params![request.session_id,request.conversation_id,request.expected_revision,receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !current {
             return Ok(None);
@@ -508,13 +560,17 @@ impl Store {
                 retired.push(id.to_owned());
             }
         }
-        let admitted = admitted.ok_or_else(Error::storage)?;
+        (admitted.ok_or_else(Error::storage)?, retired)
+        };
         if candidate_connid.as_ref().is_some_and(|id| id != &admitted) {
             return Err(conflict());
         }
         let incoming_role = role["incoming_role"].as_str().ok_or_else(Error::storage)?;
-        tx.execute("UPDATE session_participants SET role=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![request.session_id,target_participant,role["incoming_epoch"].as_u64().ok_or_else(Error::storage)?,incoming_role]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE session_participants SET role='observer',state=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",params![request.session_id,source_participant,role["outgoing_epoch"].as_u64().ok_or_else(Error::storage)?,if *outgoing==OutgoingDisposition::Observe{"present"}else{"left"}]).map_err(|_|Error::storage())?;
+        let incoming_rows = tx.execute("UPDATE session_participants SET role=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![request.session_id,target_participant,role["incoming_epoch"].as_u64().ok_or_else(Error::storage)?,incoming_role]).map_err(|_|Error::storage())?;
+        let outgoing_rows = tx.execute("UPDATE session_participants SET role='observer',state=?4 WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND state='present'",params![request.session_id,source_participant,role["outgoing_epoch"].as_u64().ok_or_else(Error::storage)?,if *outgoing==OutgoingDisposition::Observe{"present"}else{"left"}]).map_err(|_|Error::storage())?;
+        if incoming_rows != 1 || outgoing_rows != 1 {
+            return Ok(None);
+        }
         let conversation_revision = if *role_scope == RoleScope::Conversation {
             tx.execute("UPDATE participants SET role=CASE WHEN participant_id=?2 THEN ?4 ELSE 'observer' END WHERE conversation_id=?1 AND participant_id IN (?2,?3)",params![request.conversation_id,target_participant,source_participant,incoming_role]).map_err(|_|Error::storage())?;
             tx.execute(
@@ -541,7 +597,10 @@ impl Store {
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
-        tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![request.session_id,revision,crate::now(),request.expected_revision]).map_err(|_|Error::storage())?;
+        let session_rows = tx.execute("UPDATE sessions SET topology_revision=?2,updated_at=?3 WHERE id=?1 AND topology_revision=?4",params![request.session_id,revision,crate::now(),request.expected_revision]).map_err(|_|Error::storage())?;
+        if session_rows != 1 {
+            return Ok(None);
+        }
         for id in &retired {
             tx.execute("UPDATE connections SET state='retiring',revision=revision+1 WHERE id=?1 AND state IN ('ready','active') AND revision<9007199254740990",params![id]).map_err(|_|Error::storage())?;
         }
@@ -586,6 +645,15 @@ impl Store {
 }
 fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<rows::Saved> {
     let origin = &lease.selection.origin;
+    #[cfg(feature = "test-support")]
+    if let Some(reservation) = lease.session_owner_reservation() {
+        if !reservation.current() || !origin.owner_current(store)? {
+            return Err(Error::forbidden());
+        }
+    } else {
+        origin.require(store, c)?;
+    }
+    #[cfg(not(feature = "test-support"))]
     origin.require(store, c)?;
     let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND o.lease_owner=?2 AND o.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches || crate::now() >= lease.expires_at {
@@ -691,7 +759,7 @@ impl Store {
             if old_plan!=encoded || old_selection!=selected || old_hash!=hash || credential!=origin.credential{return Err(conflict());}
             if runtime!=self.runtime_epoch() || started || row.record.state!=OperationState::Preparing || expires<=crate::now(){return Ok(None);}
             tx.commit().map_err(|_|Error::storage())?;
-            return Ok(Some(NativeHandoffLease{pilot_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
+            return Ok(Some(NativeHandoffLease{#[cfg(feature="test-support")] session_owner:None, pilot_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
         }
         if row.record.state != OperationState::Accepted
             || !row.record.effects.is_empty()
@@ -711,6 +779,8 @@ impl Store {
         touch(&tx, &origin.record, self)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(Some(NativeHandoffLease {
+            #[cfg(feature = "test-support")]
+            session_owner:None,
             pilot_writer_scopes,
             selection,
             attempt,
@@ -756,6 +826,17 @@ impl Store {
             return Err(Error::forbidden());
         }
         let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(remaining as u64));
+        #[cfg(feature = "test-support")]
+        if let Some(reservation) = lease.session_owner_reservation() {
+            wait.check()?;
+            if !reservation.current() { return Err(Error::forbidden()); }
+            let scopes = lease.pilot_writer_scopes.as_deref().ok_or_else(Error::forbidden)?
+                .iter().map(crate::AuthorityScope::read_scope).collect::<Vec<_>>();
+            let held = self.try_acquire_authority(&scopes)?;
+            let mut read = reservation.owner().read_with_authority(self, lease.selection.clone(), held)?;
+            read.limit(deadline)?;
+            return Ok(read);
+        }
         let mut read = lease.selection.planning_read_checked(self, &wait, |c| {
             bound(c, self, lease).map(|_| ())
         })?;
@@ -896,7 +977,18 @@ impl Store {
             Err(_) => return Err(Error::storage()),
         };
         let row = bound(&tx, self, &lease)?;
-        let mut read = if lease.pilot_writer_scopes.is_some() {
+        #[cfg(feature = "test-support")]
+        let live_owner = lease.session_owner_reservation();
+        #[cfg(feature = "test-support")]
+        let owned_read = if let Some(reservation) = live_owner {
+            if !reservation.current() || row.record.cancel_requested || row.tombstoned {
+                return Err(Error::forbidden());
+            }
+            Some(reservation.owner().read_with_authority(self, selection.clone(), held.clone())?)
+        } else { None };
+        #[cfg(not(feature = "test-support"))]
+        let owned_read: Option<NativeHandoffRead> = None;
+        let mut read = if let Some(read) = owned_read { read } else if lease.pilot_writer_scopes.is_some() {
             self.fresh_handoff_cut_view(&tx, selection, held, None, &lease.plan()?)?
         } else {
             if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
@@ -958,6 +1050,19 @@ impl Store {
         let wait = wait.bounded(std::time::Duration::from_secs(
             (until - crate::now()).max(0) as u64,
         ));
+        #[cfg(feature = "test-support")]
+        if let Some(reservation) = lease.session_owner_reservation() {
+            wait.check()?;
+            if !reservation.current() { return Err(Error::forbidden()); }
+            let scopes = lease.pilot_writer_scopes.as_deref().ok_or_else(Error::forbidden)?;
+            let held = self.try_acquire_authority(scopes)?;
+            let c = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
+            attempt.require_unpublished(self, &c)?;
+            drop(c);
+            let mut read = reservation.owner().read_with_authority(self, lease.selection.clone(), held)?;
+            read.limit(until)?;
+            return Ok(read);
+        }
         // Reserve control metadata capacity before acquiring any scene Writer.
         // Never queue a Writer behind a live reader or retain a SQL transaction
         // across admission. A genuine conflicting grant still returns Busy.
