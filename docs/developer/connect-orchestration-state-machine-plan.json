@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 50,
+  "revision": 51,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9551,7 +9551,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 now verifies two signed native handoffs in one Session on 8452b101. Both complete Mac runs passed all seven cases. The original retained peer stayed connected, the next consultation preserved its private audience, and withholding candidate duplex prevented a premature cut. Both handoffs recovered their original operation with one confirmed effect apiece. The scoped configuration is opt-in. Crash recovery, other media profiles and carrier scale remain open. The full G6-058 matrix is paused.",
+  "implementation_status": "Two successive signed native QUIC/PCMU handoffs passed twice on the Mac. COS-05 is now testing three challenges during the second handoff. Each starts with an admitted H2 and observed private candidate audio. The checks cover a signed cancellation before the cut, invalidated readiness, and interruption of the running server. Each requires receiver evidence and fresh signed recovery of the original. Results are pending. The full G6-058 matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
