@@ -1,6 +1,6 @@
 //! Actual planner entry counts indexed by original record, inclusive of worker threads.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, OnceLock},
 };
 use tracing::{
@@ -79,12 +79,25 @@ pub(super) fn observe() -> &'static Planners {
                     )
                     .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG),
             );
+        let store_errors =
+            StoreRefusals::default().with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                meta.target() == "connect_service::packet_refusal"
+                    && *meta.level() == tracing::Level::DEBUG
+                    && ["caller", "code", "detail"]
+                        .iter()
+                        .all(|name| meta.fields().field(*name).is_some())
+            }));
         tracing::subscriber::set_global_default(
             tracing_subscriber::registry()
                 .with(events)
-                .with(diagnostics),
+                .with(diagnostics)
+                .with(store_errors),
         )
         .unwrap();
+        assert!(
+            !tracing::enabled!(target: "connect_service::packet_refusal", tracing::Level::DEBUG),
+            "fieldless measurement probe would enable per-packet timing"
+        );
     });
     counts
 }
@@ -142,6 +155,42 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             ),
             "sqlite_legacy_routes" => original.legacy_projections += 1,
             _ => panic!("unrecognized handoff planner lane {}", fields.lane),
+        }
+    }
+}
+
+// Report the source location and stable protocol code once per pair. This
+// deliberately excludes the free-form detail field from the diagnostic log.
+#[derive(Default)]
+struct StoreRefusals(Mutex<BTreeSet<(String, String)>>);
+#[derive(Default)]
+struct StoreErrorFields {
+    caller: String,
+    code: String,
+}
+impl Visit for StoreErrorFields {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "caller" => self.caller = format!("{value:?}"),
+            "code" => self.code = format!("{value:?}"),
+            _ => (),
+        }
+    }
+}
+impl<S: Subscriber> Layer<S> for StoreRefusals {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = StoreErrorFields::default();
+        event.record(&mut fields);
+        if self
+            .0
+            .lock()
+            .unwrap()
+            .insert((fields.caller.clone(), fields.code.clone()))
+        {
+            eprintln!(
+                "store-authority-refusal caller={} code={}",
+                fields.caller, fields.code
+            );
         }
     }
 }
