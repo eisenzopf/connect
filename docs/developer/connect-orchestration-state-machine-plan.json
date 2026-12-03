@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 63,
+  "revision": 64,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9267,7 +9267,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Verify media recovery using fresh authorized connections. Other crash boundaries with changed chart semantics, schema migrations, wider lifecycle coverage and transport profiles have separate verification work. Keep the G6-058 matrix paused pending owner approval.",
+        "next_action": "Reconnect the same participants to the restarted Mac listener using current authorization and new Connection and Stream IDs. Measure receiver-decoded PCMU in both directions, probe retired paths and replay the original. Report its confirmed effect, role projection and switch counters.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9706,7 +9706,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 passed both signed Mac model-recovery checks across 2 paired runs. Version 2 recovered the version 1 original as Unknown with one Confirmed switch effect. Version 1 reported unsupported-orchestration-model on a version 2 original and preserved its durable Preparing revision. A subsequent version 2 reader recovered that same original. Each original switched once before the crash and zero times on recovery or replay. Both executables enforce the admission pin. Keep binaries built before pin enforcement out of rolling deployments that contain pinned originals. The same-version native suite passed 14/14 in 105.38 seconds. G6-058 remains paused.",
+  "implementation_status": "COS-05 is testing signed participant reconnection on the Mac after the second native switch was recorded and the server died before role projection. The check requires decoded audio on new Connections in the original Session and independent verification of the original handoff, its confirmed effect and its physical switch count. The prior cross-version check passed in both directions twice. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
