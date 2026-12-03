@@ -100,7 +100,7 @@ pub(crate) struct Policy {
     pub store: Arc<Store>,
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
-    private_rtp: Published<established_native::private_rtp::Groups>,
+    private_rtp: established_native::private_rtp::Groups,
     replacement_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::canonical_replacement::TargetPolicy>>>,
     telephone_targets:
@@ -499,10 +499,7 @@ impl Connection {
 impl Policy {
     #[cfg(feature = "test-support")]
     pub(crate) fn private_audio_endpoints_for_test(&self) -> connect_protocol::Result<usize> {
-        self.private_rtp
-            .snapshot()
-            .map(|entries| entries.len())
-            .map_err(|_| connect_protocol::Error::storage())
+        Ok(self.private_rtp.snapshot().len())
     }
 
     /// One exact pre-Core negative injection; it cannot grant or run media.
@@ -920,7 +917,7 @@ impl Policy {
             store,
             entries: Published::new(BTreeMap::new()),
             credential_rtp: Published::default(),
-            private_rtp: Published::new(BTreeMap::new()),
+            private_rtp: established_native::private_rtp::Groups::new(capacity),
             replacement_targets: Published::new(BTreeMap::new()),
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),

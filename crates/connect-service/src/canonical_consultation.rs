@@ -1,5 +1,7 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
+#[cfg(test)]
+mod scheduling_tests;
 mod session_owner;
 
 use crate::{
@@ -31,16 +33,57 @@ fn denied<T>(_: T) -> Error {
 }
 struct Job {
     runtime: std::sync::Weak<Runtime>,
-    record: String,
+    record: Option<String>,
+}
+impl Job {
+    fn claim(runtime: &Arc<Runtime>, record: &str) -> Option<Self> {
+        let started = runtime
+            .consultation_jobs
+            .lock()
+            .ok()?
+            .start_consultation_check(record, runtime.media.store.limits().connections);
+        started.then(|| Self {
+            runtime: Arc::downgrade(runtime),
+            record: Some(record.to_owned()),
+        })
+    }
+
+    // Only the candidate lookup can run again. Provider initialization, Store
+    // Begin and the physical publication stay outside this loop.
+    async fn plan_candidate<T>(
+        &mut self,
+        runtime: &Runtime,
+        mut plan: impl FnMut() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        loop {
+            let candidate = retry_metadata(&runtime.stop, || std::future::ready(plan())).await?;
+            if candidate.is_some() {
+                return Ok(candidate);
+            }
+            let record = self.record.as_deref().ok_or_else(Error::forbidden)?;
+            let finished = runtime
+                .consultation_jobs
+                .lock()
+                .map_err(|_| Error::storage())?
+                .finish_missing_consultation(record);
+            if finished {
+                // A resume can now own a fresh job for this same original.
+                // Dropping this worker must leave that successor in place.
+                self.record = None;
+                return Ok(None);
+            }
+            tokio::task::yield_now().await;
+        }
+    }
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.upgrade() {
+        if let (Some(record), Some(runtime)) = (self.record.take(), self.runtime.upgrade()) {
             runtime
                 .consultation_jobs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .remove(&self.record);
+                .remove(&record);
         }
     }
 }
@@ -74,24 +117,17 @@ impl Runtime {
         command: TransitionCommand,
         record: String,
     ) {
-        let Ok(mut queued) = self.consultation_jobs.lock() else {
+        let Some(mut job) = Job::claim(self, &record) else {
             return;
         };
-        if queued.len() >= self.media.store.limits().connections || !queued.insert(record.clone()) {
-            return;
-        }
         let runtime = self.clone();
         let Ok(mut work) = self.work.lock() else {
-            queued.remove(&record);
             return;
         };
-        let job = Job {
-            runtime: Arc::downgrade(self),
-            record: record.clone(),
-        };
         work.spawn(async move {
-            let _job=job;
-            let result=runtime.apply_consultation(credential.clone(),command.clone(),record.clone()).await;
+            let result = runtime
+                .apply_consultation(credential.clone(), command.clone(), record, &mut job)
+                .await;
             if let Err(error)=result {
                 if error.code=="unsupported-media-profile" {
                     let recorded=retry_metadata(&runtime.stop,|| {
@@ -246,6 +282,7 @@ impl Runtime {
         credential: String,
         command: TransitionCommand,
         record: String,
+        job: &mut Job,
     ) -> Result<()> {
         if self.stop.is_cancelled() {
             return Err(Error::forbidden());
@@ -314,8 +351,9 @@ impl Runtime {
                 return Err(error);
             }
         }
-        let Some((read, plan)) =
-            retry_metadata(&self.stop, || async { self.plan_consultation(&origin) }).await?
+        let Some((read, plan)) = job
+            .plan_candidate(self, || self.plan_consultation(&origin))
+            .await?
         else {
             return Ok(());
         };

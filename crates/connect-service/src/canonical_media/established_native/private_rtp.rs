@@ -5,11 +5,12 @@ use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal, Nativ
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
 mod credential_refresh;
+mod registry;
 mod sip;
 
 type Pair = (ConnectionId, Option<ConnectionId>);
 pub(in crate::canonical_media) type Restoration = Arc<ArcSwapOption<Exit>>;
-pub(in crate::canonical_media) type Groups = BTreeMap<ConnectionId, Vec<Arc<PrivateGroup>>>;
+pub(in crate::canonical_media) type Groups = registry::Registry<PrivateGroup>;
 
 #[derive(Clone)]
 enum Physical {
@@ -165,6 +166,18 @@ pub(in crate::canonical_media) struct PrivateGroup {
     seal: Arc<NativePrivateConsultationSeal>,
     successor: bool,
     alive: Arc<AtomicBool>,
+}
+
+impl registry::Registration for PrivateGroup {
+    fn record(&self) -> &str {
+        &self.record
+    }
+    fn members(&self) -> impl Iterator<Item = &ConnectionId> {
+        self.members.keys()
+    }
+    fn staged(&self) -> bool {
+        self.cut.staged.load(Ordering::Acquire)
+    }
 }
 
 impl PrivateGroup {
@@ -327,11 +340,7 @@ impl PrivateAudioPublication for Restored {
 
 impl Policy {
     fn remove_private_group(&self, group: &Arc<PrivateGroup>) {
-        let mut registered = self.private_rtp.lock().unwrap_or_else(|e| e.into_inner());
-        registered.retain(|_, choices| {
-            choices.retain(|value| !Arc::ptr_eq(value, group));
-            !choices.is_empty()
-        });
+        self.private_rtp.remove(group);
     }
 
     pub(in crate::canonical_media) fn needs_restored_rtp(
@@ -657,44 +666,19 @@ impl Policy {
             successor: false,
             alive,
         };
-        invocation.policy.register_private_group(group, None)
+        invocation.policy.register_private_group(group, None, || {
+            !invocation.cancel.is_cancelled() && read.current()
+        })
     }
 
     fn register_private_group(
         self: &Arc<Self>,
         group: PrivateGroup,
         predecessor: Option<&Arc<PrivateGroup>>,
+        current: impl Fn() -> bool,
     ) -> ControlResult<Staged> {
-        let mut registered = self.private_rtp.try_lock().map_err(metadata_contention)?;
-        registered.retain(|_, choices| {
-            // The exact exit owner publishes terminal per-endpoint
-            // exclusion before unlinking its aliases. Only unpublished,
-            // already-aborted stages may be pruned by an unrelated writer.
-            choices.retain(|group| group.cut.staged.load(Ordering::Acquire));
-            !choices.is_empty()
-        });
-        let additions = group
-            .members
-            .keys()
-            .filter(|id| !registered.contains_key(*id))
-            .count();
-        if registered.len() + additions > self.capacity
-            || group.members.keys().any(|id| {
-                registered.get(id).is_some_and(|choices| {
-                    choices.len() != 1
-                        || predecessor.is_none_or(|previous| !Arc::ptr_eq(&choices[0], previous))
-                })
-            })
-        {
-            return Err(StreamControlError::Authority);
-        }
         let group = Arc::new(group);
-        for member in group.members.keys() {
-            registered
-                .entry(member.clone())
-                .or_default()
-                .push(group.clone());
-        }
+        self.private_rtp.register(&group, predecessor, current)?;
         Ok(Staged {
             group,
             stage: Stage::Start {
@@ -838,6 +822,7 @@ impl Policy {
                     alive,
                 },
                 Some(&previous),
+                || read.current(),
             )
             .map_err(established_preparation_error)?;
         Ok(Some(Box::new(Reselection {
@@ -850,14 +835,8 @@ impl Policy {
         &self,
         record: &str,
     ) -> connect_protocol::Result<()> {
-        let groups = self
-            .private_rtp
-            .snapshot()
-            .map_err(|_| connect_protocol::Error::storage())?;
-        let Some(group) = groups
-            .values()
-            .flatten()
-            .find(|group| group.record == record && group.selected())
+        let groups = self.private_rtp.snapshot();
+        let Some(group) = groups.for_record(record).find(|group| group.selected())
         else {
             return Ok(());
         };
@@ -914,7 +893,7 @@ impl Policy {
     }
 
     pub(crate) fn published_private_replacement(&self, id: &ConnectionId) -> Option<bool> {
-        let groups = self.private_rtp.snapshot().ok()?;
+        let groups = self.private_rtp.snapshot();
         let group = groups
             .get(id)?
             .iter()
@@ -932,10 +911,8 @@ impl Policy {
         Ok(self
             .private_rtp
             .snapshot()
-            .map_err(denied)?
-            .values()
-            .flatten()
-            .find(|group| group.record == record && group.selected())
+            .for_record(record)
+            .find(|group| group.selected())
             .cloned())
     }
 
@@ -1013,24 +990,21 @@ impl Policy {
     }
 
     pub(in crate::canonical_media) fn remove_private_rtp_member(&self, id: &ConnectionId) {
-        let mut groups = self.private_rtp.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(removed) = groups.get(id).cloned() else {
-            return;
-        };
-        for group in &removed {
-            group.retire();
-        }
-        // A remaining incarnation can still take an authorized Return.
-        // Its closed private group must continue to exclude public fallback.
-        groups.retain(|_, choices| {
-            choices.retain(|group| {
-                group
+        let groups = self.private_rtp.snapshot();
+        if let Some(removed) = groups.get(id) {
+            for group in removed {
+                group.retire();
+                // A remaining physical incarnation retains its private exclusion
+                // and may still take the authorized Return.
+                if !group
                     .members
                     .iter()
                     .any(|(id, member)| member.registered(self, id))
-            });
-            !choices.is_empty()
-        });
+                {
+                    self.private_rtp.remove(group);
+                }
+            }
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -1055,10 +1029,7 @@ impl Policy {
             ));
         }
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
-        let groups = self
-            .private_rtp
-            .snapshot()
-            .map_err(|_| connect_protocol::Error::storage())?;
+        let groups = self.private_rtp.snapshot();
         let observations = groups
             .get(&id)
             .into_iter()
@@ -1103,10 +1074,7 @@ impl Policy {
             MediaPurpose::Receive { source } => Some(source),
             MediaPurpose::Control => return None,
         };
-        let groups = match self.private_rtp.snapshot().map_err(denied) {
-            Ok(groups) => groups,
-            Err(error) => return Some(Err(error)),
-        };
+        let groups = self.private_rtp.snapshot();
         let entries = match self.entries.snapshot().map_err(denied) {
             Ok(entries) => entries,
             Err(error) => return Some(Err(error)),

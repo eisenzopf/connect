@@ -46,6 +46,9 @@ impl UnconfirmedBegin {
 pub(crate) struct OperationEntry {
     final_owners: std::sync::atomic::AtomicUsize,
     job_finished: std::sync::atomic::AtomicBool,
+    // Enqueue and consume under the OperationJobs lock so an empty check can
+    // release its slot in the same operation. The bit carries no authority.
+    consultation_recheck: std::sync::atomic::AtomicBool,
     unconfirmed_begin: Mutex<Option<UnconfirmedBegin>>,
     final_cutoff: std::sync::OnceLock<tokio::time::Instant>,
     failed: Mutex<Vec<FailedPost>>,
@@ -103,6 +106,24 @@ impl OperationJobs {
         }
         self.entries
             .insert(record, Arc::new(OperationEntry::default()));
+        true
+    }
+    pub(crate) fn start_consultation_check(&mut self, record: &str, limit: usize) -> bool {
+        if let Some(entry) = self.entries.get(record) {
+            entry.consultation_recheck.store(true, Ordering::Relaxed);
+            return false;
+        }
+        self.len() < limit && self.insert(record.to_owned())
+    }
+    pub(crate) fn finish_missing_consultation(&mut self, record: &str) -> bool {
+        if self
+            .entries
+            .get(record)
+            .is_some_and(|entry| entry.consultation_recheck.swap(false, Ordering::Relaxed))
+        {
+            return false;
+        }
+        self.remove(record);
         true
     }
     pub(crate) fn remove(&mut self, record: &str) {

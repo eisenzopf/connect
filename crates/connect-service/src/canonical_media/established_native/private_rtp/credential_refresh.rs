@@ -137,10 +137,9 @@ impl Policy {
             owners: owners.values().cloned().collect(),
             created: vec![],
         };
-        let groups = self.private_rtp.snapshot().map_err(denied)?;
-        let mut visited = BTreeSet::new();
-        for group in groups.values().flatten() {
-            if !group.selected() || !visited.insert(Arc::as_ptr(group) as usize) {
+        let groups = self.private_rtp.snapshot();
+        for group in groups.groups() {
+            if !group.selected() {
                 continue;
             }
             let applicable = owners

@@ -1,0 +1,106 @@
+use super::{Error, Job, Runtime};
+use std::sync::Arc;
+
+fn fixture(capacity: usize) -> (tempfile::TempDir, Arc<Runtime>) {
+    let directory = tempfile::tempdir().unwrap();
+    let limits = connect_protocol::Limits {
+        connections: capacity,
+        ..Default::default()
+    };
+    let store =
+        connect_store::Store::initialize(&directory.path().join("state.sqlite3"), limits).unwrap();
+    let runtime = Runtime::new(Arc::new(store)).unwrap();
+    (directory, runtime)
+}
+
+#[tokio::test]
+async fn candidate_ready_between_missing_result_and_release_replans_the_same_original() {
+    let (_directory, runtime) = fixture(1);
+    let record = "original";
+    let mut job = Job::claim(&runtime, record).unwrap();
+    let mut checks = 0;
+    let selected = job
+        .plan_candidate(&runtime, || {
+            checks += 1;
+            if checks == 1 {
+                // This lookup has observed no candidate. Schedule its ready wake
+                // before the worker can release the slot, at full queue capacity.
+                assert!(Job::claim(&runtime, "other-original").is_none());
+                assert!(Job::claim(&runtime, record).is_none());
+                assert!(Job::claim(&runtime, record).is_none());
+                return Ok(None);
+            }
+            assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 1);
+            Ok(Some("selected-candidate"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(checks, 2);
+    assert_eq!(selected, Some("selected-candidate"));
+    drop(job);
+    assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn duplicate_wakes_coalesce_and_an_exiting_worker_cannot_unlink_its_successor() {
+    let (_directory, runtime) = fixture(2);
+    let record = "original";
+    let mut job = Job::claim(&runtime, record).unwrap();
+    let other = Job::claim(&runtime, "unrelated").unwrap();
+    let mut checks = 0;
+    let selected = job
+        .plan_candidate(&runtime, || {
+            checks += 1;
+            if checks == 1 {
+                for _ in 0..8 {
+                    assert!(Job::claim(&runtime, record).is_none());
+                }
+            }
+            Ok(None::<()>)
+        })
+        .await
+        .unwrap();
+    assert_eq!(checks, 2);
+    assert!(selected.is_none());
+    // This wake arrives after the empty decision but before Job::drop.
+    let mut successor = Job::claim(&runtime, record).unwrap();
+    drop(job);
+    assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 2);
+    let selected = successor
+        .plan_candidate(&runtime, || Ok(Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(selected, Some(1));
+    drop(successor);
+    drop(other);
+    assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_wake_never_overrides_a_current_refusal_or_repeats_a_selected_candidate() {
+    let (_directory, runtime) = fixture(2);
+    for refused in [true, false] {
+        let record = "original";
+        let mut job = Job::claim(&runtime, record).unwrap();
+        let mut checks = 0;
+        let result = job
+            .plan_candidate(&runtime, || {
+                checks += 1;
+                assert_eq!(checks, 1);
+                assert!(Job::claim(&runtime, record).is_none());
+                if refused {
+                    Err(Error::forbidden())
+                } else {
+                    Ok(Some("selected-candidate"))
+                }
+            })
+            .await;
+        if refused {
+            assert_eq!(result.unwrap_err().code, "forbidden");
+        } else {
+            assert_eq!(result.unwrap(), Some("selected-candidate"));
+        }
+        drop(job);
+        assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 0);
+    }
+}
