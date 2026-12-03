@@ -472,7 +472,7 @@
   },
   "proposed_concurrent_control_scenarios": {
     "reviewed_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
-    "status": "Originally identified in source review at 46a88711. Four registration and three scheduler component tests at 228913b1 cover the precise interleavings. The signed sibling schedule then passed twice with Store ef973a61 and Service 228913b1. Neither condition was established as the cause of the prior single-Session startup incident.",
+    "status": "The deterministic Service schedules passed on 228913b1. The ordinary signed sibling schedule completed twice at 9bb17f0e, including the lifecycle journal changes. It holds one candidate short of duplex in a shared Conversation. Internal CAS and worker-retirement timing are controlled by separate component tests.",
     "scenarios": [
       {
         "id": "COS04-private-group-writer",
@@ -515,7 +515,7 @@
       }
     ],
     "next_rollout_tasks": [
-      "Run the complete signed and decoder target on the exact combined 9bb17f0e product, including the five Session/connection lifecycle writer bindings. Keep the signed two-Session readiness hold separate from deterministic internal race checks.",
+      "Qualify sequential handoffs in one Session with a fresh consultation and candidate and explicit release or transfer of old private authority before the second physical cut.",
       "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility.",
       "Qualify additional adapters, video and selective delivery independently, then verify the 100,000-Session capacity target. The full transport matrix remains paused pending explicit approval."
     ]
@@ -964,7 +964,7 @@
       "output_sha256": "bf74f084229230e3c703f916be3b61fc385c4e6cd0d35d84ad2b9c3b3d1c0f69",
       "register": "Private groups publish an immutable member/record index using compare-and-swap and repeat validation against the current snapshot on collision. Disjoint registration proceeds while another proposal is paused. The four registration controls include conflicting aliases, exact predecessor and successor, and bounded recovery of an aborted group.",
       "wake": "A worker retains a candidate-ready wake across a no-candidate result. Three scheduler controls verify same-original replanning, coalescing, ownership of cleanup and refusal after withdrawal.",
-      "scope": "Component barriers cover both harmful interleavings. Two ordinary signed runs subsequently passed on a frozen binary with Store ef973a61, Service 228913b1 and the new sibling fixture. That binary predates the four lifecycle writers at 4a8b183c."
+      "scope": "The deterministic component barriers cover the private registry and scheduling interleavings. The separate signed two-Session schedule passed twice on a frozen pre-lifecycle build and twice on exact combined source 9bb17f0e."
     },
     "conversation_fixture": {
       "source": "274c4bf7867f7a372d59a07f4817dfcfb957b614",
@@ -1063,6 +1063,17 @@
                 0
               ]
             ]
+          },
+          "store_authority_busy": {
+            "count": 1,
+            "sibling_receipt_line": 16,
+            "occurrences": [
+              {
+                "line": 15,
+                "relative_to_sibling_receipt": "before",
+                "active_test": "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex"
+              }
+            ]
           }
         },
         {
@@ -1144,11 +1155,299 @@
                 0
               ]
             ]
+          },
+          "store_authority_busy": {
+            "count": 1,
+            "sibling_receipt_line": 14,
+            "occurrences": [
+              {
+                "line": 15,
+                "relative_to_sibling_receipt": "after",
+                "active_test": "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex"
+              }
+            ]
           }
+        },
+        {
+          "log": "lifecycle-signed-full.log",
+          "output_sha256": "daaf46139c5cb66f6ecae14ed5a7586b1821b9774c9412bb5dd134940dc0e8b0",
+          "scope": "complete ordinary signed/decoder target on exact combined source",
+          "source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+          "binary_sha256": "9ff9e8de8a9f8308455bd4d5529ed9c3613b70507ad74e52bdc509f9d4c67328",
+          "passed": 6,
+          "failed": 0,
+          "signed_cases": 4,
+          "decoder_controls": 2,
+          "duration_seconds": 21.94,
+          "pending_candidate_audio_refusals": 9,
+          "distinct_originals": true,
+          "distinct_owner_incarnations": true,
+          "fresh_decoded_counts": {
+            "a_private_during_b": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                40,
+                0
+              ]
+            ],
+            "a_public_after_resume": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "b_public_during_a": [
+              [
+                0,
+                41,
+                41
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                41,
+                41,
+                0
+              ]
+            ],
+            "b_public_while_a_waits": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ]
+          },
+          "store_authority_busy": {
+            "count": 1,
+            "sibling_receipt_line": 16,
+            "occurrences": [
+              {
+                "line": 17,
+                "relative_to_sibling_receipt": "after",
+                "active_test": "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex"
+              }
+            ]
+          },
+          "single_session_rust_observer_gap_us": 56224,
+          "single_session_rust_scene_reads": 4,
+          "single_session_sqlite_scene_reads": 0,
+          "held_signaling_decoded": [
+            [
+              0,
+              24,
+              24
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              24,
+              24,
+              0
+            ]
+          ],
+          "sqlite_comparator": {
+            "committed_legacy_begins": 0,
+            "committed_legacy_route_selections": 0,
+            "committed_prepared_begins": 1,
+            "committed_projected_route_counts": [
+              6
+            ]
+          },
+          "withdrawn_candidate_publication": false,
+          "single_session_submit_to_observed_physical_publication_us": 55804
+        },
+        {
+          "log": "lifecycle-signed-repeat.log",
+          "output_sha256": "477cb727ae3ff7b3bfe9305059f3a6d55ee48165a99f23ac1361a30675c3c327",
+          "scope": "complete ordinary signed/decoder target on exact combined source",
+          "source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+          "binary_sha256": "9ff9e8de8a9f8308455bd4d5529ed9c3613b70507ad74e52bdc509f9d4c67328",
+          "passed": 6,
+          "failed": 0,
+          "signed_cases": 4,
+          "decoder_controls": 2,
+          "duration_seconds": 21.74,
+          "pending_candidate_audio_refusals": 9,
+          "distinct_originals": true,
+          "distinct_owner_incarnations": true,
+          "fresh_decoded_counts": {
+            "a_private_during_b": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                36,
+                0
+              ]
+            ],
+            "a_public_after_resume": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "b_public_during_a": [
+              [
+                0,
+                42,
+                42
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                42,
+                42,
+                0
+              ]
+            ],
+            "b_public_while_a_waits": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ]
+          },
+          "store_authority_busy": {
+            "count": 1,
+            "sibling_receipt_line": 17,
+            "occurrences": [
+              {
+                "line": 8,
+                "relative_to_sibling_receipt": "before",
+                "active_test": "co_r025_native_session_owner_handoff"
+              }
+            ]
+          },
+          "single_session_rust_observer_gap_us": 40686,
+          "single_session_rust_scene_reads": 4,
+          "single_session_sqlite_scene_reads": 0,
+          "held_signaling_decoded": [
+            [
+              0,
+              25,
+              25
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              25,
+              25,
+              0
+            ]
+          ],
+          "sqlite_comparator": {
+            "committed_legacy_begins": 0,
+            "committed_legacy_route_selections": 0,
+            "committed_prepared_begins": 1,
+            "committed_projected_route_counts": [
+              6
+            ]
+          },
+          "withdrawn_candidate_publication": false,
+          "single_session_submit_to_observed_physical_publication_us": 70609
         }
       ],
       "observed": "Two Sessions share one Conversation. With A still Accepted and its candidate lacking duplex, B recovered its own original and published, decoding fresh audio on its four public routes. A resumed its original when duplex became available. Both originals reached Completed with one effect at attempt one.",
-      "limit": "This signed test controls candidate duplex in one Session. It does not force the internal CAS collision or the readiness-wake retirement instant. Those remain separate component checks."
+      "limit": "This signed test controls candidate duplex in one Session. It does not force the internal CAS collision or the readiness-wake retirement instant. Those remain separate component checks.",
+      "exact_build": {
+        "source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+        "binary_sha256": "9ff9e8de8a9f8308455bd4d5529ed9c3613b70507ad74e52bdc509f9d4c67328",
+        "identity_sha256": "6061114a1319cbd4794d5f4637d153fc89682604f280299558c3f9c43d7d0294",
+        "package_features": {
+          "connect-orchestration": [],
+          "connect-client": [],
+          "connect-installation-conformance": [],
+          "connect-store": [],
+          "connect-service": [],
+          "connect-server": [
+            "cli",
+            "default"
+          ]
+        },
+        "test_inventory": [
+          "co_r025_legacy_scene_planner_positive_control",
+          "co_r025_native_session_owner_handoff",
+          "co_r026_candidate_revocation_refuses_publication",
+          "pcmu::alaw_transport_markers_reject_the_other_speakers_and_both_silences",
+          "pcmu::captured_marker_rejects_another_frequency_and_silence",
+          "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex"
+        ]
+      },
+      "store_diagnostic": "Each of the two earlier frozen runs and two exact combined runs logged one Store authority-busy refusal. The generic Rust call site does not identify the contended owner or establish a decoded media stall. Each result records test context and order relative to the sibling receipt."
     },
     "reducer_recheck": {
       "source": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",

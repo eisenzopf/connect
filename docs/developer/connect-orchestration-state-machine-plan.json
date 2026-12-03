@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 42,
+  "revision": 43,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "198cfd2655d0fe423bc1c1938311ab16c3a9f76ae30e10bb5601026fe5a124c3",
+  "html_sha256": "db7171dc73d2f5e5b5bc46972cafd8302ae0935e2c928cc89f1844a5bc7305a2",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8724,6 +8724,22 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "output_sha256": "389bec7b24b0e1dbbc1f0cfb721d24526a4486e1539fe6ddf6d56a8bc6101075",
             "observed": "The same frozen ordinary binary passed all four signed tests again. Each original completed once at attempt one. The receiver matrices and both owner-incarnation checks are in the linked receipt."
+          },
+          {
+            "id": "COS03-9bb17f0e-sibling-signed-full",
+            "outcome": "pass",
+            "source_identity": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "daaf46139c5cb66f6ecae14ed5a7586b1821b9774c9412bb5dd134940dc0e8b0",
+            "observed": "All four signed cases and both decoder controls passed on the exact ordinary binary in 21.94 s. While A lacked candidate duplex, B delivered 24 fresh markers on each eligible route. A later decoded 24 on each of its four public routes. Both originals completed at attempt one. The separate single-Session Observer gap was 56.224 ms."
+          },
+          {
+            "id": "COS03-9bb17f0e-sibling-signed-repeat",
+            "outcome": "pass",
+            "source_identity": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "477cb727ae3ff7b3bfe9305059f3a6d55ee48165a99f23ac1361a30675c3c327",
+            "observed": "All four signed cases and both decoder controls passed on the exact ordinary binary in 21.74 s. While A lacked candidate duplex, B delivered 24 fresh markers on each eligible route. A later decoded 24 on each of its four public routes. Both originals completed at attempt one. The separate single-Session Observer gap was 40.686 ms."
           }
         ],
         "causal_experiments": [
@@ -8827,7 +8843,7 @@
           ],
           "reference": "docs/developer/cos-03-progress.md"
         },
-        "next_action": "Repeat the signed sibling-Session test on the exact combined source including the lifecycle writers. Keep the signed duplex hold and deterministic CAS and wake controls independently attributed."
+        "next_action": "Use the signed two-Session fixture as a regression when qualifying sequential originals and additional profiles. Keep registry contention diagnostics distinct from decoder observations."
       },
       {
         "id": "COS-04-session-authority-fence",
@@ -8963,7 +8979,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Verify the ordinary signed and decoder controls on the exact combined build. The four additional lifecycle writers have passed the 104-case Store cohort.",
+        "next_action": "Qualify authority release or transfer between successive handoffs in one Session before enabling that scope more broadly.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9211,7 +9227,7 @@
           ],
           "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json"
         },
-        "next_action": "Confirm the signed sibling audio response on the exact combined executable. Video, additional adapters and another handoff within the same Session remain separate obligations.",
+        "next_action": "Qualify sequential handoffs and video receiver drain and retirement on their own signed profiles. The ordinary single and sibling native audio paths have passed on 9bb17f0e.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9482,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The ordinary signed sibling-Session fixture passed 4 of 4 twice on one frozen Mac executable. B published and decoded audio while A waited for duplex, then A resumed its original. That executable used Store ef973a61 and Service 228913b1. The subsequent four-writer lifecycle change at 4a8b183c passed 104 Store tests. All 16 reducer scenarios and both negative controls passed on 9bb17f0e. Signed verification on the exact combined product is pending. The full matrix stays paused.",
+  "implementation_status": "On the exact 9bb17f0e product, the complete local native target passed 6 of 6 twice, with four signed cases and two decoder controls. While A waited for duplex, B delivered 24 decoded markers on each eligible audio route. A resumed its original and also delivered 24 per route. The Store emitted one authority-busy diagnostic in each run. The five lifecycle journal writers have 104 passing Store checks. Sequential handoffs, video, selective notifications, broader rollout and 100,000-Session capacity remain open. The full matrix stays paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9513,7 +9529,7 @@
       "before": "Broader adapter migration, selective notifications and rollout.",
       "source": "46a88711e3d103243d84e7e977425d390d54f9c1",
       "evidence": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
-      "remaining": "COS-04 and COS-07A remain in progress. Concurrent Sessions, video, broader rollout, the 100,000-Session capacity target and the full matrix remain open.",
+      "remaining": "COS-04 and COS-07A remain in progress. One native two-Session schedule is verified. Sequential same-Session handoffs, video, broader rollout, 100,000-Session capacity and the full matrix remain open.",
       "main_merge": "759f8460357bd368df679615336860aff3ecfe60"
     },
     "integration_progress": {
@@ -9528,7 +9544,7 @@
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
       },
-      "as_of_main": "274c4bf7867f7a372d59a07f4817dfcfb957b614",
+      "as_of_main": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
       "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance."
     }
   }
