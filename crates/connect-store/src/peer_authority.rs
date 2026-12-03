@@ -7,7 +7,8 @@ use connect_protocol::{transitions::OperationAction, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
-#[cfg(feature = "test-support")]
+pub(crate) use connection_media::EstablishedSipPeer;
+pub(crate) use connection_media::NativeInstalledHandoffSeal;
 pub(crate) use connection_media::OwnerSealFacts;
 pub(crate) use connection_media::consultation_sip::SipSnapshot;
 pub(crate) use connection_media::EstablishedSipPeer;
@@ -36,8 +37,6 @@ mod native_streams;
 #[cfg(feature = "test-support")]
 pub(crate) mod read_wait;
 pub(crate) use connection_media::CutRoutes;
-#[cfg(feature = "test-support")]
-pub use connection_media::{NativeSessionOwner, NativeSessionReservation};
 pub use connection_media::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,

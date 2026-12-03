@@ -212,8 +212,8 @@ async fn stalled_session_owner_does_not_block_handoff_in_sibling_session() {
         owners
             .scoped_owner(
                 "tenant-1",
+                "conversation-1",
                 super::ControlScope::Session {
-                    conversation: "conversation-1".into(),
                     session: id.into(),
                     incarnation: "live".into(),
                 },

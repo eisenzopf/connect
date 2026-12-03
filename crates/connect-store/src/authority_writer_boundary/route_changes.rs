@@ -28,6 +28,14 @@ impl State {
                     FunctionFlags::SQLITE_UTF8,
                     move |context| {
                         let relation: String = context.get(0)?;
+                        if relation.starts_with("owner-")
+                            && state
+                                .registry
+                                .upgrade()
+                                .is_some_and(|r| r.session_owners.is_empty())
+                        {
+                            return Ok(1);
+                        }
                         let id: String = context.get(1)?;
                         let subject: Option<String> = context.get(2)?;
                         let key = if arity == 5 {
@@ -96,7 +104,7 @@ impl State {
         owner_required(accepted)
     }
 
-    pub(super) fn before_commit(&self) -> bool {
+    pub(crate) fn before_commit(&self) -> bool {
         let Ok(mut slot) = self.slot.lock() else {
             return true;
         };
@@ -110,9 +118,12 @@ impl State {
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
-        #[cfg(feature = "test-support")]
-        if let Some(owner) = registry.session_owner.load().as_deref() {
-            if owner.revoke_if_changed(&changes).is_err() { return true; }
+        if registry
+            .session_owners
+            .suspend_affected(&changes, &mut slot.owner_suspended)
+            .is_err()
+        {
+            return true;
         }
         // No SQL, file admission, or route revalidation runs from commit_hook.
         // A failed or uncertain commit leaves exact affected epochs suspended

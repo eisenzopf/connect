@@ -26,6 +26,21 @@ file. Invalid/expired signing material is refused before installation recovery o
 binding. The signing-key deadline closes the endpoint and owned peers and marks
 the intake failed; changing keys requires an explicitly configured restart.
 
+### Native Session handoff ownership
+
+Set `native_session_observe_owner = true` in the protected server TOML to enroll
+new eligible consultations. The default is `false`. The first profile covers a
+direct, signed Session-scoped handoff with the outgoing speaker becoming an
+Observer. All three physical connections must use native QUIC and have negotiated
+only mono PCMU audio at 8 kHz. The private consultation must have decoded audio.
+
+The Rust Session owner selects and fences the media route. SQLite binds the
+original operation to its owner incarnation at admission and records its effect
+and outcome. A retry uses that original. The public signed SDK command and the
+existing [HTTP operation recovery interface](../../contracts/openapi-operations.json)
+retain their existing representations. A participant cannot enable this deployment
+option through an SDK request. Other profiles follow their existing control paths.
+
 The trusted Rust process owner can now call
 `RunningCanonicalServer::reload_tls_certificates().await` to load certificate
 material from the original configured paths. TLS config clones used by canonical

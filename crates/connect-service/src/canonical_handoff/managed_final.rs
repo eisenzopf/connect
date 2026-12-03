@@ -1,4 +1,5 @@
 //! One original Handoff lease/token; final grants never span cold preparation.
+mod publication;
 use super::*;
 use crate::canonical_media::{
     final_post::{ObservationCustody, ObservedCut, PostCustody},
@@ -300,8 +301,8 @@ impl Runtime {
                 Err(error) => return Err(error),
             }
         };
-        let pilot = lease.has_prepared_writer_scopes();
-        let until_epoch = if pilot {
+        let prepared_writer = lease.has_prepared_writer_scopes();
+        let until_epoch = if prepared_writer {
             until_epoch.min(proof_expires_at)
         } else {
             until_epoch
@@ -311,6 +312,10 @@ impl Runtime {
             .prepare_staged_managed_cut(facts)
             .await
             .map_err(plan_error)?;
+        let mut publication = lease
+            .session_owner_reservation()
+            .map(|owner| publication::Publication::prepare(&lease, owner, &plan, until))
+            .transpose()?;
         pilot_mark("adapter_prepared");
         let mut turn_resources: Option<FinalTurnResources> = None;
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
@@ -408,7 +413,7 @@ impl Runtime {
                     })
                     .await?
                 } else {
-                    let read = if pilot {
+                    let read = if prepared_writer {
                         None
                     } else {
                         phase = "pre-begin-scene-read";
@@ -449,7 +454,7 @@ impl Runtime {
                                 &wait,
                                 issue,
                             )?,
-                            None => store.try_begin_prepared_native_handoff_pilot(
+                            None => store.try_begin_prepared_native_handoff(
                                 &lease,
                                 until_epoch,
                                 &wait,
@@ -550,6 +555,13 @@ impl Runtime {
                 phase = "final-role-grant";
                 let authority = i.current(&scope).map_err(plan_error)?;
                 phase = "core-managed-cut";
+                if let Some(publication) = &mut publication {
+                    publication.authorize(
+                        binding,
+                        authority.incoming_may_send_audio && authority.outgoing_may_receive_audio,
+                        i.read.current() && !cancel.is_cancelled(),
+                    )?;
+                }
                 let mut commit = || {
                     pilot_mark("physical_enter");
                     pilot_scope("physical_cut", || self.core.try_commit_prepared_managed_cut(
@@ -568,12 +580,13 @@ impl Runtime {
                         },
                     ))
                 };
-                #[cfg(feature = "test-support")]
                 let physical = if let Some(reservation) = lease.session_owner_reservation() {
-                    let published = |result: &ManagedCutAttempt| matches!(
-                        result,
-                        ManagedCutAttempt::Published(ManagedCutPublished::Handoff { .. })
-                    );
+                    let published = |result: &ManagedCutAttempt| {
+                        matches!(
+                            result,
+                            ManagedCutAttempt::Published(ManagedCutPublished::Handoff { .. })
+                        )
+                    };
                     let result = reservation.with_cut(commit, published)?;
                     if published(&result) {
                         pilot_mark("rust_session_owner_published");
@@ -582,8 +595,6 @@ impl Runtime {
                 } else {
                     commit()
                 };
-                #[cfg(not(feature = "test-support"))]
-                let physical = commit();
                 let result = match physical {
                     ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
                     ManagedCutAttempt::Published(ManagedCutPublished::Handoff {

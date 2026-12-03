@@ -62,6 +62,7 @@ pub struct CanonicalRuntimeSnapshot {
     pub replacement_preparations: usize,
 }
 pub(crate) struct Runtime {
+    pub(crate) native_session_observe_owner: bool,
     #[cfg(feature = "test-support")]
     pub(crate) session_update_pilot: std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
@@ -268,11 +269,13 @@ impl Runtime {
         Self::with_control_owners(
             store,
             Arc::new(crate::orchestration_owner::ControlOwners::default()),
+            false,
         )
     }
     pub(crate) fn with_control_owners(
         store: Arc<connect_store::Store>,
         control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+        native_session_observe_owner: bool,
     ) -> Result<Arc<Self>> {
         let limits = store.limits();
         if limits.participants > 256 || limits.connections > 512 {
@@ -352,6 +355,7 @@ impl Runtime {
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {
+            native_session_observe_owner,
             #[cfg(feature = "test-support")]
             session_update_pilot: std::sync::OnceLock::new(),
             control_owners,

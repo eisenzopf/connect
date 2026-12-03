@@ -52,6 +52,7 @@ impl Harness {
             webtransport: None,
             websocket: None,
             session_reconnect_grace_seconds: 30,
+            native_session_observe_owner: false,
             bind: old.bind,
             database: old.database,
             certificate: old.certificate,

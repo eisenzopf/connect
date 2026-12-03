@@ -1,0 +1,227 @@
+//! Independent public SDK receivers sample actual PCMU, including while control is held.
+use super::{decode_ulaw, sequence, Duration, Instant, Value};
+use connect_client::canonical::{PrivateNativeAudio, PublicNativeAudio};
+use serde_json::json;
+use std::{collections::BTreeSet, future::Future};
+
+pub(super) enum Audio {
+    Public(PublicNativeAudio),
+    Private(PrivateNativeAudio),
+}
+impl Audio {
+    fn send(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Public(peer) => peer.send_pcmu(bytes),
+            Self::Private(peer) => peer.send_pcmu(bytes),
+        }
+        .unwrap();
+    }
+    async fn receive(&mut self) -> connect_client::Result<Vec<u8>> {
+        match self {
+            Self::Public(peer) => peer.receive_pcmu().await,
+            Self::Private(peer) => peer.receive_pcmu().await,
+        }
+    }
+}
+
+struct Decoded {
+    source: usize,
+    receiver: usize,
+    ordinal: usize,
+    time: Instant,
+}
+pub(super) struct Programme {
+    peers: [Audio; 3],
+    submitted: Vec<[Option<Instant>; 3]>,
+    cadence: tokio::time::Interval,
+    decoded: Vec<Decoded>,
+    started: Instant,
+    observer_revoked: bool,
+    observer_closed: bool,
+}
+pub(super) struct Window {
+    first: usize,
+    end: usize,
+    observed: std::ops::Range<usize>,
+    open: Instant,
+    close: Instant,
+}
+impl Programme {
+    pub(super) fn new(peers: [Audio; 3], started: Instant) -> Self {
+        sequence::calibrate();
+        let mut cadence = tokio::time::interval(Duration::from_millis(20));
+        cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Self {
+            peers,
+            submitted: Vec::new(),
+            cadence,
+            decoded: Vec::new(),
+            started,
+            observer_revoked: false,
+            observer_closed: false,
+        }
+    }
+    pub(super) fn withdraw_observer(&mut self) {
+        self.observer_revoked = true;
+    }
+    pub(super) fn mark(&self) -> (usize, usize, Instant) {
+        (self.submitted.len(), self.decoded.len(), Instant::now())
+    }
+    pub(super) fn since(&self, (first, start, open): (usize, usize, Instant)) -> Window {
+        Window {
+            first,
+            end: self.submitted.len(),
+            observed: start..self.decoded.len(),
+            open,
+            close: Instant::now(),
+        }
+    }
+    pub(super) fn private_pair_decoded(&self, window: &Window) -> bool {
+        let counts = self.routes(window);
+        counts[1][2] > 0 && counts[2][1] > 0
+    }
+    pub(super) fn check_private_audience(&self, window: &Window) {
+        let counts = self.routes(window);
+        for (source, row) in counts.iter().enumerate() {
+            for (receiver, count) in row.iter().enumerate() {
+                if !matches!((source, receiver), (1, 2) | (2, 1)) {
+                    assert_eq!(*count, 0, "a private packet crossed its audience");
+                }
+            }
+        }
+    }
+    pub(super) async fn during<F: Future>(&mut self, control: F) -> F::Output {
+        tokio::pin!(control);
+        loop {
+            let [retained, outgoing, candidate] = &mut self.peers;
+            let (receiver, data) = tokio::select! {
+                result=&mut control=>return result,
+                _=self.cadence.tick()=>{
+                    let mut submitted=[None;3];
+                    for (source,peer) in self.peers.iter_mut().enumerate(){
+                        if source != 1 || !self.observer_revoked {
+                            let bytes=sequence::payload(source,self.submitted.len());
+                            submitted[source]=Some(Instant::now());
+                            peer.send(&bytes);
+                        }
+                    }
+                    self.submitted.push(submitted);
+                    continue;
+                }
+                bytes=retained.receive()=>(0,bytes),
+                bytes=outgoing.receive(), if !self.observer_closed=>(1,bytes),
+                bytes=candidate.receive()=>(2,bytes),
+            };
+            let time = Instant::now();
+            let data = match data {
+                Err(
+                    connect_client::ClientError::Transport
+                    | connect_client::ClientError::MediaEnded
+                    | connect_client::ClientError::Authentication,
+                ) if receiver == 1 && self.observer_revoked => {
+                    self.observer_closed = true;
+                    continue;
+                }
+                other => other.unwrap(),
+            };
+            let frame: [u8; sequence::SAMPLES] = data.try_into().expect("one native PCMU quantum");
+            let pcm = frame.map(|sample| decode_ulaw(sample) as f32);
+            for source in 0..3 {
+                if let Some(ordinal) = sequence::ordinal(&pcm, source) {
+                    assert!(
+                        ordinal < self.submitted.len(),
+                        "received an unsubmitted sequence {source}/{ordinal}"
+                    );
+                    self.decoded.push(Decoded {
+                        source,
+                        receiver,
+                        ordinal,
+                        time,
+                    });
+                }
+            }
+        }
+    }
+    pub(super) async fn range(&mut self, duration: Duration) -> Window {
+        let first = self.submitted.len();
+        let start = self.decoded.len();
+        let open = Instant::now();
+        self.during(tokio::time::sleep(duration)).await;
+        Window {
+            first,
+            end: self.submitted.len(),
+            observed: start..self.decoded.len(),
+            open,
+            close: Instant::now(),
+        }
+    }
+    pub(super) fn routes(&self, window: &Window) -> [[usize; 3]; 3] {
+        let mut distinct: [[BTreeSet<usize>; 3]; 3] = Default::default();
+        for decoded in &self.decoded[window.observed.clone()] {
+            if (window.first..window.end).contains(&decoded.ordinal) {
+                distinct[decoded.source][decoded.receiver].insert(decoded.ordinal);
+            }
+        }
+        distinct.map(|row| row.map(|s| s.len()))
+    }
+    pub(super) fn require_routes(&self, stage: &str, window: &Window, expected: &[(usize, usize)]) {
+        let counts = self.routes(window);
+        for (source, row) in counts.iter().enumerate() {
+            for (receiver, count) in row.iter().enumerate() {
+                if expected.contains(&(source, receiver)) {
+                    assert!(
+                        *count > 10,
+                        "{stage}: expected decoded fresh route {source}→{receiver}, observed {counts:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        *count, 0,
+                        "{stage}: forbidden decoded route {source}→{receiver}, observed {counts:?}"
+                    );
+                }
+            }
+        }
+    }
+    pub(super) fn receipt(&self, name: &str, window: &Window) -> Value {
+        json!({"stage":name,"begin_us":window.open.duration_since(self.started).as_micros(),
+            "end_us":window.close.duration_since(self.started).as_micros(),"first_source_quantum":window.first,
+            "end_source_quantum_exclusive":window.end,"distinct_decoded_by_source_and_receiver":self.routes(window)})
+    }
+    pub(super) fn observer_gap(&self, at: Instant) -> Value {
+        let mut last_before = None;
+        let mut first_after = None;
+        let mut distinct = BTreeSet::new();
+        for observation in self
+            .decoded
+            .iter()
+            .filter(|o| o.source == 2 && o.receiver == 1)
+        {
+            if !distinct.insert(observation.ordinal) {
+                continue;
+            }
+            if observation.time < at {
+                last_before = Some(observation);
+            }
+            let sent = self.submitted[observation.ordinal][2].unwrap();
+            if sent > at {
+                first_after.get_or_insert(observation);
+            }
+        }
+        let pre = last_before.expect("Observer decoded incoming before publication");
+        let post =
+            first_after.expect("Observer decoded a fresh incoming sample sent after publication");
+        let micros = |when: Instant| when.duration_since(self.started).as_micros();
+        json!({"last_ordinal_before":pre.ordinal,"last_receive_before_us":micros(pre.time),
+            "first_fresh_ordinal_after":post.ordinal,"first_fresh_send_after_us":micros(self.submitted[post.ordinal][2].unwrap()),
+            "first_fresh_receive_after_us":micros(post.time),"decoded_gap_us":post.time.duration_since(pre.time).as_micros()})
+    }
+    pub(super) async fn shutdown(self) {
+        for peer in self.peers {
+            match peer {
+                Audio::Public(p) => p.shutdown().await,
+                Audio::Private(p) => p.shutdown().await,
+            }
+            .unwrap();
+        }
+    }
+}

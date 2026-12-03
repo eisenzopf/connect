@@ -79,6 +79,7 @@ pub(super) async fn setup(connector: &str, account_reference: &str) -> Setup {
         provider_messages: None,
         limits: old.limits,
         session_reconnect_grace_seconds: 30,
+        native_session_observe_owner: false,
     };
     let server = RunningCanonicalServer::start(config.clone()).await.unwrap();
     let mut admin = ApplicationClient::open(http(&server, &operator.credential))

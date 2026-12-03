@@ -22,14 +22,11 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 mod route_changes;
-#[cfg(feature = "test-support")]
 mod session_owner_changes;
-#[cfg(feature = "test-support")]
+mod session_owner_commit;
 pub(crate) use session_owner_changes::install_session_owner_triggers;
-#[cfg(feature="test-support")]
-pub(crate) mod session_owner_primaries;
-mod sip_route_changes;
 pub(crate) mod schema;
+mod sip_route_changes;
 
 pub(crate) const FUNCTION: &str = "connect_store_writer_guard_v1";
 pub(crate) const MESSAGE_BIRTH_FUNCTION: &str = "connect_store_message_birth_v1";
@@ -68,6 +65,8 @@ struct Slot {
     established_changes: BTreeSet<established::Key>,
     established_insert_changes: BTreeSet<established::Key>,
     established_suspended: Vec<Arc<established::Route>>,
+    owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
+    owner_tokens: std::collections::BTreeMap<established::Key, i64>,
 }
 
 /// One state for the sole primary SQL connection, never packet observers.
@@ -155,6 +154,7 @@ impl State {
         self.register_phase_ledger(connection)?;
         self.register_history_retention(connection)?;
         self.register_established_changes(connection)?;
+        self.register_owner_receipts(connection)?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
@@ -466,24 +466,47 @@ impl Unit {
                 registry.invalidate_all();
             }
         }
-        let (proofs, phase, owner, established) = if let Ok(mut slot) = self.state.slot.lock() {
-            slot.failed |= !clean
-                || slot.birth.is_some()
-                || slot.phase_ledger.is_some()
-                || slot.history.is_some();
-            slot.birth = None;
-            slot.history = None;
-            let phase = slot.phase_ledger.take();
-            let owner = slot.owner.take();
-            slot.established_changes.clear();
-            slot.established_insert_changes.clear();
-            let established = std::mem::take(&mut slot.established_suspended);
-            slot.connection = 0;
-            slot.active = false;
-            (std::mem::take(&mut slot.proofs), phase, owner, established)
-        } else {
-            (Vec::new(), None, None, Vec::new())
-        };
+        let (proofs, phase, owner, established, owners, tokens) =
+            if let Ok(mut slot) = self.state.slot.lock() {
+                slot.failed |= !clean
+                    || slot.birth.is_some()
+                    || slot.phase_ledger.is_some()
+                    || slot.history.is_some();
+                slot.birth = None;
+                slot.history = None;
+                let phase = slot.phase_ledger.take();
+                let owner = slot.owner.take();
+                slot.established_changes.clear();
+                slot.established_insert_changes.clear();
+                let established = std::mem::take(&mut slot.established_suspended);
+                slot.connection = 0;
+                slot.active = false;
+                (
+                    std::mem::take(&mut slot.proofs),
+                    phase,
+                    owner,
+                    established,
+                    std::mem::take(&mut slot.owner_suspended),
+                    std::mem::take(&mut slot.owner_tokens),
+                )
+            } else {
+                (
+                    Vec::new(),
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Default::default(),
+                )
+            };
+        if !tokens.is_empty() || !owners.is_empty() {
+            let committed = clean
+                .then(|| session_owner_commit::take_committed(connection, &tokens))
+                .and_then(Result::ok);
+            for session in owners {
+                session.resolve_writer(committed.as_ref());
+            }
+        }
         // Reconcile exact facts while the original writer and sole SQL Unit
         // still own custody. No callback runs on a packet executor.
         for route in established {

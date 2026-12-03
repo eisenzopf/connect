@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
     relation: String,
     id: String,
@@ -15,7 +15,10 @@ pub(crate) struct Key {
     format: Option<(String, Option<String>)>,
 }
 impl Key {
-    #[cfg(feature = "test-support")]
+    pub(crate) fn movement_session(&self) -> Option<&str> {
+        (self.relation == "owner-move").then_some(&self.id)
+    }
+
     pub(crate) fn owner_move(&self, session: &str) -> Option<&str> {
         (self.relation == "owner-move" && self.id == session).then_some(self.subject.as_deref()).flatten()
     }

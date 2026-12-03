@@ -1,0 +1,367 @@
+//! Signed native Session/Observe through the production listener and public Rust SDK.
+//! Run this package by itself so server dev-dependency features cannot unify into it.
+#![allow(clippy::unwrap_used)]
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use connect_client::{
+    canonical::{CanonicalClient, CanonicalClientConfig, CommandScope},
+    sdk::{self, Client, HandoffInput, HandoffRole, MutationOptions, Outgoing, RequestOptions},
+    session_control::{Action, Request},
+    ClientConfig,
+};
+use connect_protocol::{
+    connection_control::OfferIntent,
+    provisioning::*,
+    transitions::{
+        HoldTreatment, OperationAction, OperationState, TransitionCommand, TransitionIntent,
+    },
+};
+use connect_server::{
+    canonical::{CanonicalServerConfig, RunningCanonicalServer},
+    cli::init,
+    config::ServerConfig,
+};
+use connect_store::Scope;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[path = "../../connect-server/tests/support/canonical_listener_fixture.rs"]
+mod listener;
+use listener::{signing, Fixture};
+#[path = "../../connect-server/tests/support/canonical_native_connections/identities.rs"]
+mod identities;
+#[allow(dead_code)]
+#[path = "../../connect-server/tests/support/canonical_pcmu_marker.rs"]
+mod pcmu;
+use pcmu::decode_ulaw;
+#[path = "orchestration_qualification/audio.rs"]
+mod audio;
+#[path = "../../connect-server/tests/support/native_pcmu_sequence.rs"]
+mod sequence;
+use audio::{Audio, Programme};
+#[path = "orchestration_qualification/planner.rs"]
+mod planner;
+#[path = "orchestration_qualification/setup.rs"]
+mod setup;
+
+const SID: &str = "native-session";
+const CONSULT: &str = "qualification-consult";
+const HANDOFF: &str = "qualification-handoff";
+const CONNECTIONS: [&str; 3] = ["retained", "outgoing", "candidate"];
+fn options() -> RequestOptions {
+    RequestOptions::new(Duration::from_secs(20)).unwrap()
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_native_session_owner_handoff() {
+    signed_handoff(Cohort::Rust).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_legacy_scene_planner_positive_control() {
+    signed_handoff(Cohort::Sqlite).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r026_candidate_revocation_refuses_publication() {
+    signed_handoff(Cohort::RevokeCandidate).await
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cohort {
+    Rust,
+    Sqlite,
+    RevokeCandidate,
+}
+async fn signed_handoff(cohort: Cohort) {
+    let rust_owner = cohort != Cohort::Sqlite;
+    let planners = planner::observe();
+    let f = Fixture::with_native_handoff_profile(rust_owner).await;
+    let stamp = Instant::now();
+    let setup::Consultation {
+        conversation,
+        control_config,
+        owner,
+        incoming_control,
+        candidate,
+        outgoing_pid,
+        incoming_pid,
+        original,
+        offer_record,
+        credential,
+        admin,
+        mut programme,
+    } = setup::open(&f, stamp).await;
+    let cid = &conversation;
+    let private = CONNECTIONS[2];
+    let client = Client::connect(control_config.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let parent=client.restore(json!({"schema":"connect-operation-reference/1","operation_id":CONSULT,"command":"session.consult","scope":{"conversation_id":cid,"session_id":SID,"connection_id":CONNECTIONS[1]},"continuation":{"kind":"consultation","retained_connection_id":CONNECTIONS[0],"record_id":original.as_str()}}),client.operation_kinds().session_consult).unwrap();
+    let session = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SID.parse().unwrap());
+    // An application can see consultation completion and its own decoded media.
+    // Never wait for the server's private owner installation before handing off.
+    let mark = programme.mark();
+    let completed = programme.during(parent.wait(options())).await.unwrap();
+    assert_eq!(
+        completed.snapshot.record_id.as_ref().unwrap().as_str(),
+        original.as_str()
+    );
+    let committed = programme.mark();
+    let cutoff = Instant::now() + Duration::from_secs(4);
+    let prepared = loop {
+        let observed = programme.since(mark);
+        programme.check_private_audience(&programme.since(committed));
+        if programme.private_pair_decoded(&observed) {
+            break observed;
+        }
+        assert!(
+            Instant::now() < cutoff,
+            "no decoded private pair after consultation completed"
+        );
+        programme.range(Duration::from_millis(10)).await;
+    };
+    let input = HandoffInput {
+        via: CONNECTIONS[1].parse().unwrap(),
+        from_participant: outgoing_pid.parse().unwrap(),
+        to: incoming_pid.parse().unwrap(),
+        retain: CONNECTIONS[0].parse().unwrap(),
+        outgoing: Outgoing::Observe,
+        role: HandoffRole::Session,
+        expected_topology_revision: completed.value.topology.topology_revision,
+        candidate: Some(private.parse().unwrap()),
+        consultation: Some(parent.reference()),
+    };
+    let mutation = MutationOptions {
+        operation_id: HANDOFF.parse().unwrap(),
+        request: options(),
+        extensions: Some(BTreeMap::from([("policy_ref".into(), json!(offer_record))])),
+    };
+    if cohort == Cohort::RevokeCandidate {
+        // This negative explicitly targets an already-installed authority. The
+        // ordinary client in the positive cohort never waits for this internal fact.
+        let live = programme
+            .during(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Ok(live) = f.server.store.native_session_owner(SID) {
+                            return live;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("candidate authority must have been installed before withdrawal")
+            })
+            .await;
+        let revoked = f
+            .server
+            .store
+            .authenticate(&candidate.credential)
+            .unwrap()
+            .credential_id;
+        assert_ne!(revoked, credential);
+        f.server.store.revoke(&admin, &revoked).unwrap();
+        let refused = match session.handoff(input, mutation).await {
+            Err(e) => e,
+            Ok(op) => match op.wait(options()).await {
+                Ok(_) => panic!("revoked candidate published"),
+                Err(e) => e,
+            },
+        };
+        let reason = match refused.certainty {
+            sdk::Certainty::Refused => {
+                let problem = refused.problem.expect("canonical refusal");
+                assert_eq!(problem.code, 403);
+                problem.reason
+            }
+            sdk::Certainty::Recorded => {
+                let observation = refused.observation.expect("recorded refusal");
+                assert_eq!(observation.state, sdk::OperationState::Failed);
+                let reason = observation.problem.expect("operation problem");
+                assert_eq!(reason["code"], "forbidden");
+                reason["code"].as_str().unwrap().to_owned()
+            }
+            state => {
+                panic!("withdrawal must cause a definite authorization refusal, observed {state:?}")
+            }
+        };
+        assert!(
+            !live.published(),
+            "revoked candidate must never own the public route"
+        );
+        println!(
+            "native-revocation-receipt {}",
+            json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
+        );
+        client.close(options()).await.unwrap();
+        owner.shutdown().await.unwrap();
+        incoming_control.shutdown().await.unwrap();
+        programme.shutdown().await;
+        f.server.shutdown().await.unwrap();
+        return;
+    }
+    let submit = Instant::now();
+    let ((reference, submission_reply, submitter_closed), publication) = programme
+        .during(async {
+            tokio::join!(
+                async {
+                    let op = session.handoff(input, mutation).await.unwrap();
+                    let submission_reply = Instant::now();
+                    let reference = op.reference_json();
+                    drop(op);
+                    // Lose the submitting control connection after admission.
+                    // All three signed media connections stay independent.
+                    client.close(options()).await.unwrap();
+                    (reference, submission_reply, Instant::now())
+                },
+                async {
+                    if !rust_owner {
+                        return None;
+                    }
+                    tokio::time::timeout(Duration::from_secs(20), async {
+                        loop {
+                            if let Ok(live) = f.server.store.native_session_owner(SID) {
+                                if live.published() {
+                                    return Some((Instant::now(), live));
+                                }
+                            }
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    })
+                    .await
+                    .expect("live Session owner never observed publication")
+                }
+            )
+        })
+        .await;
+    // No separate SDK status request has been made for the handoff. In the
+    // owner cohort we have already independently witnessed publication.
+    let recovery_started = Instant::now();
+    let record = programme
+        .during(async {
+            let fresh = Client::connect(control_config.clone(), "tnt_default".parse().unwrap())
+                .await
+                .unwrap();
+            let original = fresh
+                .restore(reference, fresh.operation_kinds().session_handoff)
+                .unwrap();
+            let restored = original.wait(options()).await.unwrap();
+            let replayed = original.wait(options()).await.unwrap();
+            assert_eq!(restored.snapshot.record_id, replayed.snapshot.record_id);
+            assert_eq!(
+                restored.value.topology.topology_revision,
+                replayed.value.topology.topology_revision
+            );
+            assert!(
+                restored.value.topology.topology_revision.get()
+                    > completed.value.topology.topology_revision.get()
+            );
+            assert_eq!(
+                restored.value.topology.retained[0].id().as_str(),
+                CONNECTIONS[0]
+            );
+            assert_eq!(
+                restored.value.topology.admitted[0].id().as_str(),
+                CONNECTIONS[2]
+            );
+            fresh.close(options()).await.unwrap();
+            restored.snapshot.record_id.unwrap()
+        })
+        .await;
+    let (rust_scenes, sqlite_scenes) = planners.counts(record.as_str());
+    if !rust_owner {
+        assert!(
+            sqlite_scenes > 0,
+            "the SQLite comparator must execute the traced scene planner"
+        );
+        assert_eq!(rust_scenes, 0);
+        println!(
+            "native-planner-receipt {}",
+            json!({"original":record.as_str(),"sqlite_scene_reads":sqlite_scenes,"rust_scene_reads":rust_scenes})
+        );
+        owner.shutdown().await.unwrap();
+        incoming_control.shutdown().await.unwrap();
+        programme.shutdown().await;
+        f.server.shutdown().await.unwrap();
+        return;
+    }
+    assert!(
+        rust_scenes > 0,
+        "original never reached the Rust live scene planner"
+    );
+    assert_eq!(
+        sqlite_scenes, 0,
+        "warm original unexpectedly used SQL scene planning"
+    );
+    let (observed_publication, live) = publication.unwrap();
+    assert_eq!(live.session_id(), SID);
+    assert_eq!(live.tenant(), "tnt_default");
+    assert_eq!(live.presence_role(CONNECTIONS[1]), Some("observer"));
+    let post = programme.range(Duration::from_millis(500)).await;
+    programme.require_routes("public", &post, &[(0, 1), (0, 2), (2, 0), (2, 1)]);
+    let observer = programme.observer_gap(observed_publication);
+
+    let db = rusqlite::Connection::open(&f.config.database).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let sql = programme.range(Duration::from_millis(500)).await;
+    db.execute_batch("ROLLBACK").unwrap();
+    programme.require_routes(
+        "sqlite-writer-held",
+        &sql,
+        &[(0, 1), (0, 2), (2, 0), (2, 1)],
+    );
+    let held = listener::with_matching_media_writer(
+        &f,
+        cid,
+        tokio::time::Instant::now() + Duration::from_secs(3),
+        programme.range(Duration::from_millis(500)),
+    )
+    .await
+    .unwrap();
+    programme.require_routes(
+        "signaling-writer-held",
+        &held,
+        &[(0, 1), (0, 2), (2, 0), (2, 1)],
+    );
+
+    let journal = f
+        .server
+        .store
+        .execute_operation_action(
+            &credential,
+            OperationAction::Get {
+                operation_id: HANDOFF.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(journal.state, OperationState::Completed);
+    assert_eq!(journal.effects.len(), 1);
+    assert_eq!(journal.effects[0].attempt, 1);
+    assert_eq!(journal.record_id, record.as_str());
+    owner.shutdown().await.unwrap();
+    // Withdraw the former speaker's physical credential. Keep reading that
+    // receiver until it closes, and require zero fresh decoded samples there.
+    let observer_credential = f
+        .server
+        .store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
+    assert_ne!(observer_credential, credential);
+    f.server.store.revoke(&admin, &observer_credential).unwrap();
+    programme.withdraw_observer();
+    let revoked = programme.range(Duration::from_millis(500)).await;
+    programme.require_routes("observer-grant-revoked", &revoked, &[(0, 2), (2, 0)]);
+    println!(
+        "native-owner-receipt {}",
+        json!({"session":SID,"owner_incarnation":live.incarnation(),"original":record.as_str(),"attempt":1,"rust_scene_reads":rust_scenes,"sqlite_scene_reads":sqlite_scenes,
+        "physical_owner_publication_observed_us":observed_publication.duration_since(stamp).as_micros(),"sdk_submit_us":submit.duration_since(stamp).as_micros(),
+        "sdk_admission_reply_us":submission_reply.duration_since(stamp).as_micros(),"submitting_control_closed_us":submitter_closed.duration_since(stamp).as_micros(),"fresh_sdk_recovery_started_us":recovery_started.duration_since(stamp).as_micros(),
+        "continuing_observer":observer,"receiver_windows":[programme.receipt("private",&prepared),programme.receipt("public",&post),programme.receipt("sqlite-writer-held",&sql),programme.receipt("signaling-writer-held",&held),programme.receipt("observer-grant-revoked",&revoked)]})
+    );
+    incoming_control.shutdown().await.unwrap();
+    programme.shutdown().await;
+    f.server.shutdown().await.unwrap();
+}

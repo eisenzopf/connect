@@ -774,11 +774,10 @@ impl Control {
                 .any(|writer| intersects(&writer.scopes, scopes))
     }
 }
+mod session_owners;
+
 pub(crate) struct Registry {
-    #[cfg(feature = "test-support")]
-    pub(crate) session_owner: arc_swap::ArcSwapOption<crate::NativeSessionOwner>,
-    #[cfg(feature="test-support")]
-    pub(crate) owner_primaries: Arc<Mutex<crate::authority_writer_boundary::session_owner_primaries::Primaries>>,
+    pub(crate) session_owners: session_owners::Index,
     pub(crate) established: established::Index,
     control: Mutex<Control>,
     changed: Condvar,
@@ -807,10 +806,7 @@ impl Registry {
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
-            #[cfg(feature = "test-support")]
-            session_owner: Default::default(),
-            #[cfg(feature="test-support")]
-            owner_primaries: Default::default(),
+            session_owners: Default::default(),
             established: Default::default(),
             control: Mutex::new(Control {
                 slots: Vec::new(),
@@ -1118,7 +1114,20 @@ impl Registry {
             .name("connect-media-auth".into())
             .spawn(move || {
                 let _exit = WatcherExit(registry.clone());
+                let mut last_owner_reclaim = std::time::Instant::now();
                 while !registry.stopped() {
+                    if last_owner_reclaim.elapsed() >= Duration::from_secs(1) {
+                        if registry
+                            .session_owners
+                            .reclaim_expired(crate::now())
+                            .is_err()
+                        {
+                            registry.availability.stop();
+                            registry.invalidate_all();
+                            return;
+                        }
+                        last_owner_reclaim = std::time::Instant::now();
+                    }
                     #[cfg(feature = "test-support")]
                     let worker_pause = registry.take_worker_pause_for_test();
                     let slots = match registry.control.lock() {

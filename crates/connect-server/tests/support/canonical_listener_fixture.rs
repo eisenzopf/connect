@@ -75,6 +75,26 @@ impl Fixture {
     pub(super) async fn with_native_end_scope(algorithm: &str, connections: usize) -> Self {
         Self::with_scopes(algorithm, connections, true, true, true).await
     }
+    pub(super) async fn with_native_handoff_profile(rust_owner: bool) -> Self {
+        Self::with_mcp_config_in(
+            "EdDSA",
+            16,
+            true,
+            true,
+            true,
+            &[
+                "session.consult",
+                "session.handoff",
+                "session.consult.return",
+                "operation.cancel",
+            ],
+            None,
+            None,
+            false,
+            rust_owner,
+        )
+        .await
+    }
     pub(super) async fn with_ephemeral_native_end_scope(
         algorithm: &str,
         connections: usize,
@@ -89,6 +109,7 @@ impl Fixture {
             None,
             None,
             true,
+            false,
         )
         .await
     }
@@ -179,6 +200,7 @@ impl Fixture {
             }),
             Some(parent),
             false,
+            false,
         )
         .await
     }
@@ -201,6 +223,7 @@ impl Fixture {
             mcp,
             None,
             false,
+            false,
         )
         .await
     }
@@ -214,6 +237,7 @@ impl Fixture {
         mcp: Option<connect_server::config::McpConfig>,
         parent: Option<&Path>,
         ephemeral: bool,
+        native_session_observe_owner: bool,
     ) -> Self {
         let mut directory = tempfile::Builder::new();
         #[cfg(unix)]
@@ -249,6 +273,7 @@ impl Fixture {
             webtransport: None,
             websocket: None,
             session_reconnect_grace_seconds: 30,
+            native_session_observe_owner,
             bind: old.bind,
             database: old.database,
             certificate: old.certificate.clone(),

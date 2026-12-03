@@ -6,15 +6,16 @@ pub(crate) struct Sources {
     connections: BTreeMap<String, u64>,
     endpoints: BTreeMap<String, u64>,
     additional_readers: Vec<crate::AuthorityScope>,
+    pub(super) session_incarnation: Option<String>,
 }
-#[cfg(feature = "test-support")]
 impl Sources {
     pub(crate) fn from_session_owner(
         members: BTreeMap<String, (String, u64)>,
         connections: BTreeMap<String, u64>,
         endpoints: BTreeMap<String, u64>,
+        incarnation: &str,
     ) -> Self {
-        Self { members, connections, endpoints, additional_readers: Vec::new() }
+        Self { members, connections, endpoints, additional_readers: Vec::new(), session_incarnation: Some(incarnation.to_owned()) }
     }
 }
 pub(super) fn admission_readers(
@@ -23,7 +24,7 @@ pub(super) fn admission_readers(
     request: &TransitionRequest,
     store: &Store,
 ) -> Result<Vec<crate::AuthorityScope>> {
-    let sources = admission(c, actor, request, store)?;
+    let sources = admission_for_participant(c, actor, request, store)?;
     let mut readers = sources
         .members
         .values()
@@ -120,23 +121,27 @@ fn add_connection(
     sources.connections.insert(id.into(), gen);
     Ok(pid)
 }
+pub(super) fn admission_for_participant(
+    c: &Connection,
+    actor: &Actor,
+    r: &TransitionRequest,
+    store: &Store,
+) -> Result<Sources> {
+    if let Some(owner) = store.session_owner_at_admission(c, actor, r)? {
+        let admit = || owner.admit_sources(actor, r);
+        #[cfg(feature = "test-support")]
+        return crate::native_handoff_pilot_for_test::scope("rust_owner_signed_admission", admit);
+        #[cfg(not(feature = "test-support"))]
+        return admit();
+    }
+    admission(c, actor, r, store)
+}
 pub(super) fn admission(
     c: &Connection,
     actor: &Actor,
     r: &TransitionRequest,
     store: &Store,
 ) -> Result<Sources> {
-    #[cfg(feature = "test-support")]
-    if matches!(&r.intent, TransitionIntent::Handoff {
-        role_scope: RoleScope::Session,
-        outgoing: connect_protocol::transitions::OutgoingDisposition::Observe,
-        ..
-    }) && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
-        let owner = store.native_session_owner(&r.session_id)?;
-        return crate::native_handoff_pilot_for_test::scope(
-            "rust_owner_signed_admission", || owner.admit_sources(actor, r),
-        );
-    }
     crate::audience::require_original(
         c,
         actor,
@@ -168,6 +173,7 @@ pub(super) fn admission(
         connections: BTreeMap::new(),
         endpoints: BTreeMap::new(),
         additional_readers: vec![],
+        session_incarnation: None,
     };
     for id in [&actor.identity_id, &owner] {
         let m = crate::audience::member(c, id, &r.conversation_id, true)?;
@@ -558,6 +564,7 @@ fn return_admission(
         connections: BTreeMap::new(),
         endpoints: BTreeMap::new(),
         additional_readers: vec![],
+        session_incarnation: None,
     };
     let own = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true)?;
     let mut st=c.prepare("SELECT participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1").map_err(|_|Error::storage())?;

@@ -38,6 +38,9 @@ pub struct CanonicalServerConfig {
     /// Explicit bounded local WebRTC media; WSS alone remains control-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webrtc: Option<crate::canonical_webrtc::CanonicalWebRtcConfig>,
+    /// Enroll eligible direct, three-party native PCMU consultations in the Rust Session owner.
+    #[serde(default)]
+    pub native_session_observe_owner: bool,
     pub bind: SocketAddr,
     pub database: PathBuf,
     /// A private existing directory for a fresh loopback operator bootstrap.
@@ -412,7 +415,8 @@ impl RunningCanonicalServer {
         }
         let service = Service::with_runtime(store.clone(), runtime);
         service.install_canonical_assurance(config.user_assurance.clone())?;
-        service.install_canonical_runtime()?;
+        service
+            .install_canonical_runtime_with_session_owner(config.native_session_observe_owner)?;
         let media_diagnostics = service
             .canonical_runtime_media_diagnostics()
             .context("Canonical Core media diagnostics unavailable")?;

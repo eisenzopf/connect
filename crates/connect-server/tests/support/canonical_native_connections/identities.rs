@@ -62,6 +62,16 @@ pub(crate) fn party_with_scope_until(
     scope: Scope,
     expires_at: i64,
 ) -> CanonicalClientConfig {
+    provision_native_party(f, identity, index, capabilities, scope, expires_at).0
+}
+pub(crate) fn provision_native_party(
+    f: &Fixture,
+    identity: &str,
+    index: usize,
+    capabilities: Vec<String>,
+    scope: Scope,
+    expires_at: i64,
+) -> (CanonicalClientConfig, String) {
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
     let credential = f.server.store.issue(identity, scope, expires_at).unwrap();
     let mut config = f.client.clone();
@@ -103,7 +113,7 @@ pub(crate) fn party_with_scope_until(
             &admin,
             ProvisioningCommand::VerifyEndpoint {
                 operation_id: format!("native-party-verify-{index}"),
-                endpoint_id,
+                endpoint_id: endpoint_id.clone(),
                 expected_revision: 0,
                 evidence_ref: "local-designated-native-test".into(),
             },
@@ -131,5 +141,5 @@ pub(crate) fn party_with_scope_until(
             },
         )
         .unwrap();
-    config
+    (config, endpoint_id)
 }

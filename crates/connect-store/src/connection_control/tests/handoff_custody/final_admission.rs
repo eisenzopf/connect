@@ -171,7 +171,7 @@ fn pilot_begin_revalidates_one_scene_and_preserves_the_original_attempt() {
     let issued = std::cell::Cell::new(0);
     let (begin, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
         f.store
-            .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || {
+            .try_begin_prepared_native_handoff(&lease, until, &wait, || {
                 issued.set(issued.get() + 1);
                 Ok(())
             })
@@ -188,12 +188,13 @@ fn pilot_begin_revalidates_one_scene_and_preserves_the_original_attempt() {
     assert_eq!(record.state, OperationState::Unknown);
     assert_eq!(record.effects.len(), 1);
     assert_eq!(record.effects[0].attempt, 1);
-    assert!(f
-        .store
-        .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || {
-            panic!("an uncertain original cannot dispatch again")
-        })
-        .is_err());
+    assert!(
+        f.store
+            .try_begin_prepared_native_handoff(&lease, until, &wait, || {
+                panic!("an uncertain original cannot dispatch again")
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -210,12 +211,13 @@ fn pilot_prepared_scope_names_cannot_authorize_a_revoked_candidate() {
     f.store.revoke(&admin, &f.keys[2]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
-    assert!(f
-        .store
-        .try_begin_prepared_native_handoff_pilot(&lease, lease.expires_at(), &wait, || {
-            panic!("a stale preparation must never reach the first effect write")
-        })
-        .is_err());
+    assert!(
+        f.store
+            .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
+                panic!("a stale preparation must never reach the first effect write")
+            })
+            .is_err()
+    );
     assert_eq!(before, Store::inspect_snapshot(f.store.path()).unwrap());
 }
 
@@ -254,7 +256,7 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
         let (attempt, view) = if candidate {
             scope("candidate_begin", || {
                 f.store
-                    .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || Ok(()))
+                    .try_begin_prepared_native_handoff(&lease, until, &wait, || Ok(()))
             })
         } else {
             scope("current_begin", || {

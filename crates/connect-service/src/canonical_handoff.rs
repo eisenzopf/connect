@@ -25,8 +25,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-#[cfg(feature = "test-support")]
-fn session_observe(command: &TransitionCommand) -> bool {
+pub(super) fn session_observe(command: &TransitionCommand) -> bool {
     use connect_protocol::transitions::{RoleScope, TransitionIntent};
     matches!(
         &command.intent,
@@ -61,12 +60,12 @@ pub(crate) fn handoff_trial(command: &TransitionCommand) -> Option<HandoffTrial>
     }
 }
 
-fn pilot_mark(_name: &'static str) {
+pub(super) fn pilot_mark(_name: &'static str) {
     #[cfg(feature = "test-support")]
     connect_store::native_handoff_pilot_for_test::mark(_name);
 }
 
-fn pilot_scope<T>(_name: &'static str, body: impl FnOnce() -> T) -> T {
+pub(super) fn pilot_scope<T>(_name: &'static str, body: impl FnOnce() -> T) -> T {
     #[cfg(feature = "test-support")]
     {
         connect_store::native_handoff_pilot_for_test::scope(_name, body)
@@ -321,6 +320,7 @@ impl Runtime {
         command: &TransitionCommand,
         record: &str,
         previous: Option<AudioAudienceHandle>,
+        session_owner: Option<&Arc<connect_store::NativeSessionOwner>>,
         wait: &connect_store::AuthorityWait,
     ) -> Result<(
         connect_store::NativeHandoffRead,
@@ -328,20 +328,30 @@ impl Runtime {
         rvoip_core::AuthenticatedPrincipal,
     )> {
         let sid = SessionId::from_string(command.session_id.clone());
-        let sources = self
-            .media
-            .scene_origins(&command.session_id)
-            .map_err(denied)?;
-        let store = &self.media.store;
-        #[cfg(feature = "test-support")]
-        let session_owner = if handoff_trial(command) == Some(HandoffTrial::RustOwner) {
-            Some(store.native_session_owner(&command.session_id)?)
+        let sources = if let Some(owner) = session_owner {
+            let [a, b, c] = owner
+                .runtime_connection_ids()
+                .map(ConnectionId::from_string);
+            let [Some(first), Some(second), Some(third)] = self
+                .media
+                .private_route_entries(&command.session_id, [&a, &b, &c])
+                .map_err(denied)?
+            else {
+                return Err(Error::forbidden());
+            };
+            vec![
+                first.origin.clone(),
+                second.origin.clone(),
+                third.origin.clone(),
+            ]
         } else {
-            None
+            self.media
+                .scene_origins(&command.session_id)
+                .map_err(denied)?
         };
+        let store = &self.media.store;
         let initial_read = || {
-            #[cfg(feature = "test-support")]
-            if let Some(owner) = &session_owner {
+            if let Some(owner) = session_owner {
                 return owner.planning_read(store, origin, &sources, wait);
             }
             store.native_handoff_planning_read(origin, &sources, wait)
@@ -459,7 +469,6 @@ impl Runtime {
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
         let credential = || {
-            #[cfg(feature = "test-support")]
             if session_owner.is_some() {
                 return store.owned_native_handoff_credential(origin, wait);
             }
@@ -468,8 +477,7 @@ impl Runtime {
         let principal = canonical_principal(&preflight_read(record, "credential", credential())?)
             .map_err(denied)?;
         let refreshed_read = || {
-            #[cfg(feature = "test-support")]
-            if let Some(owner) = &session_owner {
+            if let Some(owner) = session_owner {
                 return owner.planning_read(store, origin, &sources, wait);
             }
             selection.planning_read(store, wait)
@@ -518,19 +526,20 @@ impl Runtime {
             until.saturating_duration_since(tokio::time::Instant::now()),
         );
         let _cancel_planning = wait.cancel_on_drop();
-        let (origin, context) = retry_metadata(&self.stop, || {
+        let (origin, context, session_owner) = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let key = credential.clone();
             let wait = wait.clone();
             let c = command.clone();
             let record = record.clone();
             handoff_store_call("origin_context", move || {
-                #[cfg(feature = "test-support")]
-                if handoff_trial(&c) == Some(HandoffTrial::RustOwner) {
-                    let owner = store.native_session_owner(&c.session_id)?;
-                    let origin = store.owned_native_handoff_origin(&key, c, &wait)?;
+                if let Some(owner) =
+                    store.native_session_owner_for_command_with_wait(&key, &c, &wait)?
+                {
+                    let origin =
+                        store.owned_native_handoff_origin_for_owner(&key, c, &owner, &wait)?;
                     let context = owner.context(&origin)?;
-                    return Ok((origin, context));
+                    return Ok((origin, context, Some(owner)));
                 }
                 let origin = preflight_read(
                     &record,
@@ -542,7 +551,7 @@ impl Runtime {
                     "original-context",
                     store.native_handoff_context_with_wait(&origin, &wait),
                 )?;
-                Ok((origin, context))
+                Ok((origin, context, None))
             })
         })
         .await?;
@@ -569,15 +578,26 @@ impl Runtime {
             _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
             role = role_projection.lock() => drop(role),
         }
-        let permit = self
-            .control_owners
-            .try_reserve_handoff(origin.tenant(), &context.conversation_id, &record)
-            .map_err(|_| {
-                Error::new(
-                    "capacity-exceeded",
-                    "Native handoff worker capacity exhausted before preparation",
-                )
-            })?;
+        let permit = match &session_owner {
+            Some(owner) => self.control_owners.try_reserve_session_handoff(
+                origin.tenant(),
+                &context.conversation_id,
+                &command.session_id,
+                owner.incarnation(),
+                &record,
+            ),
+            None => self.control_owners.try_reserve_handoff(
+                origin.tenant(),
+                &context.conversation_id,
+                &record,
+            ),
+        }
+        .map_err(|_| {
+            Error::new(
+                "capacity-exceeded",
+                "Native handoff worker capacity exhausted before preparation",
+            )
+        })?;
         *stage = HandoffStage::ColdPlan;
         let (read, plan, principal) = retry_metadata(&self.stop, || async {
             let runtime = self.clone();
@@ -587,6 +607,7 @@ impl Runtime {
             let command = command.clone();
             let operation = record.clone();
             let previous = previous.clone();
+            let session_owner = session_owner.clone();
             let ((read, plan, principal), _role) = preflight_read(
                 &record,
                 "plan-and-role",
@@ -599,6 +620,7 @@ impl Runtime {
                             &command,
                             &operation,
                             previous,
+                            session_owner.as_ref(),
                             &wait,
                         )
                     }),
@@ -643,20 +665,16 @@ impl Runtime {
         let trial = handoff_trial(&command);
         let Some(lease) = handoff_store_call("reserve_original", move || {
             let _pin = pin;
+            if let Some(owner) = session_owner {
+                let lease = store.prepare_owned_native_handoff(read, intent, &owner)?;
+                if lease.is_some() {
+                    pilot_mark("rust_session_owner_reserved");
+                }
+                return Ok(lease);
+            }
             #[cfg(feature = "test-support")]
-            match trial {
-                Some(HandoffTrial::RustOwner) => {
-                    let owner = store.native_session_owner(&read.context().session_id)?;
-                    let lease = store.prepare_owned_native_handoff(read, intent, &owner)?;
-                    if lease.is_some() {
-                        pilot_mark("rust_session_owner_reserved");
-                    }
-                    return Ok(lease);
-                }
-                Some(HandoffTrial::RouteProjection) => {
-                    return store.prepare_native_handoff_pilot(read, intent);
-                }
-                _ => {}
+            if trial == Some(HandoffTrial::RouteProjection) {
+                return store.prepare_native_handoff_pilot(read, intent);
             }
             store.prepare_native_handoff(read, intent)
         }).await?

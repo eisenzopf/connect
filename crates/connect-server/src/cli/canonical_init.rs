@@ -138,6 +138,7 @@ fn populate(
     let expires = chrono::DateTime::from_timestamp(now.timestamp() + 30 * 86400, 0)
         .context("Canonical bootstrap expiry")?;
     let server = CanonicalServerConfig {
+        native_session_observe_owner: false,
         ephemeral_bootstrap_directory: None,
         https: Vec::new(),
         webrtc: None,

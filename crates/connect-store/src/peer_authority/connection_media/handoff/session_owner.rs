@@ -1,4 +1,4 @@
-//! The bounded single-Session authority transfer occurs on a confirmed private
+//! The Session authority transfer occurs on a confirmed private
 //! consultation, before any handoff command exists. The Store retains the
 //! original and effect journals. Its pre-commit hook invalidates this owner at
 //! affected policy/topology changes. Media packets never enter this object.
@@ -85,9 +85,12 @@ impl Decisions {
 
 /// One transferred Session. A private pair can be promoted exactly once to
 /// the retained/incoming public pair with outgoing as receive-only Observer.
-/// A second distinct move would need explicit lifecycle support.
+/// The next confirmed consultation installs a fresh incarnation. Reservations
+/// on the previous incarnation can never publish through its successor.
 pub struct NativeSessionOwner {
     session: String,
+    tenant: String,
+    incarnation: String,
     conversation: String,
     consultation: String,
     outgoing: Endpoint,
@@ -102,6 +105,7 @@ pub struct NativeSessionOwner {
     keys: BTreeSet<Key>,
     command_keys: arc_swap::ArcSwapOption<[Key; 2]>,
     open: std::sync::atomic::AtomicBool,
+    pending_writers: std::sync::atomic::AtomicUsize,
     published: std::sync::atomic::AtomicBool,
     decisions: Mutex<Decisions>,
 }
@@ -152,8 +156,58 @@ impl NativeSessionReservation {
 }
 
 impl NativeSessionOwner {
+    pub fn session_id(&self) -> &str {
+        &self.session
+    }
+    pub fn runtime_connection_ids(&self) -> [&str; 3] {
+        self.endpoints().map(|e| e.source.runtime_connection_id())
+    }
+    pub fn tenant(&self) -> &str {
+        &self.tenant
+    }
+    pub(crate) fn expires_at(&self) -> i64 {
+        self.expires_at
+    }
+    pub fn incarnation(&self) -> &str {
+        &self.incarnation
+    }
+    pub(crate) fn watch_keys(&self) -> BTreeSet<Key> {
+        let mut keys = self.keys.clone();
+        if let Some(command) = self.command_keys.load_full() {
+            keys.extend(command.iter().cloned());
+        }
+        keys
+    }
+    pub(crate) fn retire(&self) -> Result<()> {
+        let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
+        state.revoked = true;
+        self.open.store(false, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn suspend(&self) -> Result<()> {
+        let _decision = self.decisions.lock().map_err(|_| Error::storage())?;
+        self.pending_writers
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
+    pub(crate) fn resolve_writer(&self, committed: Option<&BTreeSet<Key>>) {
+        let result = match committed {
+            Some(keys) => self.revoke_if_changed(keys),
+            None => self.retire(),
+        };
+        if result.is_ok() {
+            self.pending_writers
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
     fn live(&self) -> bool {
         self.open.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .pending_writers
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 0
             && crate::now() < self.expires_at
             && self.installation.upgrade().is_some_and(|i| i.current())
             && self
@@ -197,12 +251,17 @@ impl NativeSessionOwner {
             // no effect custody and does not retire the healthy private Session.
             state.signed_record = None;
             state.signer = None;
-            self.command_keys.store(None);
+            if let Some(keys) = self.command_keys.swap(None) {
+                let registry = self.registry.upgrade().ok_or_else(Error::storage)?;
+                for key in keys.iter().filter(|key| !self.keys.contains(key)) {
+                    registry.session_owners.unwatch(self, key)?;
+                }
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn bind_origin(&self, origin: &NativeHandoffOrigin) -> Result<()> {
+    pub(crate) fn bind_origin(self: &Arc<Self>, origin: &NativeHandoffOrigin) -> Result<()> {
         let actor = origin.owner_actor.as_ref().ok_or_else(Error::forbidden)?;
         let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
         self.check_context(origin, &state)?;
@@ -217,10 +276,15 @@ impl NativeSessionOwner {
         {
             return Err(Error::new("conflict", "Another handoff owns the Session"));
         }
-        self.command_keys.store(Some(Arc::new([
+        let watched = [
             Key::new("credential", &actor.credential_id, None),
             Key::new("owner-operation", origin.record_id(), None),
-        ])));
+        ];
+        let registry = self.registry.upgrade().ok_or_else(Error::forbidden)?;
+        for key in &watched {
+            registry.session_owners.watch(self, key.clone())?;
+        }
+        self.command_keys.store(Some(Arc::new(watched)));
         state.signer = Some(actor.credential_id.clone());
         state.signed_record = Some(origin.record_id().into());
         Ok(())
@@ -272,6 +336,8 @@ impl NativeSessionOwner {
                 .any(|e| !actor.permits_recipient(&e.actor.identity_id))
             || actor.identity_id != self.outgoing.actor.identity_id
             || crate::now() >= actor.expires_at.min(request.expires_at)
+            || origin.session_incarnation.as_deref() != Some(self.incarnation.as_str())
+            || origin.tenant() != self.tenant
             || self.session != request.session_id
             || self.conversation != request.conversation_id
             || *outgoing != OutgoingDisposition::Observe
@@ -530,6 +596,7 @@ impl NativeSessionOwner {
         selection: NativeHandoffSelection,
         held: Arc<crate::AuthorityGuardSet>,
     ) -> Result<NativeHandoffRead> {
+        tracing::debug!(target: "connect_store::native_handoff_planner", lane = "rust", record = selection.origin.record_id(), "native handoff scene");
         let context = self.require_selection(&selection)?;
         let scopes = self
             .scopes

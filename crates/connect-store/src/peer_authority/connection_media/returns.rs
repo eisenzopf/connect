@@ -376,7 +376,9 @@ fn resolve(
     {
         return Err(Error::forbidden());
     }
-    let mut statement=c.prepare("SELECT v.id FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.session_id=?1 AND v.observed_runtime_id=?2 AND v.state IN ('ready','active')").map_err(|_|Error::storage())?;
+    let mut statement = c
+        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
+        .map_err(|_| Error::storage())?;
     let expected = statement
         .query_map(
             params![selection.origin.request.session_id, store.runtime_epoch()],

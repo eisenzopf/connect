@@ -192,6 +192,52 @@ fn session_media_formats(view: &PeerConnectionProjection) -> BTreeSet<Establishe
     enabled
 }
 
+/// Bind a frozen owner's publication to the same RTP ceiling withdrawals as
+/// the physical epoch. Format-only edits need not revise stream metadata.
+pub(super) fn attach_session_owner_format_keys(
+    origin: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    pcmu_only: bool,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
+    let mut formats = session_media_formats(view);
+    if pcmu_only {
+        let pcmu = EstablishedRtpFormat::new("audio", "pcmu")?;
+        if !formats.contains(&pcmu) {
+            return Err(Error::new(
+                "unsupported-owner-profile",
+                "PCMU is outside the current Session media ceiling",
+            ));
+        }
+        formats = BTreeSet::from([pcmu]);
+    }
+    for format in &formats {
+        attach_format_keys(origin, format, keys);
+    }
+    Ok(())
+}
+
+fn attach_format_keys(
+    origin: &NativeMediaOrigin,
+    format: &EstablishedRtpFormat,
+    keys: &mut BTreeSet<Key>,
+) {
+    let EstablishedRtpFormat { medium, codec } = format;
+    let session = origin.session_id();
+    keys.extend([
+        Key::rtp("endpoint", &origin.endpoint_id, None, medium, None),
+        Key::rtp("session", session, None, medium, None),
+        Key::rtp("session", session, None, medium, Some(codec)),
+        Key::rtp(
+            "session-participant",
+            session,
+            Some(origin.participant_id()),
+            medium,
+            Some(codec),
+        ),
+    ]);
+}
+
 fn ordinary_origin(store: &Store, c: &Connection, origin: &NativeMediaOrigin) -> Result<()> {
     if origin.attempt.current(c, store)?.is_some()
         || handoff_lifetime::current(store, c, origin)?.is_some()
@@ -448,20 +494,8 @@ impl Seal {
         let sides = std::iter::once((&self.target, &self.captured.target))
             .chain(self.source.as_ref().zip(self.captured.source.as_ref()));
         for (origin, rights) in sides {
-            for EstablishedRtpFormat { medium, codec } in &rights.media_formats {
-                let session = origin.session_id();
-                keys.extend([
-                    Key::rtp("endpoint", &origin.endpoint_id, None, medium, None),
-                    Key::rtp("session", session, None, medium, None),
-                    Key::rtp("session", session, None, medium, Some(codec)),
-                    Key::rtp(
-                        "session-participant",
-                        session,
-                        Some(origin.participant_id()),
-                        medium,
-                        Some(codec),
-                    ),
-                ]);
+            for format in &rights.media_formats {
+                attach_format_keys(origin, format, &mut keys);
             }
         }
         keys

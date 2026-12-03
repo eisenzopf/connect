@@ -424,6 +424,14 @@ impl StorePeerAuthority {
         {
             return Err(DispatchError::Authority);
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        if let PeerCommand::Transition(command) = &request.command {
+            if let Some(runtime) = self.runtime.upgrade() {
+                runtime
+                    .await_native_session_enrollment(&record_principal, command, deadline)
+                    .await?;
+            }
+        }
         let invocation_id = e.id().to_owned();
         let command = e.payload().kind();
         let policy = self.id.clone();
@@ -433,7 +441,8 @@ impl StorePeerAuthority {
         );
         let store = self.store.clone();
         let lifetime = self.stop.clone();
-        let wait = AuthorityWait::new(Duration::from_secs(2));
+        let wait =
+            AuthorityWait::new(deadline.saturating_duration_since(tokio::time::Instant::now()));
         let _cancel = wait.cancel_on_drop();
         let read_trace = lifetime::read_admission_trace(command);
         let lease = tokio::task::spawn_blocking(move || {

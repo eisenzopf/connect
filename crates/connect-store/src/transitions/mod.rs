@@ -68,7 +68,6 @@ mod native_consultations;
 mod native_offers;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
-#[cfg(feature = "test-support")]
 pub(crate) use native_returns::target as owner_consultation_target;
 pub(crate) use native_consultations::settle_after_provider_closed;
 pub use native_consultations::{
@@ -337,7 +336,11 @@ impl Store {
         {
             return Err(invalid());
         }
-        let sources = authority::admission(&tx, &actor, &request, self)?;
+        let sources = if peer.is_some() {
+            authority::admission_for_participant(&tx, &actor, &request, self)?
+        } else {
+            authority::admission(&tx, &actor, &request, self)?
+        };
         if !self.authority_covers(
             &authority,
             &admission::new_request_scopes(self, &tx, &actor, &request)?,
@@ -369,6 +372,9 @@ impl Store {
             };
         tx.execute("INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at,ledger_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'accepted',?12,?12,?13,1)",params![record,tenant,actor.identity_id,request.operation_id,hash,request.intent.required_scope(),request.conversation_id,request.session_id,request.connection_id,request.expected_revision,intent,crate::now(),request.expires_at]).map_err(|_|Error::storage())?;
         authority::freeze(&tx, &record, &sources)?;
+        if let Some(incarnation) = &sources.session_incarnation {
+            Self::journal_session_owner_admission(&tx, &record, &actor.identity_id, incarnation)?;
+        }
         native_returns::admitted(&tx, self, &actor, &request, &record, &hash)?;
         let mut resources = vec![("session", request.session_id.as_str())];
         if let Some(cid) = &request.connection_id {

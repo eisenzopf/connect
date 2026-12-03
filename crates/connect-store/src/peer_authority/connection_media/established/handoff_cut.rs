@@ -278,9 +278,7 @@ impl HandoffSeal {
     }
 }
 
-#[cfg(feature = "test-support")]
 mod session_owner;
-#[cfg(feature = "test-support")]
 pub(crate) use session_owner::OwnerSealFacts;
 mod route_projection;
 use route_projection::HandoffRouteProjection;
@@ -323,16 +321,27 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        #[cfg(feature = "test-support")]
         if let Some(reservation) = attempt.session_owner_reservation() {
-            if !reservation.current() { return Err(Error::forbidden()); }
+            if !reservation.current() {
+                return Err(Error::forbidden());
+            }
             let handoff = Arc::new(attempt.owner_installed_seal(self)?);
             let facts = reservation.owner().seal_facts();
-            return self.install_handoff_routes(read, requests, &handoff, |target, source, held| {
-                crate::native_handoff_pilot_for_test::scope("pilot_selected_route_decision", || {
-                    facts.checked_route(&handoff, target, source, &held.owner)
-                })
-            });
+            return self.install_handoff_routes(
+                read,
+                requests,
+                &handoff,
+                |target, source, held| {
+                    let decide = || facts.checked_route(&handoff, target, source, &held.owner);
+                    #[cfg(feature = "test-support")]
+                    return crate::native_handoff_pilot_for_test::scope(
+                        "pilot_selected_route_decision",
+                        decide,
+                    );
+                    #[cfg(not(feature = "test-support"))]
+                    decide()
+                },
+            );
         }
         // The exact cut Writer is already held. Use one committed control
         // snapshot for the original and every staged route. Do not wait here.

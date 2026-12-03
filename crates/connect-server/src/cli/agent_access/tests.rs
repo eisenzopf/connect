@@ -66,6 +66,7 @@ impl Fixture {
         private_write(&config, toml::to_string_pretty(&native).unwrap().as_bytes()).unwrap();
         let server = root.join("server.toml");
         let settings = CanonicalServerConfig {
+            native_session_observe_owner: false,
             ephemeral_bootstrap_directory: None,
             https: Vec::new(),
             webrtc: None,

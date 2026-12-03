@@ -1,13 +1,73 @@
 use super::*;
 
+pub(super) const OWNER_ADMISSION: &str = "native-session-owner-admission";
+
 impl Store {
+    pub(in crate::transitions) fn session_owner_at_admission(
+        &self, c: &Connection, actor: &Actor, request: &TransitionRequest,
+    ) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
+        if !matches!(request.intent, TransitionIntent::Handoff {
+            role_scope: RoleScope::Session, outgoing: OutgoingDisposition::Observe, ..
+        }) { return Ok(None); }
+        let Some(owner) = self.media_authorization.session_owners.get(&request.session_id)? else {
+            return Ok(None);
+        };
+        if !owner.matches_admission(actor, request) { return Ok(None); }
+        let delegated:bool = c.query_row("SELECT EXISTS(SELECT 1 FROM user_delegations WHERE credential_id=?1)",
+            [&actor.credential_id], |row| row.get(0)).map_err(|_| Error::storage())?;
+        Ok((!delegated).then_some(owner))
+    }
+
+    /// The first accepted original fixes the execution lane. A change in policy,
+    /// rollout, or installation cannot move that original to another publisher.
+    pub fn native_session_owner_for_command(&self, credential: &str, command: &TransitionCommand) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
+        self.native_session_owner_for_command_with_wait(credential, command, &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT))
+    }
+
+    pub fn native_session_owner_for_command_with_wait(&self, credential: &str, command: &TransitionCommand, wait: &crate::AuthorityWait) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
+        if !matches!(command.intent, TransitionIntent::Handoff { role_scope: RoleScope::Session,
+            outgoing: OutgoingDisposition::Observe, .. }) { return Ok(None); }
+        let mut reader = self.snapshot_reader.take(Some(wait))?;
+        let tx = reader.transaction().map_err(|_|Error::storage())?;
+        let actor = actor_from_connection(&tx, credential)?;
+        actor.require("session.handoff")?;
+        let tenant = authority::tenant(&tx, &actor)?;
+        let enrolled: Option<Option<String>> = tx.query_row(
+            "SELECT json_extract(b.data_json,'$.incarnation') FROM operations o
+             LEFT JOIN operation_observations b ON b.source=?1 AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
+             WHERE o.tenant_id=?2 AND o.owner_id=?3 AND o.operation_id=?4 AND o.command_type='session.handoff' AND o.session_id=?5 AND o.conversation_id=?6",
+            params![OWNER_ADMISSION, tenant, actor.identity_id, command.operation_id, command.session_id,command.conversation_id], |r|r.get(0)
+        ).optional().map_err(|_|Error::storage())?;
+        match enrolled {
+            Some(Some(id)) => self.media_authorization.session_owners.get(&command.session_id)?
+                .filter(|o| o.tenant()==tenant && o.incarnation()==id).map(Some)
+                .ok_or_else(|| Error::new("reconciliation-required","The original Session owner is no longer installed")),
+            Some(None) => Ok(None),
+            None => Err(Error::forbidden()),
+        }
+    }
+
+    pub(in crate::transitions) fn journal_session_owner_admission(
+        tx: &Connection, record: &str, identity: &str, incarnation: &str,
+    ) -> Result<()> {
+        let (hash, data) = digest(&serde_json::json!({"incarnation":incarnation}))?;
+        tx.execute("INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,actor_id,data_json,observed_at)
+                    VALUES(?1,?2,?3,?2,?4,?5,?6,?7)",params![format!("obs_{}",uuid::Uuid::new_v4()),record,OWNER_ADMISSION,hash,identity,data,crate::now()]).map_err(|_|Error::storage())?;
+        Ok(())
+    }
+
     /// Original operation and external signer only. The Session owner's context
     /// decides membership, roles, selected endpoints and topology.
     pub fn owned_native_handoff_origin(
-        &self,
-        credential: &str,
-        mut command: TransitionCommand,
-        wait: &crate::AuthorityWait,
+        &self, credential: &str, command: TransitionCommand, wait: &crate::AuthorityWait,
+    ) -> Result<NativeHandoffOrigin> {
+        let owner = self.native_session_owner_for_command_with_wait(credential, &command, wait)?.ok_or_else(Error::forbidden)?;
+        self.owned_native_handoff_origin_for_owner(credential, command, &owner, wait)
+    }
+
+    pub fn owned_native_handoff_origin_for_owner(
+        &self, credential: &str, mut command: TransitionCommand,
+        owner: &Arc<crate::NativeSessionOwner>, wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffOrigin> {
         command.normalize()?;
         if !matches!(
@@ -20,7 +80,6 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let owner = self.native_session_owner(&command.session_id)?;
         let mut reader = self.snapshot_reader.take(Some(wait))?;
         let identity = actor_from_connection(&reader, credential)?.identity_id;
         let held = self.try_acquire_authority(&[crate::AuthorityScope::identity(
@@ -33,7 +92,7 @@ impl Store {
         if actor.identity_id != identity {
             return Err(Error::forbidden());
         }
-        // This narrow pilot supports direct signers. Delegated issuer change
+        // This native profile supports direct signers. Delegated issuer change
         // events need their own bound dependency before enabling that profile.
         let delegated: bool = tx
             .query_row(
@@ -48,7 +107,12 @@ impl Store {
         let tenant = authority::tenant(&tx, &actor)?;
         let row = rows::find(&tx, &tenant, &identity, &command.operation_id)?
             .ok_or_else(Error::forbidden)?;
-        if row.record.command_type != "session.handoff"
+        let bound: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operation_observations WHERE source=?1 AND source_event_id=?2 AND operation_record_id=?2 AND json_extract(data_json,'$.incarnation')=?3)",
+            params![OWNER_ADMISSION,row.record.record_id,owner.incarnation()], |r|r.get(0)
+        ).map_err(|_| Error::storage())?;
+        if !bound || owner.tenant() != tenant || owner.session_id() != command.session_id
+            || row.record.command_type != "session.handoff"
             || !row.ledger
             || row.tombstoned
             || row.record.cancel_requested
@@ -73,6 +137,7 @@ impl Store {
             policy_ref: reference(&request, "policy_ref", true)?.ok_or_else(invalid)?,
             consultation: reference(&request, "consultation_record_id", false)?,
             owner_actor: Some(actor),
+            session_incarnation: Some(owner.incarnation().to_owned()),
             request,
         };
         owner.bind_origin(&origin)?;

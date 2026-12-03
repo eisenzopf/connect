@@ -9,11 +9,13 @@ use super::*;
 /// of every live primary used by the installation. Persistently guarded tables
 /// reject uncoordinated writers.
 pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<()> {
+    super::session_owner_commit::install(connection)?;
     let mut sql = String::new();
     let mut trigger = |name: &str, event: &str, table: &str, predicate: &str, select: &str| {
+        let receipt = super::session_owner_commit::extra(select);
         sql.push_str(&format!(
             "CREATE TEMP TRIGGER IF NOT EXISTS connect_owner_{name}
-             AFTER {event} ON main.{table} WHEN {predicate} BEGIN {select}; END;\n"
+             AFTER {event} ON main.{table} WHEN {predicate} BEGIN {select}; {receipt} END;\n"
         ));
     };
     let change = super::route_changes::CHANGE;
@@ -160,6 +162,15 @@ mod tests {
                 sink.lock().unwrap().push((key, id, record));
                 Ok(1_i64)
             },
+        )
+        .unwrap();
+        c.execute_batch("CREATE TEMP TABLE connect_owner_committed(token INTEGER PRIMARY KEY);")
+            .unwrap();
+        c.create_scalar_function(
+            "connect_live_session_change_token_v1",
+            3,
+            FunctionFlags::SQLITE_UTF8,
+            |_| Ok(None::<i64>),
         )
         .unwrap();
         install_session_owner_triggers(&c).unwrap();

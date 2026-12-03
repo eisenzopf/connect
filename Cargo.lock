@@ -748,12 +748,18 @@ dependencies = [
  "connect-protocol",
  "connect-server",
  "connect-store",
+ "futures-util",
  "hex",
+ "rcgen",
+ "rusqlite",
+ "rvoip-uctp",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

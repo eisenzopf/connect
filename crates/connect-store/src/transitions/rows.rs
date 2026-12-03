@@ -189,13 +189,15 @@ fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
     )
     .map_err(|_| Error::storage())?;
     let (causal_event_ids, events_omitted) = if render_causal_page {
-        let total:u64=cached_row(c, "SELECT (SELECT COUNT(*) FROM visible_journal WHERE recipient=?1 AND (operation_record_id=?2 OR json_extract(data_json,'$.decision_record_id')=?2 OR json_extract(data_json,'$.operation_id')=?3))+(SELECT COUNT(*) FROM operation_observations WHERE operation_record_id=?2)",params![owner,id,operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        let mut events=c.prepare_cached("SELECT id FROM (SELECT j.id,j.sequence position,0 family FROM visible_journal j WHERE recipient=?1 AND (operation_record_id=?2 OR json_extract(data_json,'$.decision_record_id')=?2 OR json_extract(data_json,'$.operation_id')=?3) UNION ALL SELECT id,observed_at position,1 family FROM operation_observations WHERE operation_record_id=?2) ORDER BY family,position,id LIMIT 100").map_err(|_|Error::storage())?;
-        let causal_event_ids = events
-            .query_map(params![owner, id, operation_id], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
+        let mut events = c.prepare_cached(crate::runtime_sql_indexes::CAUSAL_PAGE)
             .map_err(|_| Error::storage())?;
+        let mut causal_event_ids = Vec::new();
+        let mut total = 0u64;
+        let mut rows = events.query(params![owner, id, operation_id]).map_err(|_| Error::storage())?;
+        while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+            causal_event_ids.push(row.get(0).map_err(|_| Error::storage())?);
+            total = row.get(1).map_err(|_| Error::storage())?;
+        }
         let events_omitted = total.saturating_sub(causal_event_ids.len() as u64);
         (causal_event_ids, events_omitted)
     } else {

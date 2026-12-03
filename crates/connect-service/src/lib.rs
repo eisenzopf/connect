@@ -201,6 +201,14 @@ impl Service {
     }
     /// Install the canonical Core/QUIC composition before accepting peers.
     pub fn install_canonical_runtime(&self) -> Result<()> {
+        self.install_canonical_runtime_with_session_owner(false)
+    }
+    /// Take the native Session ownership policy once at startup. It applies to
+    /// newly enrolled consultations and cannot move an in-flight operation.
+    pub fn install_canonical_runtime_with_session_owner(
+        &self,
+        native_session_observe_owner: bool,
+    ) -> Result<()> {
         if self.canonical_runtime.get().is_some() {
             return Err(Error::new(
                 "conflict",
@@ -210,6 +218,7 @@ impl Service {
         let runtime = canonical_runtime::Runtime::with_control_owners(
             self.store.clone(),
             self.control_owners.clone(),
+            native_session_observe_owner,
         )?;
         self.canonical_runtime
             .set(runtime.clone())

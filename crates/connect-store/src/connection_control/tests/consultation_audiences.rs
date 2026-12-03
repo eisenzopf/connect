@@ -3,6 +3,7 @@ use super::*;
 use crate::NativeMediaOrigin;
 use std::sync::Arc;
 mod credential_refresh;
+mod session_owner;
 pub(super) fn candidate(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,
@@ -22,40 +23,51 @@ pub(super) fn candidate_named(
     qualified: bool,
     name: &str,
 ) -> Arc<NativeMediaOrigin> {
+    candidate_for_actor(f, origin, qualified, name, 2)
+}
+
+fn candidate_for_actor(
+    f: &Fixture,
+    origin: &crate::NativeConsultationOrigin,
+    qualified: bool,
+    name: &str,
+    actor: usize,
+) -> Arc<NativeMediaOrigin> {
     let parent = origin.record_id().to_owned();
-    let mut request = f.request(2, name);
+    let mut request = f.request(actor, name);
+    request.intent.session_id = origin.request().session_id.clone();
     request.intent.offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
     f.store
         .register_native_consultation_leg(origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
     let signed = crate::PeerAuthorityRequest {
-        credentials: vec![f.keys[2].clone()],
+        credentials: vec![f.keys[actor].clone()],
         device: crate::PeerDeviceClaim {
-            id: "device-2".into(),
+            id: format!("device-{actor}"),
             kind: "desktop".into(),
             platform: "isolated-store-fixture".into(),
         },
-        key_id: "native-key-2".into(),
+        key_id: format!("native-key-{actor}"),
         algorithm: "EdDSA".into(),
         command: crate::PeerCommand::NativeConnectionOffer(request.intent),
     };
     let proof = f.admit(&signed);
     f.store
         .prepare_native_offer_with_peer(
-            &f.keys[2],
+            &f.keys[actor],
             &proof,
             Some(connect_protocol::provisioning::EndpointTransport::Quic),
         )
         .unwrap();
     let (lease, _) = f
         .store
-        .begin_native_offer_with_peer(&f.keys[2], &proof)
+        .begin_native_offer_with_peer(&f.keys[actor], &proof)
         .unwrap()
         .unwrap();
     let origin = f
         .store
-        .native_media_origin_with_peer(&f.keys[2], &proof, &lease)
+        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
         .unwrap();
     drop(proof);
     let writer = f
@@ -226,7 +238,6 @@ pub(in crate::connection_control::tests) type EstablishedFixture = (
     String,
     crate::NativeConsultationApplied,
 );
-#[cfg(feature = "test-support")]
 pub(super) fn established_owner_fixture() -> EstablishedFixture {
     capture_started_fixture_in(true, true, |_, _, _, _, _| ()).0
 }
@@ -842,12 +853,23 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
     }
 }
 
-#[cfg(feature = "test-support")]
-fn owner_transfer_fixture()->(Fixture,Vec<Arc<NativeMediaOrigin>>,Arc<NativeMediaOrigin>,crate::NativeConsultationOrigin,Vec<Arc<NativeMediaOrigin>>){
-    let ((f,sources,candidate,consultation,_,receipt),())=capture_started_fixture_in(true,true,|_,_,_,_,_|{});
-    f.store.record_native_consultation_decoded(&receipt).unwrap();
-    f.store.complete_native_consultation(&receipt).unwrap().unwrap();
-    let chosen=vec![sources[0].clone(),candidate.clone(),sources[1].clone()];
+fn owner_transfer_fixture() -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    Vec<Arc<NativeMediaOrigin>>,
+) {
+    let ((f, sources, candidate, consultation, _, receipt), ()) =
+        capture_started_fixture_in(true, true, |_, _, _, _, _| {});
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+    let chosen = vec![sources[0].clone(), candidate.clone(), sources[1].clone()];
     {
         // The general consultation fixture includes a fourth isolated leg. End that
         // incarnation before transferring the three live endpoints to the owner.
@@ -858,40 +880,113 @@ fn owner_transfer_fixture()->(Fixture,Vec<Arc<NativeMediaOrigin>>,Arc<NativeMedi
     (f,sources,candidate,consultation,chosen)
 }
 
-#[cfg(feature="test-support")]
-fn second_owner_primary(f:&Fixture)->crate::Store{
-    {let c=f.store.connection().unwrap();f.store.owner_primary.register(&c,false).unwrap();}
-    let installation=f.store.require_runtime_owner().unwrap();
-    crate::Store::open_with_ownership(f.store.path(),f.store.limits.clone(),&installation).unwrap()
+fn second_owner_primary(f: &Fixture) -> crate::Store {
+    let installation = f.store.require_runtime_owner().unwrap();
+    crate::Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &installation)
+        .unwrap()
 }
 
-#[cfg(feature="test-support")]
-fn owner_with_committed_consultation(secondaries:bool)->(Fixture,Option<crate::Store>,crate::NativeSessionReservation) {
-    use connect_protocol::transitions::{OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent};
-    let (f,sources,candidate,consultation,chosen)=owner_transfer_fixture();
-    let second=secondaries.then(||second_owner_primary(&f));
-    f.store.install_native_session_owner("session",consultation.record_id(),sources[0].connection_id(),
-        candidate.connection_id(),sources[1].connection_id(),&chosen).unwrap();
-    let owner=f.store.native_session_owner("session").unwrap();
-    let identity=f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let mut scope=Scope::collaboration(vec!["*".into()]);scope.operations.push("session.handoff".into());
-    let signer=f.store.issue(&identity,scope,crate::now()+60).unwrap().id;
-    let rev:u64=f.store.connection().unwrap().query_row("SELECT topology_revision FROM sessions WHERE id='session'",[],|r|r.get(0)).unwrap();
-    let command=TransitionCommand{operation_id:"owner-cut".into(),conversation_id:f.cid.clone(),session_id:"session".into(),
-        connection_id:Some(sources[0].connection_id().into()),expected_revision:rev,
-        intent:TransitionIntent::Handoff{source_participant:f.pids[0].clone(),target_participant:f.pids[2].clone(),
-            retained_connid:sources[1].connection_id().into(),candidate_connid:Some(candidate.connection_id().into()),
-            outgoing:OutgoingDisposition::Observe,role_scope:RoleScope::Session,expected_conversation_revision:None},
-        payload_extensions:[("policy_ref".into(),json!(candidate.offer_record_id())),("consultation_record_id".into(),json!(consultation.record_id()))].into_iter().collect()};
-    f.store.admit_transition_command(&signer,command.clone()).unwrap();
-    let wait=crate::AuthorityWait::new(std::time::Duration::from_secs(2));
-    let origin=f.store.owned_native_handoff_origin(&signer,command,&wait).unwrap();
-    let reservation=owner.reserve(origin.record_id(),"immutable-plan",crate::now()+55).unwrap();
+pub(super) fn admit_owned_handoff(
+    f: &Fixture,
+    command: &connect_protocol::transitions::TransitionCommand,
+) {
+    admit_owned_handoff_by(f, command, 0);
+}
+
+fn admit_owned_handoff_by(
+    f: &Fixture,
+    command: &connect_protocol::transitions::TransitionCommand,
+    actor: usize,
+) {
+    let request = crate::PeerAuthorityRequest {
+        credentials: vec![f.keys[actor].clone()],
+        device: crate::PeerDeviceClaim {
+            id: format!("device-{actor}"),
+            kind: "desktop".into(),
+            platform: "isolated-store-fixture".into(),
+        },
+        key_id: format!("native-key-{actor}"),
+        algorithm: "EdDSA".into(),
+        command: crate::PeerCommand::Transition(command.clone()),
+    };
+    let proof = f.admit(&request);
+    f.store
+        .admit_transition_with_peer(&f.keys[actor], command.clone(), &proof)
+        .unwrap();
+}
+
+fn owner_with_committed_consultation(
+    secondaries: bool,
+) -> (
+    Fixture,
+    Option<crate::Store>,
+    crate::NativeSessionReservation,
+) {
+    use connect_protocol::transitions::{
+        OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
+    };
+    let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
+    super::handoff_reads::add_policy(&f, 0);
+    let second = secondaries.then(|| second_owner_primary(&f));
+    f.store
+        .install_native_session_owner(
+            "session",
+            consultation.record_id(),
+            sources[0].connection_id(),
+            candidate.connection_id(),
+            sources[1].connection_id(),
+            &chosen,
+        )
+        .unwrap();
+    let owner = f.store.native_session_owner("session").unwrap();
+    let rev: u64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT topology_revision FROM sessions WHERE id='session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let command = TransitionCommand {
+        operation_id: "owner-cut".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(sources[0].connection_id().into()),
+        expected_revision: rev,
+        intent: TransitionIntent::Handoff {
+            source_participant: f.pids[0].clone(),
+            target_participant: f.pids[2].clone(),
+            retained_connid: sources[1].connection_id().into(),
+            candidate_connid: Some(candidate.connection_id().into()),
+            outgoing: OutgoingDisposition::Observe,
+            role_scope: RoleScope::Session,
+            expected_conversation_revision: None,
+        },
+        payload_extensions: [
+            ("policy_ref".into(), json!(candidate.offer_record_id())),
+            (
+                "consultation_record_id".into(),
+                json!(consultation.record_id()),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    admit_owned_handoff(&f, &command);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let origin = f
+        .store
+        .owned_native_handoff_origin(&f.keys[0], command, &wait)
+        .unwrap();
+    let reservation = owner
+        .reserve(origin.record_id(), "immutable-plan", crate::now() + 55)
+        .unwrap();
     assert!(reservation.current());
     (f, second, reservation)
 }
 
-#[cfg(feature = "test-support")]
 #[test]
 fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry() {
     let (f,_,reservation)=owner_with_committed_consultation(false);
@@ -906,7 +1001,6 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
     assert!(!reservation.was_published());
 }
 
-#[cfg(feature = "test-support")]
 #[test]
 fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut() {
     let (f,second,reservation)=owner_with_committed_consultation(true);
@@ -930,7 +1024,6 @@ fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cu
     assert!(!reservation.was_published());
 }
 
-#[cfg(feature = "test-support")]
 #[test]
 fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture() {
     let (f,sources,candidate,consultation,chosen)=owner_transfer_fixture();
@@ -946,4 +1039,72 @@ fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture
         });
     assert_eq!(result.unwrap_err().code,"forbidden");
     assert!(!second.native_session_owner("session").unwrap().eligible());
+}
+
+#[test]
+fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_rollback() {
+    let (f, second, reservation) = owner_with_committed_consultation(true);
+    let second = second.unwrap();
+    let endpoint = f.request(2, "closed-candidate").endpoint_id;
+    let writer = f.controlled_conversation_writer(2);
+    {
+        let c = second.connection_with_authority(&writer).unwrap();
+        let boundary = second.authority_writer_boundary.clone();
+        let pending = reservation.clone();
+        c.commit_hook(Some(move || {
+            assert!(!boundary.before_commit());
+            assert!(
+                !pending.current(),
+                "publication remained open during precommit"
+            );
+            true // SQLite aborts and rolls this exact transaction back
+        }));
+        assert!(
+            c.execute(
+                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+                [&endpoint]
+            )
+            .is_err()
+        );
+        let boundary = second.authority_writer_boundary.clone();
+        c.commit_hook(Some(move || boundary.before_commit()));
+    }
+    assert!(
+        reservation.current(),
+        "a rejected SQLite commit retired an admitted original"
+    );
+    {
+        let c = second.connection_with_authority(&writer).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE; SAVEPOINT tentative_endpoint")
+            .unwrap();
+        c.execute(
+            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+            [&endpoint],
+        )
+        .unwrap();
+        c.execute_batch("ROLLBACK TO tentative_endpoint; RELEASE tentative_endpoint")
+            .unwrap();
+        c.execute(
+            "UPDATE endpoints SET revision=revision WHERE id=?1",
+            [&endpoint],
+        )
+        .unwrap();
+        c.execute_batch("COMMIT").unwrap();
+    }
+    assert!(
+        reservation.current(),
+        "a rolled-back savepoint retired healthy media authority"
+    );
+    {
+        let c = second.connection_with_authority(&writer).unwrap();
+        c.execute(
+            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+            [&endpoint],
+        )
+        .unwrap();
+    }
+    assert!(
+        !reservation.current(),
+        "actual committed withdrawal was reopened"
+    );
 }

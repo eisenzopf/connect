@@ -1,13 +1,12 @@
 //! Handoff intention identity and current source metadata, never native IO authority.
 use super::*;
-#[cfg(feature = "test-support")]
 mod owned;
 use std::sync::Weak;
 
 #[derive(Clone)]
 pub struct NativeHandoffOrigin {
-    #[cfg(feature = "test-support")]
     pub(crate) owner_actor: Option<Actor>,
+    pub(crate) session_incarnation: Option<String>,
     tenant: String,
     pub(crate) owner: Weak<crate::InstallationOwnership>,
     pub(crate) runtime: String,
@@ -64,11 +63,16 @@ impl NativeHandoffOrigin {
     /// Authenticated tenant that owns the original journal operation.
     pub fn tenant(&self) -> &str { &self.tenant }
 
-    #[cfg(feature = "test-support")]
     pub(crate) fn owner_current(&self, store: &Store) -> Result<bool> {
         let owner = store.require_runtime_owner()?;
         Ok(self.runtime == store.runtime_epoch() && owner.current()
             && self.owner.upgrade().is_some_and(|same| Arc::ptr_eq(&same, &owner)))
+    }
+    pub(crate) fn session_owner(&self, store: &Store) -> Result<Option<Arc<crate::NativeSessionOwner>>> {
+        let Some(incarnation) = &self.session_incarnation else { return Ok(None); };
+        store.media_authorization.session_owners.get(&self.request.session_id)?
+            .filter(|owner| owner.tenant() == self.tenant && owner.incarnation() == incarnation)
+            .map(Some).ok_or_else(|| Error::new("reconciliation-required", "Original Session owner has retired"))
     }
     pub fn record_id(&self) -> &str {
         &self.record
@@ -255,12 +259,20 @@ impl Store {
             if rows::request(&row)? != request {
                 return Err(Error::forbidden());
             }
+            if matches!(request.intent, TransitionIntent::Handoff { role_scope: RoleScope::Session,
+                outgoing: OutgoingDisposition::Observe, .. }) {
+                let owned: bool = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operation_observations WHERE source=?1 AND source_event_id=?2 AND operation_record_id=?2)",
+                    params![owned::OWNER_ADMISSION,row.record.record_id], |r|r.get(0),
+                ).map_err(|_| Error::storage())?;
+                if owned { return Err(Error::new("conflict","Original handoff is assigned to its Rust Session owner")); }
+            }
             let policy_ref = reference(&request, "policy_ref", true)?.ok_or_else(invalid)?;
             let consultation = reference(&request, "consultation_record_id", false)?;
             let owner = self.require_runtime_owner()?;
             let origin = NativeHandoffOrigin {
-                #[cfg(feature = "test-support")]
                 owner_actor: None,
+                session_incarnation: None,
                 tenant,
                 owner: Arc::downgrade(&owner),
                 runtime: self.runtime_epoch().into(),
@@ -294,6 +306,7 @@ impl Store {
         origin: &NativeHandoffOrigin,
         wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffContext> {
+        if let Some(owner) = origin.session_owner(self)? { wait.check()?; return owner.context(origin); }
         self.read_native_handoff_metadata(
             &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
                 origin.require(self, c)?;
@@ -308,6 +321,7 @@ impl Store {
         origin: &NativeHandoffOrigin,
         wait: &crate::AuthorityWait,
     ) -> Result<crate::CredentialMetadata> {
+        if origin.session_incarnation.is_some() { return self.owned_native_handoff_credential(origin, wait); }
         self.read_native_handoff_metadata(
             &origin.credential, &origin.request.operation_id, wait, |c, _, _| {
                 origin.require(self, c)?;

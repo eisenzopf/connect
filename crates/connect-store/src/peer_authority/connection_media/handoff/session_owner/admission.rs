@@ -67,8 +67,26 @@ impl AdmissionFacts {
 }
 
 impl NativeSessionOwner {
+    pub(crate) fn matches_admission(
+        &self,
+        actor: &crate::Actor,
+        request: &TransitionRequest,
+    ) -> bool {
+        matches!(&request.intent, TransitionIntent::Handoff {
+            source_participant, target_participant, candidate_connid: Some(candidate),
+            role_scope: RoleScope::Session, outgoing: OutgoingDisposition::Observe, retained_connid, ..
+        } if self.conversation == request.conversation_id
+            && self.outgoing.actor.identity_id == actor.identity_id
+            && source_participant == self.outgoing.source.participant_id()
+            && target_participant == self.incoming.source.participant_id()
+            && candidate == self.incoming.source.connection_id()
+            && retained_connid == self.retained.source.connection_id()
+            && request.connection_id.as_deref() == Some(self.outgoing.source.connection_id())
+            && request.payload_extensions.get("consultation_record_id").and_then(|v|v.as_str()) == Some(&self.consultation))
+    }
+
     /// Produce exactly the source generations/epochs for the original journal.
-    /// This pilot supports a signed outgoing participant with an explicit
+    /// The enrolled profile covers a signed outgoing participant with an explicit
     /// incoming native connection in a completed private consultation.
     pub(crate) fn admit_sources(
         &self,
@@ -147,6 +165,7 @@ impl NativeSessionOwner {
             members,
             connections,
             frozen.endpoint_revisions.clone(),
+            self.incarnation(),
         ))
     }
 }

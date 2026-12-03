@@ -104,7 +104,7 @@ fn reserve(
     let reservation = owner.reserve(origin.record_id(), &hash, expiry)?;
     tx.commit().map_err(|_| Error::storage())?;
     Ok(Some(NativeHandoffLease {
-        pilot_writer_scopes: Some(scopes),
+        prepared_writer_scopes: Some(scopes),
         session_owner: Some(reservation),
         selection,
         attempt,

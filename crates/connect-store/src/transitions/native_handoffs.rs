@@ -1,6 +1,5 @@
 //! Exactly one native handoff attempt; captured results only authorize recording.
 use super::*;
-#[cfg(feature = "test-support")]
 mod owned_journal;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
@@ -164,11 +163,10 @@ pub(super) fn apply_recovery(
     workers::invalidate(c, &row.record.record_id)
 }
 pub struct NativeHandoffLease {
-    #[cfg(feature = "test-support")]
     session_owner: Option<crate::NativeSessionReservation>,
     // Original-bound scope names only. They grant no authority and hold no
     // readers. The final Writer must cover the fresh, complete Session scene.
-    pilot_writer_scopes: Option<Arc<[crate::AuthorityScope]>>,
+    prepared_writer_scopes: Option<Arc<[crate::AuthorityScope]>>,
     selection: NativeHandoffSelection,
     attempt: String,
     effect: String,
@@ -193,7 +191,6 @@ impl std::fmt::Debug for NativeHandoffAdmission {
     }
 }
 pub struct NativeHandoffApplied {
-    #[cfg(feature = "test-support")]
     session_owner: Option<crate::NativeSessionReservation>,
     owner: Weak<crate::InstallationOwnership>,
     runtime: String,
@@ -221,7 +218,6 @@ impl std::fmt::Debug for NativeHandoffApplied {
 }
 impl NativeHandoffApplied {
     /// Routing metadata of this actual Rust-owner cut, bound to the settled receipt.
-    #[cfg(feature = "test-support")]
     pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
         self.session_owner.as_ref()?.owner().published_handoff_members()
     }
@@ -235,20 +231,18 @@ impl NativeHandoffApplied {
     }
 }
 impl NativeHandoffLease {
-    #[cfg(feature = "test-support")]
     pub fn session_owner_reservation(&self) -> Option<&crate::NativeSessionReservation> {
         self.session_owner.as_ref()
     }
 
     pub fn has_prepared_writer_scopes(&self) -> bool {
-        self.pilot_writer_scopes.is_some()
+        self.prepared_writer_scopes.is_some()
     }
 
     fn preparation_copy(&self) -> Self {
         Self {
-            #[cfg(feature = "test-support")]
             session_owner: self.session_owner.clone(),
-            pilot_writer_scopes: self.pilot_writer_scopes.clone(),
+            prepared_writer_scopes: self.prepared_writer_scopes.clone(),
             selection: self.selection.clone(),
             attempt: self.attempt.clone(),
             effect: self.effect.clone(),
@@ -273,7 +267,6 @@ impl NativeHandoffLease {
     }
 }
 impl NativeHandoffAdmission {
-    #[cfg(feature = "test-support")]
     pub(crate) fn session_owner_reservation(&self) -> Option<&crate::NativeSessionReservation> {
         self.lease.session_owner_reservation()
     }
@@ -299,7 +292,6 @@ impl NativeHandoffAdmission {
         Ok(())
     }
 
-    #[cfg(feature = "test-support")]
     pub(crate) fn owner_installed_seal(&self, store: &Store) -> Result<crate::peer_authority::NativeInstalledHandoffSeal> {
         let reservation = self.session_owner_reservation().ok_or_else(Error::forbidden)?;
         if !reservation.current() || crate::now() >= self.expires_at() || !self.lease.selection.origin.owner_current(store)? {
@@ -378,12 +370,10 @@ impl NativeHandoffAttempt {
             return Err(invalid());
         }
         let origin = &self.lease.selection.origin;
-        #[cfg(feature = "test-support")]
         if self.lease.session_owner.as_ref().is_some_and(|r| !r.was_published()) {
             return Err(Error::forbidden());
         }
         Ok(NativeHandoffApplied {
-            #[cfg(feature = "test-support")]
             session_owner: self.lease.session_owner,
             owner: origin.owner.clone(),
             runtime: origin.runtime.clone(),
@@ -474,10 +464,7 @@ impl Store {
         let observed: serde_json::Value =
             serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
         let role = &observed["participant_handoff"];
-        #[cfg(feature = "test-support")]
         let owned_publication = receipt.session_owner.as_ref().map(|r| r.was_published());
-        #[cfg(not(feature = "test-support"))]
-        let owned_publication: Option<bool> = None;
         let (admitted, retired) = if let Some(published) = owned_publication {
             // The owned cut was published in Rust and that fact cannot be
             // revoked retroactively. Project its exact role observation; the
@@ -651,7 +638,6 @@ impl Store {
 }
 fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<rows::Saved> {
     let origin = &lease.selection.origin;
-    #[cfg(feature = "test-support")]
     if let Some(reservation) = lease.session_owner_reservation() {
         if !reservation.current() || !origin.owner_current(store)? {
             return Err(Error::forbidden());
@@ -659,8 +645,6 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     } else {
         origin.require(store, c)?;
     }
-    #[cfg(not(feature = "test-support"))]
-    origin.require(store, c)?;
     let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND o.lease_owner=?2 AND o.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches || crate::now() >= lease.expires_at {
         return Err(Error::forbidden());
@@ -734,6 +718,9 @@ impl Store {
         retain_writer_scopes: bool,
     ) -> Result<Option<NativeHandoffLease>> {
         let selection = read.into_selection()?;
+        if selection.origin.session_incarnation.is_some() {
+            return Err(Error::new("conflict", "Session-owned handoff requires its original owner"));
+        }
         {
             let c = self.connection()?;
             selection.validate_plan(self, &c, &plan)?;
@@ -758,14 +745,14 @@ impl Store {
         if !self.authority_covers(&held, &scopes) {
             return Err(Error::forbidden());
         }
-        let pilot_writer_scopes = retain_writer_scopes.then(|| Arc::from(scopes));
+        let prepared_writer_scopes = retain_writer_scopes.then(|| Arc::from(scopes));
         let origin = &selection.origin;
         let row = rows::by_record(&tx, &origin.record)?;
         if let Some((attempt,effect,old_plan,old_selection,old_hash,started,runtime,credential,expires))=tx.query_row("SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",[&origin.record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?))).optional().map_err(|_|Error::storage())? {
             if old_plan!=encoded || old_selection!=selected || old_hash!=hash || credential!=origin.credential{return Err(conflict());}
             if runtime!=self.runtime_epoch() || started || row.record.state!=OperationState::Preparing || expires<=crate::now(){return Ok(None);}
             tx.commit().map_err(|_|Error::storage())?;
-            return Ok(Some(NativeHandoffLease{#[cfg(feature="test-support")] session_owner:None, pilot_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
+            return Ok(Some(NativeHandoffLease{session_owner:None, prepared_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
         }
         if row.record.state != OperationState::Accepted
             || !row.record.effects.is_empty()
@@ -785,9 +772,8 @@ impl Store {
         touch(&tx, &origin.record, self)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(Some(NativeHandoffLease {
-            #[cfg(feature = "test-support")]
             session_owner:None,
-            pilot_writer_scopes,
+            prepared_writer_scopes,
             selection,
             attempt,
             effect,
@@ -802,6 +788,9 @@ impl Store {
         lease: &NativeHandoffLease,
     ) -> Result<NativeHandoffRead> {
         {
+            if lease.session_owner_reservation().is_some() {
+                return self.native_handoff_attempt_read_until(lease, lease.expires_at);
+            }
             let c = self.try_connection()?;
             bound(&c, self, lease)?;
         }
@@ -832,11 +821,10 @@ impl Store {
             return Err(Error::forbidden());
         }
         let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(remaining as u64));
-        #[cfg(feature = "test-support")]
         if let Some(reservation) = lease.session_owner_reservation() {
             wait.check()?;
             if !reservation.current() { return Err(Error::forbidden()); }
-            let scopes = lease.pilot_writer_scopes.as_deref().ok_or_else(Error::forbidden)?
+            let scopes = lease.prepared_writer_scopes.as_deref().ok_or_else(Error::forbidden)?
                 .iter().map(crate::AuthorityScope::read_scope).collect::<Vec<_>>();
             let held = self.try_acquire_authority(&scopes)?;
             let mut read = reservation.owner().read_with_authority(self, lease.selection.clone(), held)?;
@@ -884,7 +872,7 @@ impl Store {
     /// The original preparation supplies only an acquisition hint. Commit
     /// revalidates the current signed request, scene and exact purpose under
     /// the newly acquired Writer before issuing the unique durable attempt.
-    pub fn try_begin_prepared_native_handoff_pilot(
+    pub fn try_begin_prepared_native_handoff(
         &self,
         lease: &NativeHandoffLease,
         original_until: i64,
@@ -892,7 +880,7 @@ impl Store {
         issue_begin: impl FnOnce() -> Result<()>,
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         let until = original_until.min(lease.expires_at());
-        if until <= crate::now() || lease.pilot_writer_scopes.is_none() {
+        if until <= crate::now() || lease.prepared_writer_scopes.is_none() {
             return Err(Error::forbidden());
         }
         wait.check()?;
@@ -943,7 +931,7 @@ impl Store {
             // readiness waits. Actual authority acquisition itself is try-only.
             let c = self.try_connection_with_wait(wait)?;
             let fresh;
-            let scopes = match lease.pilot_writer_scopes.as_deref() {
+            let scopes = match lease.prepared_writer_scopes.as_deref() {
                 Some(prepared) => prepared,
                 None => {
                     fresh = selection.scopes(self, &c, true)?;
@@ -983,18 +971,14 @@ impl Store {
             Err(_) => return Err(Error::storage()),
         };
         let row = bound(&tx, self, &lease)?;
-        #[cfg(feature = "test-support")]
         let live_owner = lease.session_owner_reservation();
-        #[cfg(feature = "test-support")]
         let owned_read = if let Some(reservation) = live_owner {
             if !reservation.current() || row.record.cancel_requested || row.tombstoned {
                 return Err(Error::forbidden());
             }
             Some(reservation.owner().read_with_authority(self, selection.clone(), held.clone())?)
         } else { None };
-        #[cfg(not(feature = "test-support"))]
-        let owned_read: Option<NativeHandoffRead> = None;
-        let mut read = if let Some(read) = owned_read { read } else if lease.pilot_writer_scopes.is_some() {
+        let mut read = if let Some(read) = owned_read { read } else if lease.prepared_writer_scopes.is_some() {
             self.fresh_handoff_cut_view(&tx, selection, held, None, &lease.plan()?)?
         } else {
             if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
@@ -1056,11 +1040,10 @@ impl Store {
         let wait = wait.bounded(std::time::Duration::from_secs(
             (until - crate::now()).max(0) as u64,
         ));
-        #[cfg(feature = "test-support")]
         if let Some(reservation) = lease.session_owner_reservation() {
             wait.check()?;
             if !reservation.current() { return Err(Error::forbidden()); }
-            let scopes = lease.pilot_writer_scopes.as_deref().ok_or_else(Error::forbidden)?;
+            let scopes = lease.prepared_writer_scopes.as_deref().ok_or_else(Error::forbidden)?;
             let held = self.try_acquire_authority(scopes)?;
             let c = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
             attempt.require_unpublished(self, &c)?;

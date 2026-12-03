@@ -1,0 +1,46 @@
+//! Additive access paths for native route enrollment and recipient-visible operation history.
+use crate::{Error, InstallationOwnership, Result};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::sync::Arc;
+
+pub(crate) const INSTALLED_CONNECTIONS: &str =
+    include_str!("runtime_sql_indexes/installed_connections.sql");
+pub(crate) const CAUSAL_PAGE: &str = include_str!("runtime_sql_indexes/causal_page.sql");
+const INDEXES: &str = include_str!("runtime_sql_indexes/indexes.sql");
+
+pub(crate) fn install(connection: &Connection) -> Result<()> {
+    connection
+        .execute_batch(INDEXES)
+        .map_err(|_| Error::storage())
+}
+
+/// Indexes change neither the stored records nor the writer-guard schema. An
+/// existing installation adds them once, under its normal exclusive DDL owner.
+pub(crate) fn ensure(
+    connection: &Connection,
+    acquire_owner: impl FnOnce() -> Result<Arc<InstallationOwnership>>,
+) -> Result<()> {
+    let present: bool = connection
+        .query_row(
+            "SELECT count(*)=5 FROM sqlite_schema WHERE type='index' AND name IN
+         ('connections_session_runtime_state','journal_causal_record','journal_causal_decision',
+          'journal_causal_operation','observations_causal_record')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if present {
+        return Ok(());
+    }
+    let owner = acquire_owner()?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(|_| Error::storage())?;
+    install(&tx)?;
+    tx.commit().map_err(|_| Error::storage())
+}
+
+#[cfg(test)]
+mod tests;

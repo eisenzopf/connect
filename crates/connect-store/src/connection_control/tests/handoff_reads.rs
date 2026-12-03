@@ -263,7 +263,7 @@ fn handoff_read_rechecks_current_member_device_endpoint_and_physical_key_lifetim
     }
 }
 
-fn add_policy(f: &Fixture, actor: usize) {
+pub(super) fn add_policy(f: &Fixture, actor: usize) {
     let mut scope = f.store.revalidate(&f.keys[actor]).unwrap().scope;
     scope.operations.push("session.handoff".into());
     f.change_fixture()
@@ -572,7 +572,6 @@ fn handoff_read_has_no_authority_without_an_owned_interval_and_rechecks_contenti
         .current());
 }
 
-#[cfg(feature = "test-support")]
 #[test]
 fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     let (f, public, candidate, private, _, receipt) = consultation_audiences::established_owner_fixture();
@@ -606,9 +605,48 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     wrong_source.connection_id = Some(sources[1].connection_id().to_owned());
     assert_eq!(owner.admit_sources(&signer, &wrong_source).err().unwrap().code, "forbidden");
 
-    f.store.admit_transition_command(&f.keys[0], command.clone()).unwrap();
+    consultation_audiences::admit_owned_handoff(&f, &command);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
-    let origin = f.store.owned_native_handoff_origin(&f.keys[0], command, &wait).unwrap();
+    let selected = f
+        .store
+        .native_session_owner_for_command(&f.keys[0], &command)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&owner, &selected));
+    assert_eq!(selected.incarnation(), owner.incarnation());
+    let origin = f
+        .store
+        .owned_native_handoff_origin(&f.keys[0], command.clone(), &wait)
+        .unwrap();
+    let binding: String = f.store.connection().unwrap().query_row(
+        "SELECT id FROM operation_observations WHERE operation_record_id=?1 AND source='native-session-owner-admission'",
+        [origin.record_id()], |row| row.get(0)).unwrap();
+    let recover = || {
+        f.store
+            .execute_operation_action(
+                &f.admin,
+                connect_protocol::transitions::OperationAction::Get {
+                    operation_id: command.operation_id.clone(),
+                },
+            )
+            .unwrap()
+    };
+    let public = recover();
+    assert!(
+        !public.causal_event_ids.contains(&binding),
+        "an internal ownership marker escaped public recovery"
+    );
+    consultation_audiences::admit_owned_handoff(&f, &command);
+    assert_eq!(public.causal_event_ids, recover().causal_event_ids);
+    assert_eq!(
+        f.store
+            .native_handoff_origin(&f.keys[0], command.clone())
+            .err()
+            .unwrap()
+            .code,
+        "conflict",
+        "a Store caller bypassed the Rust owner's durable command binding"
+    );
     let plan = handoff_custody::plan(&f, &sources, &origin, OutgoingDisposition::Observe);
     let reserve = || {
         let view = owner.planning_read(&f.store, &origin, &sources, &wait).unwrap();
@@ -619,12 +657,118 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     assert_eq!(first.attempt_binding(), same.attempt_binding());
     assert_eq!(f.count("native_handoffs"), 1);
     let no_cut = || -> connect_protocol::Result<()> { panic!("cancelled original reached Begin") };
-    f.store.execute_operation_action(&f.keys[0],
-        connect_protocol::transitions::OperationAction::Cancel {
-            operation_id: "owner-cancel".into(),
-            target_operation_id: origin.request().operation_id.clone(),
-            reason: None,
-        }).unwrap();
-    assert!(f.store.try_begin_prepared_native_handoff_pilot(&first, first.expires_at(), &wait, no_cut).is_err());
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            connect_protocol::transitions::OperationAction::Cancel {
+                operation_id: "owner-cancel".into(),
+                target_operation_id: origin.request().operation_id.clone(),
+                reason: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        f.store
+            .try_begin_prepared_native_handoff(&first, first.expires_at(), &wait, no_cut)
+            .is_err()
+    );
     assert!(!same.session_owner_reservation().unwrap().current());
+    assert!(
+        f.store
+            .native_session_owner_for_command(&f.keys[0], &command)
+            .unwrap()
+            .is_some_and(|current| Arc::ptr_eq(&owner, &current)),
+        "revoking the original must not silently change its execution lane"
+    );
+    f.store
+        .media_authorization
+        .session_owners
+        .remove(&owner)
+        .unwrap();
+    assert_eq!(
+        f.store
+            .native_session_owner_for_command(&f.keys[0], &command)
+            .err()
+            .unwrap()
+            .code,
+        "reconciliation-required",
+        "an original accepted by a retired owner must not fall through to the SQL planner"
+    );
+}
+
+#[test]
+fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() {
+    let (f, public, candidate, consultation, _, receipt) =
+        consultation_audiences::established_owner_fixture();
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+    add_policy(&f, 0);
+    add_policy(&f, 2);
+    {
+        let writer = f.controlled_conversation_writer(2);
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        c.execute(
+            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            [public[2].connection_id()],
+        )
+        .unwrap();
+    }
+    let sources = vec![public[0].clone(), public[1].clone(), candidate];
+    let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
+    command.payload_extensions.insert(
+        "consultation_record_id".into(),
+        json!(consultation.record_id()),
+    );
+    f.store
+        .admit_transition_command(&f.keys[0], command.clone())
+        .unwrap();
+    f.store
+        .install_native_session_owner(
+            "session",
+            consultation.record_id(),
+            sources[0].connection_id(),
+            sources[2].connection_id(),
+            sources[1].connection_id(),
+            &sources,
+        )
+        .unwrap();
+    assert!(
+        f.store
+            .native_session_owner_for_command(&f.keys[0], &command)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.store
+            .native_handoff_origin(&f.keys[0], command.clone())
+            .is_ok()
+    );
+    // A later unsigned original in exactly the enrolled scope also stays on
+    // the SQLite planner. An API retry does not add a signed peer admission.
+    let mut unsigned = command.clone();
+    unsigned.operation_id = "unsigned-after-enrollment".into();
+    f.store
+        .admit_transition_command(&f.keys[0], unsigned.clone())
+        .unwrap();
+    assert!(
+        f.store
+            .native_session_owner_for_command(&f.keys[0], &unsigned)
+            .unwrap()
+            .is_none()
+    );
+    assert!(f.store.native_handoff_origin(&f.keys[0], unsigned).is_ok());
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    assert_eq!(
+        f.store
+            .owned_native_handoff_origin(&f.keys[0], command, &wait)
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
 }

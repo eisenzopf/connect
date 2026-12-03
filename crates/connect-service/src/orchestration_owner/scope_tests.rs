@@ -102,6 +102,10 @@ fn session_handoff_custody_is_scoped_by_incarnation_with_shared_tenant_limits() 
         held.push(permit);
     }
     assert_eq!(held.len(), 16);
+    assert!(matches!(
+        registry.try_reserve_session_handoff("tenant", "wrong-conversation", "one", "first", "op"),
+        Err(OwnerError::Stale)
+    ));
     assert!(matches!(reserve("one", "first"), Err(OwnerError::Capacity)));
     held.push(reserve("second-session", "other").unwrap());
     held.push(reserve("one", "second-incarnation").unwrap());

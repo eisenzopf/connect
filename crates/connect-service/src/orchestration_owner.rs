@@ -155,19 +155,9 @@ impl Footprint {
 enum ControlScope {
     Conversation(String),
     Session {
-        conversation: String,
         session: String,
         incarnation: String,
     },
-}
-
-impl ControlScope {
-    fn conversation_id(&self) -> &str {
-        match self {
-            Self::Conversation(id) => id,
-            Self::Session { conversation, .. } => conversation,
-        }
-    }
 }
 
 type OwnerTable = SyncMutex<HashMap<(String, ControlScope), Arc<ConversationOwner>>>;
@@ -239,12 +229,13 @@ impl ControlOwners {
         if !valid_id(tenant_id) || !valid_id(id) {
             return Err(OwnerError::InvalidScope);
         }
-        self.scoped_owner(tenant_id, ControlScope::Conversation(id.to_owned()))
+        self.scoped_owner(tenant_id, id, ControlScope::Conversation(id.to_owned()))
     }
 
     fn scoped_owner(
         &self,
         tenant_id: &str,
+        conversation_id: &str,
         scope: ControlScope,
     ) -> Result<Arc<ConversationOwner>, OwnerError> {
         let key = (tenant_id.to_owned(), scope);
@@ -254,6 +245,9 @@ impl ControlOwners {
             {
                 let mut owners = shard.lock().expect("owner registry poisoned");
                 if let Some(owner) = owners.get(&key) {
+                    if owner.conversation_id != conversation_id {
+                        return Err(OwnerError::Stale);
+                    }
                     return Ok(owner.clone());
                 }
                 if self.drain.is_cancelled() {
@@ -264,7 +258,7 @@ impl ControlOwners {
                     tenant.owners.clone().try_acquire_owned(),
                 ) {
                     let owner = Arc::new(ConversationOwner::new(
-                        key.1.conversation_id().to_owned(),
+                        conversation_id.to_owned(),
                         self.per_conversation,
                         self.effects.clone(),
                         [process_slot, tenant_slot],
@@ -317,8 +311,8 @@ impl ControlOwners {
         }
         let owner = self.scoped_owner(
             tenant,
+            conversation,
             ControlScope::Session {
-                conversation: conversation.to_owned(),
                 session: session.to_owned(),
                 incarnation: incarnation.to_owned(),
             },

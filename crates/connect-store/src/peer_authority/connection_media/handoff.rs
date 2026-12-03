@@ -1,8 +1,5 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
-#[cfg(feature = "test-support")]
 mod session_owner;
-#[cfg(feature = "test-support")]
-pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use super::*;
 use crate::{NativeHandoffContext, NativeHandoffOrigin};
 use connect_protocol::{provisioning::IdentityKind, transitions::OutgoingDisposition};
@@ -17,7 +14,6 @@ pub struct NativeHandoffSelection {
 /// Owned, short current-authority interval for planning a handoff. It does not
 /// prove decoded duplex readiness or authorize a native execution attempt.
 pub struct NativeHandoffRead {
-    #[cfg(feature = "test-support")]
     session_owner: Option<Arc<crate::NativeSessionOwner>>,
     selection: NativeHandoffSelection,
     context: NativeHandoffContext,
@@ -41,8 +37,9 @@ impl NativeHandoffRead {
         &self.selection
     }
     pub fn current(&self) -> bool {
-        #[cfg(feature = "test-support")]
-        if self.session_owner.as_ref().is_some_and(|s| !s.eligible()) { return false; }
+        if self.session_owner.as_ref().is_some_and(|s| !s.eligible()) {
+            return false;
+        }
         crate::now() < self.expires_at && self.reads.values().all(NativeMediaRead::current)
     }
     pub fn expires_at(&self) -> i64 {
@@ -293,6 +290,9 @@ impl NativeHandoffSelection {
         store: &Store,
         wait: &crate::AuthorityWait,
     ) -> Result<NativeHandoffRead> {
+        if let Some(owner) = self.origin.session_owner(store)? {
+            return owner.planning_read(store, &self.origin, &self.sources, wait);
+        }
         self.planning_read_checked(store, wait, |_| Ok(()))
     }
 
@@ -363,6 +363,10 @@ fn resolve_in(
     selection: &NativeHandoffSelection,
     attempt: Option<&crate::NativeHandoffAdmission>,
 ) -> Result<Scene> {
+    if selection.origin.session_incarnation.is_some() {
+        return Err(Error::forbidden());
+    }
+    tracing::debug!(target: "connect_store::native_handoff_planner", lane = "sqlite", record = selection.origin.record_id(), "native handoff scene");
     #[cfg(test)]
     SCENE_RESOLUTIONS.set(SCENE_RESOLUTIONS.get() + 1);
     if let Some(attempt) = attempt {
@@ -393,7 +397,9 @@ fn resolve_in(
     if actual.len() != selection.sources.len() {
         return Err(Error::forbidden());
     }
-    let mut statement = c.prepare("SELECT v.id FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.session_id=?1 AND v.observed_runtime_id=?2 AND v.state IN ('ready','active')").map_err(|_|Error::storage())?;
+    let mut statement = c
+        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
+        .map_err(|_| Error::storage())?;
     let expected = statement
         .query_map(params![context.session_id, store.runtime_epoch()], |r| {
             r.get::<_, String>(0)
@@ -618,6 +624,15 @@ impl Store {
         origin: &NativeHandoffOrigin,
         sources: &[Arc<NativeMediaOrigin>],
     ) -> Result<NativeHandoffRead> {
+        if let Some(owner) = origin.session_owner(self)? {
+            return owner.planning_read(
+                self,
+                origin,
+                sources,
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            );
+        }
+
         let selection = NativeHandoffSelection {
             origin: origin.clone(),
             sources: sources.to_vec(),
@@ -718,7 +733,6 @@ impl Store {
             })
             .collect();
         Ok(NativeHandoffRead {
-            #[cfg(feature = "test-support")]
             session_owner: None,
             selection,
             context,
