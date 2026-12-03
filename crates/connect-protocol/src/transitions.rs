@@ -3,6 +3,8 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 pub const MAX_OPERATION_TTL: i64 = 86400;
 pub const MAX_WORKER_LEASE: u32 = 60;
+/// An authorized read can report the historical original while this build cannot execute it.
+pub const UNSUPPORTED_ORCHESTRATION_MODEL: &str = "unsupported-orchestration-model";
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

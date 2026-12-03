@@ -7,7 +7,7 @@ fn reader(database: &Path) -> Connection {
     Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
 }
 
-pub(super) fn assert_pending(database: &Path, original: &str, revision: u64) {
+pub(super) fn assert_original(database: &Path, original: &str, state: &str, revision: u64) {
     let row: (String, u64, bool) = reader(database)
         .query_row(
             "SELECT state,revision,result_json IS NULL FROM operations WHERE record_id=?1",
@@ -15,7 +15,7 @@ pub(super) fn assert_pending(database: &Path, original: &str, revision: u64) {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(row, ("preparing".into(), revision, true));
+    assert_eq!(row, (state.into(), revision, true));
 }
 
 pub(super) fn projection(database: &Path, from: &str, to: &str) -> Value {
