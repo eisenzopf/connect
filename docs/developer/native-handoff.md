@@ -311,3 +311,14 @@ reconnection. A crash between recording the physical switch and committing
 Session roles leaves it at `unknown` with one confirmed effect. Fresh offers
 have their own operation IDs and acquire media on the new runtime.
 [Mac verification procedure](connect-orchestration-verification-guide.md)
+
+If the outgoing participant requests send/receive in this crash window, the
+server uses its current durable Session role for the fresh Connection. In the
+signed Mac check that role was still `participant`. The physical switch had
+made the outgoing participant an `observer` on the old connection group, but the
+server died before it committed that role to the Session. The server selected
+send/receive for the new stream. Each receiver heard its audio once it
+subscribed, including while the original handoff remained `unknown`. Exact
+replay preserved the original effect. Applications that require a continuing
+receive-only restriction across restart must account for this interval.
+[Signed outgoing-participant reconnect evidence](orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json)
