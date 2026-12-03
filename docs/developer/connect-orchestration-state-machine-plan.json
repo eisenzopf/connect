@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 69,
+  "revision": 70,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9362,7 +9362,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Repair the existing native publish route at the durable Observer commit. The control plane must fence the participant’s sending permission before acknowledging the change, and any new media grants must honor the committed role. Preserve listening and unrelated traffic. Repeat this signed immediate-publication check before qualifying the fix.",
+        "next_action": "Prevent a newly issued route from restoring the demoted participant’s publication after the role commits. Verify existing-route invalidation, Observer listening, unrelated duplex audio, reconnect and original-operation replay on the Mac. G6-058 remains paused.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9801,7 +9801,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 found a delay in enforcing the outgoing participant’s signed Observer role on its active native connection. In the first Mac run neither subscriber heard a new marker after acknowledgment. In the repeat both heard four, with the last arriving at 85 and 86 ms. In the regression run only the incoming subscriber heard one, at 63 ms. After reconnecting with send/receive, the outgoing participant queued 32 fresh PCMU markers per run. Neither subscriber heard any of them across the three runs. The Observer heard both speakers throughout. The original handoff stayed Unknown at revision 4 with one confirmed effect and zero additional switches. The serial native suite finished with 16 passes and one failure on the active Observer check. G6-058 remains paused.",
+  "implementation_status": "Repair of active native publication after a signed Observer role change is in progress. The previous Mac check caught post-acknowledgment audio at subscribers in two of three runs. The original failures remain recorded. New verification is pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
