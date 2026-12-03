@@ -1,0 +1,737 @@
+{
+  "format": "connect-signed-native-session-owner-comparison/1",
+  "host": "Local Mac Studio; macOS arm64",
+  "scope": "One measured Session per implementation; three native PCMU endpoints; EdDSA, Session/Observe; isolated data; serial current then rust-owner; one public original per implementation.",
+  "arms": [
+    {
+      "mode": "current",
+      "source": "734c03300fb680560a3583871c46924233e6b72c",
+      "binary_sha256": "dd9fa47ecd0fddfa089fc4ff3b0ae49075b7ec534db14369bcb046611b3d1a4e",
+      "live_log_sha256": "65d5c155463416e4595a1635fe792be06e90590d2209fc24db23f910ecbceca9",
+      "started_utc": "2026-12-03T05:11:43.776041+00:00",
+      "ended_utc": "2026-12-03T05:12:17.169640+00:00",
+      "passed": true,
+      "exit": 0,
+      "calibrated": true,
+      "traced_readers": 20,
+      "traced_writers": 2,
+      "setup_all_worker_sql": {
+        "statements": 67602,
+        "select": 54811,
+        "with_cte": 793,
+        "dml": 352,
+        "transaction": 2619,
+        "pragma": 3543,
+        "other": 1151,
+        "nested": 4333
+      },
+      "pre_submit_install": null,
+      "intervals": {
+        "sdk_submit_to_signed_ingress": {
+          "elapsed_us": 7831,
+          "all_worker_events": 270
+        },
+        "signed_ingress_to_command_ready": {
+          "elapsed_us": 57323,
+          "all_worker_events": 1927
+        },
+        "sdk_submit_to_physical_published": {
+          "elapsed_us": 279122,
+          "all_worker_events": 8962
+        },
+        "command_ready_to_physical_published": {
+          "elapsed_us": 213968,
+          "all_worker_events": 6765
+        },
+        "physical_enter_to_physical_published": {
+          "elapsed_us": 917,
+          "all_worker_events": 0
+        },
+        "sdk_submit_to_durable_receipt": {
+          "elapsed_us": 312362,
+          "all_worker_events": 9902
+        },
+        "sdk_submit_to_sdk_terminal": {
+          "elapsed_us": 354271,
+          "all_worker_events": 11286
+        },
+        "sdk_submit_to_fresh_sdk_recovered": {
+          "elapsed_us": 1866635,
+          "all_worker_events": 15270
+        }
+      },
+      "witness_hits": {
+        "adapter_prepared": 1,
+        "command_ready": 1,
+        "durable_begin": 1,
+        "durable_receipt": 1,
+        "fresh_sdk_recovered": 1,
+        "observed_audiences_valid": 1,
+        "physical_enter": 1,
+        "physical_published": 1,
+        "required_media_observed": 1,
+        "sdk_reply": 1,
+        "sdk_submit": 1,
+        "sdk_terminal": 1,
+        "signed_ingress": 2
+      },
+      "stages": {
+        "begin_and_seal": {
+          "calls": 2,
+          "unwound": 0,
+          "elapsed_us": 60152,
+          "inclusive_top_level": 1882,
+          "inclusive_sql": {
+            "statements": 1954,
+            "select": 1860,
+            "with_cte": 14,
+            "dml": 4,
+            "transaction": 4,
+            "pragma": 0,
+            "other": 0,
+            "nested": 72
+          }
+        },
+        "capture_physical_facts": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 28195,
+          "inclusive_top_level": 665,
+          "inclusive_sql": {
+            "statements": 665,
+            "select": 657,
+            "with_cte": 4,
+            "dml": 0,
+            "transaction": 4,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "origin_context": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 26304,
+          "inclusive_top_level": 266,
+          "inclusive_sql": {
+            "statements": 266,
+            "select": 258,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 8,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "physical_cut": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 911,
+          "inclusive_top_level": 0,
+          "inclusive_sql": {
+            "statements": 0,
+            "select": 0,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 0,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "plan_scene": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 41443,
+          "inclusive_top_level": 1131,
+          "inclusive_sql": {
+            "statements": 1131,
+            "select": 1111,
+            "with_cte": 8,
+            "dml": 0,
+            "transaction": 12,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "pre_begin_scene": {
+          "calls": 2,
+          "unwound": 0,
+          "elapsed_us": 55595,
+          "inclusive_top_level": 1330,
+          "inclusive_sql": {
+            "statements": 1330,
+            "select": 1314,
+            "with_cte": 8,
+            "dml": 0,
+            "transaction": 8,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "reserve_original": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 39888,
+          "inclusive_top_level": 1109,
+          "inclusive_sql": {
+            "statements": 1197,
+            "select": 1094,
+            "with_cte": 8,
+            "dml": 5,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 88
+          }
+        },
+        "settle_applied": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 7641,
+          "inclusive_top_level": 110,
+          "inclusive_sql": {
+            "statements": 238,
+            "select": 97,
+            "with_cte": 0,
+            "dml": 11,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 128
+          }
+        },
+        "settle_completed": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 24825,
+          "inclusive_top_level": 321,
+          "inclusive_sql": {
+            "statements": 612,
+            "select": 305,
+            "with_cte": 1,
+            "dml": 13,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 291
+          }
+        },
+        "signed_status_get": {
+          "calls": 6,
+          "unwound": 0,
+          "elapsed_us": 41835,
+          "inclusive_top_level": 949,
+          "inclusive_sql": {
+            "statements": 949,
+            "select": 937,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 12,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        }
+      },
+      "audio": {
+        "audience_violations": 0,
+        "clock": "local monotonic receiver observation",
+        "first_physical_enter_us": 813596,
+        "interval_ms": 20,
+        "physical_publication_us": 814513,
+        "public_only_observations_before_first_enter": 0,
+        "received_datagrams": [
+          36,
+          76,
+          76
+        ],
+        "required_legs_observed": true,
+        "sdk_submit_us": 535391,
+        "submitted_quanta_per_source": 78,
+        "unmarked_datagrams": [
+          0,
+          1,
+          1
+        ],
+        "legs": [
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 36,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 830421,
+            "first_receive_us": 830421,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1555479,
+            "maximum_distinct_interarrival_us": 40555,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "outgoing",
+            "source": "retained",
+            "submitted_after_physical_publication_and_decoded": 36,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 36,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 835666,
+            "first_receive_us": 835666,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1558156,
+            "maximum_distinct_interarrival_us": 44577,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "incoming",
+            "source": "retained",
+            "submitted_after_physical_publication_and_decoded": 36,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 38,
+            "distinct_decoded": 39,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 814866,
+            "first_receive_us": 32163,
+            "gap_across_publication_us": 22931,
+            "last_receive_before_publication_us": 791935,
+            "last_receive_us": 814866,
+            "maximum_distinct_interarrival_us": 46628,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 24,
+            "receiver": "incoming",
+            "source": "outgoing",
+            "submitted_after_physical_publication_and_decoded": 0,
+            "submitted_at_or_before_cut_received_after_cut": 1,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 36,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 835634,
+            "first_receive_us": 835634,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1557993,
+            "maximum_distinct_interarrival_us": 44580,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "retained",
+            "source": "incoming",
+            "submitted_after_physical_publication_and_decoded": 36,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 38,
+            "distinct_decoded": 75,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 814828,
+            "first_receive_us": 32283,
+            "gap_across_publication_us": 22926,
+            "last_receive_before_publication_us": 791902,
+            "last_receive_us": 1555479,
+            "maximum_distinct_interarrival_us": 46700,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 24,
+            "receiver": "outgoing",
+            "source": "incoming",
+            "submitted_after_physical_publication_and_decoded": 36,
+            "submitted_at_or_before_cut_received_after_cut": 1,
+            "submitted_before_sdk_command_received_after_cut": 0
+          }
+        ]
+      }
+    },
+    {
+      "mode": "rust-owner",
+      "source": "734c03300fb680560a3583871c46924233e6b72c",
+      "binary_sha256": "dd9fa47ecd0fddfa089fc4ff3b0ae49075b7ec534db14369bcb046611b3d1a4e",
+      "live_log_sha256": "7d6e2299b42b53dfb629ac53e93ddada96d1aff80b6e10621ffbd729278ec49a",
+      "started_utc": "2026-12-03T05:12:17.454866+00:00",
+      "ended_utc": "2026-12-03T05:12:50.782984+00:00",
+      "passed": true,
+      "exit": 0,
+      "calibrated": true,
+      "traced_readers": 20,
+      "traced_writers": 2,
+      "setup_all_worker_sql": {
+        "statements": 68108,
+        "select": 55152,
+        "with_cte": 790,
+        "dml": 352,
+        "transaction": 2663,
+        "pragma": 3531,
+        "other": 1189,
+        "nested": 4431
+      },
+      "pre_submit_install": {
+        "calls": 1,
+        "unwound": 0,
+        "elapsed_us": 5162,
+        "inclusive_top_level": 238,
+        "inclusive_sql": {
+          "statements": 238,
+          "select": 233,
+          "with_cte": 3,
+          "dml": 0,
+          "transaction": 2,
+          "pragma": 0,
+          "other": 0,
+          "nested": 0
+        }
+      },
+      "intervals": {
+        "sdk_submit_to_signed_ingress": {
+          "elapsed_us": 7162,
+          "all_worker_events": 163
+        },
+        "signed_ingress_to_command_ready": {
+          "elapsed_us": 15738,
+          "all_worker_events": 412
+        },
+        "sdk_submit_to_physical_published": {
+          "elapsed_us": 62721,
+          "all_worker_events": 1621
+        },
+        "command_ready_to_physical_published": {
+          "elapsed_us": 39821,
+          "all_worker_events": 1046
+        },
+        "physical_enter_to_physical_published": {
+          "elapsed_us": 925,
+          "all_worker_events": 0
+        },
+        "sdk_submit_to_durable_receipt": {
+          "elapsed_us": 97877,
+          "all_worker_events": 2494
+        },
+        "sdk_submit_to_sdk_terminal": {
+          "elapsed_us": 171957,
+          "all_worker_events": 3911
+        },
+        "sdk_submit_to_fresh_sdk_recovered": {
+          "elapsed_us": 1659653,
+          "all_worker_events": 7802
+        }
+      },
+      "witness_hits": {
+        "adapter_prepared": 1,
+        "command_ready": 1,
+        "durable_begin": 1,
+        "durable_receipt": 1,
+        "fresh_sdk_recovered": 1,
+        "observed_audiences_valid": 1,
+        "physical_enter": 1,
+        "physical_published": 1,
+        "required_media_observed": 1,
+        "rust_session_owner_published": 1,
+        "rust_session_owner_reserved": 1,
+        "rust_session_owner_routes_verified": 1,
+        "sdk_reply": 1,
+        "sdk_submit": 1,
+        "sdk_terminal": 1,
+        "signed_ingress": 2
+      },
+      "stages": {
+        "begin_and_seal": {
+          "calls": 5,
+          "unwound": 0,
+          "elapsed_us": 6671,
+          "inclusive_top_level": 48,
+          "inclusive_sql": {
+            "statements": 121,
+            "select": 42,
+            "with_cte": 0,
+            "dml": 4,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 73
+          }
+        },
+        "capture_physical_facts": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 590,
+          "inclusive_top_level": 0,
+          "inclusive_sql": {
+            "statements": 0,
+            "select": 0,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 0,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "origin_context": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 2610,
+          "inclusive_top_level": 26,
+          "inclusive_sql": {
+            "statements": 26,
+            "select": 24,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "physical_cut": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 919,
+          "inclusive_top_level": 0,
+          "inclusive_sql": {
+            "statements": 0,
+            "select": 0,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 0,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "pilot_selected_route_decision": {
+          "calls": 6,
+          "unwound": 0,
+          "elapsed_us": 188,
+          "inclusive_top_level": 0,
+          "inclusive_sql": {
+            "statements": 0,
+            "select": 0,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 0,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "plan_scene": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 1423,
+          "inclusive_top_level": 9,
+          "inclusive_sql": {
+            "statements": 9,
+            "select": 7,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "reserve_original": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 16951,
+          "inclusive_top_level": 12,
+          "inclusive_sql": {
+            "statements": 82,
+            "select": 6,
+            "with_cte": 0,
+            "dml": 4,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 70
+          }
+        },
+        "rust_owner_signed_admission": {
+          "calls": 6,
+          "unwound": 0,
+          "elapsed_us": 40,
+          "inclusive_top_level": 0,
+          "inclusive_sql": {
+            "statements": 0,
+            "select": 0,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 0,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        },
+        "settle_applied": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 11385,
+          "inclusive_top_level": 110,
+          "inclusive_sql": {
+            "statements": 245,
+            "select": 97,
+            "with_cte": 0,
+            "dml": 11,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 135
+          }
+        },
+        "settle_completed": {
+          "calls": 1,
+          "unwound": 0,
+          "elapsed_us": 23117,
+          "inclusive_top_level": 315,
+          "inclusive_sql": {
+            "statements": 613,
+            "select": 299,
+            "with_cte": 1,
+            "dml": 13,
+            "transaction": 2,
+            "pragma": 0,
+            "other": 0,
+            "nested": 298
+          }
+        },
+        "signed_status_get": {
+          "calls": 5,
+          "unwound": 0,
+          "elapsed_us": 25445,
+          "inclusive_top_level": 791,
+          "inclusive_sql": {
+            "statements": 791,
+            "select": 781,
+            "with_cte": 0,
+            "dml": 0,
+            "transaction": 10,
+            "pragma": 0,
+            "other": 0,
+            "nested": 0
+          }
+        }
+      },
+      "audio": {
+        "audience_violations": 0,
+        "clock": "local monotonic receiver observation",
+        "first_physical_enter_us": 602034,
+        "interval_ms": 20,
+        "physical_publication_us": 602960,
+        "public_only_observations_before_first_enter": 0,
+        "received_datagrams": [
+          25,
+          48,
+          47
+        ],
+        "required_legs_observed": true,
+        "sdk_submit_us": 540239,
+        "submitted_quanta_per_source": 68,
+        "unmarked_datagrams": [
+          0,
+          1,
+          1
+        ],
+        "legs": [
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 25,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 646327,
+            "first_receive_us": 646327,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1366869,
+            "maximum_distinct_interarrival_us": 41995,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "outgoing",
+            "source": "retained",
+            "submitted_after_physical_publication_and_decoded": 25,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 25,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 671674,
+            "first_receive_us": 671674,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1367032,
+            "maximum_distinct_interarrival_us": 41593,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "incoming",
+            "source": "retained",
+            "submitted_after_physical_publication_and_decoded": 25,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 21,
+            "distinct_decoded": 21,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": null,
+            "first_receive_us": 46815,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": 585784,
+            "last_receive_us": 585784,
+            "maximum_distinct_interarrival_us": 46861,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 19,
+            "receiver": "incoming",
+            "source": "outgoing",
+            "submitted_after_physical_publication_and_decoded": 0,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 0,
+            "distinct_decoded": 25,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 671939,
+            "first_receive_us": 671939,
+            "gap_across_publication_us": null,
+            "last_receive_before_publication_us": null,
+            "last_receive_us": 1388621,
+            "maximum_distinct_interarrival_us": 41735,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 0,
+            "receiver": "retained",
+            "source": "incoming",
+            "submitted_after_physical_publication_and_decoded": 25,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          },
+          {
+            "all_observations_before_first_enter": 21,
+            "distinct_decoded": 46,
+            "duplicate_markers": 0,
+            "first_receive_after_publication_us": 646327,
+            "first_receive_us": 46770,
+            "gap_across_publication_us": 60470,
+            "last_receive_before_publication_us": 585857,
+            "last_receive_us": 1388787,
+            "maximum_distinct_interarrival_us": 60470,
+            "public_only_observations_before_first_enter": 0,
+            "received_before_sdk_submit": 19,
+            "receiver": "outgoing",
+            "source": "incoming",
+            "submitted_after_physical_publication_and_decoded": 25,
+            "submitted_at_or_before_cut_received_after_cut": 0,
+            "submitted_before_sdk_command_received_after_cut": 0
+          }
+        ]
+      }
+    }
+  ]
+}

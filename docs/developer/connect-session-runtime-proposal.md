@@ -4,7 +4,9 @@
 
 [One signed native handoff pilot](connect-native-session-handoff-pilot.md) · [Offline pilot report](connect-native-session-handoff-pilot.html) · [What is shared and what stays local](#how-a-change-reaches-participants) · [Walk through four Connect operations](#statechart-review-and-worked-operations) · [Current COS-03 verification](cos-03-progress.md) · [Governing orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
-The single signed native pilot passed its functional checks. Core matched current duplex readiness 128.912 ms before publication. The physical switch consumed 1.136 ms and executed zero SQL. Other work during the full ready-to-publication interval accounted for 3,880 Store statement events across traced threads. The 25 ms warm target remains open. [Signed pilot results](connect-native-session-handoff-pilot.md#results) · [Local results](connect-native-session-handoff-pilot.html#results)
+The matched Rust-owner comparison passed both signed handoffs. Reservation fell from 1,109 top-level statements to 12, and SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer decoded gap and lower source-marker coverage in the Rust run. Production adoption remains open. [Paired comparison](connect-native-session-handoff-pilot.md#rust-owned-session-comparison) · [Local comparison](connect-native-session-handoff-pilot.html#rust-owned-session-comparison)
+
+The earlier route-projection pilot passed its functional checks. Core matched current duplex readiness 128.912 ms before publication. The physical switch consumed 1.136 ms and executed zero SQL. Other work during the full ready-to-publication interval accounted for 3,880 Store statement events across traced threads. The 25 ms warm target remains open. [Signed pilot results](connect-native-session-handoff-pilot.md#results) · [Local results](connect-native-session-handoff-pilot.html#results)
 
 ## What the measurements say
 

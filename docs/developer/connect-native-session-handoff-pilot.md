@@ -1,6 +1,8 @@
 # One signed native Session handoff
 
-**December 2, 2026 · One live trial completed.** The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command **128.912 ms** before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took **1.136 ms with zero SQL**. The full ready-to-publication window included **3,880 Store statement events** across traced threads. Continue the bounded prototype and keep production adoption open. [Live results](#results) · [Sanitized machine-readable evidence](orchestration-readiness/native-session-handoff-pilot.json)
+**December 2, 2026 · The Rust-owned Session and the SQLite control both passed.** Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. [Paired comparison and adoption recommendation](#rust-owned-session-comparison)
+
+**Earlier route-projection pilot.** The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command **128.912 ms** before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took **1.136 ms with zero SQL**. The full ready-to-publication window included **3,880 Store statement events** across traced threads. Continue the bounded prototype and keep production adoption open. [Live results](#results) · [Sanitized machine-readable evidence](orchestration-readiness/native-session-handoff-pilot.json)
 
 [Runtime proposal and worked examples](connect-session-runtime-proposal.md#statechart-review-and-worked-operations) · [Local HTML](connect-native-session-handoff-pilot.html) · [COS-03 verification](cos-03-progress.md)
 
@@ -78,3 +80,72 @@ The six-control receipt has SHA-256 `c82c25f3f3c5d279832d66f37bf3a75aa9cdf2691dc
 - **Reservation.** Count actual SQL on the reservation worker, including nested journal calls. Report SELECT, WITH, data-changing and transaction statements, trigger events and elapsed time. The signing, planning and terminal stages have separate measurements. Include any state work moved before reservation.
 - **End to end.** Measure SDK submission to physical publication, to the durably recorded result and to the SDK's terminal observation. Also report readiness to publication, first newly decoded audio and the interarrival gap on the continuing leg. SQL counted across all Store threads includes concurrent server work.
 - **Controls.** Require one publication and effect attempt, a fresh SDK client's recovery of the same original, decoded private and public media, Observer transmit denial and cleanup. Require a counter-test for a state change before publication and a retry of the same original. Keep one observation per implementation separate from percentile and capacity claims.
+
+### Paired results
+
+**Two handoffs passed, one per implementation.** On December 2 at 9:11–9:12 p.m. Pacific, the Mac Studio ran the ordinary SQLite path first and the Rust-owned path second. Both ran the same compiled binary at `734c0330`, with one Session, three local native endpoints and one signed public Rust SDK operation per run. Each retained a single effect attempt, published once, survived the Observer leaving and recovered the same original receipt through a fresh SDK client. The intentional replay accounts for the second ingress hit. [Sanitized paired evidence](orchestration-readiness/native-session-owner-comparison.json) · [Tested source](https://github.com/eisenzopf/connect/commit/734c03300fb680560a3583871c46924233e6b72c)
+
+**What Rust owned.** At consultation completion, the Rust implementation took ownership of the three endpoint bindings, their negotiated capabilities, the private audience and the roles used to decide this Session's handoff. The signed command bound the exact original, and the owner checked currentness under the same per-Session lock that governed the physical cut. A conflicting change or expiry could deny that cut. Local controls exercised credential revocation, cancellation, stale revisions, a competing original and replay. SQLite continued to supply external credentials, quota accounting, the durable operation and effect journal, receipt recovery and the SDK-visible projection of the committed roles. Established RTP delivery retained its existing generation and withdrawal checks. [Session owner](https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs) · [Journal transaction](https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/transitions/native_handoffs/owned_journal.rs)
+
+**Setup cost.** The Rust ownership transfer ran before SDK submission and took **5.162 ms**. Its 238 top-level SQL executions comprised 233 SELECTs, three WITH statements and two transaction statements. The ordinary implementation had no transfer stage. Across all traced threads, all fixture setup including calibration recorded 67,602 events for SQLite and 68,108 for Rust. The transfer count is included in the Rust setup total. Each run calibrated two writers and 20 readers.
+
+| Reservation worker | SQLite | Rust owner |
+| --- | ---: | ---: |
+| Calls | 1 | 1 |
+| Time | 39.888 ms | 16.951 ms |
+| SELECT | 1,094 | 6 |
+| WITH | 8 | 0 |
+| Data changes | 5 | 4 |
+| Transaction statements | 2 | 2 |
+| **Top-level SQL statements** | **1,109** | **12** |
+| Nested SQL trace events | 88 | 70 |
+| All SQL trace events on the worker | 1,197 | 82 |
+
+The matched reservation executed **1,097 fewer top-level statements (98.9%)**. Its six remaining reads enforced shared quotas. The four writes reserved the original, stored the effect and handoff intent, and appended the journal event. These reservation figures use the real signed worker on both paths. The earlier 1,029-statement result used a separate Store fixture.
+
+| Same monotonic timing boundary | SQLite | Rust owner |
+| --- | ---: | ---: |
+| SDK submission to signed ingress | 7.831 ms | 7.162 ms |
+| Signed ingress to verified media readiness | 57.323 ms | 15.738 ms |
+| Verified readiness to physical publication | 213.968 ms | 39.821 ms |
+| Synchronous physical entry to publication | 0.917 ms | 0.925 ms |
+| SDK submission to physical publication | 279.122 ms | 62.721 ms |
+| SDK submission to durable result | 312.362 ms | 97.877 ms |
+| SDK submission to SDK terminal result | 354.271 ms | 171.957 ms |
+| SDK submission to fresh-client recovery witness | 1,866.635 ms | 1,659.653 ms |
+
+The physical switch executed zero SQL across all registered Store threads in both runs. Across the entire readiness-to-publication window those threads recorded **6,765 and 1,046 events**, respectively. This window includes background and status work. The Rust run met the 500 ms local ceiling and missed the 25 ms warm design target by 14.821 ms. The fresh-client witness also includes the fixture's observation period and client setup.
+
+| Scoped worker operation | SQLite, calls / top-level SQL / elapsed ms | Rust owner, calls / top-level SQL / elapsed ms |
+| --- | ---: | ---: |
+| Signed admission in Rust | — | 6 / 0 / 0.040 |
+| Read original and context | 1 / 266 / 26.304 | 1 / 26 / 2.610 |
+| Plan the affected media routes | 1 / 1,131 / 41.443 | 1 / 9 / 1.423 |
+| Reserve original | 1 / 1,109 / 39.888 | 1 / 12 / 16.951 |
+| Get physical facts | 1 / 665 / 28.195 | 1 / 0 / 0.590 |
+| Read scene before Begin | 2 / 1,330 / 55.595 | — |
+| Begin and seal selected routes | 2 / 1,882 / 60.152 | 5 / 48 / 6.671 |
+| Rust decisions on selected routes | — | 6 / 0 / 0.188 |
+| Perform physical cut | 1 / 0 / 0.911 | 1 / 0 / 0.919 |
+| Record physical result | 1 / 110 / 7.641 | 1 / 110 / 11.385 |
+| Project completed roles and receipt | 1 / 321 / 24.825 | 1 / 315 / 23.117 |
+| Read signed status | 6 / 949 / 41.835 | 5 / 791 / 25.445 |
+
+Each scope counts SQL executed on that worker, including calls it made to nested scopes. Durations accumulate over the listed calls. A dash marks an uninstrumented or unused named scope in that implementation. The five Rust Begin-and-seal calls handled readiness and contention within the same original effect attempt. Overlapping scopes and SDK intervals cannot be summed.
+
+| Decoded audio observation | SQLite | Rust owner |
+| --- | ---: | ---: |
+| Incoming speaker to outgoing Observer, interarrival across publication | 22.926 ms | 60.470 ms |
+| First retained caller audio at incoming speaker after publication | 21.153 ms | 68.714 ms |
+| First incoming speaker audio at retained caller after publication | 21.121 ms | 68.979 ms |
+| SDK submission to first decoded audio in both new public directions | 300.275 ms | 131.700 ms |
+| Incoming endpoint, last old-speaker marker to first retained-caller marker | 20.800 ms | 85.890 ms |
+| Continuing Observer leg, distinct decoded markers / submitted | 75 / 78 (96.2%) | 46 / 68 (67.6%) |
+| Identified audience violations / duplicate markers | 0 / 0 | 0 / 0 |
+| Fresh post-publication markers decoded in each new public direction | 36 | 25 |
+
+The continuing Observer leg's gap **increased by 37.544 ms** with Rust ownership. The endpoints received first marked audio on each new public direction about 47.6–47.9 ms later relative to publication. Measured from SDK submission, both new public directions nevertheless decoded sooner in the Rust run. The current run's last old-speaker signal at the incoming receiver arrived just after publication and had been submitted before it. The sender cadence was 20 ms. The continuing leg decoded 96.2% of the submitted markers in the current run and 67.6% in the Rust run. These fractions measure source-marker coverage over the capture window. Establishing network packet loss would require matched wire observations. Both had one unmarked datagram at each of the outgoing and incoming endpoints. These timestamps measure when the fixture dequeued and decoded a marked packet. Speaker playout and the cause of the wider gaps remain unmeasured.
+
+**Recommendation.** Retain the bounded Rust implementation for another comparison and defer production adoption. The paired observation demonstrates a lower reservation cost and an earlier switch and SDK result. The larger decoded gaps and 39.821 ms ready interval leave two open questions. A follow-up should vary execution order and capture sender cadence, relay ingress, route activation and receiver dequeue timing on the same monotonic clock. Repeated runs can then distinguish a scheduling difference from a repeatable media regression. One observation per implementation cannot establish a percentile or capacity across multiple Sessions. The trial collected no allocation-byte counts, query-plan row counts or disk-I/O measurements. The full Gate 6 matrix remains paused.
+
+A separate Store crash-recovery test failed before its intended fault injection. Its child tried to open an installation still owned by the parent fixture and exited with code 101 instead of 86. A cached November 28 test-support binary reproduced the same failure at the same source line. That fixture remains open independently of the two signed handoff results. [Crash fixture](https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/tasks/tests/effect_crashes.rs#L30)
