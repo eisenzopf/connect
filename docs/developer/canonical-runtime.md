@@ -41,6 +41,13 @@ existing [HTTP operation recovery interface](../../contracts/openapi-operations.
 retain their existing representations. A participant cannot enable this deployment
 option through an SDK request. Other profiles follow their existing control paths.
 
+Both modes use the indexed Session route lookup wherever the Store reads installed
+routes. Public operation recovery selects journal events by their operation references
+before checking the current reader’s visibility. It returns the visible total and
+the ordered first page in one query. Private owner-binding metadata stays internal.
+The Store installs the indexes for new databases and when opening an existing
+schema-135 database, including the ephemeral profile.
+
 The trusted Rust process owner can now call
 `RunningCanonicalServer::reload_tls_certificates().await` to load certificate
 material from the original configured paths. TLS config clones used by canonical

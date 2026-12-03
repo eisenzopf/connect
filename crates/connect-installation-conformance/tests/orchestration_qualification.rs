@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Signed native Session/Observe through the production listener and public Rust SDK.
 //! Run this package by itself so server dev-dependency features cannot unify into it.
 #![allow(clippy::unwrap_used)]

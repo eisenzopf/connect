@@ -1,4 +1,5 @@
-//! Durable application storage. SQLite is the only application-state authority.
+//! SQLite owns the durable journal, original operations, and recovery. An enrolled
+//! native Session owns its live handoff state in Rust.
 mod artifact_links;
 mod artifacts;
 mod availability;
