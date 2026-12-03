@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 28,
+  "revision": 29,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8825,6 +8825,21 @@
             "output_sha256": "1d31a4081bf8b3906ab949d11fdc10d68310f3152623fcd534d925d260db740c",
             "command": "connect_store-6f3e20097cba08e5 session_owner --test-threads=1",
             "observed": "Eight focused Store tests passed, including three existing prepublication writer and stale-capture controls. This expands the earlier three-test filter. The commit-abort case is separate and still pending."
+          },
+          {
+            "id": "COS04-bundled-sqlite-scale-before-final-history-filter",
+            "outcome": "pass",
+            "source_identity": "Local development build based on 005a3471; a scoped query-fixture measurement, prior to the final observation-visibility adjustment.",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "SQLite 3.46.0 returned the same routes (120,134 → 110 VM instructions) and the same visible events (461,255 → 884) under unrelated data. Final Store migration and signed recovery verification follow."
+          },
+          {
+            "id": "COS04-rollback-sibling-session-component",
+            "outcome": "pass",
+            "source_identity": "Development branch codex/session-owner-production based on 6b47d191; exploratory Store build before final SQL changes.",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "Ten focused checks passed. A vetoed commit and a rolled-back savepoint preserved publication. A sibling Session remained live during an exact dependency change.",
+            "output_sha256": "84f0926f1178e1793d4ecd2591975a96d1d72ee7ebc10d56210a60ff961929a7"
           }
         ],
         "causal_experiments": [],
@@ -9226,7 +9241,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "Priority one is the ordinary Rust Session handler together with the optimized remaining SQLite route and receipt queries. Eight early Store controls passed. The signed comparisons, migration and scaled query evidence, and independent integrated review are pending.",
+  "implementation_status": "Priority one is the signed Rust Session handler and optimized retained SQLite queries. Ten early Store checks passed, including rollback and sibling Session isolation. On scaled data, installed-route full-scan steps fell from 10,005 to zero and causal receipt history from 40,018 to seven. Final migration, private-metadata filtering and signed media and recovery validation are in progress.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

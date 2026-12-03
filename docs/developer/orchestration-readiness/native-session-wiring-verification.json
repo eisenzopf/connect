@@ -1,0 +1,54 @@
+{
+  "scope": "Local Mac Studio. Development measurements and component tests. Integrated and approved profile qualification tracked separately.",
+  "sqlite_query_fixture": {
+    "sqlite_version": "3.46.0",
+    "input_sha256": "df589b5bc574cd9fe552a0fb0bc96b874a547d094ddcf82f09e6e33f10b095cb",
+    "runner_sha256": "0b4a55f975817f7c6027df103deb239d40dad0bfa0ddd89aa309521317539581",
+    "unrelated_connections": 10000,
+    "unrelated_journal_events": 10000,
+    "unrelated_observations": 10000,
+    "measurements": {
+      "old-route": {
+        "vm_steps": 120134,
+        "full_scan_steps": 10005,
+        "sorts": 0,
+        "rows": 3,
+        "output_sha256": "cb19b6d3f6c02ddf2460176bd5b24b1be91438d9990b1f0b39033e3b3bdf0299"
+      },
+      "old-count": {
+        "vm_steps": 230589,
+        "full_scan_steps": 20009,
+        "sorts": 0,
+        "rows": 1,
+        "output_sha256": "97d3f8629d0fad7703409b4cd02bb14699a646c5567868f21303eec1a5737229"
+      },
+      "old-page": {
+        "vm_steps": 230666,
+        "full_scan_steps": 20009,
+        "sorts": 1,
+        "rows": 6,
+        "output_sha256": "51b617777bc737d811ab747188b8e8f279ed340ccd97b0bd547271374189403b"
+      },
+      "new-route": {
+        "vm_steps": 110,
+        "full_scan_steps": 0,
+        "sorts": 0,
+        "rows": 3,
+        "output_sha256": "3728aaf85f16d8d37d2c03fc04a8b6ea9165be374dee6b352d79a3de6dd58418"
+      },
+      "new-page": {
+        "vm_steps": 884,
+        "full_scan_steps": 7,
+        "sorts": 1,
+        "rows": 6,
+        "output_sha256": "3bb5b21d3e91331d298a18a9fd339fd4c5895f110c92973f1eb5d03d9e5fed55"
+      }
+    },
+    "result": "Identical three route IDs and six ordered currently visible event IDs. Preliminary SQL comparison, before the private dispatch marker was explicitly excluded."
+  },
+  "store_rollback_and_sibling_sessions": {
+    "command": "cargo test --locked --offline -p connect-store --lib session_owner -- --test-threads=1",
+    "output_sha256": "84f0926f1178e1793d4ecd2591975a96d1d72ee7ebc10d56210a60ff961929a7",
+    "observed": "Ten component checks passed, including a vetoed SQLite commit, rollback to a savepoint, and a second active Session in one Conversation."
+  }
+}
