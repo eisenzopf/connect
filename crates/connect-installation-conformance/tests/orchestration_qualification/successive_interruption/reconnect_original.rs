@@ -88,6 +88,7 @@ pub(super) async fn exercise(
     recovered: &Value,
     sender: &ExternalPeer,
     receiver: &ExternalPeer,
+    outgoing_direction: sdk::Direction,
 ) -> Value {
     let client: CanonicalClientConfig =
         serde_json::from_value(data["second_client"].clone()).unwrap();
@@ -99,6 +100,19 @@ pub(super) async fn exercise(
         data["input_revision"].as_u64().unwrap()
     );
     let before = inspect(server, config, data, ready, recovered).await;
+    // This crash captured the old group's physical demotion, while the durable
+    // Session role used by ordinary fresh offers still belongs to a Participant.
+    if outgoing_direction == sdk::Direction::Sendrecv {
+        assert_eq!(
+            ready["recorded_observation"]["fact"]["outgoing_role"],
+            "observer"
+        );
+        assert_eq!(before["outgoing_membership"]["role"], "participant");
+        assert_eq!(
+            before["outgoing_membership"]["epoch"],
+            ready["recorded_observation"]["fact"]["outgoing_epoch"]
+        );
+    }
     let verify = async {
         let old = sender.probe(receiver, 3, false).await;
         assert_eq!(command.submit(input).await, data["second_reference"]);
@@ -109,7 +123,8 @@ pub(super) async fn exercise(
         );
         json!({"old_connection_probe_while_fresh_routes_active":old,"original_after_exact_replay":replayed})
     };
-    let (media, while_connected) = reconnect::fresh_audio(root, server, data, verify).await;
+    let (media, while_connected) =
+        reconnect::fresh_audio(root, server, data, outgoing_direction, verify).await;
     let after = inspect(server, config, data, ready, recovered).await;
     assert_eq!(before, after, "fresh media changed the original");
     json!({"media":media, "original_before_reconnect":before, "while_connected":while_connected,
