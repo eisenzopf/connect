@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 62,
+  "revision": 63,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -185,7 +185,8 @@
       "evidence": [
         "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
         "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
-        "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json"
+        "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
+        "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -2372,7 +2373,8 @@
         ],
         "tasks": [
           "COS-03",
-          "COS-06"
+          "COS-06",
+          "COS-05"
         ],
         "proof_ids": [
           "COS-T08",
@@ -2383,19 +2385,42 @@
         "reviewer": "/root/integration_audit",
         "status": "specified",
         "decision_dependency": null,
-        "production_bindings": [],
+        "production_bindings": [
+          {
+            "path": "crates/connect-store/src/transitions/handoff_source/owned.rs",
+            "symbol": "digest(&handoff_model::admission(incarnation))",
+            "boundary": "Signed native Session owner admission",
+            "entry_point": "The normal handoff command records the selected model version, SHA-256, Store schema and owner incarnation when it admits the original."
+          },
+          {
+            "path": "crates/connect-store/src/transitions/handoff_model.rs",
+            "symbol": "supports_native_handoff_recovery(binding.model_version, binding.model_sha256)",
+            "boundary": "Durable admission and native recovery",
+            "entry_point": "Recovery requires the intact admission digest, supported Store schema and exact compiled reader policy before processing the original."
+          }
+        ],
         "test_cases": [
           {
             "id": "CO-R035-P",
             "kind": "positive",
             "expectation": "Durable recovery reconciles exact original witness/model version after each uncertain boundary.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/recovery.rs",
+              "selector": "pub(super) async fn open(",
+              "assertion_id": "replay modified a settled original",
+              "command": "python3 scripts/check-native-handoff-model-recovery.py"
+            }
           },
           {
             "id": "CO-R035-N",
             "kind": "counterexample",
             "expectation": "Restart cannot reuse physical incarnation, blindly roll back a possible cut or replay stale authority.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/model.rs",
+              "selector": "pub(super) fn assert_no_second_switch(",
+              "assertion_id": "recovery published a second switch",
+              "command": "python3 scripts/check-native-handoff-model-recovery.py"
+            }
           }
         ],
         "evidence": [],
@@ -7468,12 +7493,14 @@
           "CO-R041",
           "CO-R043",
           "CO-R047",
-          "CO-R024"
+          "CO-R024",
+          "CO-R035"
         ],
         "milestone_evidence": [
           "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
           "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
-          "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json"
+          "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
+          "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json"
         ],
         "review": null
       },
@@ -9050,7 +9077,8 @@
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
         "contract_refs": [
           "docs/developer/orchestration-readiness/native-session-owner-comparison.json",
-          "docs/developer/orchestration-readiness/model.yaml"
+          "docs/developer/orchestration-readiness/model.yaml",
+          "orchestration/native-handoff-recovery.json"
         ],
         "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
         "cause_hypothesis": "An SQL-backed scene rebuild can dominate reservation; moving authority to Rust is safe only if one original controls a prepared physical cut and recovery remains durable.",
@@ -9059,10 +9087,13 @@
           "crates/connect-orchestration",
           "crates/connect-store",
           "crates/connect-service",
-          "crates/connect-server/tests"
+          "crates/connect-server/tests",
+          "orchestration/native-handoff-recovery.json",
+          "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption",
+          "scripts/check-native-handoff-model-recovery.py"
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
-        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion.",
+        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts.",
         "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them. Verify the ordinary server selected the same live owner and retain a receipt from a build with test-support disabled.",
         "attempts": [
           {
@@ -9200,11 +9231,43 @@
             "output_sha256": "e9ae046d913c6e97cd151e85730a0bb612d180cf3d5c0fa7d55d49e062cd744d",
             "evidence_reference": "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
             "observed": "All 14 cases passed serially in 152.31 seconds, including all three server-death timings. Exact signed replay retained the same original and one confirmed effect. The restarted runtime performed zero additional switches."
+          },
+          {
+            "id": "COS05-model-recovery-supported-1",
+            "outcome": "pass",
+            "source_identity": "2b78040b92316daeb5d1875c2eb7612db2168141",
+            "output_sha256": "de8b201a00ea17bb635d03eefd2a37f00c2900955fe930a4ea8387a5ee5f3785",
+            "evidence_reference": "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+            "observed": "Version 2 reopened version 1's original. The durable original recovered as Unknown with its one Confirmed effect. Exact signed replay preserved the recovered revision. The original revision was 3 before the kill and 4 on the first recovery reader. The writer published once and the restarted reader published zero times. Pre-crash endpoints decoded 12/12 live markers and 0/12 on their old sockets during the outage and again after restart."
+          },
+          {
+            "id": "COS05-model-recovery-unsupported-1",
+            "outcome": "pass",
+            "source_identity": "2b78040b92316daeb5d1875c2eb7612db2168141",
+            "output_sha256": "deb75b252b9890405460b98de96d888bf9bc0d19d7a7cc53dbf0bf43b0fbee02",
+            "evidence_reference": "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+            "observed": "Version 1 reopened version 2's original. The signed read returned Unknown with unsupported-orchestration-model. The durable original stayed Preparing at its pre-crash revision. A separate signed operation completed. Reopening with version 2 recovered the original and the same Confirmed effect. The original revision was 3 before the kill and 3 on the first recovery reader. The writer published once and the restarted reader published zero times. Pre-crash endpoints decoded 12/12 live markers and 0/12 on their old sockets during the outage and again after restart."
+          },
+          {
+            "id": "COS05-model-recovery-supported-2",
+            "outcome": "pass",
+            "source_identity": "2b78040b92316daeb5d1875c2eb7612db2168141",
+            "output_sha256": "96002ad4b609273cc0efe02a7a581226c8c5d54bf6edfaee12de09c9d5d18f82",
+            "evidence_reference": "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+            "observed": "Version 2 reopened version 1's original. The durable original recovered as Unknown with its one Confirmed effect. Exact signed replay preserved the recovered revision. The original revision was 3 before the kill and 4 on the first recovery reader. The writer published once and the restarted reader published zero times. Pre-crash endpoints decoded 12/12 live markers and 0/12 on their old sockets during the outage and again after restart."
+          },
+          {
+            "id": "COS05-model-recovery-unsupported-2",
+            "outcome": "pass",
+            "source_identity": "2b78040b92316daeb5d1875c2eb7612db2168141",
+            "output_sha256": "e9fa44a33b0b377be6b20295c1d5b46ad992c11e3d1d3e7cda526e2cda1260f3",
+            "evidence_reference": "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+            "observed": "Version 1 reopened version 2's original. The signed read returned Unknown with unsupported-orchestration-model. The durable original stayed Preparing at its pre-crash revision. A separate signed operation completed. Reopening with version 2 recovered the original and the same Confirmed effect. The original revision was 3 before the kill and 3 on the first recovery reader. The writer published once and the restarted reader published zero times. Pre-crash endpoints decoded 12/12 live markers and 0/12 on their old sockets during the outage and again after restart."
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "On the Mac, compile two server fixtures from the frozen version 1 and current version 2 charts. Verify that version 2 recovers a version 1 original and version 1 refuses a version 2 original without changing its durable state. Reopen the refused original with version 2. Check authenticated replay, media probes, effect attempts and physical publications in each process. Both signed directions are pending.",
+        "next_action": "Verify media recovery using fresh authorized connections. Other crash boundaries with changed chart semantics, schema migrations, wider lifecycle coverage and transport profiles have separate verification work. Keep the G6-058 matrix paused pending owner approval.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9643,7 +9706,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 cross-version recovery is in progress on the Mac. The reviewed catalog at fa9cf295 identifies both models by version and SHA-256. All 37 orchestration component tests passed. The signed checks will reopen the same original across two processes in each direction after the second switch is recorded. The last verified matching-build crash retained one Confirmed effect and issued zero switches on restart. G6-058 remains paused.",
+  "implementation_status": "COS-05 passed both signed Mac model-recovery checks across 2 paired runs. Version 2 recovered the version 1 original as Unknown with one Confirmed switch effect. Version 1 reported unsupported-orchestration-model on a version 2 original and preserved its durable Preparing revision. A subsequent version 2 reader recovered that same original. Each original switched once before the crash and zero times on recovery or replay. Both executables enforce the admission pin. Keep binaries built before pin enforcement out of rolling deployments that contain pinned originals. The same-version native suite passed 14/14 in 105.38 seconds. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9684,13 +9747,13 @@
       "scope_by_phase": {
         "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
-        "COS-05 and COS-06": "The signed native PCMU Session/Observe handoff has matching-build evidence for cancellation, lost candidate readiness and three server-death boundaries. The version 1 and version 2 model identities and their recovery direction passed component checks. Signed cross-version recovery of the original is in progress. Fresh media reconnection, other profiles and remaining lifecycle migration are open.",
+        "COS-05 and COS-06": "Native PCMU handoff checks cover cancellation, stale readiness, three server-death boundaries, and exact-model recovery after the recorded switch. Both signed release directions and reopening after refusal are evidenced. The only reviewed predecessor pair has equivalent native handoff rules and shared Store schema 135. Fresh media reconnection and other transport and lifecycle profiles remain open.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
       },
       "as_of_main": "7030e167f89308c1062aaf055b2a5a343edc95f9",
-      "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance."
+      "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance. CO-R035 now links the Store admission and recovery policy to the two Mac model-direction checks at the recorded-switch boundary. Its other boundaries and profiles retain specified status."
     }
   }
 }
