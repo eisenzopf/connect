@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 43,
+  "revision": 44,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9498,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "On the exact 9bb17f0e product, the complete local native target passed 6 of 6 twice, with four signed cases and two decoder controls. While A waited for duplex, B delivered 24 decoded markers on each eligible audio route. A resumed its original and also delivered 24 per route. The Store emitted one authority-busy diagnostic in each run. The five lifecycle journal writers have 104 passing Store checks. Sequential handoffs, video, selective notifications, broader rollout and 100,000-Session capacity remain open. The full matrix stays paused.",
+  "implementation_status": "COS-05 is exercising two successive signed native handoffs in one Session on the Mac. The new consultation must keep the original retained Connection, use the speaker installed by the first handoff and admit a fresh candidate. Comparison against the preceding product and verification of the Core, Store and Service changes are underway. The preceding product passed the separate two-Session workload. The full transport matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
