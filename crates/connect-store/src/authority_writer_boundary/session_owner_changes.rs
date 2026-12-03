@@ -1,0 +1,185 @@
+//! Dependencies of a warm, Session-owned handoff beyond an already-installed RTP route.
+//! Installed on the primary writer under the ownership-transfer transaction. AFTER
+//! triggers avoid phantom insert notifications from ON CONFLICT DO NOTHING.
+//! The existing commit hook serializes invalidation against physical publication.
+//! A queued SQL notification is a revocation signal, never a grant of authority.
+use super::*;
+
+/// These TEMP triggers belong to this coordinated primary connection only.
+/// Other Store handles holding the installation lease use its same primary.
+/// Persistently guarded tables reject uncoordinated writers.
+pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<()> {
+    let mut sql = String::new();
+    let mut trigger = |name: &str, event: &str, table: &str, predicate: &str, select: &str| {
+        sql.push_str(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_owner_{name}
+             AFTER {event} ON main.{table} WHEN {predicate} BEGIN {select}; END;\n"
+        ));
+    };
+    let change = super::route_changes::CHANGE;
+    // A new physical attachment can enter the Session even though its ID was
+    // absent from every per-origin watch set at ownership transfer.
+    for (event, row) in [("insert", "NEW"), ("delete", "OLD")] {
+        let mutate_session = format!("SELECT {change}('owner-session',{row}.session_id,NULL)");
+        trigger(
+            &format!("connection_{event}"),
+            event,
+            "connections",
+            "1",
+            &mutate_session,
+        );
+        trigger(
+            &format!("membership_{event}"),
+            event,
+            "session_participants",
+            "1",
+            &mutate_session,
+        );
+        trigger(
+            &format!("lifetime_{event}"),
+            event,
+            "native_connection_lifetimes",
+            "1",
+            &format!(
+                "SELECT {change}('owner-session',session_id,NULL) FROM connections WHERE id={row}.connection_id"
+            ),
+        );
+        trigger(
+            &format!("private_leg_{event}"),
+            event,
+            "native_consultation_legs",
+            "1",
+            &format!("SELECT {change}('owner-connection',{row}.connection_id,NULL)"),
+        );
+    }
+    let session = format!("SELECT {change}('owner-session',NEW.session_id,NULL)");
+    trigger(
+        "connection_membership",
+        "UPDATE OF state, generation, observed_runtime_id",
+        "connections",
+        "(OLD.state IN ('ready','active')) != (NEW.state IN ('ready','active')) OR OLD.generation IS NOT NEW.generation OR OLD.observed_runtime_id IS NOT NEW.observed_runtime_id",
+        &session,
+    );
+    trigger(
+        "lifetime_state",
+        "UPDATE OF retired,generation,runtime_epoch",
+        "native_connection_lifetimes",
+        "OLD.retired IS NOT NEW.retired OR OLD.generation IS NOT NEW.generation OR OLD.runtime_epoch IS NOT NEW.runtime_epoch",
+        &format!(
+            "SELECT {change}('owner-session',session_id,NULL) FROM connections WHERE id=NEW.connection_id"
+        ),
+    );
+    trigger(
+        "stream_revision",
+        "UPDATE OF readiness_json",
+        "connections",
+        "json_extract(OLD.readiness_json,'$.stream_revision') IS NOT json_extract(NEW.readiness_json,'$.stream_revision')",
+        &format!("SELECT {change}('owner-connection',NEW.id,NULL)"),
+    );
+    trigger(
+        "topology",
+        "UPDATE OF topology_revision",
+        "sessions",
+        "OLD.topology_revision IS NOT NEW.topology_revision",
+        &format!("SELECT {change}('owner-session',NEW.id,NULL)"),
+    );
+    trigger(
+        "cancel",
+        "UPDATE",
+        "operations",
+        "NEW.command_type='session.handoff' AND (OLD.cancel_requested IS NOT NEW.cancel_requested OR OLD.expires_at IS NOT NEW.expires_at OR OLD.tombstoned IS NOT NEW.tombstoned OR (OLD.state IS NOT NEW.state AND NEW.state IN ('cancelled','failed','unknown','interrupted')))",
+        &format!("SELECT {change}('owner-operation',NEW.record_id,NULL)"),
+    );
+    trigger(
+        "original_deleted",
+        "DELETE",
+        "operations",
+        "OLD.command_type='session.handoff'",
+        &format!("SELECT {change}('owner-operation',OLD.record_id,NULL)"),
+    );
+    for table in [
+        "native_consultation_attempts",
+        "native_consultation_returns",
+        "native_replacements",
+        "native_handoffs",
+    ] {
+        trigger(
+            &format!("movement_{table}"),
+            "INSERT",
+            table,
+            "1",
+            &format!(
+                "SELECT {change}('owner-move',session_id,NEW.operation_record_id) FROM operations WHERE record_id=NEW.operation_record_id AND session_id IS NOT NULL"
+            ),
+        );
+    }
+    connection.execute_batch(&sql).map_err(|_| Error::storage())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_session_owner_change_set_is_selective_and_records_the_competing_original() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("
+            CREATE TABLE connections(id TEXT PRIMARY KEY,session_id,state,generation,observed_runtime_id,readiness_json);
+            CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision);
+            CREATE TABLE session_participants(session_id,participant_id);
+            CREATE TABLE native_connection_lifetimes(connection_id,retired,generation,runtime_epoch);
+            CREATE TABLE native_consultation_legs(connection_id);
+            CREATE TABLE operations(record_id TEXT PRIMARY KEY,session_id,command_type,cancel_requested,expires_at,tombstoned,state);
+            CREATE TABLE native_consultation_attempts(operation_record_id);
+            CREATE TABLE native_consultation_returns(operation_record_id);
+            CREATE TABLE native_replacements(operation_record_id);
+            CREATE TABLE native_handoffs(operation_record_id);
+            INSERT INTO sessions VALUES('s',1),('other',1);
+            INSERT INTO connections VALUES('a','s','ready',1,'epoch','{\"stream_revision\":1}');
+            INSERT INTO operations VALUES('orig','s','session.handoff',0,30,0,'accepted');
+        ").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        c.create_scalar_function(
+            super::super::route_changes::CHANGE,
+            3,
+            FunctionFlags::SQLITE_UTF8,
+            move |cx| {
+                let key = cx.get::<String>(0)?;
+                let id = cx.get::<String>(1)?;
+                let record = cx.get::<Option<String>>(2)?;
+                sink.lock().unwrap().push((key, id, record));
+                Ok(1_i64)
+            },
+        )
+        .unwrap();
+        install_session_owner_triggers(&c).unwrap();
+        install_session_owner_triggers(&c).unwrap();
+        c.execute_batch("
+            INSERT OR IGNORE INTO connections SELECT * FROM connections WHERE id='a';
+            UPDATE connections SET state='active',readiness_json='{\"stream_revision\":1,\"observed\":true}' WHERE id='a';
+            UPDATE operations SET state='preparing' WHERE record_id='orig';
+        ").unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+        c.execute_batch(
+            "
+            INSERT INTO connections VALUES('b','other','ready',1,'epoch','{}');
+            UPDATE connections SET readiness_json='{\"stream_revision\":2}' WHERE id='a';
+            UPDATE operations SET cancel_requested=1 WHERE record_id='orig';
+            INSERT INTO native_handoffs VALUES('orig');
+            UPDATE sessions SET topology_revision=2 WHERE id='s';
+        ",
+        )
+        .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                ("owner-session".into(), "other".into(), None),
+                ("owner-connection".into(), "a".into(), None),
+                ("owner-operation".into(), "orig".into(), None),
+                ("owner-move".into(), "s".into(), Some("orig".into())),
+                ("owner-session".into(), "s".into(), None),
+            ]
+        );
+    }
+}

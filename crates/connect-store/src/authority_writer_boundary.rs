@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex, Weak};
 pub(crate) mod history_retention;
 pub(crate) mod phase_ledger;
 mod route_changes;
+#[cfg(feature = "test-support")]
+mod session_owner_changes;
+#[cfg(feature = "test-support")]
+pub(crate) use session_owner_changes::install_session_owner_triggers;
 mod sip_route_changes;
 pub(crate) mod schema;
 

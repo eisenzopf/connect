@@ -30,6 +30,7 @@ pub(crate) fn exclusive_unit_test() -> std::sync::MutexGuard<'static, ()> {
 thread_local! {
     // Each synchronous Store closure gets its own exclusive count. Nested calls
     // temporarily replace this slot. No thread-local guard may cross an await.
+    static THREAD_SQL: Cell<SqlCounts> = Cell::new(SqlCounts::default());
     static LOCAL: Cell<Option<SqlCounts>> = const { Cell::new(None) };
 }
 
@@ -159,7 +160,10 @@ pub struct ScopeCount {
     pub calls: u64,
     pub unwound: u64,
     pub elapsed_us: u64,
+    /// Statement executions directly attributed to this scope.
     pub sql: SqlCounts,
+    /// All synchronous statement executions on this worker during this scope.
+    pub inclusive_sql: SqlCounts,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -345,6 +349,7 @@ pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
         run,
         name,
         start: Instant::now(),
+        initial_sql: THREAD_SQL.get(),
         previous: LOCAL.replace(Some(SqlCounts::default())),
     };
     body()
@@ -354,6 +359,7 @@ struct NamedScope {
     run: Arc<Run>,
     name: &'static str,
     start: Instant,
+    initial_sql: SqlCounts,
     previous: Option<SqlCounts>,
 }
 
@@ -372,6 +378,8 @@ impl Drop for NamedScope {
         count.unwound += u64::from(std::thread::panicking());
         count.elapsed_us = count.elapsed_us.saturating_add(elapsed_us);
         count.sql = count.sql.combine(sql, u64::saturating_add);
+        let inclusive = THREAD_SQL.get().since(self.initial_sql);
+        count.inclusive_sql = count.inclusive_sql.combine(inclusive, u64::saturating_add);
     }
 }
 
@@ -380,6 +388,9 @@ fn observe(sql: &str) {
     let Some(run) = active.as_ref() else { return };
     let kind = Kind::from_sql(sql);
     run.sql.count(kind);
+    let mut thread_sql = THREAD_SQL.get();
+    thread_sql.count(kind);
+    THREAD_SQL.set(thread_sql);
     if let Some(mut count) = LOCAL.get() {
         count.count(kind);
         LOCAL.set(Some(count));
@@ -474,6 +485,16 @@ mod tests {
                 .join()
                 .unwrap();
         });
+        scope("outer_reservation", || {
+            scope("nested_journal", || {
+                let reader = store.snapshot_reader.take(None).unwrap();
+                reader.query_row("SELECT 8", [], |r| r.get::<_, i64>(0)).unwrap();
+            });
+        });
+        let counts = pilot.report();
+        assert_eq!(counts.scopes["outer_reservation"].sql.select, 0);
+        assert_eq!(counts.scopes["outer_reservation"].inclusive_sql.select, 1);
+        assert_eq!(counts.scopes["nested_journal"].sql.select, 1);
         let outside = snapshot();
         assert!(outside.since(before).select >= 1);
         scope("no_sql_here", || mark("published"));

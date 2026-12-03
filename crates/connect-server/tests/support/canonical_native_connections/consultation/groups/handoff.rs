@@ -267,6 +267,23 @@ async fn signed_native_session_observe_runtime_pilot() {
         std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref(),
         Ok("1")
     );
+    assert!(std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").is_none());
+    verify_signed_handoff_trial("projection").await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+#[ignore = "matched single-Session signed handoff comparison on the local Mac"]
+async fn signed_native_session_observe_owner_comparison() {
+    let mode = std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
+        .expect("specify current or rust-owner");
+    assert!(matches!(mode.as_str(), "current" | "rust-owner"));
+    assert!(std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").is_none());
+    verify_signed_handoff_trial(&mode).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn verify_signed_handoff_trial(mode: &str) {
     assert!(!crate::external_sdk_consumer::enabled());
     assert!(!super::super::sdk_controls::NodeMovementProbe::enabled());
     use futures_util::FutureExt;
@@ -296,7 +313,12 @@ async fn signed_native_session_observe_runtime_pilot() {
         report.calibrated,
         "SQL statement trace must pass its positive control"
     );
-    for name in ["pilot_selected_route_decision", "physical_cut"] {
+    let route_scopes: &[&str] = if mode == "projection" {
+        &["pilot_selected_route_decision", "physical_cut"]
+    } else {
+        &["physical_cut"]
+    };
+    for &name in route_scopes {
         let scope = report
             .scopes
             .get(name)
@@ -306,6 +328,19 @@ async fn signed_native_session_observe_runtime_pilot() {
             "{name} did not execute normally"
         );
         assert_eq!(scope.sql.statements, 0, "{name} executed SQL");
+    }
+    if mode != "projection" {
+        let reservation = report.scopes.get("reserve_original").expect("record reservation");
+        assert!(reservation.calls >= 1 && reservation.unwound == 0);
+        assert_eq!(report.scopes["physical_cut"].inclusive_sql.statements, 0);
+        for witness in ["rust_session_owner_reserved", "rust_session_owner_published"] {
+            assert_eq!(report.marks.get(witness).map_or(0, |m| m.hits),
+                u64::from(mode == "rust-owner"), "live ownership witness {witness}");
+        }
+        if mode == "current" {
+            assert!(reservation.inclusive_sql.select > 0);
+            assert!(!report.scopes.contains_key("pilot_selected_route_decision"));
+        }
     }
     assert!(
         report
@@ -903,6 +938,13 @@ async fn handoff_case_with_pilot(
         };
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
+    #[cfg(feature = "test-support")]
+    if pilot.is_some() && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
+        // Read-only verification: installation belongs to the production
+        // consultation transition. Never build or preload state from the fixture.
+        f.server.store.native_session_owner(&command.session_id)
+            .expect("the consultation must transfer authority before signed handoff");
+    }
     if pilot.is_some() {
         f.server
             .store
@@ -926,6 +968,14 @@ async fn handoff_case_with_pilot(
                 let record_event = |event| {
                     if let Some(pilot) = pilot {
                         if event == "sdk_submit" {
+                            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").is_some() {
+                                let setup = pilot.report();
+                                let candidate = std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref()
+                                    == Ok("rust-owner");
+                                eprintln!("native-handoff-comparison-setup {}", serde_json::to_string(&setup).unwrap());
+                                assert_eq!(setup.marks.get("rust_session_owner_installed").map_or(0, |m| m.hits),
+                                    u64::from(candidate), "mode must match the pre-command authority");
+                            }
                             pilot.reset_after_calibration();
                         }
                         mark(event);
