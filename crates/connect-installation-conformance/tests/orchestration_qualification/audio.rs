@@ -7,18 +7,21 @@ use std::{collections::BTreeSet, future::Future};
 pub(super) enum Audio {
     Public(PublicNativeAudio),
     Private(PrivateNativeAudio),
+    External(super::successive_interruption::ExternalAudio),
 }
 impl Audio {
     fn connection_id(&self) -> &str {
         match self {
             Self::Public(peer) => peer.connection_id(),
             Self::Private(peer) => peer.connection_id(),
+            Self::External(peer) => peer.connection_id(),
         }
     }
     fn send(&mut self, bytes: &[u8]) {
         match self {
             Self::Public(peer) => peer.send_pcmu(bytes),
             Self::Private(peer) => peer.send_pcmu(bytes),
+            Self::External(peer) => peer.send(bytes),
         }
         .unwrap();
     }
@@ -26,12 +29,14 @@ impl Audio {
         match self {
             Self::Public(peer) => peer.receive_pcmu().await,
             Self::Private(peer) => peer.receive_pcmu().await,
+            Self::External(peer) => peer.receive().await,
         }
     }
     async fn shutdown(self) {
         match self {
             Self::Public(peer) => peer.shutdown().await,
             Self::Private(peer) => peer.shutdown().await,
+            Self::External(_) => Ok(()),
         }
         .unwrap();
     }
@@ -92,8 +97,13 @@ impl Programme {
         self.during(observer.shutdown()).await;
     }
 
-    pub(super) fn attach_successor(&mut self, endpoint: PrivateNativeAudio) {
-        assert!(self.peers[2].replace(Audio::Private(endpoint)).is_none());
+    pub(super) async fn disconnect_successor(&mut self) {
+        let peer = self.peers[2].take().expect("second private candidate");
+        self.during(peer.shutdown()).await;
+    }
+
+    pub(super) fn attach_successor(&mut self, endpoint: Audio) {
+        assert!(self.peers[2].replace(endpoint).is_none());
     }
     pub(super) fn withdraw_observer(&mut self) {
         self.observer_revoked = true;
@@ -240,6 +250,15 @@ impl Programme {
             }
         }
     }
+    pub(super) fn sent_by_source(&self, window: &Window) -> [usize; 3] {
+        std::array::from_fn(|source| {
+            self.submitted[window.first..window.end]
+                .iter()
+                .filter(|quantum| quantum[source].is_some())
+                .count()
+        })
+    }
+
     pub(super) fn receipt(&self, name: &str, window: &Window) -> Value {
         json!({"stage":name,"begin_us":window.open.duration_since(self.started).as_micros(),
             "end_us":window.close.duration_since(self.started).as_micros(),"first_source_quantum":window.first,

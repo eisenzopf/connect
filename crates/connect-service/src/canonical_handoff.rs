@@ -471,6 +471,9 @@ impl Runtime {
         // signed original and physical generation. A pre-warmed peer can
         // already have that evidence when its command first reaches ingress.
         pilot_mark("command_ready");
+        tracing::debug!(target: "connect_service::canonical_handoff", record,
+            phase = "candidate-duplex-confirmed", incoming = %incoming.runtime_connection_id(),
+            "Matched decoded and delivered audio for the physical handoff candidate");
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
         let credential = || {
@@ -711,6 +714,12 @@ impl Runtime {
                 cleanup,
             } => (attempt, outcome, handle, observed, cleanup),
         };
+        tracing::debug!(
+            target: "connect_service::canonical_handoff",
+            record = record.as_str(),
+            phase = "physical-published-pending-ledger",
+            "Native handoff published; durable settlement follows"
+        );
         let p = outcome
             .media
             .participant_handoff

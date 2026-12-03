@@ -13,6 +13,7 @@ use tracing_subscriber::{Layer, filter::Targets, layer::Context, prelude::*};
 pub(super) struct Counts {
     pub(super) rust_scenes: u64,
     pub(super) missing_candidate_audio: u64,
+    pub(super) duplex_candidates: BTreeSet<String>,
     pub(super) predecessors: BTreeSet<String>,
     pub(super) sqlite_scenes: u64,
     prepared_begins: u64,
@@ -140,12 +141,14 @@ struct Fields {
     code: String,
     detail: String,
     predecessor: String,
+    candidate: String,
 }
 impl Visit for Fields {
     fn record_str(&mut self, key: &Field, value: &str) {
         match key.name() {
             "record" | "original" => self.record = value.into(),
             "predecessor" => self.predecessor = value.into(),
+            "incoming" => self.candidate = value.into(),
             "lane" => self.lane = value.into(),
             "phase" => self.phase = value.into(),
             "code" => self.code = value.into(),
@@ -161,7 +164,7 @@ impl Visit for Fields {
     fn record_debug(&mut self, key: &Field, value: &dyn std::fmt::Debug) {
         if matches!(
             key.name(),
-            "record" | "original" | "predecessor" | "phase" | "code" | "detail"
+            "record" | "original" | "predecessor" | "phase" | "code" | "detail" | "incoming"
         ) {
             self.record_str(key, &format!("{value:?}"));
         }
@@ -187,6 +190,21 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             return;
         }
         if event.metadata().target() == "connect_service::canonical_handoff" {
+            if fields.phase == "physical-published-pending-ledger" {
+                super::successive_interruption::publication_observed(&fields.record);
+            }
+            if fields.phase == "candidate-duplex-confirmed" {
+                assert!(!fields.candidate.is_empty() && !fields.record.is_empty());
+                self.0
+                     .0
+                    .lock()
+                    .unwrap()
+                    .entry(fields.record)
+                    .or_default()
+                    .duplex_candidates
+                    .insert(fields.candidate);
+                return;
+            }
             if fields.phase == "core-cold-plan"
                 && fields.code == "not-ready"
                 && fields.detail == "Incoming native audio is not ready for handoff"
@@ -259,6 +277,18 @@ impl<S: Subscriber> Layer<S> for StoreRefusals {
     }
 }
 
+fn closed_physical_routes() -> &'static Mutex<BTreeSet<String>> {
+    static CLOSED: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    CLOSED.get_or_init(Mutex::default)
+}
+
+pub(super) fn observed_physical_close(connection: &str) -> bool {
+    closed_physical_routes()
+        .lock()
+        .unwrap()
+        .contains(connection)
+}
+
 struct NativeLifetimes;
 
 #[derive(Default)]
@@ -279,6 +309,24 @@ impl<S: Subscriber> Layer<S> for NativeLifetimes {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = NativeLifetimeFields::default();
         event.record(&mut fields);
+        if fields
+            .0
+            .get("physical_closed")
+            .is_some_and(|closed| closed == "true")
+            && fields
+                .0
+                .get("stopped")
+                .is_some_and(|stopped| stopped == "false")
+        {
+            let connection = fields
+                .0
+                .get("connection")
+                .expect("physical close has a connection");
+            closed_physical_routes()
+                .lock()
+                .unwrap()
+                .insert(connection.clone());
+        }
         eprintln!("native-custodian-lifetime {}", serde_json::json!(fields.0));
     }
 }

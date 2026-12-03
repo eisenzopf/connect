@@ -88,7 +88,16 @@ cargo test --locked --offline -p connect-installation-conformance --test orchest
   -- --exact --test-threads=1
 ```
 
-Omit the selector and `--exact` to run the full signed Native fixture serially. The transport matrix has a separate runner.
+To run the successful two-handoff control and the four fault cases together on the Mac, use the shared module-name prefix.
+
+```sh
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive -- --test-threads=1 --nocapture
+```
+
+The cancellation case submits the signed decision before reservation and then supplies late duplex. The stale-readiness case waits for decoded duplex on the exact candidate and closes that candidate before releasing the reservation writer. The two interruption cases kill a child listener before any handoff effect or after receivers prove the physical switch and before durable settlement. Two signed endpoints live in the parent and probe the old QUIC connections across listener death and restart. Each test records receiver measurements and recovers operations through fresh signed clients.
+
+Omit the selector and `--exact` to run the full signed native fixture serially. G6-058 has a separate transport matrix runner.
 
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 

@@ -53,6 +53,21 @@ operation for each cut remains recoverable. An outgoing Observer can disconnect
 its physical endpoint while its authorization and original remain in scope.
 These checks occur at control transitions. Admitted packets use installed routes.
 
+A signed cancellation before the second handoff reserves an effect leaves the
+completed consultation in place. Late candidate audio stays within its private
+audience. If an already decoded candidate disconnects before reservation, the
+original fails without a handoff effect.
+
+An exclusive restart reopens the durable ledger with a new runtime identity.
+For an accepted Rust-owned handoff whose private consultation belonged to the
+lost runtime, startup fails the unreserved original with `runtime-interrupted`
+and zero effects. It finds eligible originals through a partial index and checks
+the previous consultation's runtime. If media switched before the process
+recorded the physical outcome, recovery reports `Unknown` on the original and
+its single started effect. Replaying that command does not publish a second
+time. Media on the lost server's QUIC connections requires new transport
+establishment after the restart.
+
 For the SQLite execution path, a three-connection QUIC audio Session/Observe
 handoff carries scope names from its planning read into reservation. In the
 reservation transaction, the Store rechecks the current scene, plan and writer

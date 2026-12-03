@@ -267,7 +267,7 @@ async fn open_scene(
         [
             Audio::Public(retained_audio),
             Audio::Public(outgoing_audio),
-            Audio::Private(candidate_audio),
+            candidate_audio,
         ],
         stamp,
     );
@@ -396,7 +396,7 @@ pub(super) async fn attach_consultant(
     endpoint: &str,
     command: TransitionCommand,
 ) -> (
-    connect_client::canonical::PrivateNativeAudio,
+    Audio,
     String,
     String,
     String,
@@ -435,11 +435,27 @@ pub(super) async fn attach_consultant(
             endpoint,
         )
         .unwrap();
-    let candidate_audio = signed(candidate)
-        .await
-        .prepare_private_native_audio(scope, origin.record_id(), private_offer)
-        .await
-        .unwrap();
+    let candidate_audio = if let Some(directory) = super::successive_interruption::child_directory()
+    {
+        Audio::External(
+            super::successive_interruption::ExternalAudio::attach(
+                &directory,
+                candidate,
+                scope,
+                origin.record_id(),
+                private_offer,
+            )
+            .await,
+        )
+    } else {
+        Audio::Private(
+            signed(candidate)
+                .await
+                .prepare_private_native_audio(scope, origin.record_id(), private_offer)
+                .await
+                .unwrap(),
+        )
+    };
     owner.transition(command).await.unwrap();
     let offer_record = incoming_control
         .operation_get(
