@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 67,
+  "revision": 68,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9331,7 +9331,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Review the product policy for the outgoing participant between a confirmed physical demotion and durable Session role projection. The current fresh-admission contract permits publication under its still-current Participant role. Keep broader COS-05 acceptance and the transport matrix open.",
+        "next_action": "Use a signed Session role change to make the outgoing participant an Observer while its original handoff is Unknown. Measure its audio at independent subscribers on its existing connection and after a fresh send/receive request. Check the original operation for an additional switch. G6-058 is paused.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9770,7 +9770,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Across 3 independent Mac restart checks, the outgoing participant requested and negotiated send/receive on a fresh native Connection. Its old handoff had physically demoted it to Observer. The durable Session role at the crash was still Participant. The retained caller decoded the outgoing participant’s audio while the incoming participant omitted that subscription and decoded zero of its markers. Both decoded it after subscribing, including during replay. The original stayed Unknown at revision 4 with one confirmed switch. Recovery and replay published zero additional switches. The native suite passed 16/16. G6-058 remains paused.",
+  "implementation_status": "The Mac check for a committed Observer role is in progress. The previous check proved that the outgoing participant could publish while its durable Session role was still Participant. Results for publication after an acknowledged role change are pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
