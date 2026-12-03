@@ -11,12 +11,12 @@
     "VC-D08"
   ],
   "architecture": {
-    "owner": "One semantic owner per tenant/Conversation incarnation, serialized short decision turns. Session and Connection work uses scoped conflict footprints within that owner; independent Conversations may execute in parallel. This is a logical authority boundary, not one global mutex.",
+    "owner": "The Conversation owner governs membership, shared policy and default roles for its tenant and incarnation. Within that authority, one Rust Session owner per tenant, Session and incarnation governs live roles, track bindings, readiness and active handoff decisions. Independent Sessions in one Conversation run concurrently. A Session-scoped decision samples its specific policy dependencies. A Conversation-scoped role transfer reserves both the named Session and Conversation default under one original operation.",
     "reducer": "Versioned composed statechart consumes typed Command/Event and immutable current model; returns NextState + bounded EffectSpecs. No await, SQL, network, codecs, filesystem, packet inspection or unbounded collection walk in a decision turn.",
     "executor": "Bounded asynchronous workers hold original effect custody; they return Applied(witness), NotApplied(reason), or Unknown(recovery_handle). The executor does not make business decisions. Native protocol submachines stay in adapters.",
     "media": "Adapters/Core process frames, packets, clock mapping, jitter, feedback and pacing on installed media handles. Local epoch/expiry checks may reject revoked work; they never wait for an owner mailbox, Store, journal, notifier or global registry. Publication is a bounded physical synchronization boundary.",
     "statechart": "Reviewable YAML declares states, regions, event and guard/effect symbol IDs, transitions, timeouts, conflict footprints and contract references. Typed Rust guard/effect implementations and schema validation are still required. No arbitrary scripts/SQL in YAML. Model hash and version are pinned for operation lifetime.",
-    "durability": "Journal is authoritative for logical intent and settled outcomes. Reserved runtime witness owns facts between physical publication and journal settlement. Neither lost metadata nor a timeout permits inventing a second operation or pretending an unknown physical effect failed. Ephemeral process loss has an explicit ended/unknown scope; durable cross-host recovery is separate."
+    "durability": "Journal is authoritative for logical intent and settled outcomes. Reserved runtime witness owns facts between physical publication and journal settlement. Neither lost metadata nor a timeout permits inventing a second operation or pretending an unknown physical effect failed. Ephemeral process loss has an explicit ended/unknown scope; durable cross-host recovery is separate. SQLite records originals, globally shared quotas, effect attempts, settled results and recovery information. Rehydrate an owner from current authorized facts under coordinated writer fences. Only the fenced runtime incarnation may publish."
   },
   "typed_interfaces": [
     {
@@ -423,13 +423,15 @@
         "Build exact writer field-delta/invalidation table, including triggers, endpoint changes, grant expiry, task authority and administration.",
         "Keep local route handles hot; preinstall every permitted route before use; restrict new authority validation to admission/state change.",
         "Replace blanket suspend-and-reconcile for harmless/gain-only writes; retain immediate exact revocation/tightening fences.",
-        "Separate physical graph publication synchronization from durable metadata settlement."
+        "Separate physical graph publication synchronization from durable metadata settlement.",
+        "Register every primary mutation path before transferring the Session. Capture endpoint, membership, policy, source and route generations once and install the owner only if those generations still match after the snapshot. Index dependencies by their affected owner and installed handle."
       ],
       "retire_or_preserve": [
         "Keep fail-closed current authorization; never solve contention by optimistic unauthorized media."
       ],
       "focused_verification": [
-        "Actual production writer barrier: bookkeeping/receipt/phase updates leave marked audio/video flowing; revocation stops only affected routes; rollback and re-add cannot resurrect epoch."
+        "Actual production writer barrier: bookkeeping/receipt/phase updates leave marked audio/video flowing; revocation stops only affected routes; rollback and re-add cannot resurrect epoch.",
+        "Race a pre-opened administration writer, cancellation, membership change, revocation and rollback against owner activation and final publication. Verify stale generations cannot gain rights, the affected handle fences promptly, and a disjoint Session in the same Conversation continues decoding audio and video."
       ],
       "depends_on": [
         "COS-01",
@@ -499,13 +501,16 @@
       "proposed_changes": [
         "Implement one ordinary Native replacement/handoff through server public entry, new owner, executor, Rvoip staged resources and publication.",
         "Use typed old/new bindings, actual per-track readiness and runtime notice recovery.",
-        "Wire public client polling/event projection without introducing a fixture-only control branch."
+        "Wire public client polling/event projection without introducing a fixture-only control branch.",
+        "Wire direct signed native Session/Observe handoff through the ordinary server and SDK build. On confirmed consultation, hydrate a bounded Rust Session owner. Reserve the digest-bound original in SQLite, prepare candidates privately and use one synchronous fenced Core cut. Record the actual outcome and settle the original before sending revision hints.",
+        "Resolve capability and authority eligibility before admitting an original. Pin the selected execution profile until settlement. Preserve currently supported paths for other transports, actor types, scopes and dispositions while their owned paths await verification."
       ],
       "retire_or_preserve": [
         "Old route remains during prepare; one selected public source after cut; exact old receive-only drain."
       ],
       "focused_verification": [
-        "Positive; held signaling/SQL; dropped publication notice; stale readiness; revoke before/after cut; original recovery; decoded receiver continuity and cleanup."
+        "Positive; held signaling/SQL; dropped publication notice; stale readiness; revoke before/after cut; original recovery; decoded receiver continuity and cleanup.",
+        "From two fresh public clients, verify the same original and committed roles. Capture setup and reservation SQL separately, SDK-to-switch and SDK-to-result times, and before/after decoded audio markers on the continuing Observer leg. After the required durable reservation and Begin, stall unrelated signaling and Store work across publication. Inject a lost receipt and count native publication and effect attempts."
       ],
       "depends_on": [
         "COS-02",
@@ -616,7 +621,8 @@
         "Normalize callbacks with incarnation/generation; ensure new physical Connection is not a new logical Participant.",
         "Implement typed message and Artifact lifecycle rows, exact provider effect custody and audience/receipt/reply rules.",
         "Split hash/blob I/O from Store mutation; reserve immutable upload generation and compare-and-publish Ready.",
-        "Treat record/context/task work as bounded supporting effects with explicit authorization, not another communication owner."
+        "Treat record/context/task work as bounded supporting effects with explicit authorization, not another communication owner.",
+        "Implement release, rehydration and slot-generation advancement when Sessions end or move. Support successive handoffs in the same Session. For a Conversation default change and its named Session cut, bind both expected revisions to one authoritative decision and persist its recovery identity."
       ],
       "retire_or_preserve": [
         "SIP dialog and WebRTC negotiation submachines stay adapter-native; no duplicate Connect business policy there.",
@@ -624,7 +630,8 @@
       ],
       "focused_verification": [
         "Every action success/refusal/cancel/unknown; mixed media; private audience leakage probes; multiple devices; remote hangup; both race orders with original effects.",
-        "Duplicate chunk/finish, altered bytes, delete/revoke during hash, unavailable history references, slow blob and provider work while A/V flows; original uncertain provider action never resubmitted."
+        "Duplicate chunk/finish, altered bytes, delete/revoke during hash, unavailable history references, slow blob and provider work while A/V flows; original uncertain provider action never resubmitted.",
+        "Run two handoffs in one Session, and disjoint handoffs in two Sessions of one Conversation. Race a shared-policy mutation and an independently advancing Session. Crash between staging the two scopes, physical publication and settlement. Verify the original resolves both views without mixed rights, duplicate effects or stale slot reuse."
       ],
       "depends_on": [
         "COS-05"
@@ -669,13 +676,15 @@
       "proposed_changes": [
         "Specify readiness capability matrix for Native QUIC, WT, WebRTC and SIP.",
         "Implement versioned receiver-overlap and publication-receipt adapter primitives plus local current fences.",
-        "Patch Rvoip through registered patches and source-lock digests; prepare transport/codecs off control owner."
+        "Patch Rvoip through registered patches and source-lock digests; prepare transport/codecs off control owner.",
+        "Bind the prepared adapter resources and final compare-and-publish call to the current owner incarnation, attempt, route and receiver generation. Return either an explicitly unpublished token, a witnessed physical cut with cleanup custody, or an uncertain outcome that retains its attempt."
       ],
       "retire_or_preserve": [
         "RTP/RTCP/ICE/DTLS/SIP pacing/repair remain native; no fabricated decoded SIP proof."
       ],
       "focused_verification": [
-        "Hold actual adapter control lock while A/V and clock/feedback flow; native readiness failures; staged setup cancellation; sender and receiver generation mismatch; exact retirement."
+        "Hold actual adapter control lock while A/V and clock/feedback flow; native readiness failures; staged setup cancellation; sender and receiver generation mismatch; exact retirement.",
+        "Prove a worker from a fenced incarnation cannot cut or retire the successor's route. Release cleanup and persistence after the bounded swap. Preserve decoded incumbent audio while readiness or a control writer is delayed."
       ],
       "depends_on": [
         "COS-01",
@@ -721,13 +730,15 @@
       "proposed_changes": [
         "Extend the proven Core/Native primitives to WebRTC, WebTransport and SIP while preserving each native negotiation and feedback protocol.",
         "Replace old final-ordinal video policy with exact generation/keyframe readiness and receiver overlap; update decoder startup and source clock lineage handling.",
-        "Audit all incoming/outgoing and feedback/repair paths for control waits, stale-route restoration and unbounded buffering; keep one selected source."
+        "Audit all incoming/outgoing and feedback/repair paths for control waits, stale-route restoration and unbounded buffering; keep one selected source.",
+        "Specify, for each transport, its supported authority fence, readiness evidence and retirement witness. Enable an owned path only after its adapter enforces the selected generation through replay, codec changes and reconnect."
       ],
       "retire_or_preserve": [
         "Remove duplicate adapter-level Connect lifecycle decisions; preserve codec/ICE/DTLS/SIP/RTP native state and honest transport-specific readiness evidence."
       ],
       "focused_verification": [
-        "Browser keyframe/audio proof, Native/WT/SIP flow proof as capabilities permit; delayed/missing track and repair during held signaling; source clock reset/generation/reorder; old receiver plays until readiness and exact bounded retirement."
+        "Browser keyframe/audio proof, Native/WT/SIP flow proof as capabilities permit; delayed/missing track and repair during held signaling; source clock reset/generation/reorder; old receiver plays until readiness and exact bounded retirement.",
+        "Reproduce a delayed keyframe and continuing-audio gap with sender, relay and decoder observations. Preserve authorized overlap; separately report observed samples, actual playout evidence where available, and the retirement reason."
       ],
       "depends_on": [
         "COS-05",
@@ -796,13 +807,15 @@
       ],
       "proposed_changes": [
         "Integrate adapter and rich-message/file subtask contracts with common operation/outcome handling.",
-        "Verify media/clock/native signal lane and control lifecycle lane share only bounded installed publication/fences."
+        "Verify media/clock/native signal lane and control lifecycle lane share only bounded installed publication/fences.",
+        "Bind each adapter's publication witness to the Session decision and original effect. Keep receiver acknowledgements for media readiness distinct from subscriber acknowledgements for state updates."
       ],
       "retire_or_preserve": [
         "Do not unify different protocols by discarding their native negotiation rules."
       ],
       "focused_verification": [
-        "Cross-boundary round trips, real decoder observations and encoded identity; no adapter bypass of semantic owner or hotpath fallback to Store."
+        "Cross-boundary round trips, real decoder observations and encoded identity; no adapter bypass of semantic owner or hotpath fallback to Store.",
+        "Hold the effect journal and subscriber writers independently while sending authorized audio, video and feedback. Trace packet handling to the installed media handle and establish that the scoped authority turn is entered only on a relevant control event."
       ],
       "depends_on": [
         "COS-07A",
@@ -896,13 +909,15 @@
       "proposed_changes": [
         "Wire 67 envelope families, 37 documented HTTP operations, 85 application cases, native peer paths and MCP to registered owners/boundaries.",
         "Update connect-client and TypeScript/Python high-level APIs, canonical HTTP/OpenAPI, schema vectors and generated fixtures.",
-        "Ensure maintenance/expiry/provider/native callbacks enter the same event registry; full typed payloads preserved across SDKs."
+        "Ensure maintenance/expiry/provider/native callbacks enter the same event registry; full typed payloads preserved across SDKs.",
+        "Route ordinary server ingress and SDK recovery through the same owner selection. Implement participant-local and full-topology subscription interests in the UCTP contract, SDKs, HTTP/OpenAPI where exposed, and generated fixtures. Carry a scoped revision hint after commitment and recover a permitted current view on cursor loss or reconnect."
       ],
       "retire_or_preserve": [
         "Explicit unsupported cases stay refusals; no generic HTTP workaround for native physical peer requirements."
       ],
       "focused_verification": [
-        "Normal-entry black-box cases from all SDKs; invalid/auth/stale/profile mismatch; verify model transition/effect IDs in traces; old semantic path intentionally disabled."
+        "Normal-entry black-box cases from all SDKs; invalid/auth/stale/profile mismatch; verify model transition/effect IDs in traces; old semantic path intentionally disabled.",
+        "With normal build features, compare seven authenticated subscribers with broad and selective interests. Assert which participants received hints, signed bytes at verified reads, independent slow-Observer drain, and fresh snapshot recovery. Add full-topology interest, membership epoch changes, stale cursors, queue overflow and prohibited audience disclosures."
       ],
       "depends_on": [
         "COS-05",
@@ -993,13 +1008,15 @@
       "proposed_changes": [
         "Map every historical RA failure and all affected gate requirements to exact integrated assertions.",
         "Implement immutable positive/counterexample/restored-positive cohorts and derived-build identity validation.",
-        "Record source/model/dependency/build/profile hashes and every attempt; one failure cannot be masked by retry."
+        "Record source/model/dependency/build/profile hashes and every attempt; one failure cannot be masked by retry.",
+        "Repeat matched ownership and delivery comparisons on the Mac with order alternated and inputs fixed. Record per-run attempts, cold hydration cost, reservation statements, observed control bytes, SDK-to-cut and result latencies, marker coverage, gap distribution, and source-to-decoder timing for audio stalls."
       ],
       "retire_or_preserve": [
         "Fixture changes must preserve approved measurable quality, privacy, cleanup and budget acceptance."
       ],
       "focused_verification": [
-        "Focused Mac local system/E2E, live browser handoff; actual control barriers; test false witnesses, poisoned old path and drift so tests demonstrate causal detection. No full matrix."
+        "Focused Mac local system/E2E, live browser handoff; actual control barriers; test false witnesses, poisoned old path and drift so tests demonstrate causal detection. No full matrix.",
+        "Use local positive, injected-failure and restored-positive runs. Hold Store/control and slow one subscriber while healthy subscribers and admitted media progress. Compare the approved continuity and cleanup budgets for each supported profile and report tails alongside timing/byte savings. Keep local pilot receipts distinct from qualification of the ordinary build."
       ],
       "depends_on": [
         "COS-04",
@@ -1044,13 +1061,15 @@
       "proposed_changes": [
         "Delete duplicate orchestration authorities only after integrated equivalence/proof coverage.",
         "Audit leftovers via independent writer/ingress/packet call-graph review; resolve all unsupported or excluded scope explicitly.",
-        "Publish readiness report with failures, evidence, gate impact and independent review; ask for matrix permission only after all required fixes verified."
+        "Publish readiness report with failures, evidence, gate impact and independent review; ask for matrix permission only after all required fixes verified.",
+        "Publish rollout and disable criteria per operation/model version. During a disable or owner change, admit new originals according to the chosen profile, and drain or reconcile previously bound originals under their recorded identity. Keep proposed production capacity and cross-host failover qualifications separate from the signed native pilot."
       ],
       "retire_or_preserve": [
         "Historical gates retain historical evidence; no carrier/HA readiness inferred from local pass."
       ],
       "focused_verification": [
-        "No unexplained registered surface or writer, all required proofs current, no forbidden media wait, clean source/build identities and reviewed limits."
+        "No unexplained registered surface or writer, all required proofs current, no forbidden media wait, clean source/build identities and reviewed limits.",
+        "Test stale-owner effects during lease loss, service restart with an uncertain effect, and loss of the owner after the physical cut. Prove fencing or document the adapter's unsupported failover capability. For a carrier claim, measure 100,000 resident Sessions plus declared active-media and churn workloads, queue limits and p99/p99.9. Record cold and warm behavior separately."
       ],
       "depends_on": [
         "COS-09"
@@ -1221,8 +1240,38 @@
     {
       "boundary": "Migration",
       "rule": "Migrate complete vertical slices using one authoritative dispatch selection per operation/model version. Old code may be compared in isolated counterfactual tests, but production must never run two orchestration writers for the same effect. Delete old authority only when exact normal-entry parity is proved."
+    },
+    {
+      "boundary": "Original operation and Session placement",
+      "rule": "Index each original by installation, tenant, authenticated principal and logical operation ID. Atomically bind its normalized digest, target and execution profile. Resolve the live owner through a sharded index and a generational slot. A matching retry rejoins its attempt subject to current authority. A conflicting digest or target is refused even when the requests reach different Session shards."
+    },
+    {
+      "boundary": "Session and Conversation compare-and-publish",
+      "rule": "For a Session handoff compare the expected Session revision, current membership and policy generations, and affected source and receiver bindings. For a Conversation-scoped role change, also compare the Conversation default revision. Publish both semantic changes from one authoritative decision. When placement differs, reserve and stage the two views under the original, and resolve the commit decision before exposing new rights. Preserve existing assignments in other active Sessions."
+    },
+    {
+      "boundary": "Activation, failover and recovery",
+      "rule": "Before installing a live owner, fence all primary mutation paths, including pre-opened administration writers, and capture one coherent snapshot. Activate only while its generations remain current. Reassignment requires an authoritative lease or equivalent exclusive ownership mechanism, a newer incarnation and fencing at every affected effect boundary. A partitioned owner may serve only media still authorized by installed handles and expiry. If the adapter cannot fence a stale worker, hold conflicting new effects for reconciliation."
+    },
+    {
+      "boundary": "Scoped update delivery",
+      "rule": "After settlement, use reverse indices of affected participants, routes and declared interests to enqueue bounded revision hints. A full-topology subscriber receives changes to that topology; a participant-local subscriber receives changes to its authorized view. Each worker checks current subscription authority before delivery. Slow clients resume from an authorized cursor or snapshot. Notification delivery and acknowledgements stay outside media publication and packet processing."
     }
   ],
   "governing_specification": "orchestration-readiness/README.md",
-  "implementation_entry": "connect-orchestration-readiness.html"
+  "implementation_entry": "connect-orchestration-readiness.html",
+  "runtime_strategy_sources": [
+    {
+      "label": "Selected handoff strategy and release conditions",
+      "href": "connect-session-runtime-proposal.html#selected-handoff-strategy"
+    },
+    {
+      "label": "Rust and SQLite Session owner measurements",
+      "href": "orchestration-readiness/native-session-owner-comparison.json"
+    },
+    {
+      "label": "Signed selective and broad delivery measurements",
+      "href": "orchestration-readiness/native-selective-update-comparison.json"
+    }
+  ]
 }

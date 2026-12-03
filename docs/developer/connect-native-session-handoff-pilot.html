@@ -1,0 +1,535 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="source-sha256" content="88f9f6447b057434f19217127720879e5ab358ad457607730ebfe87594eb0a0a"><title>One signed native Session handoff</title><style>*{box-sizing:border-box}html{color-scheme:light dark;scroll-padding:1rem}body{margin:0;font:1rem/1.62 system-ui,-apple-system,sans-serif;background:#f5f8f8;color:#172f34}main{max-width:56rem;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:#fff;border:1px solid #b9c9c9;border-radius:.65rem}h1,h2{line-height:1.23}h1{font-size:clamp(2rem,5vw,3.2rem)}h2{border-top:1px solid #c5d1d1;padding-top:1rem;margin-top:1.8rem}a{color:#075767}li+li{margin-top:.65rem}th,td{text-align:left;vertical-align:top;padding:.65rem;border:1px solid #adbdbe}th{background:#ecf4f3}table{width:100%;border-collapse:collapse}code{font:.88em ui-monospace,monospace;overflow-wrap:anywhere}.cell-label{display:none}ul,ol{padding-left:1.4rem}@media(max-width:45rem){main{margin:.4rem;padding:1rem .75rem}table,tbody,tr,td{display:block;width:100%}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td{border:0;border-bottom:1px solid #bbc9cb}tr{border:1px solid #adbdbe;margin:.6rem 0}td:last-child{border-bottom:0}.cell-label{display:block;font-size:.83em;color:#075767}body{overflow-wrap:anywhere}}@media(prefers-color-scheme:dark){body{background:#162027;color:#e3eded}main{background:#1c2c33}a,.cell-label{color:#95d6e0}th{background:#29424a}}</style></head><body><main><article><h1 id="one-signed-native-session-handoff">One signed native Session handoff</h1>
+<p><strong>Selective delivery on the Mac Studio.</strong> Seven recipients fell to three with 57.1% fewer signed update bytes. <a href="#selective-delivery-results">Measurements by participant and decoded audio</a> · <a href="connect-session-runtime-proposal.html#selected-handoff-strategy">Selected implementation strategy</a> · <a href="connect-orchestration-verification.html#handoff-strategy-verification">Assigned verification packets</a></p>
+<p><strong>December 2, 2026 · The Rust-owned Session and the SQLite control both passed.</strong> Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. <a href="#rust-owned-session-comparison">Paired comparison and adoption recommendation</a></p>
+<p><strong>Earlier route-projection pilot.</strong> The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command <strong>128.912 ms</strong> before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took <strong>1.136 ms with zero SQL</strong>. The full ready-to-publication window included <strong>3,880 Store statement events</strong> across traced threads. Continue the bounded prototype and keep production adoption open. <a href="#results">Live results</a> · <a href="orchestration-readiness/native-session-handoff-pilot.json">Sanitized machine-readable evidence</a></p>
+<p><a href="connect-session-runtime-proposal.html#statechart-review-and-worked-operations">Runtime proposal and worked examples</a> · <a href="connect-native-session-handoff-pilot.html">Local HTML</a> · <a href="cos-03-progress.md">COS-03 verification</a></p>
+<h2 id="scope-and-route">Scope and route</h2>
+<p>Run one EdDSA-signed <code>session.handoff</code> through the public Rust SDK, local native listener, Connect Service, Store and rvoip on the Mac Studio. Three native audio endpoints take part. The incoming speaker consults privately with the outgoing speaker before the change. The retained caller and incoming speaker become the public speaking pair. The outgoing speaker becomes an authorized receive-only Observer for this Session. The Conversation default stays in force for other Sessions.</p>
+<p>Use one public logical operation ID and trace the original effect through durable admission, actual physical publication, a terminal receipt, and SDK recovery. The specific test is <code>signed_native_session_observe_runtime_pilot</code>. The ordinary signed cohort expands to two signing algorithms and four policy combinations. This pilot selects just one combination.</p>
+<h2 id="scope-of-the-optimization">Scope of the optimization</h2>
+<p>The opt-in path reuses a validated scene when the original begins. A single committed snapshot supplies the selected origins’ state, credentials, lifetime and revocation keys. Rust evaluates each proposed route against those immutable facts while the exact authority is held. The physical cut still rechecks current ownership, actual transport evidence, cancellation, deadline and selected formats. Existing durable intent and outcome commits retain their contract. Further movement of live Session authority out of SQL needs a separate implementation decision.</p>
+<h2 id="evidence-available-before-the-live-trial">Evidence available before the live trial</h2>
+<table>
+<thead>
+<tr>
+<th scope="col">Baseline</th>
+<th scope="col">What was observed</th>
+<th scope="col">Valid comparison</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Matched reservation and Begin controls on independent equivalent Session/Observe originals</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Prepare executed 1,029 top-level statements on each path. Begin executed 1,724 on the existing path and 444 on the candidate. Each uses the same policy, media shape and Store schema. The candidate revalidated the full fresh scene against its prepared scope names before dispatch.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong><strong>1,280 fewer statements during Begin, a 74.2% reduction.</strong> The reservation comparison shows that the candidate did not shift those statements into Prepare.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Matched Store control on one original, one held writer, three physical origins and six directed selections</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Original selector executed 434 top-level SQL statements, including 422 SELECTs. Candidate executed 181, including 176 SELECTs. The six in-memory edge decisions executed zero SQL. Both returned the same route roles, original bindings, supported formats, lifetimes and subscription rights for the fixture. The primary command connection was held during both selections.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong><strong>253 fewer statements, a 58.3% reduction in this selection stage.</strong> This has the same input and scope on both sides.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Authority, original and measurement controls</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>All six selected tests passed in 10.64 s. They check fresh-scene revalidation with the same attempt, equivalent Prepare/Begin counts, refusal after candidate revocation, invalid publishers/formats/foreign or expired original, matched six-route decisions under a held primary connection with selective withdrawal, and SQL counters on an actual reader, writer and separate worker.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>Each comparison covers its own boundary. The two reductions do not establish a measured end-to-end SQL reduction.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Historical direct-controller run</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>A prior native audio fixture submitted the command via its HTTP controller helper. One completed Session/Observe case executed 6,696 SELECTs, 43 WITH statements and 33 writes in tagged Store calls. The prior run used earlier mixed Store/Service revisions.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>This identifies expensive phases. The command transport, build and measurement boundaries differ from this signed SDK pilot.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Existing signed Rust fixture</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Its source exercises EdDSA and ES256 × Session/Conversation × Observe/Leave, eight cases in total. We do not have a matched legacy signed Session/Observe readiness-to-publication latency measurement for this comparison.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>One candidate observation can show whether it met the declared threshold. A signed-path speedup and a p99 require additional measurements.</td>
+</tr>
+</tbody>
+</table>
+<p><a href="orchestration-readiness/session-runtime-live-sql-census.json">Historical Store and live census</a> · <a href="https://github.com/eisenzopf/connect/blob/3121332f13099e20d60530764a5ace5fcc761593/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/sdk_movements.rs#L526">Existing signed SDK cohort</a></p>
+<h2 id="verification-criteria-registered-before-the-live-trial">Verification criteria registered before the live trial</h2>
+<ol>
+<li><strong>Identity and authority.</strong> The original completes once and can be recovered through the public SDK with the same identity. Check the retained endpoint, incoming role and Observer disposition. Preserve isolation of private consultation and prevent the Observer from publishing after the cut.</li>
+<li><strong>Decoded audio.</strong> Mark each source and sequence, decode at the actual receivers and verify required private and public directions. A receiver observation before the first physical entry proves it preceded any attempt to switch. A marker submitted after confirmed publication proves it belongs to the new audience. Classify in-flight packets between those facts separately. Report distinct observations, duplicates, unexpected audiences, last/first samples around the cut and interarrival gaps. A missing required leg or observed audience violation fails the functional trial. Report sampling limits and unresolved gaps explicitly.</li>
+<li><strong>Latency.</strong> Measure signed ingress, the instant when Core first matches usable duplex evidence to the original, adapter preparation, durable Begin, first physical entry (<code>physical_enter</code>), confirmed physical publication and terminal recording on a local monotonic clock. An entry is an attempt. Publication requires the actual rvoip outcome. Report both ingress-to-publication and command-ready-to-publication. The design target is 25 ms for a warm local ready handoff. Compare this one observation with 25 ms and the 500 ms ceiling separately. Cold work on a pre-warmed call remains part of ingress-to-publication.</li>
+<li><strong>Store isolation.</strong> Use calibrated actual statement counters from registered runtime Store connections. A temporary write, a pooled reader and a separate worker validate collection. Capture statement categories, scopes and elapsed time. Discard SQL text and bound values inside the callback. Fixture inspection connections and external backup/repair connections fall outside these counters. Distinguish work on the operation's scoped worker from process-wide activity during the same window. Report zero/nonzero for the six Rust route decisions, the physical cut, and command-ready-to-publication separately. Zero inside the selector alone cannot establish that the full ready handoff is independent of SQL.</li>
+<li><strong>Adoption decision.</strong> A correct run with the matched reduction supports retaining this bounded optimization for further comparison. A missed continuity, authority, identity, timing or SQL criterion stays visible even if Cargo returns success. Carrier capacity, video, alternate transports, a percentile and the Gate 6 matrix require their own evidence.</li>
+</ol>
+<h2 id="results">Results</h2>
+<p><strong>One signed Session/Observe handoff passed.</strong> The run started at 8:15:05 p.m. Pacific on December 2 on source <code>b063dc7a</code>. The 33.35 s fixture included setup, observation and cleanup. The SDK recovered the same original receipt using a fresh client. There was one original effect attempt, one rvoip publication and one terminal SDK result. The ingress marker fired twice because the fixture deliberately replayed the same command after completion. The role change stayed scoped to the Session and the outgoing speaker became a receive-only Observer. <a href="https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs#L1191">Fixture and replay</a></p>
+<table>
+<thead>
+<tr>
+<th scope="col">Observed interval</th>
+<th scope="col">Elapsed</th>
+<th scope="col">Statement events across all traced Store threads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Signed ingress to Core matching current duplex readiness</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>56.078 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>1,900</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Signed ingress to physical publication</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>184.990 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>5,780</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Command-bound readiness to physical publication</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong><strong>128.912 ms</strong></td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong><strong>3,880</strong></td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Adapter prepared to physical publication</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>34.773 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>800</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Durable Begin recorded to physical publication</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>11.412 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>177</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>First entry into the physical cut to confirmed publication</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong><strong>1.136 ms</strong></td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong><strong>0</strong></td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>Physical publication to durable receipt</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>72.406 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>2,222</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>SDK submission to terminal SDK result</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>345.196 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>9,925</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Observed interval</strong>SDK submission to original receipt recovered by the fresh client</td>
+<td><strong class="cell-label" aria-hidden="true">Elapsed</strong>1,845.551 ms</td>
+<td><strong class="cell-label" aria-hidden="true">Statement events across all traced Store threads</strong>12,615</td>
+</tr>
+</tbody>
+</table>
+<p>The calibrated trace observed two writer registrations, 20 reader registrations and 22 positive connection checks. Interval counts include other runtime threads, signed status reads, transaction boundaries and nested SQL events. They do not attribute every statement to the physical cut. The six pure Rust edge decisions together took 0.165 ms and executed zero SQL in their own measured scopes. The synchronous rvoip call itself took 1.129 ms with zero SQL. The 1.136 ms publication interval also recorded zero across every traced Store thread. Recovery timing includes fixture observation and client setup. Intervals overlap and should not be added.</p>
+<p><strong>Decoded audio and audience.</strong> Each of three sources submitted 75 synthetic marker quanta on a 20 ms schedule. Before the first physical entry, the incoming and outgoing endpoints each decoded 34 distinct private markers from the other. After confirmed publication, the retained caller and new speaker decoded 39 distinct newly submitted markers from each other in each direction. The Observer also decoded 39 newly submitted markers from each authorized source. The trace found zero identified audience violations, zero duplicates and zero public-only markers before first entry. A later independent probe after the planning grant expired delivered 97 of 100 retained-source marker frames to each allowed receiver. <a href="https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_audio.rs">Marker and audience oracle</a></p>
+<table>
+<thead>
+<tr>
+<th scope="col">Receiver observation</th>
+<th scope="col">Measured result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Receiver observation</strong>Continuing incoming speaker → outgoing Observer</td>
+<td><strong class="cell-label" aria-hidden="true">Measured result</strong>73 distinct markers from 75 submitted. Interarrival across publication was 31.471 ms. Maximum distinct interarrival anywhere on this leg was 54.133 ms.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Receiver observation</strong>Source change at the incoming endpoint</td>
+<td><strong class="cell-label" aria-hidden="true">Measured result</strong>37.104 ms from its last private outgoing-speaker marker to its first public retained-caller marker.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Receiver observation</strong>First decoded public audio after publication</td>
+<td><strong class="cell-label" aria-hidden="true">Measured result</strong>Retained → incoming in 28.365 ms. Incoming → retained in 28.437 ms.</td>
+</tr>
+</tbody>
+</table>
+<p>The retained caller was on hold during the private consultation, so the trial observes the creation of the public duplex path. The continuing incoming-to-Observer leg supplies the cross-publication continuity measurement. Two received datagrams had no identifiable marker and remain unclassified. Data already in flight, or sent during the interval between first physical entry and confirmed publication, can make attribution ambiguous. This is a measurement at decoding receivers. Audible continuity for every sample and behavior under loss still require evidence.</p>
+<p><strong>Decision for owner review.</strong> Keep the original-bound Rust projection behind the pilot entry. Equivalent Prepare work stayed flat, Begin fell 74.2%, and route staging fell 58.3% in the matched controls. The full ready handoff missed the 25 ms target and recorded SQL. This sample cannot establish a p99, signed end-to-end speedup, or carrier capacity.</p>
+<p>Of the 128.912 ms after readiness, <strong>94.139 ms (73%) elapsed before the adapter was prepared</strong>. The scoped measurements identify original reservation at 41.824 ms with 1,197 statement events, physical-fact capture at 28.369 ms with 665, and scene planning at 41.402 ms with 1,131. Scene planning straddles the readiness marker. These scopes and process intervals measure different boundaries. The next proposed change is to share one immutable, generation-bound Session projection across preparation, reservation and physical-fact capture. Preserve current authorization, revocation, expiry, cancellation and the same durable original attempt. Repeat the same signed comparison only on owner authorization. The full Gate 6 matrix remains paused.</p>
+<p><a href="orchestration-readiness/native-session-handoff-pilot.json">Sanitized timing, SQL and media evidence</a> · <a href="https://github.com/eisenzopf/connect/commit/b063dc7a5f899dd86d9cc430320a279ebf820468">Product revision</a>. The private live log has SHA-256 <code>56f803ce596c266f40676c80f1296a5b21e147752f0d7e7fb11ddf82a926aa2a</code>. The tracked evidence file has SHA-256 <code>3fd78d9f2c2e18347ae6b9ad788e330eb32f68cf6c12110cbccad4759e504a3b</code>.</p>
+<p>The six-control receipt has SHA-256 <code>c82c25f3f3c5d279832d66f37bf3a75aa9cdf2691dc061d262ba35b78077df75</code>. The earlier two-control receipt has SHA-256 <code>c4bb6210eb54c5954c128dea0a9d4b0b7c67d467289c9789a8cffc395b90fb97</code>. The independent SQL calibration receipt has SHA-256 <code>5792353147a73199e2ed56f986158d51e20f34e5b57b95c3dcb22f121bf2e191</code>. <a href="https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-store/src/connection_control/tests/handoff_custody/final_admission.rs#L160">Begin controls</a> · <a href="https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-store/src/connection_control/tests/handoff_custody/installed_routes.rs#L386">Route controls</a></p>
+<h2 id="rust-owned-session-comparison">Rust-owned Session comparison</h2>
+<p><strong>Registered before execution.</strong> Compare the ordinary SQLite-backed implementation with a bounded Rust Session owner. Run one signed Session/Observe handoff per implementation, serially on the Mac. Both use the same compiled server and SDK fixture, independent fresh databases, the same three participant roles, PCMU markers and current authorization rules. The first run uses the ordinary path. The second selects the Rust owner. Report both outcomes, including a failed or incomplete handoff.</p>
+<ul>
+<li><strong>Authority.</strong> Identify when the owner takes control, who may change its live state, how revocation and expiry invalidate it and who commits the role switch. An owner must arbitrate the real handoff from reservation through publication and reject stale or competing changes. Record hydration and handover separately from the timed command. Distinguish any SQLite-backed inputs or compatibility projections still in use.</li>
+<li><strong>Reservation.</strong> Count actual SQL on the reservation worker, including nested journal calls. Report SELECT, WITH, data-changing and transaction statements, trigger events and elapsed time. The signing, planning and terminal stages have separate measurements. Include any state work moved before reservation.</li>
+<li><strong>End to end.</strong> Measure SDK submission to physical publication, to the durably recorded result and to the SDK's terminal observation. Also report readiness to publication, first newly decoded audio and the interarrival gap on the continuing leg. SQL counted across all Store threads includes concurrent server work.</li>
+<li><strong>Controls.</strong> Require one publication and effect attempt, a fresh SDK client's recovery of the same original, decoded private and public media, Observer transmit denial and cleanup. Require a counter-test for a state change before publication and a retry of the same original. Keep one observation per implementation separate from percentile and capacity claims.</li>
+</ul>
+<h3 id="paired-results">Paired results</h3>
+<p><strong>Two handoffs passed, one per implementation.</strong> On December 2 at 9:11–9:12 p.m. Pacific, the Mac Studio ran the ordinary SQLite path first and the Rust-owned path second. Both ran the same compiled binary at <code>734c0330</code>, with one Session, three local native endpoints and one signed public Rust SDK operation per run. Each retained a single effect attempt, published once, survived the Observer leaving and recovered the same original receipt through a fresh SDK client. The intentional replay accounts for the second ingress hit. <a href="orchestration-readiness/native-session-owner-comparison.json">Sanitized paired evidence</a> · <a href="https://github.com/eisenzopf/connect/commit/734c03300fb680560a3583871c46924233e6b72c">Tested source</a></p>
+<p><strong>What Rust owned.</strong> At consultation completion, the Rust implementation took ownership of the three endpoint bindings, their negotiated capabilities, the private audience and the roles used to decide this Session's handoff. The signed command bound the exact original, and the owner checked currentness under the same per-Session lock that governed the physical cut. A conflicting change or expiry could deny that cut. Local controls exercised credential revocation, cancellation, stale revisions, a competing original and replay. SQLite continued to supply external credentials, quota accounting, the durable operation and effect journal, receipt recovery and the SDK-visible projection of the committed roles. Established RTP delivery retained its existing generation and withdrawal checks. <a href="https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/peer_authority/connection_media/handoff/session_owner.rs">Session owner</a> · <a href="https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/transitions/native_handoffs/owned_journal.rs">Journal transaction</a></p>
+<p><strong>Setup cost.</strong> The Rust ownership transfer ran before SDK submission and took <strong>5.162 ms</strong>. Its 238 top-level SQL executions comprised 233 SELECTs, three WITH statements and two transaction statements. The ordinary implementation had no transfer stage. Across all traced threads, all fixture setup including calibration recorded 67,602 events for SQLite and 68,108 for Rust. The transfer count is included in the Rust setup total. Each run calibrated two writers and 20 readers.</p>
+<table>
+<thead>
+<tr>
+<th scope="col">Reservation worker</th>
+<th style="text-align: right;" scope="col">SQLite</th>
+<th style="text-align: right;" scope="col">Rust owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>Calls</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>1</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>1</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>Time</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>39.888 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>16.951 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>SELECT</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>1,094</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>6</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>WITH</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>8</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>Data changes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>5</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>4</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>Transaction statements</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>2</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>2</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong><strong>Top-level SQL statements</strong></td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong><strong>1,109</strong></td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong><strong>12</strong></td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>Nested SQL trace events</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>88</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>70</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Reservation worker</strong>All SQL trace events on the worker</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>1,197</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>82</td>
+</tr>
+</tbody>
+</table>
+<p>The matched reservation executed <strong>1,097 fewer top-level statements (98.9%)</strong>. Its six remaining reads enforced shared quotas. The four writes reserved the original, stored the effect and handoff intent, and appended the journal event. These reservation figures use the real signed worker on both paths. The earlier 1,029-statement result used a separate Store fixture.</p>
+<table>
+<thead>
+<tr>
+<th scope="col">Same monotonic timing boundary</th>
+<th style="text-align: right;" scope="col">SQLite</th>
+<th style="text-align: right;" scope="col">Rust owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>SDK submission to signed ingress</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>7.831 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>7.162 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>Signed ingress to verified media readiness</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>57.323 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>15.738 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>Verified readiness to physical publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>213.968 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>39.821 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>Synchronous physical entry to publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>0.917 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>0.925 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>SDK submission to physical publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>279.122 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>62.721 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>SDK submission to durable result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>312.362 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>97.877 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>SDK submission to SDK terminal result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>354.271 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>171.957 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Same monotonic timing boundary</strong>SDK submission to fresh-client recovery witness</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>1,866.635 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>1,659.653 ms</td>
+</tr>
+</tbody>
+</table>
+<p>The physical switch executed zero SQL across all registered Store threads in both runs. Across the entire readiness-to-publication window those threads recorded <strong>6,765 and 1,046 events</strong>, respectively. This window includes background and status work. The Rust run met the 500 ms local ceiling and missed the 25 ms warm design target by 14.821 ms. The fresh-client witness also includes the fixture's observation period and client setup.</p>
+<table>
+<thead>
+<tr>
+<th scope="col">Scoped worker operation</th>
+<th style="text-align: right;" scope="col">SQLite, calls / top-level SQL / elapsed ms</th>
+<th style="text-align: right;" scope="col">Rust owner, calls / top-level SQL / elapsed ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Signed admission in Rust</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>—</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>6 / 0 / 0.040</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Read original and context</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 266 / 26.304</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 26 / 2.610</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Plan the affected media routes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 1,131 / 41.443</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 9 / 1.423</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Reserve original</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 1,109 / 39.888</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 12 / 16.951</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Get physical facts</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 665 / 28.195</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 0 / 0.590</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Read scene before Begin</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>2 / 1,330 / 55.595</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>—</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Begin and seal selected routes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>2 / 1,882 / 60.152</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>5 / 48 / 6.671</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Rust decisions on selected routes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>—</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>6 / 0 / 0.188</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Perform physical cut</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 0 / 0.911</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 0 / 0.919</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Record physical result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 110 / 7.641</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 110 / 11.385</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Project completed roles and receipt</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>1 / 321 / 24.825</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>1 / 315 / 23.117</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Scoped worker operation</strong>Read signed status</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite, calls / top-level SQL / elapsed ms</strong>6 / 949 / 41.835</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner, calls / top-level SQL / elapsed ms</strong>5 / 791 / 25.445</td>
+</tr>
+</tbody>
+</table>
+<p>Each scope counts SQL executed on that worker, including calls it made to nested scopes. Durations accumulate over the listed calls. A dash marks an uninstrumented or unused named scope in that implementation. The five Rust Begin-and-seal calls handled readiness and contention within the same original effect attempt. Overlapping scopes and SDK intervals cannot be summed.</p>
+<table>
+<thead>
+<tr>
+<th scope="col">Decoded audio observation</th>
+<th style="text-align: right;" scope="col">SQLite</th>
+<th style="text-align: right;" scope="col">Rust owner</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>Incoming speaker to outgoing Observer, interarrival across publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>22.926 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>60.470 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>First retained caller audio at incoming speaker after publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>21.153 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>68.714 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>First incoming speaker audio at retained caller after publication</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>21.121 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>68.979 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>SDK submission to first decoded audio in both new public directions</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>300.275 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>131.700 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>Incoming endpoint, last old-speaker marker to first retained-caller marker</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>20.800 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>85.890 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>Continuing Observer leg, distinct decoded markers / submitted</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>75 / 78 (96.2%)</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>46 / 68 (67.6%)</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>Identified audience violations / duplicate markers</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>0 / 0</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Decoded audio observation</strong>Fresh post-publication markers decoded in each new public direction</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">SQLite</strong>36</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Rust owner</strong>25</td>
+</tr>
+</tbody>
+</table>
+<p>The continuing Observer leg's gap <strong>increased by 37.544 ms</strong> with Rust ownership. The endpoints received first marked audio on each new public direction about 47.6–47.9 ms later relative to publication. Measured from SDK submission, both new public directions nevertheless decoded sooner in the Rust run. The current run's last old-speaker signal at the incoming receiver arrived just after publication and had been submitted before it. The sender cadence was 20 ms. The continuing leg decoded 96.2% of the submitted markers in the current run and 67.6% in the Rust run. These fractions measure source-marker coverage over the capture window. Establishing network packet loss would require matched wire observations. Both had one unmarked datagram at each of the outgoing and incoming endpoints. These timestamps measure when the fixture dequeued and decoded a marked packet. Speaker playout and the cause of the wider gaps remain unmeasured.</p>
+<p><strong>Recommendation.</strong> Retain the bounded Rust implementation for another comparison and defer production adoption. The paired observation demonstrates a lower reservation cost and an earlier switch and SDK result. The larger decoded gaps and 39.821 ms ready interval leave two open questions. A follow-up should vary execution order and capture sender cadence, relay ingress, route activation and receiver dequeue timing on the same monotonic clock. Repeated runs can then distinguish a scheduling difference from a repeatable media regression. One observation per implementation cannot establish a percentile or capacity across multiple Sessions. The trial collected no allocation-byte counts, query-plan row counts or disk-I/O measurements. The full Gate 6 matrix remains paused.</p>
+<p>A separate Store crash-recovery test failed before its intended fault injection. Its child tried to open an installation still owned by the parent fixture and exited with code 101 instead of 86. A cached November 28 test-support binary reproduced the same failure at the same source line. That fixture remains open independently of the two signed handoff results. <a href="https://github.com/eisenzopf/connect/blob/734c03300fb680560a3583871c46924233e6b72c/crates/connect-store/src/tasks/tests/effect_crashes.rs#L30">Crash fixture</a></p>
+<h2 id="selective-participant-updates">Selective participant updates</h2>
+<p><strong>Protocol registered before running.</strong> Compare two isolated signed native Session/Observe handoffs. Use the Rust Session owner in both arms, with the same executable on the Mac Studio. Run broad delivery first and selective delivery second. Admit four additional signed identities to the Session as control-only participants. The retained caller, outgoing speaker and incoming speaker keep their three native PCMU audio paths. All seven participants subscribe before the measured operation. Each registers a dedicated signed control connection. The six healthy readers drain their ordered control streams after the writer completes the selected deliveries. The outgoing speaker, who becomes the Observer, holds its control read through both the physical switch and the terminal SDK receipt. Its audio decoder continues independently. A signed keepalive reply on each stream also witnesses an empty update count.</p>
+<table>
+<thead>
+<tr>
+<th scope="col">Question</th>
+<th scope="col">Observation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Question</strong>Who learns of the handoff?</td>
+<td><strong class="cell-label" aria-hidden="true">Observation</strong>Record each recipient's role, update count and received bytes. Check all seven subscriptions. For selective delivery the expected recipients are the retained caller, incoming speaker and outgoing Observer. Confirm the unrelated participants are connected and can receive in the broad arm.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Question</strong>How much control traffic crosses the boundary?</td>
+<td><strong class="cell-label" aria-hidden="true">Observation</strong>Count the original signed JSON bytes and four-byte length prefix on verified update reads and match those frames to writer completions. Separately sample received UDP payload bytes on the seven control connections after setup and through each signed drain barrier. This second figure includes QUIC overhead and incidental traffic. The three media connections are measured separately.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Question</strong>How fast is the handoff?</td>
+<td><strong class="cell-label" aria-hidden="true">Observation</strong>Use SDK submission to physical media publication and SDK submission to terminal receipt on the local monotonic clock. Verify that fresh SDK recovery returns the original operation and the physical effect executes once.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Question</strong>Does the slow Observer keep hearing the incoming speaker?</td>
+<td><strong class="cell-label" aria-hidden="true">Observation</strong>Measure the interval between its last decoded incoming marker before publication and its first one afterward. Record the marker cadence, decoded coverage and overlap with the delayed control read. A 20 ms nominal frame interval provides context.</td>
+</tr>
+</tbody>
+</table>
+<p>The two observations can establish recipient selection, measured bytes and continued decoded media under the injected delay. A latency distribution and capacity at 100,000 Sessions require a separate workload.</p>
+<h2 id="selective-delivery-results">Selective delivery results</h2>
+<p>Both signed Session/Observe handoffs passed on the Mac Studio. Broad delivery wrote seven hints. Selective delivery wrote three, one each for the retained caller, incoming speaker and outgoing Observer. The four other Session members had the same local role and connection count after the handoff. Each remained subscribed and answered its signed drain barrier. <a href="orchestration-readiness/native-selective-update-comparison.json">Sanitized paired receipts</a></p>
+<table>
+<thead>
+<tr>
+<th scope="col">Measured on the local Mac</th>
+<th style="text-align: right;" scope="col">Broad</th>
+<th style="text-align: right;" scope="col">Selective</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Session update recipients out of seven</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>3</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Recipients examined by the Session owner</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>3</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Signed and framed Session update bytes</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>3,129</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>1,341</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>UDP payload bytes received on seven control connections through their drain barriers</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>7,919</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>5,984</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to physical media switch</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>47.895 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>47.511 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to durable result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>95.277 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>94.749 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>SDK submission to terminal result</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>185.530 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>169.851 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer control read held</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>1,873.297 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>1,865.042 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer decoded incoming audio gap across the switch</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>17.020 ms</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>37.026 ms</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Measured on the local Mac</strong>Observer distinct incoming markers / submitted</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad</strong>65 / 69</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective</strong>55 / 67</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th scope="col">Participant</th>
+<th style="text-align: right;" scope="col">Broad hints / signed bytes</th>
+<th style="text-align: right;" scope="col">Selective hints / signed bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Retained caller</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Incoming speaker</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Outgoing speaker, then Observer</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>1 / 447</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 1</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 2</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 3</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Participant</strong>Control-only participant 4</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Broad hints / signed bytes</strong>1 / 447</td>
+<td style="text-align: right;"><strong class="cell-label" aria-hidden="true">Selective hints / signed bytes</strong>0 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>Selecting by the affected participant and original membership epoch saved <strong>1,788 signed update bytes (57.1%)</strong>. Both arms sent the same kind of authorized Session revision hint. The separate UDP totals include encrypted control traffic, QUIC acknowledgements and any unrelated notifications during each connection’s observation window. They exclude the IP/UDP headers and the three media connections.</p>
+<p>The selective run changed SDK-to-switch time by <strong>-0.384 ms</strong>, terminal time by <strong>-15.679 ms</strong>, and the Observer’s decoded gap by <strong>+20.006 ms</strong>. The owner published the media switch before dispatching the hints in both arms. The audio gap measures receiver dequeue and decode of identified incoming PCMU markers at a nominal 20 ms cadence. Speaker playout and transport-buffer saturation were outside the trial.</p>
+<p>The six healthy readers drained before the Observer resumed. A fresh signed Observer snapshot then recovered its committed role and topology revision. Each arm recovered its original signed operation and executed the media switch once. Each audio trace contains identified incoming markers on both sides of publication while the Observer reader was paused. Both traces recorded zero audience violations and zero duplicate markers.</p>
+<p>Five local regression tests also passed. They cover scoped recipient selection and replay, a full queue beside a healthy reader, revocation before delivery, the scope and contents of a revision hint, and exact counting of signed frames through buffering. The paired JSON lists each test and its captured log digest.</p>
+<p>The first two setup attempts stopped before SDK submission because the fixture used underscores in new identity aliases. Connect requires lowercase letters, digits or hyphens. The reported pair used valid aliases, completed on the same code revision and ran serially.</p>
+<p>Use selective notifications for interests defined by a participant’s own role and routes. A subscriber tracking the entire Session topology has a different interest and needs its revision changes. The broad comparator is an explicit pilot mode. One ordered pair establishes the fan-out and byte difference for this handoff. It provides two timing observations. Repeat in alternating order before drawing conclusions about latency, and exercise slow or congested transport and multiple Sessions before estimating deployment capacity.</p>
+<p><a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/scripts/compare-native-session-updates.py">Matched runner</a> · <a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-service/src/session_update_pilot.rs">Dispatcher</a> · <a href="https://github.com/eisenzopf/connect/blob/005a3471e358837eed838338d618b3d0bbd030dd/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs">Signed receiver fixture</a></p></article></main></body></html>

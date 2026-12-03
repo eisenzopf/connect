@@ -11,6 +11,14 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = 'docs/developer/connect-orchestration-state-machine-plan.json'
 STATES = ('specified', 'implemented', 'wired', 'verified')
+HANDOFF_PACKETS = {
+    'COS-04-session-authority-fence': 'COS-04',
+    'COS-05-rust-session-handoff': 'COS-05',
+    'COS-07A-media-continuity': 'COS-07A',
+    'COS-08-selective-session-views': 'COS-08',
+    'COS-09-runtime-comparison': 'COS-09',
+    'COS-10-runtime-rollout': 'COS-10',
+}
 
 
 def digest(path):
@@ -85,12 +93,36 @@ def validate(root, data):
         visiting.remove(tid); visited.add(tid)
     for tid in tasks:
         visit(tid)
-    unique(loop['work_packets'], 'work packet ID')
+    packets = unique(loop['work_packets'], 'work packet ID')
+    need(HANDOFF_PACKETS.keys() <= packets, 'Missing selected handoff strategy work packet')
+    decision = data.get('runtime_strategy', {})
+    planned = decision.get('work_packet_ids', [])
+    need(len(planned) == len(set(planned)) and set(planned) == HANDOFF_PACKETS.keys(),
+         'Runtime strategy index must list the six assigned handoff verification packets')
+    requirement_cases = {r['id']: {case['id'] for case in r['test_cases']}
+                         for r in v['requirements']}
     for packet in loop['work_packets']:
         need(set(loop['work_packet_fields']) <= packet.keys(), 'Incomplete work packet: ' + packet['id'])
         need(packet.get('task_id') in tasks and bool(packet.get('requirement_ids')) and set(packet.get('requirement_ids', [])) <= requirements, 'Unmapped work packet: ' + packet['id'])
         need(packet.get('stage') in stages, 'Unknown packet stage: ' + packet['id'])
         need(bool(packet.get('owner')) and bool(packet.get('reviewer')) and packet.get('owner') != packet.get('reviewer'), 'Independent packet reviewer required: ' + packet['id'])
+        if packet['id'] in HANDOFF_PACKETS:
+            strategy = packet.get('strategy_verification') or {}
+            expected_task = HANDOFF_PACKETS[packet['id']]
+            need(packet['task_id'] == expected_task and
+                 (packet['owner'], packet['reviewer']) ==
+                 (task_defs[expected_task]['owner'], task_defs[expected_task]['reviewer']),
+                 'Handoff packet owner or task drift: ' + packet['id'])
+            cases = strategy.get('case_ids', [])
+            mapped = set().union(*(requirement_cases.get(r, set()) for r in packet['requirement_ids']))
+            need(bool(cases) and len(cases) == len(set(cases)) and set(cases) == mapped,
+                 'Handoff packet must map its exact positive and counterexample cases: ' + packet['id'])
+            proof_ids = strategy.get('proof_ids', [])
+            need(bool(proof_ids) and len(proof_ids) == len(set(proof_ids)) and set(proof_ids) <= proofs,
+                 'Unknown or duplicate handoff proof: ' + packet['id'])
+            for field in ('counterexample', 'restored', 'receipt', 'promotion'):
+                need(isinstance(strategy.get(field), str) and bool(strategy[field].strip()),
+                     'Missing handoff verification instruction ' + field + ': ' + packet['id'])
         attempts = packet.get('attempts', [])
         attempt_ids = unique(attempts, 'attempt ID')
         for a in attempts:
@@ -258,6 +290,37 @@ def validate(root, data):
     return errors
 
 
+def render_handoff_packets(packets):
+    esc = html.escape
+    articles = []
+    for packet in packets:
+        spec = packet.get('strategy_verification')
+        if not spec:
+            continue
+        fields = [
+            ('Planned fixture', packet['test_plan']),
+            ('Positive observation', packet['oracle']),
+            ('Causal negative', spec['counterexample']),
+            ('Restored positive', spec['restored']),
+            ('Receipt', spec['receipt']),
+            ('Promotion condition', spec['promotion']),
+        ]
+        checks = ''.join('<dt>' + label + '</dt><dd>' + esc(value) + '</dd>' for label, value in fields)
+        obligations = ' · '.join('<a href="#' + esc(rid, quote=True) + '">' + esc(rid) + '</a>'
+                                 for rid in packet['requirement_ids'])
+        articles.append('<article id="packet-' + esc(packet['id'], quote=True) + '"><h3>' +
+                        esc(packet['id']) + '</h3><p>' + esc(packet['stage']) + ' · ' +
+                        esc(packet['owner']) + ' · independent review by ' + esc(packet['reviewer']) +
+                        '</p><p>' + obligations + '</p><details><summary>Show test design and evidence boundaries</summary>' +
+                        '<p>' + esc(', '.join(spec['proof_ids'])) + '</p><p>' + esc(', '.join(spec['case_ids'])) +
+                        '</p><dl>' + checks + '</dl></details></article>')
+    return ('<section id="handoff-strategy-verification"><h2>Signed handoff strategy verification</h2>'
+            '<p><a href="connect-session-runtime-proposal.html#selected-handoff-strategy">Selected design and rollout scope</a> · '
+            '<a href="connect-orchestration-verification-guide.md#verifying-the-selected-handoff-strategy">Verification procedure</a></p>'
+            '<p>These packet designs scope future evidence. Their recorded attempts supply execution history.</p>' +
+            ''.join(articles) + '</section>')
+
+
 def render(data):
     v = data['verification']; esc = html.escape
     link = lambda p, title: '<a href="' + esc(p, quote=True) + '">' + esc(title) + '</a>'
@@ -294,8 +357,8 @@ def render(data):
     delivery = '<section id="delivery-loop"><h2>Implementation, test and verification loop</h2><p>'+link(loop['document'],'Read the complete loop and media-proof example')+'</p><p>'+esc(' → '.join(s['title'] for s in loop['stages']))+'</p><p>Component milestones unblock dependent work; they do not close integrated requirements. '+str(len(loop['work_packets']))+' work packets registered. The current work packet records attempts and their evidence.</p>'+execution_cards+'</section>'
     taskrows=''.join('<tr><td>'+link(data['html']+'#'+t['id'],t['id'])+'</td><td>'+esc(t['title'])+'</td><td>'+esc(t['status'])+'</td><td>'+esc(t['owner'])+' / '+esc(t.get('reviewer',''))+'</td></tr>' for t in data['tasks'])
     return '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration verification ledger</title><style>
-:root{color-scheme:light dark;--bg:#f4f7fc;--fg:#16263b;--panel:white;--border:#cbd6e5;--link:#164e9e}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui}main{max-width:76rem;padding:1rem;margin:auto}header,article,.notice{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:1rem;margin:1rem 0}h1{font-size:clamp(1.8rem,6vw,3rem);line-height:1.15}h2,h3{line-height:1.3}a{color:var(--link)}code,a{overflow-wrap:anywhere}nav{display:flex;gap:1rem;flex-wrap:wrap}input,select{font:inherit;max-width:100%;padding:.5rem;margin:.3rem}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.6rem;border-bottom:1px solid var(--border);vertical-align:top}.scroll{overflow:auto}article{scroll-margin-top:1rem}small{opacity:.8}li{margin:.6rem 0}@media(prefers-color-scheme:dark){:root{--bg:#101722;--fg:#edf2f9;--panel:#192434;--border:#42526a;--link:#a5caff}}@media print{input,select{display:none}article{break-inside:avoid}}
-</style></head><body><main><header><p>Repository verification ledger · December 2, 2026 · Generated from the existing task ledger</p><h1>Make every design obligation testable.</h1><p>''' + esc(v['scope']) + '''</p><nav>''' + link('connect-orchestration-readiness.html','Implementation entry')+' '+link(v['design'],'Architecture design')+' '+link(data['html'],'Implementation workplan')+' '+link(Path(LEDGER).name,'Structured ledger')+' '+link('connect-orchestration-verification-guide.md','Maintainer workflow')+'''<a href="#gates">Gate reassessment</a><a href="#requirements">Requirements</a></nav></header><section id="progress"><h2>Progress and authorization</h2><p>''' + esc(' · '.join(f'{counts[s]} {s}' for s in STATES)) + '''</p><p>''' + str(len(v['requirements']))+' requirements; '+str(sum(len(r['test_cases']) for r in v['requirements']))+''' specified positive/counter-tests. These counts are design coverage, not executed tests or matrix passes.</p><p>''' + esc(data['implementation_status']) + ' ' + esc(data['authorization_scope']) + ''' <a href="cos-02-progress.md">COS-02 scenario results</a> · <a href="cos-03-progress.md">COS-03 owner and effects results</a>.</p>''' + ''.join(packet_results) + scenario_view + '''</section><section id="decisions"><h2>Approved directions and remaining specifications</h2><ul>'''+decisions+'''</ul><p>The implementation entry package records the contract bindings, independent reviews and the gate acceptance porting map.</p></section><section id="tasks"><h2>Existing tasks and owners</h2><div class="scroll"><table><thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Owner / reviewer</th></tr></thead><tbody>'''+taskrows+'''</tbody></table></div></section>'''+delivery+'''<section id="gates"><h2>Gate 6 remains valid; affected evidence must be requalified.</h2><p>Review the impact on every gate. Preserve historical results against their exact release/source/profile. Re-run affected behavior on the redesigned runtime using current interfaces; do not recreate obsolete APIs. No gate is silently reset, passed or waived. If dependencies are unknown, broaden qualification before closure. Existing gate IDs, criteria and G6-094 dependencies remain intact.</p>'''+gates+'''<p><strong>Carrier deployment remains separately unqualified:</strong> capacity/latency SLOs, soak, independent interoperability, failure/failover, durable recovery, security and operations need declared profiles and evidence. A local matrix pass alone cannot establish these.</p></section><section id="requirements"><h2>Requirement-level proofs</h2><label>Find <input id="query" type="search" placeholder="Requirement, task, boundary…"></label><label>Status <select id="status"><option value="">All</option>'''+''.join('<option>'+s+'</option>' for s in STATES)+'''</select></label><p id="visible" aria-live="polite"></p><div id="cards">'''+''.join(cards)+'''</div></section><footer>Generated by scripts/check-orchestration-verification.py --write. Evidence is accepted only with exact input identities, real test bindings and independent review. No runtime test is executed by this page or checker.</footer></main><script>const q=document.getElementById('query'),s=document.getElementById('status');function filter(){let n=0;document.querySelectorAll('#cards article').forEach(c=>{c.hidden=!(c.textContent.toLowerCase().includes(q.value.toLowerCase())&&(!s.value||c.dataset.status===s.value));if(!c.hidden)n++});document.getElementById('visible').textContent=n+' requirements shown'}q.addEventListener('input',filter);s.addEventListener('change',filter);filter();</script></body></html>\n'''
+:root{color-scheme:light dark;--bg:#f4f7fc;--fg:#16263b;--panel:white;--border:#cbd6e5;--link:#164e9e}*{box-sizing:border-box}body{margin:0;overflow-wrap:anywhere;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui}main{max-width:76rem;padding:1rem;margin:auto}header,article,.notice{background:var(--panel);border:1px solid var(--border);border-radius:9px;padding:1rem;margin:1rem 0}h1{font-size:clamp(1.8rem,6vw,3rem);line-height:1.15}h2,h3{line-height:1.3}a{color:var(--link)}code,a{overflow-wrap:anywhere}nav{display:flex;gap:1rem;flex-wrap:wrap}input,select{font:inherit;max-width:100%;padding:.5rem;margin:.3rem}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.6rem;border-bottom:1px solid var(--border);vertical-align:top}.scroll{overflow:auto}article{scroll-margin-top:1rem}small{opacity:.8}li{margin:.6rem 0}@media(prefers-color-scheme:dark){:root{--bg:#101722;--fg:#edf2f9;--panel:#192434;--border:#42526a;--link:#a5caff}}@media print{input,select{display:none}article{break-inside:avoid}}
+</style></head><body><main><header><p>Repository verification ledger · Updated ''' + esc(data['updated_at']) + ' · Revision ' + esc(str(data['revision'])) + '''</p><h1>Make every design obligation testable.</h1><p>''' + esc(v['scope']) + '''</p><nav>''' + link('connect-orchestration-readiness.html','Implementation entry')+' '+link(v['design'],'Architecture design')+' '+link(data['html'],'Implementation workplan')+' '+link(Path(LEDGER).name,'Structured ledger')+' '+link('connect-orchestration-verification-guide.md','Maintainer workflow')+'''<a href="#handoff-strategy-verification">Selected handoff tests</a><a href="#gates">Gate reassessment</a><a href="#requirements">Requirements</a></nav></header><section id="progress"><h2>Progress and authorization</h2><p>''' + esc(' · '.join(f'{counts[s]} {s}' for s in STATES)) + '''</p><p>''' + str(len(v['requirements']))+' requirements; '+str(sum(len(r['test_cases']) for r in v['requirements']))+''' specified positive/counter-tests. These counts are design coverage, not executed tests or matrix passes.</p><p>''' + esc(data['implementation_status']) + ' ' + esc(data['authorization_scope']) + ''' <a href="cos-02-progress.md">COS-02 scenario results</a> · <a href="cos-03-progress.md">COS-03 owner and effects results</a> · <a href="orchestration-readiness/native-session-wiring-verification.json">Rust Session and SQLite receipts</a>.</p>''' + ''.join(packet_results) + scenario_view + '''</section><section id="decisions"><h2>Approved directions and remaining specifications</h2><ul>'''+decisions+'''</ul><p>The implementation entry package records the contract bindings, independent reviews and the gate acceptance porting map.</p></section><section id="tasks"><h2>Existing tasks and owners</h2><div class="scroll"><table><thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Owner / reviewer</th></tr></thead><tbody>'''+taskrows+'''</tbody></table></div></section>'''+delivery+render_handoff_packets(loop['work_packets'])+'''<section id="gates"><h2>Gate 6 remains valid; affected evidence must be requalified.</h2><p>Review the impact on every gate. Preserve historical results against their exact release/source/profile. Re-run affected behavior on the redesigned runtime using current interfaces; do not recreate obsolete APIs. No gate is silently reset, passed or waived. If dependencies are unknown, broaden qualification before closure. Existing gate IDs, criteria and G6-094 dependencies remain intact.</p>'''+gates+'''<p><strong>Carrier deployment remains separately unqualified:</strong> capacity/latency SLOs, soak, independent interoperability, failure/failover, durable recovery, security and operations need declared profiles and evidence. A local matrix pass alone cannot establish these.</p></section><section id="requirements"><h2>Requirement-level proofs</h2><label>Find <input id="query" type="search" placeholder="Requirement, task, boundary…"></label><label>Status <select id="status"><option value="">All</option>'''+''.join('<option>'+s+'</option>' for s in STATES)+'''</select></label><p id="visible" aria-live="polite"></p><div id="cards">'''+''.join(cards)+'''</div></section><footer>Generated by scripts/check-orchestration-verification.py --write. Evidence is accepted only with exact input identities, real test bindings and independent review. No runtime test is executed by this page or checker.</footer></main><script>const q=document.getElementById('query'),s=document.getElementById('status');function filter(){let n=0;document.querySelectorAll('#cards article').forEach(c=>{c.hidden=!(c.textContent.toLowerCase().includes(q.value.toLowerCase())&&(!s.value||c.dataset.status===s.value));if(!c.hidden)n++});document.getElementById('visible').textContent=n+' requirements shown'}q.addEventListener('input',filter);s.addEventListener('change',filter);filter();</script></body></html>\n'''
 
 
 def main():

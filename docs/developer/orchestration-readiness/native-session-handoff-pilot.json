@@ -1,0 +1,625 @@
+{
+  "format": "connect-signed-native-session-handoff-pilot-evidence/1",
+  "decision": "continue bounded prototype; adoption and ready-to-publication SQL/latency targets open",
+  "source": "b063dc7a5f899dd86d9cc430320a279ebf820468",
+  "registered_plan_commit": "1378e13e",
+  "matched_controls_commit": "c42ed5b7",
+  "environment": "local macOS arm64, synthetic native PCMU audio, EdDSA public Rust SDK, Session/Observe",
+  "started_utc": "2026-12-03T04:15:05.273038+00:00",
+  "started_local": "2026-12-02T20:15:05.273038-08:00",
+  "live": {
+    "runs": 1,
+    "passed": 1,
+    "failed": 0,
+    "original_effect_attempts": 1,
+    "physical_publications": 1,
+    "test_duration_seconds": 33.35,
+    "fresh_sdk_recovered_original": true
+  },
+  "thresholds": {
+    "warm_ready_to_local_publication_design_target_us": 25000,
+    "local_ready_ceiling_us": 500000,
+    "complete_ready_window_expected_sql": 0,
+    "sample_supports_percentile": false
+  },
+  "matched_store_controls": {
+    "passed": 6,
+    "failed": 0,
+    "control_duration_seconds": 10.64,
+    "top_level_statements": {
+      "prepare": {
+        "existing": 1029,
+        "candidate": 1029
+      },
+      "begin": {
+        "existing": 1724,
+        "candidate": 444
+      },
+      "selected_routes": {
+        "existing": 434,
+        "candidate": 181,
+        "physical_origins": 3,
+        "edges": 6,
+        "pure_rust_edge_decision_sql": 0
+      }
+    },
+    "equivalence": "independent equivalent original/fixture for Prepare and Begin; one original and held Writer for both selected-route paths"
+  },
+  "marker_controls": {
+    "passed": 2,
+    "failed": 0,
+    "scope": [
+      "source identity, mixed tones and silence",
+      "closed private audience before the first physical entry"
+    ]
+  },
+  "trace_calibration": {
+    "writers": 2,
+    "readers": 20,
+    "connection_canaries": 22,
+    "writer": {
+      "statements": 6,
+      "select": 1,
+      "with_cte": 0,
+      "dml": 1,
+      "transaction": 3,
+      "pragma": 0,
+      "other": 1,
+      "nested": 0
+    },
+    "reader": {
+      "statements": 1,
+      "select": 1,
+      "with_cte": 0,
+      "dml": 0,
+      "transaction": 0,
+      "pragma": 0,
+      "other": 0,
+      "nested": 0
+    }
+  },
+  "time_intervals": {
+    "sdk_submit_to_signed_ingress": {
+      "duration_us": 7226,
+      "process_window": {
+        "statements": 292,
+        "select": 280,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 6,
+        "pragma": 6,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "signed_ingress_to_command_ready": {
+      "duration_us": 56078,
+      "process_window": {
+        "statements": 1900,
+        "select": 1712,
+        "with_cte": 10,
+        "dml": 14,
+        "transaction": 40,
+        "pragma": 38,
+        "other": 0,
+        "nested": 86
+      }
+    },
+    "signed_ingress_to_physical_published": {
+      "duration_us": 184990,
+      "process_window": {
+        "statements": 5780,
+        "select": 5266,
+        "with_cte": 35,
+        "dml": 23,
+        "transaction": 78,
+        "pragma": 132,
+        "other": 0,
+        "nested": 246
+      }
+    },
+    "command_ready_to_physical_published": {
+      "duration_us": 128912,
+      "process_window": {
+        "statements": 3880,
+        "select": 3554,
+        "with_cte": 25,
+        "dml": 9,
+        "transaction": 38,
+        "pragma": 94,
+        "other": 0,
+        "nested": 160
+      }
+    },
+    "adapter_prepared_to_physical_published": {
+      "duration_us": 34773,
+      "process_window": {
+        "statements": 800,
+        "select": 669,
+        "with_cte": 3,
+        "dml": 4,
+        "transaction": 4,
+        "pragma": 48,
+        "other": 0,
+        "nested": 72
+      }
+    },
+    "durable_begin_to_physical_published": {
+      "duration_us": 11412,
+      "process_window": {
+        "statements": 177,
+        "select": 174,
+        "with_cte": 1,
+        "dml": 0,
+        "transaction": 2,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "physical_enter_to_physical_published": {
+      "duration_us": 1136,
+      "process_window": {
+        "statements": 0,
+        "select": 0,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 0,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "physical_published_to_durable_receipt": {
+      "duration_us": 72406,
+      "process_window": {
+        "statements": 2222,
+        "select": 1347,
+        "with_cte": 9,
+        "dml": 43,
+        "transaction": 16,
+        "pragma": 54,
+        "other": 0,
+        "nested": 753
+      }
+    },
+    "sdk_submit_to_sdk_terminal": {
+      "duration_us": 345196,
+      "process_window": {
+        "statements": 9925,
+        "select": 8434,
+        "with_cte": 44,
+        "dml": 66,
+        "transaction": 166,
+        "pragma": 216,
+        "other": 0,
+        "nested": 999
+      }
+    },
+    "sdk_submit_to_fresh_sdk_recovered": {
+      "duration_us": 1845551,
+      "process_window": {
+        "statements": 12615,
+        "select": 10646,
+        "with_cte": 44,
+        "dml": 66,
+        "transaction": 480,
+        "pragma": 380,
+        "other": 0,
+        "nested": 999
+      }
+    }
+  },
+  "operation_scopes": {
+    "begin_and_seal": {
+      "calls": 3,
+      "unwound": 0,
+      "elapsed_us": 25650,
+      "executed_sql": {
+        "statements": 713,
+        "select": 630,
+        "with_cte": 3,
+        "dml": 4,
+        "transaction": 4,
+        "pragma": 0,
+        "other": 0,
+        "nested": 72
+      }
+    },
+    "capture_physical_facts": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 28369,
+      "executed_sql": {
+        "statements": 665,
+        "select": 657,
+        "with_cte": 4,
+        "dml": 0,
+        "transaction": 4,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "origin_context": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 25475,
+      "executed_sql": {
+        "statements": 266,
+        "select": 258,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 8,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "physical_cut": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 1129,
+      "executed_sql": {
+        "statements": 0,
+        "select": 0,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 0,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "pilot_selected_route_decision": {
+      "calls": 6,
+      "unwound": 0,
+      "elapsed_us": 165,
+      "executed_sql": {
+        "statements": 0,
+        "select": 0,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 0,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "plan_scene": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 41402,
+      "executed_sql": {
+        "statements": 1131,
+        "select": 1111,
+        "with_cte": 8,
+        "dml": 0,
+        "transaction": 12,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    },
+    "reserve_original": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 41824,
+      "executed_sql": {
+        "statements": 1197,
+        "select": 1094,
+        "with_cte": 8,
+        "dml": 5,
+        "transaction": 2,
+        "pragma": 0,
+        "other": 0,
+        "nested": 88
+      }
+    },
+    "settle_applied": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 17338,
+      "executed_sql": {
+        "statements": 238,
+        "select": 97,
+        "with_cte": 0,
+        "dml": 11,
+        "transaction": 2,
+        "pragma": 0,
+        "other": 0,
+        "nested": 128
+      }
+    },
+    "settle_completed": {
+      "calls": 1,
+      "unwound": 0,
+      "elapsed_us": 25425,
+      "executed_sql": {
+        "statements": 612,
+        "select": 305,
+        "with_cte": 1,
+        "dml": 13,
+        "transaction": 2,
+        "pragma": 0,
+        "other": 0,
+        "nested": 291
+      }
+    },
+    "signed_status_get": {
+      "calls": 6,
+      "unwound": 0,
+      "elapsed_us": 40421,
+      "executed_sql": {
+        "statements": 949,
+        "select": 937,
+        "with_cte": 0,
+        "dml": 0,
+        "transaction": 12,
+        "pragma": 0,
+        "other": 0,
+        "nested": 0
+      }
+    }
+  },
+  "milestones": {
+    "sdk_submit": {
+      "hits": 1,
+      "first_elapsed_us": 4
+    },
+    "signed_ingress": {
+      "hits": 2,
+      "first_elapsed_us": 7230
+    },
+    "sdk_reply": {
+      "hits": 1,
+      "first_elapsed_us": 20430
+    },
+    "command_ready": {
+      "hits": 1,
+      "first_elapsed_us": 63308
+    },
+    "adapter_prepared": {
+      "hits": 1,
+      "first_elapsed_us": 157447
+    },
+    "durable_begin": {
+      "hits": 1,
+      "first_elapsed_us": 180808
+    },
+    "physical_enter": {
+      "hits": 1,
+      "first_elapsed_us": 191084
+    },
+    "physical_published": {
+      "hits": 1,
+      "first_elapsed_us": 192220
+    },
+    "durable_receipt": {
+      "hits": 1,
+      "first_elapsed_us": 264626
+    },
+    "sdk_terminal": {
+      "hits": 1,
+      "first_elapsed_us": 345200
+    },
+    "observed_audiences_valid": {
+      "hits": 1,
+      "first_elapsed_us": 1505549
+    },
+    "required_media_observed": {
+      "hits": 1,
+      "first_elapsed_us": 1505560
+    },
+    "fresh_sdk_recovered": {
+      "hits": 1,
+      "first_elapsed_us": 1845555
+    }
+  },
+  "media": {
+    "roles_in_receiver_array": [
+      "retained",
+      "outgoing",
+      "incoming"
+    ],
+    "sample_interval_ms": 20,
+    "submitted_quanta_per_source": 75,
+    "received_datagrams": [
+      39,
+      74,
+      74
+    ],
+    "unmarked_datagrams": [
+      0,
+      1,
+      1
+    ],
+    "audience_violations": 0,
+    "required_legs_observed": true,
+    "public_only_observations_before_first_enter": 0,
+    "first_physical_entry_us": 726517,
+    "physical_publication_us": 727652,
+    "legs": [
+      {
+        "source": "retained",
+        "receiver": "retained",
+        "distinct_decoded": 0,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 0,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": null,
+        "first_receive_us": null,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": null,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": null
+      },
+      {
+        "source": "retained",
+        "receiver": "outgoing",
+        "distinct_decoded": 39,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 39,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": 750343,
+        "first_receive_us": 750343,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": 1530185,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": 54133
+      },
+      {
+        "source": "retained",
+        "receiver": "incoming",
+        "distinct_decoded": 39,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 39,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": 756017,
+        "first_receive_us": 756017,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": 1532928,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": 48500
+      },
+      {
+        "source": "outgoing",
+        "receiver": "retained",
+        "distinct_decoded": 0,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 0,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": null,
+        "first_receive_us": null,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": null,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": null
+      },
+      {
+        "source": "outgoing",
+        "receiver": "outgoing",
+        "distinct_decoded": 0,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 0,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": null,
+        "first_receive_us": null,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": null,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": null
+      },
+      {
+        "source": "outgoing",
+        "receiver": "incoming",
+        "distinct_decoded": 34,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 34,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 24,
+        "submitted_after_physical_publication_and_decoded": 0,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": null,
+        "first_receive_us": 35349,
+        "last_receive_before_publication_us": 718913,
+        "last_receive_us": 718913,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": 45052
+      },
+      {
+        "source": "incoming",
+        "receiver": "retained",
+        "distinct_decoded": 39,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 39,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": 756089,
+        "first_receive_us": 756089,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": 1533073,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": 48347
+      },
+      {
+        "source": "incoming",
+        "receiver": "outgoing",
+        "distinct_decoded": 73,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 34,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 24,
+        "submitted_after_physical_publication_and_decoded": 39,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": 750343,
+        "first_receive_us": 35170,
+        "last_receive_before_publication_us": 718872,
+        "last_receive_us": 1530185,
+        "gap_across_publication_us": 31471,
+        "maximum_distinct_interarrival_us": 54133
+      },
+      {
+        "source": "incoming",
+        "receiver": "incoming",
+        "distinct_decoded": 0,
+        "duplicate_markers": 0,
+        "all_observations_before_first_enter": 0,
+        "public_only_observations_before_first_enter": 0,
+        "received_before_sdk_submit": 0,
+        "submitted_after_physical_publication_and_decoded": 0,
+        "submitted_at_or_before_cut_received_after_cut": 0,
+        "submitted_before_sdk_command_received_after_cut": 0,
+        "first_receive_after_publication_us": null,
+        "first_receive_us": null,
+        "last_receive_before_publication_us": null,
+        "last_receive_us": null,
+        "gap_across_publication_us": null,
+        "maximum_distinct_interarrival_us": null
+      }
+    ],
+    "calculated_us": {
+      "last_private_outgoing_to_first_public_retained_at_incoming": 37104,
+      "publication_to_first_retained_decoded_at_incoming": 28365,
+      "publication_to_first_incoming_decoded_at_retained": 28437
+    }
+  },
+  "limitations": [
+    "One local warm handoff; matched legacy signed end-to-end latency is unavailable.",
+    "Process intervals include all traced runtime Store threads, SDK status reads and nested statements. Scope totals overlap in time.",
+    "The retained caller was on hold during private consultation. Two received datagrams yielded no identifiable marker, so their source and content remain unclassified.",
+    "Events within the first physical entry-to-publication interval and pre-cut packets already in flight need separate interpretation."
+  ],
+  "receipt_sha256": {
+    "signed-live.log": "56f803ce596c266f40676c80f1296a5b21e147752f0d7e7fb11ddf82a926aa2a",
+    "signed-live-summary.json": "964450bd2a1e57856436dada0eb6e2d707b2487e2ee1bb8a281c29b427d76342",
+    "store-all-controls.log": "c82c25f3f3c5d279832d66f37bf3a75aa9cdf2691dc061d262ba35b78077df75",
+    "marker-control.log": "026d982c34e12689eb76b4a285e19ac029cd2249b7c94f68d88b29449f5860d5",
+    "run-start-utc.txt": "a89b00bf7668454d2f126676abb37320ed7f77d67976ec7b015d5914530bb37d"
+  }
+}

@@ -15,7 +15,7 @@ values. Unknown or malformed inputs fail validation. The interpreter accepts
 only the finite guard operators in the grammar.
 
 Every region carries a resource key. A decision runs against the slice identified
-by those keys for the authenticated Conversation owner. For example, a move
+by those keys under the authenticated resource owner. The frozen COS-02 model describes the original Conversation host. The selected implementation places live topology at the Rust Session owner and shared policy at the Conversation owner. The implementation must verify identical reducer semantics for that placement. [Runtime decision](../connect-session-runtime-proposal.html#selected-handoff-strategy). For example, a move
 resolves an incumbent and candidate, the current Session, the original
 operation, and its reserved outbox slot. Other Sessions and other operations
 have their own region instances. The caller resolves those instances before
