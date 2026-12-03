@@ -248,7 +248,7 @@ fn attach_recipient_key(
     }
 }
 
-fn attach_origin_keys(
+pub(super) fn attach_origin_keys(
     c: &Connection,
     origin: &NativeMediaOrigin,
     view: &PeerConnectionProjection,

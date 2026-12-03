@@ -226,6 +226,10 @@ pub(in crate::connection_control::tests) type EstablishedFixture = (
     String,
     crate::NativeConsultationApplied,
 );
+#[cfg(feature = "test-support")]
+pub(super) fn established_owner_fixture() -> EstablishedFixture {
+    capture_started_fixture_in(true, true, |_, _, _, _, _| ()).0
+}
 pub(super) fn established_fixture() -> EstablishedFixture {
     established_fixture_with_preparation(true)
 }
@@ -243,7 +247,20 @@ pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
         &crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
-    let (f, sources, command, _) = consultation_reads::fixture();
+    capture_started_fixture_in(qualified, false, capture)
+}
+fn capture_started_fixture_in<T>(
+    qualified: bool,
+    observe: bool,
+    capture: impl FnOnce(
+        &Fixture,
+        &[Arc<NativeMediaOrigin>],
+        &Arc<NativeMediaOrigin>,
+        &crate::NativeConsultationAttempt,
+        &crate::NativeConsultationRead,
+    ) -> T,
+) -> (EstablishedFixture, T) {
+    let (f, sources, command, _) = consultation_reads::fixture_for_handoff(observe);
     {
         // This is ordinary controlled setup, not adversarial corruption. The
         // origins above are metadata only: no packet/consultation Read survives
@@ -823,4 +840,47 @@ fn native_private_lifetime_obeys_current_subscription_and_recipient_ceilings_bef
             }
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry() {
+    use connect_protocol::transitions::{OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent};
+    let ((f,sources,candidate,consultation,_,receipt),())=capture_started_fixture_in(true,true,|_,_,_,_,_|{});
+    f.store.record_native_consultation_decoded(&receipt).unwrap();
+    f.store.complete_native_consultation(&receipt).unwrap().unwrap();
+    let chosen=vec![sources[0].clone(),candidate.clone(),sources[1].clone()];
+    {
+        // The general consultation fixture includes a fourth isolated leg. End that
+        // incarnation before transferring the three live endpoints to the owner.
+        let writer=f.controlled_conversation_writer(2);
+        let c=f.store.connection_with_authority(&writer).unwrap();
+        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",[sources[2].connection_id()]).unwrap();
+    }
+    f.store.install_native_session_owner("session",consultation.record_id(),sources[0].connection_id(),
+        candidate.connection_id(),sources[1].connection_id(),&chosen).unwrap();
+    let owner=f.store.native_session_owner("session").unwrap();
+    let identity=f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let mut scope=Scope::collaboration(vec!["*".into()]);scope.operations.push("session.handoff".into());
+    let signer=f.store.issue(&identity,scope,crate::now()+60).unwrap().id;
+    let rev:u64=f.store.connection().unwrap().query_row("SELECT topology_revision FROM sessions WHERE id='session'",[],|r|r.get(0)).unwrap();
+    let command=TransitionCommand{operation_id:"owner-cut".into(),conversation_id:f.cid.clone(),session_id:"session".into(),
+        connection_id:Some(sources[0].connection_id().into()),expected_revision:rev,
+        intent:TransitionIntent::Handoff{source_participant:f.pids[0].clone(),target_participant:f.pids[2].clone(),
+            retained_connid:sources[1].connection_id().into(),candidate_connid:Some(candidate.connection_id().into()),
+            outgoing:OutgoingDisposition::Observe,role_scope:RoleScope::Session,expected_conversation_revision:None},
+        payload_extensions:[("policy_ref".into(),json!(candidate.offer_record_id())),("consultation_record_id".into(),json!(consultation.record_id()))].into_iter().collect()};
+    f.store.admit_transition_command(&signer,command.clone()).unwrap();
+    let wait=crate::AuthorityWait::new(std::time::Duration::from_secs(2));
+    let origin=f.store.owned_native_handoff_origin(&signer,command,&wait).unwrap();
+    let reservation=owner.reserve(origin.record_id(),"immutable-plan",crate::now()+55).unwrap();
+    assert!(reservation.current());
+    let admin=f.store.revalidate(&f.admin).unwrap();
+    let unrelated=f.store.issue(&identity,Scope::collaboration(vec!["*".into()]),crate::now()+60).unwrap();
+    f.store.revoke(&admin,&unrelated.id).unwrap();
+    assert!(reservation.current(),"an unrelated credential change stopped a live handoff");
+    f.store.revoke(&admin,&f.keys[2]).unwrap();
+    assert!(!reservation.current(),"incoming endpoint credential revocation was missed");
+    assert!(reservation.with_cut(||panic!("revoked handoff reached adapter"),|_:&()|true).is_err());
+    assert!(!reservation.was_published());
 }

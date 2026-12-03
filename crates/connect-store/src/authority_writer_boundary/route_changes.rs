@@ -110,6 +110,10 @@ impl State {
         let Some(registry) = self.registry.upgrade() else {
             return true;
         };
+        #[cfg(feature = "test-support")]
+        if let Some(owner) = registry.session_owner.load().as_deref() {
+            if owner.revoke_if_changed(&changes).is_err() { return true; }
+        }
         // No SQL, file admission, or route revalidation runs from commit_hook.
         // A failed or uncertain commit leaves exact affected epochs suspended
         // until the still-owned SQL Unit resolves the actual state on exit.

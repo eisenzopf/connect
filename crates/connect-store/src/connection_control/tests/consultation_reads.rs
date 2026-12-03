@@ -57,11 +57,21 @@ pub(super) fn fixture() -> (
     TransitionCommand,
     NativeConsultationOrigin,
 ) {
+    fixture_for_handoff(false)
+}
+pub(super) fn fixture_for_handoff(observe: bool) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
     let mut f = Fixture::new();
     for index in 0..3 {
         let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("stream.subscribe".into());
+        if observe && index == 0 { scope.operations.push("session.observation".into()); }
+        if observe && index == 2 { scope.operations.push("session.handoff".into()); }
         if index == 0 {
             scope
                 .operations

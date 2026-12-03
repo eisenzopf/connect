@@ -15,6 +15,11 @@ pub(crate) struct Key {
     format: Option<(String, Option<String>)>,
 }
 impl Key {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn owner_move(&self, session: &str) -> Option<&str> {
+        (self.relation == "owner-move" && self.id == session).then_some(self.subject.as_deref()).flatten()
+    }
+
     pub(crate) fn new(relation: &str, id: &str, subject: Option<&str>) -> Self {
         Self {
             relation: relation.into(),

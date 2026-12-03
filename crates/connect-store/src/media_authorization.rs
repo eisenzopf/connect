@@ -775,6 +775,8 @@ impl Control {
     }
 }
 pub(crate) struct Registry {
+    #[cfg(feature = "test-support")]
+    pub(crate) session_owner: arc_swap::ArcSwapOption<crate::NativeSessionOwner>,
     pub(crate) established: established::Index,
     control: Mutex<Control>,
     changed: Condvar,
@@ -803,6 +805,8 @@ impl Registry {
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(feature = "test-support")]
+            session_owner: Default::default(),
             established: Default::default(),
             control: Mutex::new(Control {
                 slots: Vec::new(),

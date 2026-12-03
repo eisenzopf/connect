@@ -111,7 +111,7 @@ impl Store {
     }
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     pub owner: String,
     pub conversation: String,
     pub session: String,
@@ -121,7 +121,7 @@ pub(super) struct Target {
     pub selection: serde_json::Value,
     pub audience: serde_json::Value,
 }
-pub(super) fn target(c: &Connection, store: &Store, record: &str) -> Result<Target> {
+pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Target> {
     let saved:Option<(String,String,String,String,String,String,String,String,Option<i64>)>=c.query_row(
         "SELECT o.owner_id,o.conversation_id,o.session_id,l.primary_connection_id,l.connection_id,n.selection_json,l.audience_json,n.runtime_epoch,v.restored_at
          FROM native_consultation_attempts n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.operation_record_id

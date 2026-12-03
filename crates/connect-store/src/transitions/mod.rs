@@ -68,6 +68,8 @@ mod native_consultations;
 mod native_offers;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
+#[cfg(feature = "test-support")]
+pub(crate) use native_returns::target as owner_consultation_target;
 pub(crate) use native_consultations::settle_after_provider_closed;
 pub use native_consultations::{
     NativeConsultationApplied, NativeConsultationAttempt, NativeConsultationLease,

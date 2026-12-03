@@ -1,0 +1,628 @@
+//! The bounded single-Session authority transfer occurs on a confirmed private
+//! consultation, before any handoff command exists. The Store retains the
+//! original and effect journals. Its pre-commit hook invalidates this owner at
+//! affected policy/topology changes. Media packets never enter this object.
+use super::*;
+use crate::media_authorization::established::Key;
+use crate::peer_authority::OwnerSealFacts;
+use connect_protocol::transitions::{RoleScope, TransitionIntent};
+use std::sync::Mutex;
+mod admission;
+mod transfer;
+
+struct Endpoint {
+    source: Arc<NativeMediaOrigin>,
+    view: PeerConnectionProjection,
+    actor: crate::Actor,
+    subscribes: bool,
+    stream_revision: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Original {
+    record: String,
+    digest: String,
+    expires_at: i64,
+}
+
+#[derive(Default)]
+struct Decisions {
+    revoked: bool,
+    original: Option<Original>,
+    published: bool,
+    signer: Option<String>,
+    signed_record: Option<String>,
+}
+
+impl Decisions {
+    fn reserve(&mut self, original: Original, now: i64) -> Result<()> {
+        if self.revoked || now >= original.expires_at {
+            return Err(Error::forbidden());
+        }
+        match &self.original {
+            Some(bound) if bound.record != original.record || bound.digest != original.digest => {
+                Err(Error::new(
+                    "conflict",
+                    "Session is owned by another handoff",
+                ))
+            }
+            Some(bound) if now >= bound.expires_at || self.published => Err(Error::forbidden()),
+            Some(_) => Ok(()),
+            None => {
+                self.original = Some(original);
+                Ok(())
+            }
+        }
+    }
+
+    fn active(&self, record: &str, digest: &str, now: i64) -> bool {
+        !self.revoked
+            && !self.published
+            && self
+                .original
+                .as_ref()
+                .is_some_and(|o| o.record == record && o.digest == digest && now < o.expires_at)
+    }
+
+    fn cut<T>(
+        &mut self,
+        record: &str,
+        digest: &str,
+        now: i64,
+        cut: impl FnOnce() -> T,
+        published: impl FnOnce(&T) -> bool,
+    ) -> Result<T> {
+        if !self.active(record, digest, now) {
+            return Err(Error::forbidden());
+        }
+        let result = cut();
+        if published(&result) {
+            self.published = true;
+        }
+        Ok(result)
+    }
+}
+
+/// One transferred Session. A private pair can be promoted exactly once to
+/// the retained/incoming public pair with outgoing as receive-only Observer.
+/// A second distinct move would need explicit lifecycle support.
+pub struct NativeSessionOwner {
+    session: String,
+    conversation: String,
+    consultation: String,
+    outgoing: Endpoint,
+    incoming: Endpoint,
+    retained: Endpoint,
+    scopes: Vec<AuthorityScope>,
+    installation: Weak<crate::InstallationOwnership>,
+    expires_at: i64,
+    admission: admission::AdmissionFacts,
+    seal_facts: OwnerSealFacts,
+    keys: BTreeSet<Key>,
+    command_keys: arc_swap::ArcSwapOption<[Key; 2]>,
+    open: std::sync::atomic::AtomicBool,
+    published: std::sync::atomic::AtomicBool,
+    decisions: Mutex<Decisions>,
+}
+
+#[derive(Clone)]
+pub struct NativeSessionReservation {
+    owner: Arc<NativeSessionOwner>,
+    original: Original,
+}
+
+impl NativeSessionReservation {
+    pub fn owner(&self) -> &Arc<NativeSessionOwner> {
+        &self.owner
+    }
+
+    pub fn current(&self) -> bool {
+        self.owner.eligible() && crate::now() < self.original.expires_at
+    }
+
+    /// Closure contains only the synchronous Core swap. No SQL, async waits,
+    /// user callbacks or I/O are run under the Session control lock.
+    pub fn with_cut<T>(
+        &self,
+        cut: impl FnOnce() -> T,
+        published: impl FnOnce(&T) -> bool,
+    ) -> Result<T> {
+        let mut state = self.owner.decisions.lock().map_err(|_| Error::storage())?;
+        if !self.owner.live() {
+            return Err(Error::forbidden());
+        }
+        let result = state.cut(
+            &self.original.record,
+            &self.original.digest,
+            crate::now(),
+            cut,
+            published,
+        )?;
+        if state.published {
+            self.owner
+                .open
+                .store(false, std::sync::atomic::Ordering::Release);
+            self.owner
+                .published
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(result)
+    }
+}
+
+impl NativeSessionOwner {
+    fn live(&self) -> bool {
+        crate::now() < self.expires_at && self.installation.upgrade().is_some_and(|i| i.current())
+    }
+    fn endpoints(&self) -> [&Endpoint; 3] {
+        [&self.outgoing, &self.incoming, &self.retained]
+    }
+
+    pub(crate) fn seal_facts(&self) -> &OwnerSealFacts {
+        &self.seal_facts
+    }
+    pub(crate) fn writer_scopes(&self) -> &[AuthorityScope] {
+        &self.scopes
+    }
+
+    pub(crate) fn revoke_if_changed(&self, keys: &BTreeSet<Key>) -> Result<()> {
+        let affected_scene = !self.keys.is_disjoint(keys);
+        let move_changed = keys.iter().any(|k| k.owner_move(&self.session).is_some());
+        let command_affected = |watched: &Option<Arc<[Key; 2]>>| {
+            watched
+                .as_ref()
+                .is_some_and(|pair| pair.iter().any(|k| keys.contains(k)))
+        };
+        if !affected_scene && !move_changed && !command_affected(&self.command_keys.load()) {
+            return Ok(());
+        }
+        let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
+        let foreign_move = keys.iter().any(|k| {
+            k.owner_move(&self.session)
+                .is_some_and(|id| state.original.as_ref().is_none_or(|o| o.record != id))
+        });
+        let command_changed = command_affected(&self.command_keys.load());
+        if affected_scene || foreign_move || (command_changed && state.original.is_some()) {
+            state.revoked = true;
+            self.open.store(false, std::sync::atomic::Ordering::Release);
+        } else if command_changed {
+            // A cancelled/withdrawn command with no durable reservation has
+            // no effect custody and does not retire the healthy private Session.
+            state.signed_record = None;
+            state.signer = None;
+            self.command_keys.store(None);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_origin(&self, origin: &NativeHandoffOrigin) -> Result<()> {
+        let actor = origin.owner_actor.as_ref().ok_or_else(Error::forbidden)?;
+        let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
+        self.check_context(origin, &state)?;
+        if state
+            .signed_record
+            .as_deref()
+            .is_some_and(|r| r != origin.record_id())
+            || state
+                .signer
+                .as_deref()
+                .is_some_and(|id| id != actor.credential_id)
+        {
+            return Err(Error::new("conflict", "Another handoff owns the Session"));
+        }
+        self.command_keys.store(Some(Arc::new([
+            Key::new("credential", &actor.credential_id, None),
+            Key::new("owner-operation", origin.record_id(), None),
+        ])));
+        state.signer = Some(actor.credential_id.clone());
+        state.signed_record = Some(origin.record_id().into());
+        Ok(())
+    }
+    pub fn context(&self, origin: &NativeHandoffOrigin) -> Result<NativeHandoffContext> {
+        let state = self.decisions.lock().map_err(|_| Error::storage())?;
+        if state.signer.as_deref()
+            != origin
+                .owner_actor
+                .as_ref()
+                .map(|a| a.credential_id.as_str())
+            || state.signed_record.as_deref() != Some(origin.record_id())
+        {
+            return Err(Error::forbidden());
+        }
+        self.check_context(origin, &state)
+    }
+    fn check_context(
+        &self,
+        origin: &NativeHandoffOrigin,
+        state: &Decisions,
+    ) -> Result<NativeHandoffContext> {
+        let request = origin.request();
+        let actor = origin.owner_actor.as_ref().ok_or_else(Error::forbidden)?;
+        let TransitionIntent::Handoff {
+            source_participant,
+            target_participant,
+            retained_connid,
+            candidate_connid,
+            outgoing,
+            role_scope,
+            ..
+        } = &request.intent
+        else {
+            return Err(Error::forbidden());
+        };
+        if !self.live()
+            || state.revoked
+            || state.published
+            || !origin
+                .owner
+                .upgrade()
+                .zip(self.installation.upgrade())
+                .is_some_and(|(a, b)| Arc::ptr_eq(&a, &b))
+            || !actor.permits("session.handoff")
+            || self
+                .endpoints()
+                .iter()
+                .any(|e| !actor.permits_recipient(&e.actor.identity_id))
+            || actor.identity_id != self.outgoing.actor.identity_id
+            || crate::now() >= actor.expires_at.min(request.expires_at)
+            || self.session != request.session_id
+            || self.conversation != request.conversation_id
+            || *outgoing != OutgoingDisposition::Observe
+            || *role_scope != RoleScope::Session
+            || source_participant != self.outgoing.source.participant_id()
+            || target_participant != self.incoming.source.participant_id()
+            || retained_connid != self.retained.source.connection_id()
+            || candidate_connid
+                .as_deref()
+                .is_some_and(|id| id != self.incoming.source.connection_id())
+            || request
+                .connection_id
+                .as_deref()
+                .is_some_and(|id| id != self.outgoing.source.connection_id())
+            || request
+                .payload_extensions
+                .get("policy_ref")
+                .and_then(|v| v.as_str())
+                != Some(self.incoming.source.offer_record_id())
+            || request
+                .payload_extensions
+                .get("consultation_record_id")
+                .and_then(|v| v.as_str())
+                != Some(&self.consultation)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(NativeHandoffContext {
+            operation_record_id: origin.record_id().into(),
+            conversation_id: self.conversation.clone(),
+            session_id: self.session.clone(),
+            source_participant: source_participant.clone(),
+            target_participant: target_participant.clone(),
+            source_connection_id: Some(self.outgoing.source.connection_id().into()),
+            target_connection_id: Some(self.incoming.source.connection_id().into()),
+            retained_connection_id: retained_connid.clone(),
+            policy_ref: self.incoming.source.offer_record_id().into(),
+            consultation_record_id: Some(self.consultation.clone()),
+            outgoing: *outgoing,
+            role_scope: *role_scope,
+        })
+    }
+
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        record: &str,
+        digest: &str,
+        expires_at: i64,
+    ) -> Result<NativeSessionReservation> {
+        if !self.live() {
+            return Err(Error::forbidden());
+        }
+        let mut state = self.decisions.lock().map_err(|_| Error::storage())?;
+        if state.signed_record.as_deref() != Some(record) {
+            return Err(Error::forbidden());
+        }
+        let intent = Original {
+            record: record.into(),
+            digest: digest.into(),
+            expires_at: expires_at.min(self.expires_at),
+        };
+        state.reserve(intent, crate::now())?;
+        Ok(NativeSessionReservation {
+            owner: self.clone(),
+            original: state.original.clone().ok_or_else(Error::storage)?,
+        })
+    }
+}
+
+impl NativeSessionOwner {
+    /// A control-plane observation of the last committed role transfer. A later
+    /// stop or revocation cannot erase this original or authorize another send.
+    pub fn published(&self) -> bool {
+        self.published.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// The original speaker role transfers to the incoming participant in the
+    /// same committed state that selects the four permitted directed routes.
+    pub fn presence_role(&self, connection: &str) -> Option<&str> {
+        let published = self.published();
+        let endpoint = self
+            .endpoints()
+            .into_iter()
+            .find(|e| e.source.connection_id() == connection)?;
+        if published && connection == self.outgoing.source.connection_id() {
+            Some("observer")
+        } else if published && connection == self.incoming.source.connection_id() {
+            Some(&self.outgoing.view.presence_role)
+        } else {
+            Some(&endpoint.view.presence_role)
+        }
+    }
+
+    /// Logical sender/receiver pairs in the committed Session topology. Packet
+    /// emission additionally requires the independently revocable installed route.
+    pub fn routes(&self) -> BTreeSet<(String, String)> {
+        let published = self.published();
+        let endpoints = self.endpoints();
+        let mut routes = BTreeSet::new();
+        for source in endpoints {
+            for receiver in endpoints {
+                let allowed = if published {
+                    self.permits(receiver, source)
+                } else {
+                    source.source.connection_id() != receiver.source.connection_id()
+                        && source.source.connection_id() != self.retained.source.connection_id()
+                        && receiver.source.connection_id() != self.retained.source.connection_id()
+                };
+                if allowed {
+                    routes.insert((
+                        source.source.connection_id().into(),
+                        receiver.source.connection_id().into(),
+                    ));
+                }
+            }
+        }
+        routes
+    }
+    fn require_selection(
+        &self,
+        selection: &NativeHandoffSelection,
+    ) -> Result<NativeHandoffContext> {
+        let context = self.context(&selection.origin)?;
+        if selection.sources.len() != 3
+            || self.endpoints().iter().any(|endpoint| {
+                !selection
+                    .sources
+                    .iter()
+                    .any(|source| Arc::ptr_eq(source, &endpoint.source))
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(context)
+    }
+    fn permits(&self, receiver: &Endpoint, sender: &Endpoint) -> bool {
+        receiver.source.connection_id() != sender.source.connection_id()
+            && sender.source.connection_id() != self.outgoing.source.connection_id()
+            && receiver.subscribes
+            && receiver.actor.permits_recipient(&sender.actor.identity_id)
+            && sender.actor.permits_recipient(&receiver.actor.identity_id)
+    }
+    pub(crate) fn validate_plan(
+        &self,
+        selection: &NativeHandoffSelection,
+        plan: &serde_json::Value,
+    ) -> Result<()> {
+        use serde_json::{Value, json};
+        let context = self.require_selection(selection)?;
+        let role = &self.outgoing.view.presence_role;
+        if !plan.as_object().is_some_and(|o| o.len() == 7)
+            || plan["operation_id"] != context.operation_record_id
+            || !["audience_revision", "participant_revision"]
+                .iter()
+                .all(|k| {
+                    (if *k == "audience_revision" {
+                        &plan[*k]
+                    } else {
+                        &plan["handoff"][*k]
+                    })
+                    .as_u64()
+                    .is_some_and(|r| r < 9_007_199_254_740_990)
+                })
+            || role == "observer"
+            || plan["activate_muted"]
+                != (if self.incoming.view.handoff_preparation {
+                    json!(self.incoming.source.runtime_connection_id())
+                } else {
+                    Value::Null
+                })
+            || plan["handoff"]
+                != json!({"outgoing":self.outgoing.source.runtime_connection_id(),
+              "incoming":self.incoming.source.runtime_connection_id(),"retained":self.retained.source.runtime_connection_id(),
+              "participant_revision":plan["handoff"]["participant_revision"],"incoming_role":role,"disposition":"observe"})
+        {
+            return Err(Error::forbidden());
+        }
+        let matches = |value: &Value, expected: BTreeSet<&str>| -> bool {
+            value.as_array().is_some_and(|items| {
+                items.len() == expected.len()
+                    && items
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<BTreeSet<_>>>()
+                        == Some(expected)
+            })
+        };
+        let endpoints = self.endpoints();
+        if !matches(
+            &plan["private_connections"],
+            endpoints
+                .iter()
+                .map(|e| e.source.runtime_connection_id())
+                .collect(),
+        ) || !plan["receivers"].as_object().is_some_and(|o| o.len() == 3)
+            || !plan["expected_receiver_revisions"]
+                .as_object()
+                .is_some_and(|o| o.len() == 3)
+        {
+            return Err(Error::forbidden());
+        }
+        for target in endpoints {
+            let id = target.source.runtime_connection_id();
+            if plan["expected_receiver_revisions"][id].as_u64() != Some(target.stream_revision)
+                || !matches(
+                    &plan["receivers"][id],
+                    endpoints
+                        .iter()
+                        .filter(|src| self.permits(target, src))
+                        .map(|src| src.source.runtime_connection_id())
+                        .collect(),
+                )
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn planning_read(
+        self: &Arc<Self>,
+        store: &Store,
+        origin: &NativeHandoffOrigin,
+        sources: &[Arc<NativeMediaOrigin>],
+        wait: &crate::AuthorityWait,
+    ) -> Result<NativeHandoffRead> {
+        wait.check()?;
+        let scopes = self
+            .scopes
+            .iter()
+            .map(AuthorityScope::read_scope)
+            .collect::<Vec<_>>();
+        let held = store.try_acquire_authority(&scopes)?;
+        self.read_with_authority(
+            store,
+            NativeHandoffSelection {
+                origin: origin.clone(),
+                sources: sources.to_vec(),
+            },
+            held,
+        )
+    }
+
+    pub(crate) fn read_with_authority(
+        self: &Arc<Self>,
+        store: &Store,
+        selection: NativeHandoffSelection,
+        held: Arc<crate::AuthorityGuardSet>,
+    ) -> Result<NativeHandoffRead> {
+        let context = self.require_selection(&selection)?;
+        let scopes = self
+            .scopes
+            .iter()
+            .map(AuthorityScope::read_scope)
+            .collect::<Vec<_>>();
+        if !store.authority_covers(&held, &scopes) {
+            return Err(Error::forbidden());
+        }
+        let installation = self.installation.upgrade().ok_or_else(Error::forbidden)?;
+        let actor = selection
+            .origin
+            .owner_actor
+            .as_ref()
+            .ok_or_else(Error::forbidden)?;
+        let expires_at = self
+            .expires_at
+            .min(actor.expires_at)
+            .min(selection.origin.request().expires_at)
+            .min(crate::now() + 5);
+        let endpoints = self.endpoints();
+        let mut reads = BTreeMap::new();
+        for target in endpoints {
+            let read = |source: Option<&Endpoint>| NativeMediaRead {
+                _live: None,
+                _source_live: None,
+                established: None,
+                target: target.view.clone(),
+                source: source.map(|s| s.view.clone()),
+                _scopes: held.clone(),
+                owner: installation.clone(),
+                expires_at,
+                may_subscribe: target.subscribes,
+            };
+            reads.insert((target.source.connection_id().into(), None), read(None));
+            for src in endpoints.iter().filter(|s| self.permits(target, s)) {
+                reads.insert(
+                    (
+                        target.source.connection_id().into(),
+                        Some(src.source.connection_id().into()),
+                    ),
+                    read(Some(src)),
+                );
+            }
+        }
+        Ok(NativeHandoffRead {
+            selection,
+            context,
+            reads,
+            expires_at,
+            caller: self.outgoing.view.session.clone(),
+            session_owner: Some(self.clone()),
+        })
+    }
+
+    pub(super) fn eligible(&self) -> bool {
+        self.live() && self.open.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn original(record: &str) -> Original {
+        Original {
+            record: record.into(),
+            digest: "plan".into(),
+            expires_at: 60,
+        }
+    }
+    #[test]
+    fn owner_decisions_keep_exact_original_across_busy_and_fence_publication_once() {
+        let mut state = Decisions::default();
+        state.reserve(original("one"), 1).unwrap();
+        state.reserve(original("one"), 2).unwrap();
+        assert!(state.reserve(original("two"), 2).is_err());
+        assert!(!state.cut("one", "plan", 3, || false, |v| *v).unwrap());
+        assert!(state.cut("one", "plan", 4, || true, |v| *v).unwrap());
+        assert!(
+            state
+                .cut(
+                    "one",
+                    "plan",
+                    5,
+                    || panic!("second physical effect"),
+                    |_: &()| true
+                )
+                .is_err()
+        );
+        assert!(state.published);
+    }
+    #[test]
+    fn owner_decisions_refuse_revocation_and_expiry_immediately_before_physical_entry() {
+        for revoked in [false, true] {
+            let mut state = Decisions::default();
+            state.reserve(original("one"), 1).unwrap();
+            state.revoked = revoked;
+            let now = if revoked { 3 } else { 60 };
+            assert!(
+                state
+                    .cut(
+                        "one",
+                        "plan",
+                        now,
+                        || panic!("withdrawn authority"),
+                        |_: &()| true
+                    )
+                    .is_err()
+            );
+        }
+    }
+}

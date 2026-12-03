@@ -5,6 +5,8 @@ use std::sync::Weak;
 mod admission;
 mod credential_refresh;
 mod established;
+#[cfg(feature = "test-support")]
+pub(crate) use established::handoff_cut::OwnerSealFacts;
 pub(crate) use established::handoff_cut::HandoffSeal as NativeInstalledHandoffSeal;
 pub(crate) use established::CutRoutes;
 pub(crate) use established::EstablishedSipPeer;
@@ -34,6 +36,8 @@ pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;
 use admission::NativeMediaAdmission;
 pub use consultation_sip::{SipAudienceOrigin, SipAudienceRead};
+#[cfg(feature = "test-support")]
+pub use handoff::{NativeSessionOwner, NativeSessionReservation};
 mod handoff;
 mod handoff_lifetime;
 mod lifetime_snapshot;

@@ -1,4 +1,8 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
+#[cfg(feature = "test-support")]
+mod session_owner;
+#[cfg(feature = "test-support")]
+pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use super::*;
 use crate::{NativeHandoffContext, NativeHandoffOrigin};
 use connect_protocol::{provisioning::IdentityKind, transitions::OutgoingDisposition};
@@ -13,6 +17,8 @@ pub struct NativeHandoffSelection {
 /// Owned, short current-authority interval for planning a handoff. It does not
 /// prove decoded duplex readiness or authorize a native execution attempt.
 pub struct NativeHandoffRead {
+    #[cfg(feature = "test-support")]
+    session_owner: Option<Arc<crate::NativeSessionOwner>>,
     selection: NativeHandoffSelection,
     context: NativeHandoffContext,
     reads: BTreeMap<(String, Option<String>), NativeMediaRead>,
@@ -35,6 +41,8 @@ impl NativeHandoffRead {
         &self.selection
     }
     pub fn current(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if self.session_owner.as_ref().is_some_and(|s| !s.eligible()) { return false; }
         crate::now() < self.expires_at && self.reads.values().all(NativeMediaRead::current)
     }
     pub fn expires_at(&self) -> i64 {
@@ -710,6 +718,8 @@ impl Store {
             })
             .collect();
         Ok(NativeHandoffRead {
+            #[cfg(feature = "test-support")]
+            session_owner: None,
             selection,
             context,
             reads,
