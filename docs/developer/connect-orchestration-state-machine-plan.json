@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 23,
+  "revision": 24,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -7385,6 +7385,7 @@
         ],
         "exit_milestone": "component-ready",
         "deliverables": [
+          "Bind the existing reducer and asynchronous executor to the production Rust Session owner for the eligible native handoff. Reconcile the Conversation and Store call sites exercised by the pilot.",
           "Exact state-change dependency fences",
           "Current-authority comparison at physical publication",
           "Removal of media-path signaling/SQL admission waits",
@@ -8794,12 +8795,12 @@
           "crates/connect-server/tests"
         ],
         "oracle": "Fresh decoded markers continue on unaffected routes throughout each hold. Revocation before the cut denies activation; revocation after it withdraws exactly the affected generation. A late packet or notification cannot restore that authority.",
-        "test_plan": "Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut.",
+        "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut.",
         "dependency_review": "Use the COS-03 owned effect and the COS-02 reducer. Review each writer and its affected Session or participant generation before enabling admission.",
         "attempts": [],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Bind exact writer and media-counter locations to a normal-build, signed test target.",
+        "next_action": "Trace the normal signed Session/Observe path on the pinned integration build. Bind the reducer and effect completions to the tenant, Session and owner incarnation. Connect eligible Session commands and affected mutations to the same live owner. Preserve Conversation policy ownership and SQLite intent and receipt custody.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -8818,7 +8819,7 @@
           ],
           "counterexample": "In an isolated derived artifact restore the old per-packet lookup, split the check from publication, or omit the exact withdrawal. Each perturbation must trip its named media-progress, privacy or stale-generation assertion.",
           "restored": "Restore the identical clean artifact, original timetable and principals. Recheck fresh samples and deduplicated operation recovery in both revocation orders.",
-          "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups.",
+          "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups. Include the normal server build features, the command and writer owner identities, the two Session IDs and the warm scene-planning call count.",
           "promotion": "Zero unauthorized fresh markers, duplicate physical selections or media-path Store/signaling queries. Existing permissions govern every replay."
         }
       },
@@ -8858,7 +8859,7 @@
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
         "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion.",
-        "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them.",
+        "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them. Verify the ordinary server selected the same live owner and retain a receipt from a build with test-support disabled.",
         "attempts": [],
         "causal_experiments": [],
         "review": null,
@@ -8927,7 +8928,7 @@
         ],
         "oracle": "Observe old authorized media before, through preparation and across publication. The continuing incoming→Observer leg has marked audio on both sides; the new public pair decodes independently. The held control reader can resume after healthy readers finish.",
         "test_plan": "Port the three-source marker fixture and exact CO-R025/029/040/041/043/044 paired cases. Hold control writes and candidate readiness independently; inject an identifiable stale frame. For video integration use decoded candidate keyframe and advancing presentation.",
-        "dependency_review": "Identify actual selected generations and physical cut. Arm the candidate on an isolated private/prepared receiver; native audio precedes broader COS-07B video and adapter coverage.",
+        "dependency_review": "Identify actual selected generations and physical cut. Arm the candidate on an isolated private/prepared receiver; native audio precedes broader COS-07B video and adapter coverage. Prepare the media fixture and adapter work in parallel with COS-04. Use its production Session-owner wiring for integrated evidence.",
         "attempts": [],
         "causal_experiments": [],
         "review": null,
