@@ -1,0 +1,190 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/handoff.rs
+@@ -89,6 +89,8 @@
+             AudioHandoffHandle {
+                 audience,
+                 old: intent.origins[&request.old].clone(),
++                admitted: intent.origins[&request.admitted].clone(),
++                retained: intent.origins[&request.retained].clone(),
+                 outgoing: intent.outgoing.clone(),
+                 disposition: request.old_disposition,
+             },
+@@ -154,10 +156,16 @@
+ pub struct AudioHandoffHandle {
+     audience: AudioAudienceHandle,
+     old: AudienceOrigin,
++    admitted: AudienceOrigin,
++    retained: AudienceOrigin,
+     outgoing: BTreeMap<ConnectionId, AudienceOrigin>,
+     disposition: OldHandoffDisposition,
+ }
+ impl AudioHandoffHandle {
++    pub(super) fn continues_pair(&self, primary: &StreamController, remote: &StreamController) -> bool {
++        self.admitted.matches(primary) && self.retained.matches(remote)
++    }
++
+     pub fn audience(&self) -> &AudioAudienceHandle {
+         &self.audience
+     }
+@@ -448,6 +456,8 @@
+             AudioHandoffHandle {
+                 audience,
+                 old: intent.origins[&request.old].clone(),
++                admitted: intent.origins[&request.admitted].clone(),
++                retained: intent.origins[&request.retained].clone(),
+                 outgoing: intent.outgoing.clone(),
+                 disposition: request.old_disposition,
+             },
+--- a/crates/foundation/rvoip-core/src/staged_streams/consultation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/consultation.rs
+@@ -117,6 +117,20 @@
+         &self,
+         request: PrivateConsultationRequest,
+     ) -> ControlResult<PrivateConsultationPlan> {
++        self.plan_consultation_with_predecessor(request, None)
++    }
++    pub(crate) fn plan_private_consultation_replacing_handoff(
++        &self,
++        request: PrivateConsultationRequest,
++        previous: &super::handoff::AudioHandoffHandle,
++    ) -> ControlResult<PrivateConsultationPlan> {
++        self.plan_consultation_with_predecessor(request, Some(previous))
++    }
++    fn plan_consultation_with_predecessor(
++        &self,
++        request: PrivateConsultationRequest,
++        previous: Option<&super::handoff::AudioHandoffHandle>,
++    ) -> ControlResult<PrivateConsultationPlan> {
+         if request.primary == request.remote
+             || request.primary == request.consultant
+             || request.remote == request.consultant
+@@ -129,19 +143,17 @@
+         let (primary, remote, consultant) = {
+             let members = self.members.lock().unwrap_or_else(|p| p.into_inner());
+             let get = |id: &ConnectionId| {
+-                members
+-                    .get(id)
+-                    .map(|m| AudienceOrigin::new(&m.controller))
+-                    .ok_or(StreamControlError::NotReady)
++                members.get(id).map(|member| &member.controller).ok_or(StreamControlError::NotReady)
+             };
+-            (
+-                get(&request.primary)?,
+-                get(&request.remote)?,
+-                get(&request.consultant)?,
+-            )
++            let primary = get(&request.primary)?;
++            let remote = get(&request.remote)?;
++            if previous.is_some_and(|handoff| !handoff.continues_pair(primary, remote)) {
++                return Err(StreamControlError::Authority);
++            }
++            (AudienceOrigin::new(primary), AudienceOrigin::new(remote), AudienceOrigin::new(get(&request.consultant)?))
+         };
+         let source = |id: ConnectionId| vec![AudioSubscription::Connection(id)];
+-        let audience = self.plan_audio_audience(AudioAudienceRequest {
++        let request = AudioAudienceRequest {
+             operation_id: request.operation_id,
+             expected_revision: request.expected_revision,
+             private_connections: BTreeSet::from([
+@@ -160,7 +172,8 @@
+                 ),
+             ]),
+             activate_muted: Some(request.consultant),
+-        })?;
++        };
++        let audience = self.plan_audio_audience_replacing(request, previous.map(|handle| handle.audience()))?;
+         // The plan pins every admitted controller, including the retained remote.
+         for origin in [&primary, &remote, &consultant] {
+             if !audience
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -888,6 +888,24 @@
+         session: &SessionId,
+         request: crate::staged_streams::consultation::PrivateConsultationRequest,
+     ) -> ControlResult<crate::staged_streams::consultation::PrivateConsultationPlan> {
++        self.plan_consultation_with_predecessor(session, request, None)
++    }
++    /// Stage a fresh private candidate against the exact active speaker and
++    /// retained peer of a completed handoff. The held start owns the cut.
++    pub fn plan_private_consultation_replacing_handoff(
++        &self,
++        session: &SessionId,
++        request: crate::staged_streams::consultation::PrivateConsultationRequest,
++        previous: &crate::staged_streams::handoff::AudioHandoffHandle,
++    ) -> ControlResult<crate::staged_streams::consultation::PrivateConsultationPlan> {
++        self.plan_consultation_with_predecessor(session, request, Some(previous))
++    }
++    fn plan_consultation_with_predecessor(
++        &self,
++        session: &SessionId,
++        request: crate::staged_streams::consultation::PrivateConsultationRequest,
++        previous: Option<&crate::staged_streams::handoff::AudioHandoffHandle>,
++    ) -> ControlResult<crate::staged_streams::consultation::PrivateConsultationPlan> {
+         let runtime = self.participant_runtime(session)?;
+         if runtime
+             .state
+@@ -897,12 +915,11 @@
+         {
+             return Err(ParticipantTransitionError::Ended.into());
+         }
+-        Ok(runtime
+-            .mixer
+-            .staged
+-            .as_ref()
+-            .ok_or(ParticipantControlError::Unsupported)?
+-            .plan_private_consultation(request)?)
++        let scene = runtime.mixer.staged.as_ref().ok_or(ParticipantControlError::Unsupported)?;
++        Ok(match previous {
++            Some(handoff) => scene.plan_private_consultation_replacing_handoff(request, handoff)?,
++            None => scene.plan_private_consultation(request)?,
++        })
+     }
+     pub async fn start_private_consultation_with_held(
+         &self,
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -2368,6 +2368,44 @@
+ }
+ 
+ #[tokio::test]
++async fn successor_consultation_requires_exact_live_speaking_pair_and_held_cut() {
++    use crate::staged_streams::consultation::PrivateConsultationRequest;
++
++    let mut r = Room::new().await;
++    let first = r.handoff_ready().await;
++    let plan = r.scene.plan_audio_handoff(
++        first.audience(), r.handoff_request(OldHandoffDisposition::Observer),
++    ).unwrap();
++    let (_, handoff) = r.handoff(plan).await.unwrap();
++    r.add("successor", None, true).await;
++    let request = PrivateConsultationRequest {
++        operation_id: "next-consult".into(), expected_revision: r.scene.audience_revision(),
++        primary: ConnectionId::from_string("consult"), remote: ConnectionId::from_string("bob"),
++        consultant: ConnectionId::from_string("successor"), hold_source: None,
++    };
++    assert!(r.scene.plan_private_consultation(request.clone()).is_err());
++    let mut reversed = request.clone();
++    std::mem::swap(&mut reversed.primary, &mut reversed.remote);
++    assert!(r.scene.plan_private_consultation_replacing_handoff(reversed, &handoff).is_err());
++    let plan = r.scene.plan_private_consultation_replacing_handoff(request.clone(), &handoff).unwrap();
++    let grant = r.grant(Approval::Audience(plan.audience().clone())).await;
++    r.publish("consult", 5200).unwrap();
++    r.tick();
++    r.heard("bob", 5200).await;
++    r.heard("alice", 5200).await;
++    r.silent(&["successor"]);
++    r.scene.start_private_consultation(plan, deadline(), CancellationToken::new(), &grant).await.unwrap();
++    let mut replay = request;
++    replay.expected_revision = r.scene.audience_revision();
++    replay.operation_id = "replayed-predecessor".into();
++    assert!(r.scene.plan_private_consultation_replacing_handoff(replay, &handoff).is_err());
++    r.publish("consult", 10400).unwrap();
++    r.tick();
++    r.heard("successor", 10400).await;
++    r.silent(&["alice", "bob"]);
++}
++
++#[tokio::test]
+ async fn handoff_later_consultation_and_second_handoff_keep_remote_binding_and_fence_old_controllers()
+  {
+     let mut r = Room::new().await;

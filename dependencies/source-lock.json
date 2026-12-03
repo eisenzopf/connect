@@ -3908,6 +3908,12 @@
       "path": "patches/rvoip/connect-publish-original-webrtc-receiver-release.patch",
       "sha256": "8707e0a5708ae286c8f92419ea2767e1f754ec9ea2506a8d78ac6a3d11f946d9",
       "source": "G6-058 sign the exact installed WebRTC public receive floor before journal settlement, reserve its original physical writer capacity, and fence actual submission against installed route retirement."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-successor-consultation-after-handoff.patch",
+      "sha256": "7f3c3322ecadeb01bb333675e00997017a09552f41168b83a02e19e373c6e578",
+      "source": "COS-05 stage a successor consultation on its exact current speaker and retained remote, and consume the predecessor audience only under the held private cut."
     }
   ]
 }
