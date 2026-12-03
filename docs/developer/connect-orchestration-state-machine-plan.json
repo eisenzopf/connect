@@ -9204,7 +9204,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Complete original-bound statechart/schema identity and fail-closed recovery across supported and unsupported model changes (CO-R035). Restore live media through fresh authorized connections and qualify other transport profiles separately.",
+        "next_action": "On the Mac, compile two server fixtures from the frozen version 1 and current version 2 charts. Verify that version 2 recovers a version 1 original and version 1 refuses a version 2 original without changing its durable state. Reopen the refused original with version 2. Check authenticated replay, media probes, effect attempts and physical publications in each process. Both signed directions are pending.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9643,7 +9643,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The COS-05 recorded-switch crash passed on the Mac at 7030e167. One switch was observed before SIGKILL and zero after restart and exact signed replay. The original recovered as Unknown with one Confirmed effect and its saved observation. All four authorized routes carried audio before the kill. Existing connections delivered zero fresh probes during the outage or after restart. Two complete native suites passed 14/14. G6-058 remains paused.",
+  "implementation_status": "COS-05 cross-version recovery is in progress on the Mac. The reviewed catalog at fa9cf295 identifies both models by version and SHA-256. All 37 orchestration component tests passed. The signed checks will reopen the same original across two processes in each direction after the second switch is recorded. The last verified matching-build crash retained one Confirmed effect and issued zero switches on restart. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9684,7 +9684,7 @@
       "scope_by_phase": {
         "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
-        "COS-05 and COS-06": "The signed native PCMU Session/Observe handoff has matching-build evidence for cancellation, lost candidate readiness, and server death before the effect, after the switch before capture, and after durable capture before role projection. Original-bound model versioning, reconnection, other profiles and remaining lifecycle migration are open.",
+        "COS-05 and COS-06": "The signed native PCMU Session/Observe handoff has matching-build evidence for cancellation, lost candidate readiness and three server-death boundaries. The version 1 and version 2 model identities and their recovery direction passed component checks. Signed cross-version recovery of the original is in progress. Fresh media reconnection, other profiles and remaining lifecycle migration are open.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
