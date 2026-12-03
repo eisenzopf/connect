@@ -472,7 +472,7 @@
   },
   "proposed_concurrent_control_scenarios": {
     "reviewed_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
-    "status": "Source review only. The two schedules below have yet to be exercised. The earlier single-Session consultation startup trace does not identify either condition.",
+    "status": "Originally identified in source review at 46a88711. The corresponding Service repairs now have four registration and three scheduler component checks at 228913b1. Signed two-Session coverage is pending. Neither condition was established as the cause of the earlier single-Session startup.",
     "scenarios": [
       {
         "id": "COS04-private-group-writer",
@@ -515,7 +515,7 @@
       }
     ],
     "next_rollout_tasks": [
-      "Run the two deterministic prepublication schedules on the local Mac and capture record identity, effect count and receiver observations. Change the product only for reproducible failures and verify each repair with a fault and restored control.",
+      "Verify the two-Session signed handoff on the ordinary local Mac build, including decoded audio on the incumbent and the independently completing Session. Retain the deterministic Service tests as separate evidence of the two precise schedules.",
       "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility.",
       "Qualify additional adapters, video and selective delivery independently, then verify the 100,000-Session capacity target. The full transport matrix remains paused pending explicit approval."
     ]
@@ -726,6 +726,232 @@
         "/root/prod_service built the isolated counter and verified the failure at the held signaling writer.",
         "/root checked the unchanged clean executable and the restored three-case output."
       ]
+    }
+  },
+  "integrated_store_and_control_followup": {
+    "main_merge": "759f8460357bd368df679615336860aff3ecfe60",
+    "effect_index_commit": "a475240b2aa0dca7206888c9391c04c90ad0c444",
+    "metrics_scope": "Local Mac Store fixtures. The matched statement counter compares two equivalent originals against the prepared and historical SQLite algorithms. Index costs are SQLite VM steps and full-scan steps on populated synthetic tables. Journal counts are top-level INSERT statements for the same three authorized recipients. These units measure different things.",
+    "sqlite_controls": {
+      "output_sha256": "70ccb44acbab03388b078528e0be01c9e0f09da9842402e0f2c44f41f6ae7816",
+      "matched_originals": {
+        "selector": "pilot_begin_sql_compares_equivalent_current_and_prepared_originals",
+        "reservation_statements": [
+          981,
+          278
+        ],
+        "reservation_scene_resolutions": [
+          4,
+          1
+        ],
+        "begin_statements": [
+          1675,
+          417
+        ]
+      },
+      "six_selected_routes": {
+        "selector": "pilot_handoff_projection_matches_original_selected_routes_with_less_sql",
+        "select_statements": [
+          418,
+          172
+        ],
+        "total_statements": [
+          430,
+          177
+        ],
+        "per_edge_sql": 0
+      },
+      "populated_database": {
+        "selector": "runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale",
+        "effect_absence": {
+          "vm_steps": [
+            30020,
+            16
+          ],
+          "fullscan_steps": [
+            10001,
+            0
+          ]
+        },
+        "ordered_effect_recovery": {
+          "vm_steps": [
+            40035,
+            35
+          ],
+          "fullscan_steps": [
+            10001,
+            0
+          ]
+        },
+        "installed_session_routes": {
+          "vm_steps": [
+            120134,
+            110
+          ],
+          "fullscan_steps": [
+            10005,
+            0
+          ]
+        },
+        "visible_causal_events": {
+          "vm_steps": [
+            461255,
+            887
+          ],
+          "fullscan_steps": [
+            40018,
+            7
+          ]
+        },
+        "migration_tests": [
+          "runtime_sql_indexes_existing_layout_upgrades_once_with_owner",
+          "runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner"
+        ]
+      }
+    },
+    "atomic_journal_fanout": {
+      "manifest_sha256": "54506c38af543df91c78cb76d338d20f036b173baca53df969ef59eceb041ce7",
+      "baseline_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
+      "baseline_log_sha256": "568b0aaaad00e65e86303380096a43228d51c57d7aaa7cc0268db3e5a001fcb3",
+      "candidate_log_sha256": "af2b05d9f1f4d7266b3e0c5bc3d373ada34071aab6aaed82e9abf28f39251828",
+      "selector": "journal_fanout_keeps_recipient_order_correlation_and_atomicity",
+      "batch_limit": 128,
+      "eligible_recipients": 3,
+      "membership_inserts": [
+        3,
+        1
+      ],
+      "session_inserts": [
+        3,
+        1
+      ],
+      "semantics": "Each authorized recipient keeps its own event identity, order, visibility and original correlation. Multiple chunks belong to the same mutation transaction. A later failing chunk rolls back earlier inserts and the enclosing mutation. This batches storage writes. Subscriber delivery remains separately scoped under COS-08.",
+      "later_chunk_rollback": {
+        "recipients": 259,
+        "failed_chunk": 2,
+        "selector": "failed_second_chunk_rolls_back_the_first_chunk_and_enclosing_mutation"
+      },
+      "wired_scope": {
+        "batched": [
+          "membership facts",
+          "Session control transitions",
+          "native handoff role defaults through session_control::emit_transition"
+        ],
+        "per_recipient_remaining": [
+          "Session start and participant lifecycle in session_lifecycle.rs and session_participant_lifecycle.rs",
+          "connection lifecycle in connection_control.rs"
+        ]
+      },
+      "lifecycle_followup": "Four additional Session/connection lifecycle writers are under implementation. Their integrated proof follows separately."
+    },
+    "history_share_quota": {
+      "manifest_sha256": "241cc09387311b2d3774325609bdc711514288353b2fe43baa9d28a7f7bf8b62",
+      "baseline_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
+      "baseline_log_sha256": "b563589bbec0b3ed01b009f3f5bb486723a2b1738bbb562835dc8db2fa0e01ec",
+      "corrected_guarded_suite_log_sha256": "a72ceb627f4f6765dd86a407fb57976e12b1bef993d7488baaac57db0b804434",
+      "selector": "history_share_capacity_covers_deduplicated_ready_records_for_each_current_target",
+      "baseline": "A one-slot-short history share was admitted.",
+      "candidate": "One slot short refused the original without new grants or events or advancing its revision. Exact capacity recorded six facts and four grants. Replaying the same original changed neither.",
+      "current_schema_fixture": "Two target participants. Each receives a membership fact and grants for the selected Session and its one ready Record, producing six journal facts and four grants."
+    },
+    "production_bindings": {
+      "signed_sdk": {
+        "path": "crates/connect-client/src/sdk/movements.rs",
+        "symbol": "handoff"
+      },
+      "server_setting": {
+        "path": "crates/connect-server/src/canonical.rs",
+        "symbol": "native_session_observe_owner",
+        "scope": "Explicit opt-in. The normal installation default is false."
+      },
+      "qualified_enrollment": {
+        "path": "crates/connect-service/src/canonical_consultation/session_owner.rs",
+        "symbol": "session_owner_enrollment",
+        "scope": "Three direct signed native QUIC endpoints, audio-only mono 8 kHz PCMU, eligible Session/Observe."
+      },
+      "original_owner": {
+        "path": "crates/connect-service/src/canonical_handoff.rs",
+        "symbol": "native_session_owner_for_command_with_wait",
+        "scope": "Existing durable original binds its owner. Other profiles retain their existing paths."
+      },
+      "sqlite_reservation": {
+        "path": "crates/connect-store/src/transitions/native_handoffs.rs",
+        "symbol": "prepare_native_handoff_in"
+      },
+      "sqlite_begin": {
+        "path": "crates/connect-store/src/transitions/native_handoffs.rs",
+        "symbol": "try_begin_prepared_native_handoff"
+      },
+      "effect_index": {
+        "path": "crates/connect-store/src/runtime_sql_indexes/indexes.sql",
+        "symbol": "operation_effects_original_id"
+      },
+      "membership_journal": {
+        "path": "crates/connect-store/src/events/journal.rs",
+        "symbol": "append_member_events"
+      },
+      "session_journal": {
+        "path": "crates/connect-store/src/session_control.rs",
+        "symbol": "emit_transition_inner"
+      },
+      "share_capacity": {
+        "path": "crates/connect-store/src/membership/control.rs",
+        "symbol": "resources"
+      },
+      "native_handoff_role_events": {
+        "path": "crates/connect-store/src/transitions/native_handoffs.rs",
+        "symbol": "crate::session_control::emit_transition",
+        "scope": "Native handoff role defaults emit through the batched Session control writer."
+      },
+      "session_lifecycle": {
+        "path": "crates/connect-store/src/session_lifecycle.rs",
+        "symbol": "INSERT INTO journal",
+        "scope": "Existing lifecycle path still writes one fact per recipient."
+      },
+      "connection_lifecycle": {
+        "path": "crates/connect-store/src/connection_control.rs",
+        "symbol": "INSERT INTO journal",
+        "scope": "Existing lifecycle path still writes one fact per recipient."
+      },
+      "private_route_publish": {
+        "path": "crates/connect-service/src/canonical_media/established_native/private_rtp/registry.rs",
+        "symbol": "compare_and_swap",
+        "scope": "Atomic publication of member and record indexes before private consultation activation."
+      },
+      "candidate_ready_wake": {
+        "path": "crates/connect-service/src/canonical_consultation.rs",
+        "symbol": "queue_consultation",
+        "scope": "Coalesces a wake on the existing original and checks pending work before releasing its slot."
+      }
+    },
+    "store_commit": "ef973a6174955e9f2d37badb9dc62023662ced87",
+    "store_components": {
+      "source": "ef973a6174955e9f2d37badb9dc62023662ced87",
+      "package": "connect-store",
+      "feature": "test-support",
+      "tests_passed": 87,
+      "tests_failed": 0,
+      "output_sha256": "70ccb44acbab03388b078528e0be01c9e0f09da9842402e0f2c44f41f6ae7816",
+      "binary_sha256": "2fc0f0a3b0c21cd6bb249367556fda4ec50d4574922ca506e239f02074550d3b",
+      "binary_identity_sha256": "b2a81daba3df0a3b4602d0271fe2dcc8f5b8a92d8bb3cd68bb10d055103234d6",
+      "scope": "Matched SQL, index and transaction semantics. This build contains the measurement instrumentation."
+    },
+    "service_components": {
+      "source": "228913b176f3254e219fb73075e61a4a58f631aa",
+      "passed": 44,
+      "failed": 0,
+      "output_sha256": "bf74f084229230e3c703f916be3b61fc385c4e6cd0d35d84ad2b9c3b3d1c0f69",
+      "register": "Private groups publish an immutable member/record index using compare-and-swap and repeat validation against the current snapshot on collision. Disjoint registration proceeds while another proposal is paused. The four registration controls include conflicting aliases, exact predecessor and successor, and bounded recovery of an aborted group.",
+      "wake": "A worker retains a candidate-ready wake across a no-candidate result. Three scheduler controls verify same-original replanning, coalescing, ownership of cleanup and refusal after withdrawal.",
+      "scope": "Component barriers cover both harmful interleavings. The new signed two-Session datapath confirmation is pending. The old single-Session startup incident has an independent Store reproduction."
+    },
+    "conversation_fixture": {
+      "source": "274c4bf7867f7a372d59a07f4817dfcfb957b614",
+      "ordinary_public_cases": 6,
+      "public_output_sha256": "1b6a90de354eae609c00c50f19da4c65ebcc6ad3e2b09c1bda965771090d4b7f",
+      "guarded_store_cases": 4,
+      "guarded_output_sha256": "f06a07a3b62996ff96a52da09a08bb0b418aa1593d06710b8544cf89ec792296",
+      "status": "All ten passed through public and scoped Store writers."
     }
   }
 }

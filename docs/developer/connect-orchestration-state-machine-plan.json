@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 40,
+  "revision": 41,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "9f90fb501b1f32cfdb3b72af96c74447038ec6f0cc45b2b29d90f6d94b616ec7",
+  "html_sha256": "a0ea4daccb2ce0aed798b51d1261efde8630a79a58c8b7766beec0b26f7011ca",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -8663,6 +8663,14 @@
             "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
             "observed": "One local server test passed in 118.81 seconds. All four sequential native audio handoffs completed: Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. After the original planning reader expired the expected receivers counted [100,100], [81], [100,100], and [100] audio frames from 100 sent per scenario. The fixture verified the original single effect and roles. One run, native audio only.",
             "output_sha256": "6aa77772e0ab42d9cdc33412b42c04ccd5e6614dd013aa2999a7439d252ba399"
+          },
+          {
+            "id": "COS03-228913b1-registry-wakeup-components",
+            "outcome": "pass",
+            "source_identity": "228913b176f3254e219fb73075e61a4a58f631aa",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "bf74f084229230e3c703f916be3b61fc385c4e6cd0d35d84ad2b9c3b3d1c0f69",
+            "observed": "44 Service component tests passed, including four private RTP registration and three readiness scheduling controls. A paused proposal permitted disjoint registration. A sole readiness wake arriving during worker retirement requeued the same original. Conflicting aliases and withdrawal retained their boundaries."
           }
         ],
         "causal_experiments": [
@@ -8766,7 +8774,7 @@
           ],
           "reference": "docs/developer/cos-03-progress.md"
         },
-        "next_action": "Exercise COS03-consultation-ready-wake on the ordinary Mac path. Record the original state and effect count across the forced race before choosing a queue change. Pair with the COS-04 disjoint-Session registration scenario. Deployment-wide, adapter and video qualification remain open."
+        "next_action": "Run the signed sibling-Session fixture to observe ordinary server, SDK and audio routes independently of the two scheduler and registry component schedules."
       },
       {
         "id": "COS-04-session-authority-fence",
@@ -8882,11 +8890,19 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "observed": "All 58 distinct Store tests passed in 68 executions on the Mac. The eight selectors cover consultation, owner and revocation fences, SQL indexes, handoff reads, established routes, Begin and installed route decisions. The linked receipt identifies all eight outputs and the ten repeated executions.",
             "output_sha256": "41605c684dfcfb76837e1840d327fe94cd644daeaec29cd7fc5c5abcf0a7fc61"
+          },
+          {
+            "id": "COS04-ef973a61-matched-sql-journal-and-quota",
+            "outcome": "pass",
+            "source_identity": "ef973a6174955e9f2d37badb9dc62023662ced87",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "70ccb44acbab03388b078528e0be01c9e0f09da9842402e0f2c44f41f6ae7816",
+            "observed": "The 87 Store component tests passed. In equivalent SQLite handoffs reservation SQL fell from 981 to 278 statements and Begin from 1,675 to 417. For 10,000 unrelated effects, the absence check fell from 30,020 to 16 VM steps. Ordered effect recovery fell from 40,035 to 35. Both eliminated 10,001 full-scan steps. The stale candidate, invalid public history, 259-recipient rollback and exact-fit quota controls passed."
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Exercise disjoint private RTP registration and the candidate-ready wake on the local Mac. Retain the signed native and SQLite results as the first verified integration checkpoint.",
+        "next_action": "Verify the new signed two-Session path and the pending four-writer lifecycle extension. Preserve the matched first native checkpoint and the additional 87 Store component results.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -8907,6 +8923,23 @@
           "restored": "Restore the identical clean artifact, original timetable and principals. Recheck fresh samples and deduplicated operation recovery in both revocation orders.",
           "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups. Include the normal server build features, the command and writer owner identities, the two Session IDs and the warm scene-planning call count. Retained SQLite query results, migration version, actual query plans, VM steps and full-scan counts on the same synthetic data.",
           "promotion": "Zero unauthorized fresh markers, duplicate physical selections or media-path Store/signaling queries. Existing permissions govern every replay."
+        },
+        "scoped_normal_entry_bindings": {
+          "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+          "source": "ef973a6174955e9f2d37badb9dc62023662ced87",
+          "path": [
+            "signed_sdk",
+            "server_setting",
+            "qualified_enrollment",
+            "original_owner",
+            "sqlite_reservation",
+            "sqlite_begin",
+            "effect_index",
+            "membership_journal",
+            "session_journal",
+            "share_capacity"
+          ],
+          "claim": "Explicitly opted-in signed native Session/Observe selects the original Rust owner. The retained SQLite and transactional journal paths are ordinary production code. Matched cost measurements come from the component fixture."
         }
       },
       {
@@ -9117,7 +9150,7 @@
           ],
           "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json"
         },
-        "next_action": "Verify the separate video and adapter media obligations. Exercise the two proposed concurrent prepublication controls before broadening rollout.",
+        "next_action": "Verify the ordinary two-Session signed audio fixture on the newly integrated source. Retain separate obligations for video, additional adapters and more than one handoff per Session.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9206,6 +9239,11 @@
           "restored": "Reapply the selector and per-recipient authorization. Reconcile all visible projections to the committed revision via a fresh client. Revoke one reader and prove others keep receiving.",
           "receipt": "Signed writer completions matched one-to-one to original verified frame bytes, per-principal zero-or-one counts and signed barriers, additional whole-Session receipts, UDP receive deltas, queue caps/resync and markers; transport-specific framing scoped explicitly.",
           "promotion": "Original seven-reader fixture selects exactly 3/7 with fewer signed update bytes than broad. Check aggregate UDP separately. Payload size may change with reviewed wire contracts; 447 bytes is the pilot observation."
+        },
+        "storage_prerequisite": {
+          "source": "ef973a6174955e9f2d37badb9dc62023662ced87",
+          "reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+          "status": "Atomic per-recipient journal batching and count-accurate authorization facts are implemented. Subscriber interest selection, control delivery and measured bytes through the normal server remain separate obligations."
         }
       },
       {
@@ -9382,7 +9420,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Main now includes the verified Rust Session owner, retained SQLite execution paths and the orchestration design at 759f8460. The three signed native audio cases passed on the integrated source at 46a88711. The current work covers reservation SQL, scoped journal writes, disjoint private-route registration and retention of candidate-ready notifications. Verification of the new changes is in progress. The full matrix remains paused.",
+  "implementation_status": "On main through 274c4bf7, 87 Store components, 44 Service components and ten Conversation-control cases passed. The opt-in native owner and retained SQLite path have a signed checkpoint on 46a88711. The new Service registry and readiness scheduler have component evidence. Signed two-Session verification and tests for four additional lifecycle writers are pending. The full matrix stays paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9415,6 +9453,20 @@
       "evidence": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
       "remaining": "COS-04 and COS-07A remain in progress. Concurrent Sessions, video, broader rollout, the 100,000-Session capacity target and the full matrix remain open.",
       "main_merge": "759f8460357bd368df679615336860aff3ecfe60"
+    },
+    "integration_progress": {
+      "main_merge": "759f8460357bd368df679615336860aff3ecfe60",
+      "verified_first_profile": "Ordinary opt-in signed three-endpoint, mono PCMU Session/Observe on local macOS arm64. The initial matched signaling isolation experiment remains attributed to 46a88711.",
+      "store_followup": "ef973a6174955e9f2d37badb9dc62023662ced87",
+      "scope_by_phase": {
+        "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
+        "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
+        "COS-05 and COS-06": "Qualify sequential handoffs, original replay and crash recovery. Migrate replacement, consultation and return across the supported lifecycle.",
+        "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
+        "COS-08": "Complete normal server, SDK and fixture wiring. Production selective subscriber hints and byte accounting remain open. Journal batching covers membership, Session control and native handoff role defaults. Session and connection lifecycle still write facts per recipient.",
+        "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
+      },
+      "as_of_main": "274c4bf7867f7a372d59a07f4817dfcfb957b614"
     }
   }
 }
