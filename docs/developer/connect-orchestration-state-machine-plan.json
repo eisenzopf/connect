@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 52,
+  "revision": 53,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9551,7 +9551,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 on the Mac has verified cancellation before the second physical cut. A fresh signed client recovered H2 as Cancelled with zero effects; H1 remained Completed with one effect. Reverse audio arriving after cancellation stayed private between the two consultation peers. Replaying the original and the cancellation preserved their record IDs. The unchanged-cut comparison also passed. Stale readiness and abrupt server interruption are in progress. The full G6-058 matrix is paused.",
+  "implementation_status": "Two of three COS-05 challenges have passed on the Mac. Signed cancellation preserved private duplex and zero handoff effects. Both peers next decoded 24 fresh markers before the exact ready candidate disconnected. H2 failed with zero effects and H1 remained completed once. A real server kill exposed a third problem: a previously accepted H2 without an effect stayed Accepted after restart and exact signed replay. That recovery fix and the interruption after physical publication are being verified. The full G6-058 matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
