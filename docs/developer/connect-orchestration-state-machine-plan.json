@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 44,
+  "revision": 45,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9036,7 +9036,7 @@
         "failure_ids": [
           "RA-F03"
         ],
-        "stage": "specify",
+        "stage": "challenge",
         "owner": "/root/integration_audit",
         "reviewer": "/root/mac_fixture_readiness",
         "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
@@ -9498,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 is exercising two successive signed native handoffs in one Session on the Mac. The new consultation must keep the original retained Connection, use the speaker installed by the first handoff and admit a fresh candidate. Comparison against the preceding product and verification of the Core, Store and Service changes are underway. The preceding product passed the separate two-Session workload. The full transport matrix is paused.",
+  "implementation_status": "COS-05 is verifying two successive signed handoffs in one native QUIC Session. The Store reproduced the historical private-consultation conflict. The revised Store completed both cuts, admitted a third consultation on the same retained peer and rejected a competing consultation. Its Mac regression cohort passed 70 of 70 checks. Core, Service and signed receiver verification are in progress.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
