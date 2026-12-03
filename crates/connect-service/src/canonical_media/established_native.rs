@@ -228,7 +228,10 @@ impl NativeQuicCut {
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.routes
+        self.routes.iter().all(|entry| {
+            entry.route.lease.epoch.live() && entry.route.authority.selected_binding().is_ok()
+        }) && self
+            .sip
             .iter()
             .all(super::sip_installed::StagedSipRoute::ready)
     }

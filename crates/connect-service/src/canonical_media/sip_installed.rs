@@ -20,7 +20,7 @@ pub(crate) struct Sides {
     pub(super) target: MediaOwner,
     pub(super) source: Option<MediaOwner>,
     pub(super) phone_role: String,
-    source_may_publish: bool,
+    pub(super) source_may_publish: bool,
 }
 pub(super) struct Installed {
     permit: SipEstablishedMedia<Sides>,
