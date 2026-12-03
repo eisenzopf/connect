@@ -173,5 +173,194 @@
         }
       }
     }
+  },
+  "ordinary_signed_comparison": {
+    "sha256": "4000b9bedab16df2996641e44f633c34add10464ecbf299cf88e8aa6f687a004",
+    "package_features": {
+      "connect-orchestration": [],
+      "connect-client": [],
+      "connect-installation-conformance": [],
+      "connect-store": [],
+      "connect-service": [],
+      "connect-server": [
+        "cli",
+        "default"
+      ]
+    },
+    "source": "Working checkout during compilation of 6e6670e7 with subsequent test instrumentation. Exact frozen commit rerun pending.",
+    "runner": "Darwin arm64; orchestration_qualification co_r0 --nocapture --test-threads=1",
+    "observed": {
+      "native-planner-receipt": {
+        "original": "opr_5779503d-07f1-42df-8897-1ef22da7174f",
+        "rust_scene_reads": 0,
+        "sqlite_execution": {
+          "committed_legacy_begins": 0,
+          "committed_legacy_route_selections": 0,
+          "committed_prepared_begins": 1,
+          "committed_projected_route_counts": [
+            6
+          ]
+        },
+        "sqlite_scene_reads": 11
+      },
+      "native-owner-receipt": {
+        "attempt": 1,
+        "continuing_observer": {
+          "decoded_gap_us": 81318,
+          "first_fresh_ordinal_after": 25,
+          "first_fresh_receive_after_us": 2142952,
+          "first_fresh_send_after_us": 2098316,
+          "last_ordinal_before": 23,
+          "last_receive_before_us": 2061633
+        },
+        "fresh_sdk_recovery_started_us": 2116287,
+        "original": "opr_bb67c3ea-3de4-4e3b-a429-23304e33a4f2",
+        "owner_incarnation": "6c238c89-ca1f-4d22-ae86-65d14fc45769",
+        "physical_owner_publication_observed_us": 2085762,
+        "receiver_windows": [
+          {
+            "begin_us": 1596469,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                14,
+                0
+              ],
+              [
+                14,
+                0,
+                4
+              ],
+              [
+                0,
+                4,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 19,
+            "end_us": 1967331,
+            "first_source_quantum": 0,
+            "stage": "private"
+          },
+          {
+            "begin_us": 2338337,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 63,
+            "end_us": 2839491,
+            "first_source_quantum": 38,
+            "stage": "public"
+          },
+          {
+            "begin_us": 2839675,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 88,
+            "end_us": 3340903,
+            "first_source_quantum": 63,
+            "stage": "sqlite-writer-held"
+          },
+          {
+            "begin_us": 3341273,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 113,
+            "end_us": 3842863,
+            "first_source_quantum": 88,
+            "stage": "signaling-writer-held"
+          },
+          {
+            "begin_us": 4016007,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                25
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                25,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 139,
+            "end_us": 4516567,
+            "first_source_quantum": 113,
+            "stage": "observer-grant-revoked"
+          }
+        ],
+        "rust_scene_reads": 4,
+        "sdk_admission_reply_us": 2029822,
+        "sdk_submit_us": 1967356,
+        "session": "native-session",
+        "sqlite_execution": {
+          "committed_legacy_begins": 0,
+          "committed_legacy_route_selections": 0,
+          "committed_prepared_begins": 0,
+          "committed_projected_route_counts": []
+        },
+        "sqlite_scene_reads": 0,
+        "submitting_control_closed_us": 2116282
+      },
+      "native-revocation-receipt": {
+        "logical_operation": "qualification-handoff",
+        "owner_incarnation": "bd47f1f2-cc0d-409f-93c5-428b3ef67131",
+        "published": false,
+        "rejection": "forbidden",
+        "session": "native-session"
+      }
+    },
+    "output_sha256": "ab3ecc7e9bc7a71884a1cd838a7bd5ed54e4f2a19b2c7747060bfad716570523",
+    "scope": "One signed native mono PCMU Session/Observe per case. No approved playout non-regression margin or rollout conclusion."
   }
 }
