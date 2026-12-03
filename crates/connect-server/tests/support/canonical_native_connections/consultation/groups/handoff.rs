@@ -333,13 +333,18 @@ async fn verify_signed_handoff_trial(mode: &str) {
         let reservation = report.scopes.get("reserve_original").expect("record reservation");
         assert!(reservation.calls >= 1 && reservation.unwound == 0);
         assert_eq!(report.scopes["physical_cut"].inclusive_sql.statements, 0);
-        for witness in ["rust_session_owner_reserved", "rust_session_owner_published"] {
+        for witness in ["rust_session_owner_reserved", "rust_session_owner_published", "rust_session_owner_routes_verified"] {
             assert_eq!(report.marks.get(witness).map_or(0, |m| m.hits),
                 u64::from(mode == "rust-owner"), "live ownership witness {witness}");
         }
         if mode == "current" {
             assert!(reservation.inclusive_sql.select > 0);
             assert!(!report.scopes.contains_key("pilot_selected_route_decision"));
+            assert!(!report.scopes.contains_key("rust_owner_signed_admission"));
+        } else {
+            let admission = &report.scopes["rust_owner_signed_admission"];
+            assert!(admission.calls > 0 && admission.unwound == 0);
+            assert_eq!(admission.inclusive_sql.statements, 0, "live admission must use Rust");
         }
     }
     assert!(
@@ -939,12 +944,21 @@ async fn handoff_case_with_pilot(
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
     #[cfg(feature = "test-support")]
-    if pilot.is_some() && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
-        // Read-only verification: installation belongs to the production
-        // consultation transition. Never build or preload state from the fixture.
-        f.server.store.native_session_owner(&command.session_id)
-            .expect("the consultation must transfer authority before signed handoff");
-    }
+    let comparison_owner = if pilot.is_some()
+        && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
+    {
+        // Obtain the installed owner from the live server. The fixture only reads it.
+        let owner = f.server.store.native_session_owner(&command.session_id)
+            .expect("transfer from the decoded consultation must precede submission");
+        assert!(!owner.published());
+        let edges = [(PA, CA), (CA, PA)].map(|(s,r)| (peers[s].id.clone(), peers[r].id.clone()));
+        assert_eq!(owner.routes(), std::collections::BTreeSet::from(edges));
+        let original_role = owner.presence_role(&peers[PA].id).expect("private speaker").to_owned();
+        assert_ne!(original_role, "observer");
+        Some((owner, original_role))
+    } else {
+        None
+    };
     if pilot.is_some() {
         f.server
             .store
@@ -1024,6 +1038,16 @@ async fn handoff_case_with_pilot(
             .await
         }
     };
+    #[cfg(feature = "test-support")]
+    if let Some((owner, original_role)) = comparison_owner {
+        assert!(owner.published());
+        assert_eq!(owner.presence_role(&peers[PA].id), Some("observer"));
+        assert_eq!(owner.presence_role(&peers[CA].id), Some(original_role.as_str()));
+        let edges = [(RA, CA), (CA, RA), (RA, PA), (CA, PA)]
+            .map(|(s,r)| (peers[s].id.clone(), peers[r].id.clone()));
+        assert_eq!(owner.routes(), std::collections::BTreeSet::from(edges));
+        mark("rust_session_owner_routes_verified");
+    }
     let wire = controller
         .operation_get(
             &command.operation_id,

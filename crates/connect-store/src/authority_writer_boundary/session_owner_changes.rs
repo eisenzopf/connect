@@ -70,6 +70,13 @@ pub(crate) fn install_session_owner_triggers(connection: &Connection) -> Result<
         ),
     );
     trigger(
+        "endpoint_revision",
+        "UPDATE OF revision",
+        "endpoints",
+        "OLD.revision IS NOT NEW.revision",
+        &format!("SELECT {change}('owner-endpoint',NEW.id,NULL)"),
+    );
+    trigger(
         "stream_revision",
         "UPDATE OF readiness_json",
         "connections",
@@ -125,6 +132,8 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("
             CREATE TABLE connections(id TEXT PRIMARY KEY,session_id,state,generation,observed_runtime_id,readiness_json);
+            CREATE TABLE endpoints(id TEXT PRIMARY KEY,revision);
+            INSERT INTO endpoints VALUES('e',1);
             CREATE TABLE sessions(id TEXT PRIMARY KEY,topology_revision);
             CREATE TABLE session_participants(session_id,participant_id);
             CREATE TABLE native_connection_lifetimes(connection_id,retired,generation,runtime_epoch);
@@ -166,6 +175,7 @@ mod tests {
             INSERT INTO connections VALUES('b','other','ready',1,'epoch','{}');
             UPDATE connections SET readiness_json='{\"stream_revision\":2}' WHERE id='a';
             UPDATE operations SET cancel_requested=1 WHERE record_id='orig';
+            UPDATE endpoints SET revision=2 WHERE id='e';
             INSERT INTO native_handoffs VALUES('orig');
             UPDATE sessions SET topology_revision=2 WHERE id='s';
         ",
@@ -177,6 +187,7 @@ mod tests {
                 ("owner-session".into(), "other".into(), None),
                 ("owner-connection".into(), "a".into(), None),
                 ("owner-operation".into(), "orig".into(), None),
+                ("owner-endpoint".into(), "e".into(), None),
                 ("owner-move".into(), "s".into(), Some("orig".into())),
                 ("owner-session".into(), "s".into(), None),
             ]
