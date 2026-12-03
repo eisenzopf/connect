@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 59,
+  "revision": 60,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9617,7 +9617,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "All three requested COS-05 challenges passed on the Mac on 41a78848. The full native qualification suite passed 13/13 twice. Cancellation and stale candidate readiness produced zero physical handoff attempts. Readiness loss after reservation left one cancelled intent at attempt zero. An exclusive restart now settles an accepted, unreserved original from a lost runtime as Failed. After a proven physical cut without a durable outcome, recovery keeps one Unknown effect and the same original. In both server-death cases old QUIC connections stopped delivering new audio. G6-058 remains paused.",
+  "implementation_status": "The next COS-05 Mac check targets the interval after the Store commits the physical switch observation and before it projects the roles and completes the second handoff. The expected recovery is the same original with an Unknown operation and one Confirmed effect. The check will independently read the committed observation, probe both QUIC peers across process death, and submit the same signed command after restart. The previous six fault cases passed in two complete 13-case runs. The full G6-058 matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
