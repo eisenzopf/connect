@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 54,
+  "revision": 55,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9551,7 +9551,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "All three requested COS-05 challenges have individually passed through the signed SDK on the Mac. Cancellation and stale readiness kept the second handoff unpublished. Before-effect SIGKILL now recovers Failed with zero effects on the first fresh read. Post-switch SIGKILL recovers Unknown with one original effect. The surviving receiver decoded no fresh markers on its old connection after server death or restart. Full local native regression repeats are in progress. The separate G6-058 transport matrix is paused.",
+  "implementation_status": "First complete signed Mac cohort passed 11/11, second passed 10/11. Both server-death points and cancellation passed twice. The repeat exposed another order of stale candidate loss: SQLite had already reserved H2 but had not started its physical attempt. Its original stayed Preparing with one Prepared intent at attempt zero. The server must settle that exact unsent reservation as failed and preserve its audit history. A deterministic counter and a local retest are in progress. The full G6-058 matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
