@@ -11,3 +11,5 @@ CREATE INDEX IF NOT EXISTS journal_causal_operation
 CREATE INDEX IF NOT EXISTS observations_causal_record
     ON operation_observations(operation_record_id, observed_at, id)
     WHERE source<>'native-session-owner-admission';
+CREATE INDEX IF NOT EXISTS operation_effects_original_id
+    ON operation_effects(operation_record_id, id);

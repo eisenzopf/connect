@@ -66,7 +66,8 @@ fn drop_indexes(connection: &Connection) {
         .execute_batch(
             "DROP INDEX connections_session_runtime_state;
         DROP INDEX journal_causal_record; DROP INDEX journal_causal_decision;
-        DROP INDEX journal_causal_operation; DROP INDEX observations_causal_record;",
+        DROP INDEX journal_causal_operation; DROP INDEX observations_causal_record;
+        DROP INDEX operation_effects_original_id;",
         )
         .unwrap();
 }
@@ -216,4 +217,71 @@ fn runtime_sql_indexes_existing_layout_upgrades_once_with_owner() {
             .unwrap(),
         crate::SCHEMA_VERSION
     );
+}
+
+#[test]
+fn runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("DROP INDEX operation_effects_original_id").unwrap();
+    assert_eq!(ensure(&c, || Err(Error::forbidden())).unwrap_err().code, "forbidden");
+    let sql = "SELECT id FROM operation_effects WHERE operation_record_id=?1 ORDER BY id";
+    assert!(!plan(&c, sql, &["original"]).contains("operation_effects_original_id"));
+    drop(c);
+    drop(Store::open(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    ensure(&c, || panic!("index already installed")).unwrap();
+    assert!(plan(&c, sql, &["original"]).contains("COVERING INDEX operation_effects_original_id"));
+}
+
+#[test]
+fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    drop(Store::initialize(&path, Limits::default()).unwrap());
+    let c = Connection::open(&path).unwrap();
+    // Populate the production effects table in this disposable read-plan fixture.
+    c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let triggers = measure(&c, "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='operation_effects'",
+        &[], |row| row.get::<_, String>(0)).rows;
+    for trigger in triggers {
+        c.execute_batch(&format!("DROP TRIGGER \"{}\"", trigger.replace('"', "\"\""))).unwrap();
+    }
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+         INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state)
+         SELECT 'unrelated-effect-'||i,'unrelated-original-'||i,'test','correlation-'||i,'none','prepared' FROM n;
+         INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state)
+         VALUES('z','original','test','z','none','confirmed'),('a','original','test','a','none','prepared');
+         DROP INDEX operation_effects_original_id;
+         ANALYZE;",
+    ).unwrap();
+    let exists = "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1)";
+    let ordered = "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation
+                   FROM operation_effects WHERE operation_record_id=?1 ORDER BY id";
+    let probe = || measure(&c, exists, &["new-original"], |r| r.get::<_, bool>(0));
+    let effects = || measure(&c, ordered, &["original"], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(4)?)));
+    let before_probe = probe();
+    let before_effects = effects();
+    assert!(before_probe.scans >= 10000 && before_effects.scans >= 10000);
+    install(&c).unwrap();
+    c.execute_batch("ANALYZE").unwrap();
+    let current_probe = probe();
+    let current_effects = effects();
+    assert_eq!(current_probe.rows, [false]);
+    assert_eq!(current_probe.rows, before_probe.rows);
+    assert_eq!(current_effects.rows, before_effects.rows);
+    assert_eq!(current_effects.rows, [("a".into(), "prepared".into()), ("z".into(), "confirmed".into())]);
+    assert_eq!(measure(&c, exists, &["original"], |r| r.get::<_, bool>(0)).rows, [true]);
+    assert!(plan(&c, exists, &["new-original"]).contains("COVERING INDEX operation_effects_original_id"));
+    let ordered_plan = plan(&c, ordered, &["original"]);
+    assert!(ordered_plan.contains("USING INDEX operation_effects_original_id"), "{ordered_plan}");
+    assert!(!ordered_plan.contains("TEMP B-TREE"), "{ordered_plan}");
+    assert!(current_probe.steps < 64 && current_probe.scans == 0);
+    assert!(current_effects.steps < 100 && current_effects.scans == 0);
+    println!("effect absence steps {} -> {}, scans {} -> {}; ordered effect steps {} -> {}, scans {} -> {}",
+        before_probe.steps, current_probe.steps, before_probe.scans, current_probe.scans,
+        before_effects.steps, current_effects.steps, before_effects.scans, current_effects.scans);
 }
