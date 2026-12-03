@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 35,
+  "revision": 36,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8872,11 +8872,19 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "output_sha256": "b884cbb4656eace4050e758027285c73121be063a5d5b80378b172d19edeb0f1",
             "observed": "47 distinct ordinary Store tests passed in 49 executions. Both matched SQL counter tests also passed separately. These cover the actual prepared Begin and single-snapshot route entry points."
+          },
+          {
+            "id": "COS04-final-ordinary-store-regressions",
+            "outcome": "pass",
+            "source_identity": "46a88711e3d103243d84e7e977425d390d54f9c1",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "All 58 distinct Store tests passed in 68 executions on the Mac. The eight selectors cover consultation, owner and revocation fences, SQL indexes, handoff reads, established routes, Begin and installed route decisions. The linked receipt identifies all eight outputs and the ten repeated executions.",
+            "output_sha256": "41605c684dfcfb76837e1840d327fe94cd644daeaec29cd7fc5c5abcf0a7fc61"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Recheck the frozen native source, review the exact original and revocation fences and account for the observed consultation startup timeouts before expanding eligibility.",
+        "next_action": "Confirm the three signed integration cases on 46a88711 and review original identity and revocation evidence before expanding eligibility.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9038,11 +9046,27 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "observed": "The unchanged test staged the two publish and two receive routes under the held connection. The corrected Store refused unselected endpoints, unauthorized codec and expired authority, and honored credential withdrawal.",
             "output_sha256": "eb763ca05bc1aadd1e42e8ae9b6aa274b5786b07256360815d622084e55bcbb1"
+          },
+          {
+            "id": "COS07A-c4503fad-signaling-post-cut",
+            "outcome": "intended-failure",
+            "source_identity": "c4503fad791a1ddf69bf086ea1335f462172eb25 plus signaling-read fault e0f85b06b9df",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "Restoring a signaling read after Rust owner publication stopped fresh decoded audio during the held Conversation writer. The original signed handoff test expected route 0 to 1 and observed zero on every route. On the earlier clean control at the same base, that route decoded 24 fresh markers.",
+            "output_sha256": "5dfa9604185e59047acdc2da7eb6c47ac9acd94924d0b780dbfefb937c0059fe"
+          },
+          {
+            "id": "COS07A-final-held-command-private-route",
+            "outcome": "pass",
+            "source_identity": "46a88711e3d103243d84e7e977425d390d54f9c1",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "observed": "The exact held-command regression passed. Two publish and two receive routes staged while the primary command connection was held. Excluded peers, codec mismatch, expiry and withdrawal retained their fences. The encompassing consultation audience cohort passed 18 of 18.",
+            "output_sha256": "b0281c1b8a1c7b977972a8527d556dc2e1c1a79f03228fb98d8cf697cddef51c"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Challenge the published native audio route by restoring its actual dependency on the signaling reader in an isolated build. Require failure during the matching held-writer interval and a restored pass from the clean binary. Video remains a separate obligation.",
+        "next_action": "Confirm signed consultation startup and candidate revocation on 46a88711. Match the post-publication signaling fault and restored clean run on that source. Video remains a separate obligation.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9307,7 +9331,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "The ordinary signed SQLite and Rust handoffs both pass their branch checks. A fresh three-case run passed two and exposed an intermittent consultation startup failure before the revocation check. Holding the command database connection reproduced a failure in private route staging. The fix in 390997df prepares all four route grants before Core publication. The same held-connection test passes locally. Signed integration on the latest change and the signaling-dependency counter-test are pending.",
+  "implementation_status": "On the Mac, 46a88711 passed 58 distinct Store tests in 68 executions. All 18 consultation audience tests passed, including four private route installations under the held command connection. In a derived c4503fad build, restoring a signaling read after publication stopped fresh decoded audio under a held Conversation writer. Signed integration and a matched signaling challenge and restored run on 46a88711 remain pending. The full matrix stays paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

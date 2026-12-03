@@ -372,6 +372,102 @@
     "after_sha256": "eb763ca05bc1aadd1e42e8ae9b6aa274b5786b07256360815d622084e55bcbb1",
     "live_before_sha256": "1a8ed641095eaf3a01976f6eb3a6c85ddb7c42152eb88ee86b1e280fd40ab254",
     "live_before": "The SQLite and Rust handoff each passed. A third consultation reached one unknown effect before candidate revocation. The client deadline followed an authority-busy Store event and a Core Media(NotReady) error. This pair did not retain a route-specific Store call site.",
-    "component": "The same test issued two publish and two receive installations under an independently held command connection. The first installation failed with authority-busy before the change. All four succeeded after moving selection and authorization to an original-bound snapshot before Core. Excluded peers, wrong codecs and expired authority were refused, and credential withdrawal invalidated the affected route."
+    "component": "The same test issued two publish and two receive installations under an independently held command connection. The first installation failed with authority-busy before the change. All four succeeded after moving selection and authorization to an original-bound snapshot before Core. Excluded peers, wrong codecs and expired authority were refused, and credential withdrawal invalidated the affected route.",
+    "final_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
+    "final_test": "connection_control::tests::consultation_audiences::installed_private_audio_keeps_actual_epoch_until_original_scope_changes",
+    "final_output_sha256": "b0281c1b8a1c7b977972a8527d556dc2e1c1a79f03228fb98d8cf697cddef51c",
+    "final_observed": "With the primary command connection held after sealing the exact Started attempt, both selected publish routes and both selected receive routes staged successfully. The excluded endpoint, unselected codec and expired read were refused. Credential withdrawal fenced the installed route. All 18 tests in the consultation audience cohort passed.",
+    "live_confirmation": "The ordinary signed SQLite, Rust and before-publication candidate revocation cases have yet to confirm consultation startup on 46a88711."
+  },
+  "ordinary_store_final_verification": {
+    "platform": "Local Mac Studio, macOS arm64, ordinary Store build",
+    "source": "46a88711e3d103243d84e7e977425d390d54f9c1",
+    "store_tree": "15cc713fb59512afcb60b49dba76936547aa1c62",
+    "binary_sha256": "53c23e4e42e4612b959216a69d59c6d8d8732b655ead392c008ce9273583b398",
+    "receipt_sha256": "41605c684dfcfb76837e1840d327fe94cd644daeaec29cd7fc5c5abcf0a7fc61",
+    "executions": 68,
+    "unique_tests": 58,
+    "failed_executions": 0,
+    "cohorts": {
+      "held": {
+        "selector": "connection_control::tests::consultation_audiences::installed_private_audio_keeps_actual_epoch_until_original_scope_changes",
+        "passed": 1,
+        "output_sha256": "b0281c1b8a1c7b977972a8527d556dc2e1c1a79f03228fb98d8cf697cddef51c"
+      },
+      "consultation-audiences": {
+        "selector": "connection_control::tests::consultation_audiences::",
+        "passed": 18,
+        "output_sha256": "d17a864bf1bee7b73b3d1b1d93943139e2e43af2bc4995c23c376f36c2c3457f"
+      },
+      "owner": {
+        "selector": "session_owner",
+        "passed": 12,
+        "output_sha256": "c94881a10b4bedc62a991a86e822350074704c69277a469780be0215bd7a127f"
+      },
+      "indexes": {
+        "selector": "runtime_sql_indexes",
+        "passed": 2,
+        "output_sha256": "d7b360ca33578fe0371148d31a78f16a8c0724bf3690744361ac66db7d4d46bc"
+      },
+      "handoff-reads": {
+        "selector": "connection_control::tests::handoff_reads::",
+        "passed": 13,
+        "output_sha256": "ad5f634e32d0c787d5d33107d7289ce54f263032446de9cfa5ed13cde83ac2ee"
+      },
+      "established-route": {
+        "selector": "::native_stream_authority::established_route::",
+        "passed": 11,
+        "output_sha256": "c7c6dbbdbb0aa29b2565d86d891cde6b89bab1b982fa77fe31294af319ab304e"
+      },
+      "begin": {
+        "selector": "::handoff_custody::final_admission::",
+        "passed": 4,
+        "output_sha256": "b972d2401475fd43264e475fdb3a07d8198b46bcf044c540cb5110bbd696dcbb"
+      },
+      "route-decisions": {
+        "selector": "::handoff_custody::installed_routes::",
+        "passed": 7,
+        "output_sha256": "20a70de69ff30e465e05f4f5d8884acfc775740238b2cf6ba68ae2a4361c588b"
+      }
+    },
+    "overlap": "Ten tests ran twice. Seven consultation tests also match the Session owner selector, two handoff read tests also match it, and the held-command test ran both individually and inside the consultation cohort."
+  },
+  "post_cut_signaling_counter": {
+    "base_source": "c4503fad791a1ddf69bf086ea1335f462172eb25",
+    "base_tree": "10e3e0011ac63bf8fd68f9342b0b4ed3f5a3d264",
+    "source_manifest_sha256": "aaf1ca3a6d9cf4c326756c37ed335d2782626b4d806020aec53b1f043b54f7aa",
+    "fault_patch_sha256": "e0f85b06b9dfb5ee8a1c117cd47339b040afa9f0e35ca27380b9a9ef75c65495",
+    "derived_binary_sha256": "8da28437903e21088bc3b52b3f25c2ff38d3826bf84fb21eb6f943bb6f2bb9c8",
+    "test": "co_r025_native_session_owner_handoff",
+    "fault": "After the exact Rust Session owner publishes the handoff, evaluating its route epoch attempts to acquire a Conversation signaling read guard.",
+    "fault_output_sha256": "5dfa9604185e59047acdc2da7eb6c47ac9acd94924d0b780dbfefb937c0059fe",
+    "fault_outcome": "Intended failure. The single signed handoff test failed in 5.35 seconds during signaling-writer-held. It expected fresh decoded audio from source 0 at receiver 1. All nine source/receiver counts were zero.",
+    "assertion": "crates/connect-installation-conformance/tests/orchestration_qualification/audio.rs:172:21",
+    "earlier_clean_control": {
+      "output_sha256": "9e842df7ae0757bd6f0e34cf3415b8618a87157c4361ccc131cc26591c95c4c7",
+      "selected_test": "pass",
+      "rust_scene_reads": 4,
+      "sqlite_scene_reads": 0,
+      "held_writer_decoded_by_source_and_receiver": [
+        [
+          0,
+          24,
+          24
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          24,
+          24,
+          0
+        ]
+      ],
+      "continuing_observer_gap_us": 35519,
+      "full_cohort": "Two of three cases passed. The separate candidate revocation case failed during consultation setup."
+    },
+    "final_source_status": "A matched fault challenge and restored ordinary run on 46a88711 remain pending."
   }
 }
