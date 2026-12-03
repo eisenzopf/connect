@@ -36,7 +36,8 @@ pub(super) fn request_scopes(
     // and codec preparation starts after this proof is released.
     scopes(owner, Some(&request.conversation_id))
 }
-// The pre-prepare handoff has no lease, physical effect, or recovery obligation.
+// The admitting runtime can read this original before any lease or physical effect.
+// A new runtime first settles unreserved originals tied to the previous native owner.
 pub(super) fn untouched_handoff(row: &rows::Saved) -> bool {
     row.ledger
         && row.record.command_type == "session.handoff"
