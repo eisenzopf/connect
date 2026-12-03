@@ -9,6 +9,12 @@ pub(super) enum Audio {
     Private(PrivateNativeAudio),
 }
 impl Audio {
+    fn connection_id(&self) -> &str {
+        match self {
+            Self::Public(peer) => peer.connection_id(),
+            Self::Private(peer) => peer.connection_id(),
+        }
+    }
     fn send(&mut self, bytes: &[u8]) {
         match self {
             Self::Public(peer) => peer.send_pcmu(bytes),
@@ -71,6 +77,11 @@ impl Programme {
             marker_lane: None,
             outgoing_silent: false,
         }
+    }
+    pub(super) fn connection_ids(&self) -> [Option<&str>; 3] {
+        self.peers
+            .each_ref()
+            .map(|peer| peer.as_ref().map(Audio::connection_id))
     }
     // The first outgoing Observer ends only its QUIC connection. The retained
     // caller and first incoming speaker keep their physical clients and RTP

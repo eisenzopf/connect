@@ -89,6 +89,15 @@ pub(super) fn observe() -> &'static Planners {
                     )
                     .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG),
             );
+        // Native custody ends once per connection. Select only the four lifetime
+        // exit events, and print structural fields from those events.
+        let native_lifetimes =
+            NativeLifetimes.with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                meta.target() == "connect_service::canonical_native"
+                    && *meta.level() == tracing::Level::DEBUG
+                    && meta.fields().field("connection").is_some()
+                    && meta.fields().field("stage").is_none()
+            }));
         let store_errors =
             StoreRefusals::default().with_filter(tracing_subscriber::filter::filter_fn(|meta| {
                 meta.target() == "connect_service::packet_refusal"
@@ -101,6 +110,7 @@ pub(super) fn observe() -> &'static Planners {
             tracing_subscriber::registry()
                 .with(events)
                 .with(diagnostics)
+                .with(native_lifetimes)
                 .with(store_errors),
         )
         .unwrap();
@@ -246,5 +256,29 @@ impl<S: Subscriber> Layer<S> for StoreRefusals {
                 fields.caller, fields.code
             );
         }
+    }
+}
+
+struct NativeLifetimes;
+
+#[derive(Default)]
+struct NativeLifetimeFields(BTreeMap<&'static str, String>);
+
+impl Visit for NativeLifetimeFields {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if matches!(
+            field.name(),
+            "message" | "connection" | "stopped" | "physical_closed" | "route_live" | "code"
+        ) {
+            self.0.insert(field.name(), format!("{value:?}"));
+        }
+    }
+}
+
+impl<S: Subscriber> Layer<S> for NativeLifetimes {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = NativeLifetimeFields::default();
+        event.record(&mut fields);
+        eprintln!("native-custodian-lifetime {}", serde_json::json!(fields.0));
     }
 }

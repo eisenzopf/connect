@@ -27,6 +27,7 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
     let mut fixture = setup::open(&f, Instant::now()).await;
     let first = Handoff::new(setup::FIRST, &fixture);
     let audio = &mut fixture.programme;
+    assert_eq!(audio.connection_ids(), setup::FIRST.connections.map(Some));
     let first_input = audio.during(first.input()).await;
     let first_owner = audio.during(installed(&f, setup::FIRST)).await;
     let first_ref = audio.during(first.submit(first_input.clone())).await;
@@ -45,12 +46,17 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
         "successive-first-public {}",
         json!({
         "original": first_original, "owner":first_owner.incarnation(),
+        "runtime_outgoing_incoming_retained":first_owner.runtime_connection_ids(),
         "first_public":audio.receipt("first_public", &first_public)})
     );
 
     // A leaves its physical attachment explicitly. B, previously the private
     // candidate, is now the speaker; R retains the original caller's stream.
     audio.retire_first_observer().await;
+    assert_eq!(
+        audio.connection_ids(),
+        [Some(CONNECTIONS[0]), Some(CONNECTIONS[2]), None]
+    );
     let incumbent = audio.range(Duration::from_millis(500)).await;
     audio.require_routes(
         "first speaker and retained caller after Observer disconnect",
@@ -161,6 +167,10 @@ async fn co_r025_successive_signed_handoffs_keep_the_retained_physical_connectio
     assert_ne!(consult_record, first.consult_record);
     assert_ne!(offer, first.offer);
     audio.attach_successor(leg);
+    assert_eq!(
+        audio.connection_ids(),
+        setup::SUCCESSOR.connections.map(Some)
+    );
     let next = Handoff {
         scene: setup::SUCCESSOR,
         room: room.clone(),
