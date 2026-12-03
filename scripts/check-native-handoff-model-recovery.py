@@ -28,10 +28,12 @@ def build(source, work, label):
         subprocess.run(command, cwd=source, stdout=fp, check=True)
     artifacts = [entry for line in trace.read_text().splitlines()
                  if (entry := json.loads(line)).get("reason") == "compiler-artifact"]
-    for entry in artifacts:
-        if entry["target"]["name"] in {"connect_service", "connect_store", "connect_server"}:
-            if "test-support" in entry["features"]:
-                raise ValueError("Native qualification requires the ordinary server and Store")
+    required = {"connect_service", "connect_store", "connect_server", "connect_client"}
+    normal = {e["target"]["name"] for e in artifacts if "test-support" not in e["features"]}
+    if not required.issubset(normal) or any(
+        e["target"]["name"] in required and "test-support" in e["features"] for e in artifacts
+    ):
+        raise ValueError("Missing ordinary client, server, service, or Store in the build trace")
     binary, = [Path(e["executable"]) for e in artifacts
                if e["target"]["name"] == TARGET and e["executable"]]
     copy = work / f"qualification-{label}"
@@ -88,8 +90,26 @@ def verify(reader, writer, direction, work):
         raise ValueError(f"Original does not identify its writer in {log}")
     if (receipt["prekill_publications"], receipt["postrestart_publications"]) != (1, 0):
         raise ValueError(f"Unexpected physical publication count in {log}")
-    if direction == "unsupported" and not receipt["compatible_reopen"]:
-        raise ValueError(f"Missing compatible reopen of the refused original in {log}")
+    original = receipt["second_original"]
+    effect, = receipt["second_effects"]
+    if (receipt["original_admission"]["record_id"] != original
+            or receipt["recovered_state"] != "unknown"
+            or not receipt["same_id_resubmission_returned_original"]
+            or (effect["state"], effect["attempt"], effect["correlation_key"]) != ("confirmed", 1, original)
+            or receipt["recorded_observation"]["effect_id"] != effect["id"]):
+        raise ValueError(f"Recovery lost the original or its confirmed effect in {log}")
+    refused = (receipt["recovery_problem"] or {}).get("code") == "unsupported-orchestration-model"
+    if refused != (direction == "unsupported"):
+        raise ValueError(f"Incorrect signed recovery decision in {log}")
+    if refused:
+        reopen = receipt["compatible_reopen"]
+        if (receipt["signed_status_revisions"] != [receipt["prekill_revision"]] * 2
+                or receipt["independent_operation"]["state"] != "completed"
+                or reopen["second_original"] != original or reopen["model"] != model["writer"]
+                or reopen["physical_publications"] != 0 or reopen["second_effects"] != [effect]
+                or not reopen["same_id_resubmission_returned_original"]
+                or (reopen["recovery_problem"] or {}).get("code") == "unsupported-orchestration-model"):
+            raise ValueError(f"Refusal or subsequent compatible recovery changed the original in {log}")
     print(f"{direction} passed. Results in {log}", flush=True)
     return {"direction": direction, "reader_sha256": sha256(reader),
             "writer_sha256": sha256(writer), "log_sha256": sha256(log), "receipt": receipt}
