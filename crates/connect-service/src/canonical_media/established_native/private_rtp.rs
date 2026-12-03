@@ -570,6 +570,12 @@ impl Policy {
         });
         let restoration = Arc::new(ArcSwapOption::empty());
         let alive = Arc::new(AtomicBool::new(true));
+        let refused = |route: &'static str, error: connect_protocol::Error| {
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %read.origin().record_id(), route, reason = %error.code,
+                "Private route preparation refused before publication");
+            packet_authority_error(error)
+        };
         let (routes, members, primary) = if edges.iter().any(|edge| {
             edge.target.transport == Transport::Sip || edge.source.transport == Transport::Sip
         }) {
@@ -604,7 +610,7 @@ impl Policy {
                     &cut,
                     &restoration,
                 )
-                .map_err(packet_authority_error)?;
+                .map_err(|error| refused("receive", error))?;
                 routes.insert(
                     (
                         edge.target.connection.clone(),
@@ -623,7 +629,7 @@ impl Policy {
                     &cut,
                     &restoration,
                 )
-                .map_err(packet_authority_error)?;
+                .map_err(|error| refused("publish", error))?;
                 routes.insert(
                     (edge.source.connection.clone(), None),
                     PrivateRoute::Signed(unary),

@@ -559,7 +559,11 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let c = self.try_connection()?;
+        // Prepare the complete original route capture on a committed snapshot
+        // before calling Core. Its synchronous publication callback never needs
+        // the command connection or a second snapshot reader.
+        let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
+        let c = reader.transaction().map_err(|_| Error::storage())?;
         let row = bound(&c, self, lease)?;
         if row.record.state != OperationState::Preparing {
             return Err(Error::forbidden());
@@ -575,11 +579,13 @@ impl Store {
             &lease.hash,
             &lease.selection_json,
             lease.expires_at,
+            read,
         )?;
+        c.commit().map_err(|_| Error::storage())?;
         if !read.current() {
             return Err(Error::forbidden());
         }
-        Ok(Arc::new(seal))
+        Ok(seal)
     }
 
     pub fn native_consultation_attempt_read(

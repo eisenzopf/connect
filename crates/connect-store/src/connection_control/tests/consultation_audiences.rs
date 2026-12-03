@@ -255,7 +255,7 @@ pub(in crate::connection_control::tests) fn capture_started_fixture<T>(
         &[Arc<NativeMediaOrigin>],
         &Arc<NativeMediaOrigin>,
         &crate::NativeConsultationAttempt,
-        &crate::NativeConsultationRead,
+        &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
     capture_started_fixture_in(qualified, false, capture)
@@ -268,7 +268,7 @@ fn capture_started_fixture_in<T>(
         &[Arc<NativeMediaOrigin>],
         &Arc<NativeMediaOrigin>,
         &crate::NativeConsultationAttempt,
-        &crate::NativeConsultationRead,
+        &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
     let (f, sources, command, _) = consultation_reads::fixture_for_handoff(observe);
@@ -309,8 +309,8 @@ fn capture_started_fixture_in<T>(
     let lease = prepare(&f, &sources, &candidate, &origin);
     let plan = lease.plan().unwrap();
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
-    let (attempt, read) = f.store.begin_native_consultation(lease, read).unwrap();
-    let captured = capture(&f, &sources, &candidate, &attempt, &read);
+    let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
+    let captured = capture(&f, &sources, &candidate, &attempt, &mut read);
     drop(read);
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
@@ -345,6 +345,26 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
                 .store
                 .seal_native_private_consultation(attempt, read)
                 .unwrap();
+            // A control status reader can own the command SQL mutex after the
+            // exact Started receipt is sealed. All four private media directions
+            // must still stage before the existing publication boundary.
+            let held_sql = f.store.connection().unwrap();
+            assert_eq!(f.store.try_connection().err().unwrap().code, "authority-busy");
+            let publication = crate::EstablishedRtpFootprint {
+                target: footprint.target.clone(), source: None,
+            };
+            let mut other_routes = Vec::new();
+            for origin in [&sources[0], candidate] {
+                other_routes.push(f.store.stage_native_private_audio(
+                    origin, None, read, &seal, &publication, |facts| {
+                        assert!(facts.source().is_none());
+                        Ok(())
+                    },
+                ).unwrap());
+            }
+            other_routes.push(f.store.stage_native_private_audio(
+                &sources[0], Some(candidate), read, &seal, &footprint, |_| Ok(()),
+            ).unwrap());
             let provisional = f
                 .store
                 .stage_native_private_audio(
@@ -379,6 +399,23 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
                     |_| Ok(()),
                 )
                 .is_err());
+            assert!(other_routes.iter().all(|route| route.admit().is_ok()));
+            assert!(provisional.admit().is_ok());
+            let invalid_format = crate::EstablishedRtpFootprint {
+                target: [crate::EstablishedRtpFormat::new("audio", "pcma").unwrap()].into(),
+                source: footprint.source.clone(),
+            };
+            assert!(f.store.stage_native_private_audio(
+                candidate, Some(&sources[0]), read, &seal, &invalid_format,
+                |_| -> connect_protocol::Result<()> { panic!("unadmitted codec reached installation") },
+            ).is_err());
+            read.limit(crate::now()).unwrap();
+            assert!(!read.current());
+            assert!(f.store.stage_native_private_audio(
+                candidate, Some(&sources[0]), read, &seal, &footprint,
+                |_| -> connect_protocol::Result<()> { panic!("expired read reached installation") },
+            ).is_err());
+            drop(held_sql);
             (seal, provisional, watcher)
         });
 

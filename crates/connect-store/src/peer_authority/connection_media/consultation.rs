@@ -18,6 +18,7 @@ type Views = BTreeMap<
 pub struct NativeConsultationRead {
     origin: NativeConsultationOrigin,
     reads: BTreeMap<ReadKey, Arc<NativeMediaRead>>,
+    pub(super) private_audio: std::sync::OnceLock<super::established::PreparedPrivateAudio>,
     sip_reads: BTreeMap<String, Arc<SipAudienceRead>>,
     sip_receive: BTreeSet<(String, String)>,
     sip_send: BTreeSet<(String, String)>,
@@ -242,6 +243,10 @@ impl NativeConsultationSelection {
     }
 }
 impl NativeConsultationRead {
+    pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
+        self.selection.private.iter().filter_map(ConsultationMediaOrigin::native)
+    }
+
     pub fn private_selection_is_native(&self) -> bool {
         self.selection.private.iter().all(|member| member.native().is_some())
     }
@@ -689,6 +694,7 @@ impl Store {
             origin: origin.clone(),
             reads,
             sip_reads,
+            private_audio: Default::default(),
             sip_receive,
             sip_send,
             expires_at: expiry,

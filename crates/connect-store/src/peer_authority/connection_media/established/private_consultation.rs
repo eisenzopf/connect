@@ -21,6 +21,13 @@ pub struct NativePrivateConsultationSeal {
     credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
 }
 
+// Owned only by the bounded, post-Begin consultation read. Long-lived private
+// media grants retain their own selected seal, never this whole preparation.
+pub(in crate::peer_authority::connection_media) struct PreparedPrivateAudio {
+    private: Arc<NativePrivateConsultationSeal>,
+    routes: Vec<Seal>,
+}
+
 impl NativePrivateConsultationSeal {
     pub(crate) fn capture(
         store: &Store,
@@ -32,7 +39,8 @@ impl NativePrivateConsultationSeal {
         digest: &str,
         selection: &str,
         execution_expires_at: i64,
-    ) -> Result<Self> {
+        read: &crate::NativeConsultationRead,
+    ) -> Result<Arc<Self>> {
         let audience = c
             .query_row(
                 "SELECT audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?2",
@@ -70,8 +78,23 @@ impl NativePrivateConsultationSeal {
             members,
             credential_origins: Default::default(),
         };
-        sealed.current(store, c, owner)?;
-        Ok(sealed)
+        let scene = sealed.current(store, c, owner)?;
+        let private = Arc::new(sealed);
+        let mut routes = Vec::with_capacity(4);
+        for target in read.private_native_origins() {
+            let sources = read.private_native_origins().filter(|s| s.connection_id() != target.connection_id());
+            for source in std::iter::once(None).chain(sources.map(Some)) {
+                let held = read.media(target.connection_id(), source.map(NativeMediaOrigin::connection_id))
+                    .ok_or_else(Error::forbidden)?;
+                let facts = private.checked_scene_route(store, c, target, source, owner, &scene)?;
+                routes.push(store.private_audio_base_seal(target, source, held, &private, facts)?);
+            }
+        }
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        let prepared = read.private_audio.get_or_init(|| PreparedPrivateAudio { private, routes });
+        Ok(prepared.private.clone())
     }
 
     pub(super) fn credential_origin<'a>(
@@ -215,6 +238,18 @@ impl NativePrivateConsultationSeal {
         owner: &Arc<InstallationOwnership>,
     ) -> Result<CheckedFacts> {
         let private = self.current(store, c, owner)?;
+        self.checked_scene_route(store, c, target, source, owner, &private)
+    }
+
+    fn checked_scene_route(
+        &self,
+        store: &Store,
+        c: &Connection,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        owner: &Arc<InstallationOwnership>,
+        private: &active::Established,
+    ) -> Result<CheckedFacts> {
         if !self.selected_pair(
             target.connection_id(),
             source.map(NativeMediaOrigin::connection_id),
@@ -234,7 +269,7 @@ impl NativePrivateConsultationSeal {
             ReadPurpose::InstalledPrivateMedia,
             Some(owner),
         )?;
-        scopes.extend(private.scopes);
+        scopes.extend_from_slice(&private.scopes);
         let mut keys = BTreeSet::from([Key::new("private-consultation", &self.record, None)]);
         attach_keys(c, target, &target_view, &mut keys)?;
         if let Some((source, view)) = source.zip(source_view.as_ref()) {
@@ -359,7 +394,9 @@ impl Store {
         if active::current_installed(self, &c, private.record_id())?.is_none() {
             return Err(Error::forbidden());
         }
-        let seal = self.private_audio_route_seal(&c, target, source, &held, private, footprint)?;
+        let facts = private.checked_route(self, &c, target, source, &owner)?;
+        let seal = self.private_audio_base_seal(target, source, &held, private, facts)?
+            .selected_private_audio(footprint)?;
         drop(c);
         self.publish_native_established(&held, seal, install)
     }
@@ -384,31 +421,28 @@ impl Store {
                 source.map(NativeMediaOrigin::connection_id),
             )
             .ok_or_else(Error::forbidden)?;
-        let c = self.try_connection()?;
-        let seal = self.private_audio_route_seal(&c, target, source, held, private, footprint)?;
-        drop(c);
-        self.publish_native_established(held, seal, install)
+        let prepared = read.private_audio.get().filter(|p| Arc::ptr_eq(&p.private, private))
+            .ok_or_else(Error::forbidden)?;
+        // Only the Store-issued origins originally selected for this read can
+        // narrow its capture to the actual codec/port footprint supplied by Core.
+        let sealed = prepared.routes.iter().find(|r| {
+            same_origin(&r.target, target) && match (r.source.as_ref(), source) {
+                (Some(original), Some(actual)) => same_origin(original, actual),
+                (None, None) => true,
+                _ => false,
+            }
+        }).ok_or_else(Error::forbidden)?;
+        self.publish_native_established(held, sealed.selected_private_audio(footprint)?, install)
     }
 
-    fn private_audio_route_seal(
+    fn private_audio_base_seal(
         &self,
-        c: &Connection,
         target: &NativeMediaOrigin,
         source: Option<&NativeMediaOrigin>,
         held: &NativeMediaRead,
         private: &Arc<NativePrivateConsultationSeal>,
-        footprint: &EstablishedRtpFootprint,
-    ) -> Result<Arc<Seal>> {
-        if footprint.target.is_empty()
-            || footprint
-                .target
-                .iter()
-                .chain(footprint.source.iter().flatten())
-                .any(|format| format.medium != "audio")
-        {
-            return Err(Error::forbidden());
-        }
-        let facts = private.checked_route(self, c, target, source, &held.owner)?;
+        facts: CheckedFacts,
+    ) -> Result<Seal> {
         if !self.authority_covers(held.interval(), &facts.scopes)
             || facts.target.runtime_connection_id != held.target().runtime_connection_id
             || facts
@@ -419,7 +453,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        Seal {
+        Ok(Seal {
             captured: facts.captured,
             target: target.clone(),
             source: source.cloned(),
@@ -429,7 +463,24 @@ impl Store {
             private_replacement: None,
             private_return: None,
             handoff: None,
+        })
+    }
+}
+
+fn same_origin(original: &NativeMediaOrigin, actual: &NativeMediaOrigin) -> bool {
+    Arc::ptr_eq(&original.metadata, &actual.metadata)
+        && original.credential_epoch() == actual.credential_epoch()
+        && original.runtime_connection_id() == actual.runtime_connection_id()
+        && original.generation() == actual.generation()
+}
+
+impl Seal {
+    fn selected_private_audio(&self, footprint: &EstablishedRtpFootprint) -> Result<Arc<Seal>> {
+        if footprint.target.is_empty()
+            || footprint.target.iter().chain(footprint.source.iter().flatten()).any(|f| f.medium != "audio")
+        {
+            return Err(Error::forbidden());
         }
-        .selected(footprint)
+        self.selected(footprint)
     }
 }
