@@ -68,6 +68,52 @@ def measure(binary, folder, mode, env, source, binary_hash):
     return usable
 
 
+def summarize(folder):
+    arms = []
+    for name in ("broad", "selective"):
+        receipt = json.loads((folder / (name + ".json")).read_text())
+        marks = receipt["control"]["marks"]
+        audio = receipt["media"]
+        observer = next(leg for leg in audio["legs"]
+                        if leg["source"] == "incoming" and leg["receiver"] == "outgoing")
+        submit = marks["sdk_submit"]["elapsed_us"]
+        update = receipt["updates"]
+        arms.append({
+            "mode": name, "test_passed": receipt["test_passed"],
+            "started_utc": receipt["started_utc"], "ended_utc": receipt["ended_utc"],
+            "raw_log_sha256": receipt["log_sha256"], "updates": update,
+            "sdk_submit_to_physical_us": marks["physical_published"]["elapsed_us"] - submit,
+            "sdk_submit_to_terminal_us": marks["sdk_terminal"]["elapsed_us"] - submit,
+            "sdk_submit_to_durable_result_us": marks["durable_receipt"]["elapsed_us"] - submit,
+            "observer_audio_gap_us": observer["gap_across_publication_us"],
+            "observer_distinct_incoming_markers": observer["distinct_decoded"],
+            "incoming_markers_submitted": audio["submitted_quanta_per_source"],
+            "audio_quantum_ms": audio["interval_ms"],
+            "audience_violations": audio["audience_violations"],
+            "duplicate_markers": sum(leg["duplicate_markers"] for leg in audio["legs"]),
+            "observer_before_cut_us": observer["last_receive_before_publication_us"],
+            "observer_after_cut_us": observer["first_receive_after_publication_us"],
+            "physical_cut_audio_clock_us": audio["physical_publication_us"],
+            "witness_hits": {key: marks[key]["hits"] for key in (
+                "rust_session_owner_reserved", "rust_session_owner_published",
+                "physical_published", "required_media_observed", "fresh_sdk_recovered")},
+        })
+    report = {
+        "format": "connect-signed-native-selective-updates/1", "host": "macOS arm64",
+        "revision": receipt["revision"], "binary_sha256": receipt["binary_sha256"],
+        "bytes": "Verified signed Session update envelopes on ordered QUIC streams, including four-byte length prefixes.",
+        "arms": arms,
+    }
+    (folder / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
+    for arm in arms:
+        notices = arm["updates"]
+        print(f"{arm['mode']}: {notices['written_updates']} recipients, "
+              f"{notices['total_signed_framed_bytes']} update bytes, "
+              f"{arm['sdk_submit_to_physical_us']/1000:.3f} ms to switch, "
+              f"{arm['sdk_submit_to_terminal_us']/1000:.3f} ms to terminal, "
+              f"{arm['observer_audio_gap_us']/1000:.3f} ms Observer gap")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="locally built gate6_canonical_runtime with test-support")
@@ -101,7 +147,10 @@ def main():
         results = []
         for mode in ("broad", "selective"):
             results.append(measure(binary, folder, mode, env, source, binary_hash))
-    return 0 if all(results) else 1
+    if all(results):
+        summarize(folder)
+        return 0
+    return 1
 
 
 if __name__ == "__main__":
