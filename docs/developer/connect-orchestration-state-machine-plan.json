@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 68,
+  "revision": 69,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -188,7 +188,8 @@
         "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
         "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
         "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
-        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json"
+        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
+        "docs/developer/orchestration-readiness/committed-observer-publishing.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -485,7 +486,8 @@
       "status": "component-evidence-recorded",
       "evidence": [
         "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
-        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json"
+        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
+        "docs/developer/orchestration-readiness/committed-observer-publishing.json"
       ]
     },
     {
@@ -500,7 +502,8 @@
       "status": "component-evidence-recorded",
       "evidence": [
         "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
-        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json"
+        "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
+        "docs/developer/orchestration-readiness/committed-observer-publishing.json"
       ]
     },
     {
@@ -7510,7 +7513,8 @@
           "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
           "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
           "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
-          "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json"
+          "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
+          "docs/developer/orchestration-readiness/committed-observer-publishing.json"
         ],
         "review": null
       },
@@ -9103,7 +9107,7 @@
           "scripts/check-native-handoff-model-recovery.py"
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
-        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts. Reconnect three currently authorized participants in the original Session. Decode retained and incoming speakers at the opposite peer and both at the receive-only peer. Challenge the old sockets and replay the original while fresh audio flows. Request send/receive on the outgoing participant’s fresh Connection while the recorded handoff remains Unknown. Verify decoded outgoing-source audio at the retained caller while the incoming participant omits that subscription, then add the subscription and verify both receivers during original recovery and replay.",
+        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts. Reconnect three currently authorized participants in the original Session. Decode retained and incoming speakers at the opposite peer and both at the receive-only peer. Challenge the old sockets and replay the original while fresh audio flows. Request send/receive on the outgoing participant’s fresh Connection while the recorded handoff remains Unknown. Verify decoded outgoing-source audio at the retained caller while the incoming participant omits that subscription, then add the subscription and verify both receivers during original recovery and replay. Commit a signed Session role change for the outgoing participant while its original handoff is Unknown. Compare independently decoded audio on its already-active connection and a fresh send/receive connection. Use phase-specific source markers, ongoing duplex controls and signed replays of the original.",
         "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them. Verify the ordinary server selected the same live owner and retain a receipt from a build with test-support disabled.",
         "attempts": [
           {
@@ -9327,11 +9331,38 @@
             "evidence_reference": "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
             "observed": "The complete Mac native fixture passed 16/16 in 136.24 seconds. The outgoing participant B requested and negotiated send/receive on its fresh connection. The retained caller R decoded 21 distinct B markers while the incoming speaker D decoded zero before adding B. After D subscribed, R and D decoded 25 and 25 / 26 and 26 / 24 and 24 distinct B markers before, during and after replay, respectively. The original retained the physical Observer observation, durable Participant membership, revision 4, one confirmed effect, and zero additional physical switches. Old connections decoded zero fresh markers across 12 probes.",
             "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-committed-observer-1",
+            "outcome": "pass",
+            "source_identity": "8ab67af9a6546fb6ded397a6b51b6b9c844fc7f9",
+            "output_sha256": "b29dcf572ad3a5bbe749908f1148466e61e7607d6948410b7457d3029294ad00",
+            "evidence_reference": "docs/developer/orchestration-readiness/committed-observer-publishing.json",
+            "observed": "The focused signed case passed in 17.33 seconds. Before the signed Session update, the retained and incoming subscribers decoded 32 and 32 distinct outgoing markers. The Observer commit advanced Session topology from 8 to 9 at the same membership epoch. The retained and incoming subscribers decoded 0 and 0 distinct outgoing markers from 32 new submissions on the active connection. Neither decoded any of the final eight active submissions. Both decoded zero of 32 new submissions after send/receive was negotiated on a fresh connection. The Observer decoded 42 retained and 42 incoming markers while active, then 45 and 45 after reconnect. The other two peers continued exchanging audio in both phases. Signed replay returned the same Unknown original at revision 4 with one confirmed effect and zero additional switches.",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-committed-observer-2",
+            "outcome": "unexpected-failure",
+            "source_identity": "8ab67af9a6546fb6ded397a6b51b6b9c844fc7f9",
+            "output_sha256": "3eb5295acacc9cab3cbc64f973b6eadc7ac05e97fba8916cd99c3ba52002bb83",
+            "evidence_reference": "docs/developer/orchestration-readiness/committed-observer-publishing.json",
+            "observed": "The focused signed case failed its immediate publish-cut assertion in 17.59 seconds. Before the signed Session update, the retained and incoming subscribers decoded 32 and 32 distinct outgoing markers. The Observer commit advanced Session topology from 8 to 9 at the same membership epoch. The retained and incoming subscribers decoded 4 and 4 distinct outgoing markers from 32 new submissions on the active connection. The last new markers arrived 85 ms, 86 ms into the post-acknowledgment probe at these two subscribers. Neither decoded any of the final eight active submissions. Both decoded zero of 32 new submissions after send/receive was negotiated on a fresh connection. The Observer decoded 45 retained and 45 incoming markers while active, then 45 and 45 after reconnect. The other two peers continued exchanging audio in both phases. Signed replay returned the same Unknown original at revision 4 with one confirmed effect and zero additional switches.",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-committed-observer-3",
+            "outcome": "unexpected-failure",
+            "source_identity": "8ab67af9a6546fb6ded397a6b51b6b9c844fc7f9",
+            "output_sha256": "3901143037bfb14f1cc6b271dd165e013ca316a472e7b2daa3685bed0f693557",
+            "evidence_reference": "docs/developer/orchestration-readiness/committed-observer-publishing.json",
+            "observed": "The serial native suite finished with 16 passed and 1 failed in 163.33 seconds. Before the signed Session update, the retained and incoming subscribers decoded 32 and 32 distinct outgoing markers. The Observer commit advanced Session topology from 8 to 9 at the same membership epoch. The retained and incoming subscribers decoded 0 and 1 distinct outgoing markers from 32 new submissions on the active connection. The incoming subscriber decoded one new marker 63 ms into the post-acknowledgment probe. Neither decoded any of the final eight active submissions. Both decoded zero of 32 new submissions after send/receive was negotiated on a fresh connection. The Observer decoded 39 retained and 39 incoming markers while active, then 45 and 45 after reconnect. The other two peers continued exchanging audio in both phases. Signed replay returned the same Unknown original at revision 4 with one confirmed effect and zero additional switches.",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --test-threads=1 --nocapture"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Use a signed Session role change to make the outgoing participant an Observer while its original handoff is Unknown. Measure its audio at independent subscribers on its existing connection and after a fresh send/receive request. Check the original operation for an additional switch. G6-058 is paused.",
+        "next_action": "Repair the existing native publish route at the durable Observer commit. The control plane must fence the participant’s sending permission before acknowledging the change, and any new media grants must honor the committed role. Preserve listening and unrelated traffic. Repeat this signed immediate-publication check before qualifying the fix.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9770,7 +9801,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The Mac check for a committed Observer role is in progress. The previous check proved that the outgoing participant could publish while its durable Session role was still Participant. Results for publication after an acknowledged role change are pending.",
+  "implementation_status": "COS-05 found a delay in enforcing the outgoing participant’s signed Observer role on its active native connection. In the first Mac run neither subscriber heard a new marker after acknowledgment. In the repeat both heard four, with the last arriving at 85 and 86 ms. In the regression run only the incoming subscriber heard one, at 63 ms. After reconnecting with send/receive, the outgoing participant queued 32 fresh PCMU markers per run. Neither subscriber heard any of them across the three runs. The Observer heard both speakers throughout. The original handoff stayed Unknown at revision 4 with one confirmed effect and zero additional switches. The serial native suite finished with 16 passes and one failure on the active Observer check. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9811,7 +9842,7 @@
       "scope_by_phase": {
         "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
-        "COS-05 and COS-06": "Native PCMU handoff checks cover cancellation, stale readiness, three server-death boundaries, and exact-model recovery after the recorded switch. Both signed release directions and reopening after refusal are evidenced. The only reviewed predecessor pair has equivalent native handoff rules and shared Store schema 135. Fresh signed native PCMU reconnection now covers three participants on the Mac after a recorded switch and unfinished role projection. The outgoing participant explicitly negotiated receive-only. Its durable role remained Participant. Handoff roles after reconciliation, different transport and lifecycle profiles, and video retain separate qualification. A separate outgoing send/receive challenge established fresh publishing authority under the still-current durable Participant role. The captured Observer restriction applies to the old runtime lineage.",
+        "COS-05 and COS-06": "Native PCMU handoff checks cover cancellation, stale readiness, three server-death boundaries, and exact-model recovery after the recorded switch. Both signed release directions and reopening after refusal are evidenced. The only reviewed predecessor pair has equivalent native handoff rules and shared Store schema 135. Fresh signed native PCMU reconnection now covers three participants on the Mac after a recorded switch and unfinished role projection. The outgoing participant explicitly negotiated receive-only. Its durable role remained Participant. Handoff roles after reconciliation, different transport and lifecycle profiles, and video retain separate qualification. A separate outgoing send/receive challenge established fresh publishing authority under the still-current durable Participant role. The captured Observer restriction applies to the old runtime lineage. Signed Observer demotion can leave a short publishing window on an established native connection after acknowledgment. The fresh send/receive connection enforced the committed role in every check. Both subscribers and the Observer independently decoded the positive controls.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
