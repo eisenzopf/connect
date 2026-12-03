@@ -30,6 +30,8 @@ const RECORDED_CASE: &str =
     "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion";
 const RECONNECT_CASE: &str =
     "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart";
+const SENDRECV_CASE: &str =
+    "successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown";
 const RECORDED: &str = "applied-recorded-pending-completion";
 const PENDING: &str = "before-effect";
 const PUBLISHED: &str = "physical-cut-before-ledger";
@@ -37,7 +39,7 @@ const PUBLISHED: &str = "physical-cut-before-ledger";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AfterRestart {
     ProbeOldConnections,
-    Reconnect,
+    Reconnect(sdk::Direction),
 }
 
 pub(super) fn child_directory() -> Option<PathBuf> {
@@ -115,7 +117,7 @@ async fn run_worker(dir: PathBuf, point: &str, after_restart: AfterRestart) {
         "runtime_connections":h.successor.runtime_connection_ids(),
         "precut_projection":(point == RECORDED).then(|| applied::projection(&config.database,&h.next.from,&h.next.to)),
     });
-    if after_restart == AfterRestart::Reconnect {
+    if let AfterRestart::Reconnect(_) = after_restart {
         checkpoint["retained_client"] = json!(&h.fixture.retained);
         checkpoint["retained_pid"] = json!(&h.fixture.retained_pid);
     }
@@ -213,7 +215,7 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
     let dir = builder.tempdir().unwrap();
     let root = dir.path();
     let (model_recovery, writer) = model::Recovery::configure(point);
-    if after_restart == AfterRestart::Reconnect {
+    if let AfterRestart::Reconnect(_) = after_restart {
         assert_eq!(point, RECORDED);
         assert!(model_recovery == model::Recovery::SameBuild);
     }
@@ -223,7 +225,12 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
             match point {
                 PENDING => BEFORE_CASE,
                 PUBLISHED => AFTER_CASE,
-                RECORDED if after_restart == AfterRestart::Reconnect => RECONNECT_CASE,
+                RECORDED if after_restart == AfterRestart::Reconnect(sdk::Direction::Recvonly) => {
+                    RECONNECT_CASE
+                }
+                RECORDED if after_restart == AfterRestart::Reconnect(sdk::Direction::Sendrecv) => {
+                    SENDRECV_CASE
+                }
                 RECORDED => RECORDED_CASE,
                 _ => panic!("unknown interruption phase {point}"),
             },
@@ -273,9 +280,9 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
     let (restarted, mut receipt) =
         recovery::open(point, model_recovery, &config, &data, &ready).await;
     let after = d.probe(&b, 2, false).await;
-    if after_restart == AfterRestart::Reconnect {
+    if let AfterRestart::Reconnect(direction) = after_restart {
         let proof = reconnect_original::exercise(
-            root, &restarted, &config, &data, &ready, &receipt, &d, &b,
+            root, &restarted, &config, &data, &ready, &receipt, &d, &b, direction,
         )
         .await;
         receipt["reconnect"] = proof;
@@ -302,10 +309,15 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    if after_restart == AfterRestart::Reconnect {
-        println!("native-reconnect-receipt {receipt}");
-    } else {
-        println!("successive-interruption-receipt {receipt}");
+    match after_restart {
+        AfterRestart::ProbeOldConnections => println!("successive-interruption-receipt {receipt}"),
+        AfterRestart::Reconnect(sdk::Direction::Recvonly) => {
+            println!("native-reconnect-receipt {receipt}")
+        }
+        AfterRestart::Reconnect(sdk::Direction::Sendrecv) => {
+            println!("native-sendrecv-reconnect-receipt {receipt}")
+        }
+        AfterRestart::Reconnect(_) => unreachable!("unsupported outgoing reconnect direction"),
     }
 }
 
@@ -340,5 +352,10 @@ async fn co_r025_server_death_after_recorded_second_switch_before_completion() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_fresh_connections_resume_audio_after_recorded_switch_restart() {
-    run(RECORDED, AfterRestart::Reconnect).await;
+    run(RECORDED, AfterRestart::Reconnect(sdk::Direction::Recvonly)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown() {
+    run(RECORDED, AfterRestart::Reconnect(sdk::Direction::Sendrecv)).await;
 }

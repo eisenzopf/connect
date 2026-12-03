@@ -139,6 +139,21 @@ admission, confirmed effect, applied observation, revision and physical switch
 count before and after exact signed replay. The receipt line begins with
 `native-reconnect-receipt`.
 
+To test the outgoing participant’s publishing permission at this crash boundary,
+request send/receive on its fresh Connection. The signed case runs on the Mac.
+
+```sh
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown \
+  -- --exact --test-threads=1 --nocapture
+```
+
+Compare the role captured in the physical switch with the Session role stored at
+reconnect. Inspect the server-selected stream direction, the signed receiver
+subscriptions and the outgoing source markers decoded at each receiver. Exact
+replay must preserve the original operation and its physical switch count.
+The receipt line begins with `native-sendrecv-reconnect-receipt`.
+
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 
 **Measure the same events.** Freeze the three-party PCMU media workload plus four signed control-only members. For the participant-local byte oracle, reconcile seven signed barriers to per-recipient write completions, original signed frame lengths and measured UDP payload totals. Add whole-Session interest as a separate case. For media use source and generation identities to connect submission, relay and receiver decoding across the physical cut. Record control-ready-to-publication, SDK-to-publication, SDK-to-terminal, first decoded duplex, the continuing Observer gap and distinct markers. A playout claim requires a playout observation. The pilot’s slow application reader and a saturated transport writer exercise different boundaries.

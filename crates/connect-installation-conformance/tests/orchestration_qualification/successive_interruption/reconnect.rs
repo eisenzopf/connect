@@ -105,13 +105,19 @@ async fn open(
         rusqlite::params![old_id,id], |r| Ok((r.get(0)?,r.get(1)?))
     ).unwrap();
     assert_ne!(old_physical, fresh_physical);
+    let (role, presence): (String, String) = db.query_row(
+        "SELECT p.role,p.state FROM session_participants p JOIN connections c
+         ON c.session_id=p.session_id AND c.participant_id=p.participant_id AND c.membership_epoch=p.membership_epoch
+         WHERE c.id=?1", [&id], |row| Ok((row.get(0)?,row.get(1)?)),
+    ).unwrap();
+    assert_eq!(presence, "present");
     let stream = connection.stream_by_id(voice.parse().unwrap());
     let evidence = json!({
         "participant":participant, "identity":config.identity_id, "endpoint":connection_view.endpoint_id.as_str(),
         "membership_epoch":connection_view.membership_epoch, "device":config.device_id, "old_connection":old_id,
         "new_connection":id, "old_runtime_connection":old_physical, "new_runtime_connection":fresh_physical, "old_stream":format!("{old_id}-voice"), "new_stream":voice,
         "offer_operation":offer, "offer_record":record.as_str(), "generation":connection_view.generation,
-        "negotiated_direction":direction, "codec":binding.codec, "stream_local_id":binding.stream_local_id
+        "requested_direction":direction, "negotiated_direction":binding.direction, "current_session_role":role, "current_presence":presence, "codec":binding.codec, "stream_local_id":binding.stream_local_id
     });
     Peer {
         client,
@@ -121,13 +127,13 @@ async fn open(
     }
 }
 
-async fn subscribe(peer: &Peer, sources: &[&Peer]) -> Value {
+async fn subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> Value {
     let selector = |p: &Peer| StreamSelector::Stream(p.stream.id().clone());
     let selectors = NonEmpty {
         first: selector(sources[0]),
         rest: sources[1..].iter().map(|p| selector(p)).collect(),
     };
-    let id = format!("select-{}", peer.connection.id().as_str());
+    let id = operation;
     let revision = peer
         .connection
         .native_negotiation()
@@ -152,6 +158,7 @@ pub(super) async fn fresh_audio(
     root: &Path,
     server: &RunningCanonicalServer,
     data: &Value,
+    outgoing_direction: Direction,
     verify_original: impl Future<Output = Value>,
 ) -> (Value, Value) {
     let room = data["room"].as_str().unwrap();
@@ -178,7 +185,7 @@ pub(super) async fn fresh_audio(
         room,
         data["from"].as_str().unwrap(),
         "candidate",
-        Direction::Recvonly,
+        outgoing_direction,
         &database,
         epoch,
     )
@@ -194,12 +201,39 @@ pub(super) async fn fresh_audio(
     )
     .await;
     drop(database);
-    let subscriptions = [
-        subscribe(&r, &[&d]).await,
-        subscribe(&d, &[&r]).await,
-        subscribe(&b, &[&r, &d]).await,
+    let select = |p: &Peer| format!("select-{}", p.connection.id().as_str());
+    let retained_selection = match outgoing_direction {
+        Direction::Recvonly => subscribe(&r, &[&d], select(&r)).await,
+        Direction::Sendrecv => {
+            assert_eq!(b.evidence["current_session_role"], "participant");
+            subscribe(&r, &[&d, &b], select(&r)).await
+        }
+        _ => unreachable!("unsupported outgoing reconnect direction"),
+    };
+    let mut subscriptions = vec![
+        retained_selection,
+        subscribe(&d, &[&r], select(&d)).await,
+        subscribe(&b, &[&r, &d], select(&b)).await,
     ];
-    let (audio, original) = media::verify([&r.stream, &b.stream, &d.stream], verify_original).await;
+    // R already selects B. D initially selects R alone. Only this additional
+    // signed operation enables delivery of B's newly admitted Stream to D.
+    let select_outgoing_at_d = async {
+        if outgoing_direction == Direction::Sendrecv {
+            Some(subscribe(&d, &[&b], "add-outgoing-at-successor".into()).await)
+        } else {
+            None
+        }
+    };
+    let (audio, original, added) = media::verify(
+        [&r.stream, &b.stream, &d.stream],
+        outgoing_direction,
+        select_outgoing_at_d,
+        verify_original,
+    )
+    .await;
+    if let Some(receipt) = added {
+        subscriptions.push(receipt);
+    }
     let receipt = json!({"session":SID,"conversation":room,"previous_runtime":data["prior_runtime"],"fresh_runtime":epoch,
             "peers":[r.evidence,b.evidence,d.evidence],"subscriptions":subscriptions,"media":audio});
     for peer in [r, b, d] {
