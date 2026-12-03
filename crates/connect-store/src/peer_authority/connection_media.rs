@@ -658,8 +658,13 @@ fn facts_for_without_connection_dependency_in(
     .map_err(|e| native_view_error("owner", e))?;
     credential_refresh::require_epoch(store, c, origin)
         .map_err(|e| native_view_error("credential epoch", e))?;
-    if let Some(life) = handoff_lifetime::current_except(store, c, origin, own_unpublished_handoff)?
-    {
+    let handoff_use = match purpose {
+        ReadPurpose::Presence => handoff_lifetime::Use::Presence,
+        _ => handoff_lifetime::Use::Programme,
+    };
+    if let Some(life) = handoff_lifetime::current_except(
+        store, c, origin, own_unpublished_handoff, handoff_use,
+    )? {
         let (mut view, mut scopes, expiry) = match purpose {
             ReadPurpose::Media | ReadPurpose::InstalledPrivateMedia => {
                 returns::handoff_facts(store, c, origin)?

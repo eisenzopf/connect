@@ -168,11 +168,20 @@ fn transfer(
         .unwrap()
         .unwrap();
     let reservation = lease.session_owner_reservation().unwrap().clone();
-    let (attempt, read) = f
-        .store
-        .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || Ok(()))
-        .unwrap()
-        .unwrap();
+    // The same prepared lease can encounter a busy pre-entry writer while
+    // the physical-presence watcher refreshes its captured interval. Mirror the
+    // server's retry boundary: one deadline, one dispatch, one durable attempt.
+    let mut issued = 0;
+    let (attempt, read) = loop {
+        let turn = f.store.try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
+            issued += 1;
+            Ok(())
+        }).unwrap();
+        if let Some(started) = turn { break started; }
+        assert_eq!(issued, 0);
+        wait.pause().unwrap();
+    };
+    assert_eq!(issued, 1);
     drop(read);
     reservation.with_cut(|| (), |_| true).unwrap();
     let db = f.store.connection().unwrap();

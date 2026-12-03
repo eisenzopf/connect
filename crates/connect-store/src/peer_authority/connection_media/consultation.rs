@@ -246,13 +246,15 @@ impl NativeConsultationSelection {
         Ok(read)
     }
     pub(crate) fn read(&self, store: &Store) -> Result<NativeConsultationRead> {
-        store.try_native_consultation_scene_read(
+        let read = store.try_native_consultation_scene_read(
             &self.origin,
             &self.remote,
             &self.private,
             &self.outside,
             &self.outside_sip,
-        )
+        )?;
+        self.require_same_predecessor(read.predecessor())?;
+        Ok(read)
     }
 }
 impl NativeConsultationRead {

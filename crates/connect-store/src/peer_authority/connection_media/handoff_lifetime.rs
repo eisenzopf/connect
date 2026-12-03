@@ -4,6 +4,12 @@ mod lineage;
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Use {
+    Programme,
+    InstalledProgramme,
+    Presence,
+}
 pub(super) struct Current {
     pub record: String,
     pub pairs: BTreeSet<(String, String)>,
@@ -39,13 +45,14 @@ pub(super) fn current(
     c: &Connection,
     origin: &NativeMediaOrigin,
 ) -> Result<Option<Current>> {
-    current_except(store, c, origin, None)
+    current_except(store, c, origin, None, Use::Programme)
 }
 pub(super) fn current_except(
     store: &Store,
     c: &Connection,
     origin: &NativeMediaOrigin,
     own_unpublished: Option<&str>,
+    purpose: Use,
 ) -> Result<Option<Current>> {
     let ancestors = serde_json::to_string(&lineage::predecessors(
         store,
@@ -82,7 +89,7 @@ pub(super) fn current_except(
         &selected,
         &observed["participant_handoff"]["incoming_role"],
         result.is_some(),
-        false,
+        purpose,
     )?;
     Ok(Some(current))
 }
@@ -100,7 +107,7 @@ pub(super) fn validate_physical(
     selected: &serde_json::Value,
     incoming_role: &serde_json::Value,
     settled: bool,
-    installed: bool,
+    purpose: Use,
 ) -> Result<Current> {
     let connect_protocol::transitions::TransitionIntent::Handoff {
         source_participant,
@@ -128,7 +135,7 @@ pub(super) fn validate_physical(
         &request.conversation_id,
         AuthorityMode::Read,
     )?;
-    let mut expires_at = if installed {
+    let mut expires_at = if purpose == Use::InstalledProgramme {
         i64::MAX
     } else {
         crate::now() + 5
@@ -202,6 +209,9 @@ pub(super) fn validate_physical(
         // Historical candidate provenance stays private. A newly registered
         // consultation can consume precisely the predecessor named in its
         // sealed selection, and only for its old public speaker as new primary.
+        // A prepared successor's primary floor is a content boundary. Only the
+        // exact current physical lifetime may cross it; every programme still
+        // needs its own route grant and an unrelated floor still refuses.
         let other_floor: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
              WHERE f.connection_id=?1 AND f.operation_record_id IS NOT ?2 AND NOT EXISTS(
@@ -211,8 +221,22 @@ pub(super) fn validate_physical(
                    AND previous.state='completed' AND previous.session_id=?4
                    AND previous.intent_json->>'$.payload_extensions.consultation_record_id'=f.operation_record_id
                    AND previous.result_json->>'$.admitted_connection_ids[0]'=?1
-                   AND ?1=?5 AND f.is_candidate=1))",
-            params![&id, parent, store.runtime_epoch(), request.session_id, request.connection_id], |r| r.get(0),
+                   AND ?1=?5 AND f.is_candidate=1)
+               AND NOT (?6 AND f.is_candidate=0 AND EXISTS(
+                 SELECT 1 FROM native_consultation_attempts next
+                 JOIN operations consult ON consult.record_id=next.operation_record_id
+                 WHERE next.operation_record_id=f.operation_record_id AND next.runtime_epoch=?3
+                   AND consult.command_type='session.consult' AND consult.session_id=?4 AND consult.connection_id=?1
+                   AND next.selection_json->>'$.predecessor_handoff_record'=?7
+                   AND next.selection_json->>'$.remote.runtime_connection_id'=?8
+                   AND EXISTS(SELECT 1 FROM json_each(next.selection_json,'$.private') s
+                       WHERE s.value->>'connection_id'=?1 AND s.value->>'runtime_connection_id'=?9
+                         AND s.value->>'generation'=?10 AND s.value->>'participant_id'=?11
+                         AND s.value->>'membership_epoch'=?12))))",
+            params![&id, parent, store.runtime_epoch(), request.session_id, request.connection_id,
+                purpose == Use::Presence && settled && plan["handoff"]["incoming"].as_str() == Some(origin.runtime_connection_id()),
+                record, plan["handoff"]["retained"].as_str(), origin.runtime_connection_id(), origin.generation(),
+                origin.participant_id(), origin.membership_epoch()], |r| r.get(0),
         ).map_err(|_| Error::storage())?;
         if other_floor {
             return Err(Error::forbidden());

@@ -161,6 +161,28 @@ fn successive(remove_initiator: bool) {
     let plan = json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[primary,candidate],
         "receivers":{primary:[candidate],candidate:[primary],retained:[]},"activate_muted":candidate,
         "expected_receiver_revisions":{primary:revision(b),retained:revision(r),candidate:revision(&d)}});
+    // The ordinary offer custodian watches this exact Presence snapshot across
+    // proposal and activation. It never receives media authority from it.
+    let observer = Arc::new(second_owner_primary(&f));
+    let _observer_connections = observer.retain_packet_observers().unwrap();
+    let watch = observer
+        .try_register_native_connection_lifetime_snapshot(b.clone())
+        .unwrap();
+    let _watcher = observer.start_media_authorization_watcher().unwrap();
+    let observe = || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match watch.observe_original(b) {
+                Ok(true) => break,
+                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                other => panic!("original B lifetime was lost: {other:?}"),
+            }
+        }
+    };
+    observe();
+    assert_eq!(watch.observe_original(&d).unwrap_err().code, "forbidden");
     let lease = f
         .store
         .prepare_native_consultation(read, plan.clone())
@@ -178,12 +200,18 @@ fn successive(remove_initiator: bool) {
         "forbidden"
     );
     drop(db);
+    assert!(f
+        .store
+        .try_native_connection_current(b)
+        .expect("preparing C2 must preserve B's original physical lifetime"));
+    observe();
+    assert!(f.store.try_native_media_read(b, Some(a)).is_err());
     let mut rival = next;
     rival.operation_id = "competing-private".into();
     assert!(f.store.admit_transition_command(&f.keys[2], rival).is_err());
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
-    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+
     let seal = f
         .store
         .seal_native_private_consultation(&attempt, &read)
@@ -236,6 +264,8 @@ fn successive(remove_initiator: bool) {
         .complete_native_consultation(&receipt)
         .unwrap()
         .unwrap();
+    assert!(f.store.try_native_connection_current(b).unwrap());
+    observe();
     if remove_initiator {
         let owner = enroll(
             &f,
@@ -273,6 +303,22 @@ fn successive(remove_initiator: bool) {
                 .code,
             "forbidden"
         );
+        let held = f.controlled_conversation_writer(2);
+        f.store.connection_with_authority(&held).unwrap().execute(
+            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1 AND generation=?2",
+            params![b.connection_id(),b.generation()]).unwrap();
+        drop(held);
+        assert!(f.store.try_native_connection_current(b).is_err());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match watch.observe_original(b) {
+                Err(e) if e.code == "forbidden" => break,
+                Err(e) if e.code == "authority-busy" && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                value => panic!("retired B retained Presence custody: {value:?}"),
+            }
+        }
         return;
     }
     let (new_owner, _, second_command) = transfer(
@@ -282,6 +328,9 @@ fn successive(remove_initiator: bool) {
         2,
     );
     assert!(new_owner.published());
+    observe();
+    assert!(f.store.try_native_connection_current(&d).unwrap());
+    assert!(f.store.try_native_connection_current(r).unwrap());
     assert!(old
         .with_cut(|| panic!("superseded original re-published"), |_: &()| true)
         .is_err());

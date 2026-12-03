@@ -203,7 +203,7 @@ impl HandoffSeal {
             &self.selection,
             &self.plan["handoff"]["incoming_role"],
             settled,
-            true,
+            handoff_lifetime::Use::InstalledProgramme,
         )?;
         let (view, mut scopes, expiry) = returns::handoff_facts(store, c, origin)?;
         let mut view = Self::public_projection(&view);
