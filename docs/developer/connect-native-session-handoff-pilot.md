@@ -1,6 +1,6 @@
 # One signed native Session handoff
 
-**December 2, 2026 · Registered before the live run.** The adoption question is whether a Rust projection of the affected routes can remove repeated Store work while preserving one real handoff, its permissions and its audible result. All six preflight Store and measurement controls passed locally. The single live trial is pending.
+**December 2, 2026 · One live trial completed.** The signed native handoff passed its role, decoded audio, original effect and recovery checks. Required media evidence matched the command **128.912 ms** before actual publication. That was under 500 ms and above the 25 ms warm target. The physical switch took **1.136 ms with zero SQL**. The full ready-to-publication window included **3,880 Store statement events** across traced threads. Continue the bounded prototype and keep production adoption open. [Live results](#results) · [Sanitized machine-readable evidence](orchestration-readiness/native-session-handoff-pilot.json)
 
 [Runtime proposal and worked examples](connect-session-runtime-proposal.md#statechart-review-and-worked-operations) · [Local HTML](connect-native-session-handoff-pilot.html) · [COS-03 verification](cos-03-progress.md)
 
@@ -26,7 +26,7 @@ The opt-in path reuses a validated scene when the original begins. A single comm
 
 [Historical Store and live census](orchestration-readiness/session-runtime-live-sql-census.json) · [Existing signed SDK cohort](https://github.com/eisenzopf/connect/blob/3121332f13099e20d60530764a5ace5fcc761593/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/sdk_movements.rs#L526)
 
-## Live verification criteria
+## Verification criteria registered before the live trial
 
 1. **Identity and authority.** The original completes once and can be recovered through the public SDK with the same identity. Check the retained endpoint, incoming role and Observer disposition. Preserve isolation of private consultation and prevent the Observer from publishing after the cut.
 2. **Decoded audio.** Mark each source and sequence, decode at the actual receivers and verify required private and public directions. A receiver observation before the first physical entry proves it preceded any attempt to switch. A marker submitted after confirmed publication proves it belongs to the new audience. Classify in-flight packets between those facts separately. Report distinct observations, duplicates, unexpected audiences, last/first samples around the cut and interarrival gaps. A missing required leg or observed audience violation fails the functional trial. Report sampling limits and unresolved gaps explicitly.
@@ -36,6 +36,36 @@ The opt-in path reuses a validated scene when the original begins. A single comm
 
 ## Results
 
-The one signed live result will be recorded here under its original run identity. The full matrix remains paused pending separate owner approval.
+**One signed Session/Observe handoff passed.** The run started at 8:15:05 p.m. Pacific on December 2 on source `b063dc7a`. The 33.35 s fixture included setup, observation and cleanup. The SDK recovered the same original receipt using a fresh client. There was one original effect attempt, one rvoip publication and one terminal SDK result. The ingress marker fired twice because the fixture deliberately replayed the same command after completion. The role change stayed scoped to the Session and the outgoing speaker became a receive-only Observer. [Fixture and replay](https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs#L1191)
+
+| Observed interval | Elapsed | Statement events across all traced Store threads |
+| --- | --- | --- |
+| Signed ingress to Core matching current duplex readiness | 56.078 ms | 1,900 |
+| Signed ingress to physical publication | 184.990 ms | 5,780 |
+| Command-bound readiness to physical publication | **128.912 ms** | **3,880** |
+| Adapter prepared to physical publication | 34.773 ms | 800 |
+| Durable Begin recorded to physical publication | 11.412 ms | 177 |
+| First entry into the physical cut to confirmed publication | **1.136 ms** | **0** |
+| Physical publication to durable receipt | 72.406 ms | 2,222 |
+| SDK submission to terminal SDK result | 345.196 ms | 9,925 |
+| SDK submission to original receipt recovered by the fresh client | 1,845.551 ms | 12,615 |
+
+The calibrated trace observed two writer registrations, 20 reader registrations and 22 positive connection checks. Interval counts include other runtime threads, signed status reads, transaction boundaries and nested SQL events. They do not attribute every statement to the physical cut. The six pure Rust edge decisions together took 0.165 ms and executed zero SQL in their own measured scopes. The synchronous rvoip call itself took 1.129 ms with zero SQL. The 1.136 ms publication interval also recorded zero across every traced Store thread. Recovery timing includes fixture observation and client setup. Intervals overlap and should not be added.
+
+**Decoded audio and audience.** Each of three sources submitted 75 synthetic marker quanta on a 20 ms schedule. Before the first physical entry, the incoming and outgoing endpoints each decoded 34 distinct private markers from the other. After confirmed publication, the retained caller and new speaker decoded 39 distinct newly submitted markers from each other in each direction. The Observer also decoded 39 newly submitted markers from each authorized source. The trace found zero identified audience violations, zero duplicates and zero public-only markers before first entry. A later independent probe after the planning grant expired delivered 97 of 100 retained-source marker frames to each allowed receiver. [Marker and audience oracle](https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_audio.rs)
+
+| Receiver observation | Measured result |
+| --- | --- |
+| Continuing incoming speaker → outgoing Observer | 73 distinct markers from 75 submitted. Interarrival across publication was 31.471 ms. Maximum distinct interarrival anywhere on this leg was 54.133 ms. |
+| Source change at the incoming endpoint | 37.104 ms from its last private outgoing-speaker marker to its first public retained-caller marker. |
+| First decoded public audio after publication | Retained → incoming in 28.365 ms. Incoming → retained in 28.437 ms. |
+
+The retained caller was on hold during the private consultation, so the trial observes the creation of the public duplex path. The continuing incoming-to-Observer leg supplies the cross-publication continuity measurement. Two received datagrams had no identifiable marker and remain unclassified. Data already in flight, or sent during the interval between first physical entry and confirmed publication, can make attribution ambiguous. This is a measurement at decoding receivers. Audible continuity for every sample and behavior under loss still require evidence.
+
+**Decision for owner review.** Keep the original-bound Rust projection behind the pilot entry. Equivalent Prepare work stayed flat, Begin fell 74.2%, and route staging fell 58.3% in the matched controls. The full ready handoff missed the 25 ms target and recorded SQL. This sample cannot establish a p99, signed end-to-end speedup, or carrier capacity.
+
+Of the 128.912 ms after readiness, **94.139 ms (73%) elapsed before the adapter was prepared**. The scoped measurements identify original reservation at 41.824 ms with 1,197 statement events, physical-fact capture at 28.369 ms with 665, and scene planning at 41.402 ms with 1,131. Scene planning straddles the readiness marker. These scopes and process intervals measure different boundaries. The next proposed change is to share one immutable, generation-bound Session projection across preparation, reservation and physical-fact capture. Preserve current authorization, revocation, expiry, cancellation and the same durable original attempt. Repeat the same signed comparison only on owner authorization. The full Gate 6 matrix remains paused.
+
+[Sanitized timing, SQL and media evidence](orchestration-readiness/native-session-handoff-pilot.json) · [Product revision](https://github.com/eisenzopf/connect/commit/b063dc7a5f899dd86d9cc430320a279ebf820468). The private live log has SHA-256 `56f803ce596c266f40676c80f1296a5b21e147752f0d7e7fb11ddf82a926aa2a`. The tracked evidence file has SHA-256 `3fd78d9f2c2e18347ae6b9ad788e330eb32f68cf6c12110cbccad4759e504a3b`.
 
 The six-control receipt has SHA-256 `c82c25f3f3c5d279832d66f37bf3a75aa9cdf2691dc061d262ba35b78077df75`. The earlier two-control receipt has SHA-256 `c4bb6210eb54c5954c128dea0a9d4b0b7c67d467289c9789a8cffc395b90fb97`. The independent SQL calibration receipt has SHA-256 `5792353147a73199e2ed56f986158d51e20f34e5b57b95c3dcb22f121bf2e191`. [Begin controls](https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-store/src/connection_control/tests/handoff_custody/final_admission.rs#L160) · [Route controls](https://github.com/eisenzopf/connect/blob/b063dc7a5f899dd86d9cc430320a279ebf820468/crates/connect-store/src/connection_control/tests/handoff_custody/installed_routes.rs#L386)

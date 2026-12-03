@@ -4,6 +4,8 @@
 
 [One signed native handoff pilot](connect-native-session-handoff-pilot.md) · [Offline pilot report](connect-native-session-handoff-pilot.html) · [What is shared and what stays local](#how-a-change-reaches-participants) · [Walk through four Connect operations](#statechart-review-and-worked-operations) · [Current COS-03 verification](cos-03-progress.md) · [Governing orchestration plan](connect-orchestration-state-machine-plan.html#COS-03)
 
+The single signed native pilot passed its functional checks. Core matched current duplex readiness 128.912 ms before publication. The physical switch consumed 1.136 ms and executed zero SQL. Other work during the full ready-to-publication interval accounted for 3,880 Store statement events across traced threads. The 25 ms warm target remains open. [Signed pilot results](connect-native-session-handoff-pilot.md#results) · [Local results](connect-native-session-handoff-pilot.html#results)
+
 ## What the measurements say
 
 Eight successful local Store fixtures exercised original lookup, planning, the physical-outcome interface, and completion. Across the four combinations of Session or Conversation scope and Observe or Leave, the average was **5,255.5 top-level SQL reads, 36.5 data-changing statements and 18 commits per handoff**. The read range was 5,163–5,348. Prepare averaged 1,025.5 reads and Begin averaged 1,097. These are executed statements. The fixtures used three native connections and a controlled physical outcome. Client polling, SQLite trigger work, and media traffic are excluded from these counts. They establish the cost of this Store path, not a carrier-wide average. [Statement census and method](cos-03-progress.md#measured-store-statement-counts)
