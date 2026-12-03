@@ -8,14 +8,7 @@ is generated from the existing
 [task and verification ledger](connect-orchestration-state-machine-plan.json).
 Do not create another independently edited status tracker.
 
-The design is proposed implementation policy under the approved Connect UCTP v2
-contract. Documentation preparation does not authorize product implementation,
-product tests, provider calls or the full matrix. Dependent implementation must
-complete the exact VC-D03, VC-D04 and VC-D08 specifications and the COS-01 coverage
-review. Their recommended directions were approved by the owner on December 2,
-2026 in [Decision 018](../decisions/018-orchestration-handoff-and-file-contracts.md);
-do not ask for the same strategy approval again. Existing
-owner-assigned tasks remain assigned; this document does not start agents.
+The Connect UCTP v2 contract governs the server and SDK. COS-01 records completed specifications for VC-D03, VC-D04 and VC-D08. COS-02 and COS-03 carry scoped local component evidence. The chosen handoff strategy now has six prospective work packets for production integration and qualification. Each packet retains its assigned owner, independent reviewer and evidence boundary. [Decision 018](../decisions/018-orchestration-handoff-and-file-contracts.md) · [Selected handoff packets](connect-orchestration-verification.html#handoff-strategy-verification)
 
 ## What is tracked
 
@@ -29,11 +22,7 @@ owner-assigned tasks remain assigned; this document does not start agents.
 
 Each requirement names its design section, contract sources, responsible
 boundary, task/proof IDs, owner, independent reviewer, test expectations,
-production bindings, evidence and decision dependencies. Normative leaf-clause
-inventory is still COS-01 work: the existing 207 UCTP clauses and 67 envelope
-families have not all been assigned production bindings by this documentation
-change. Section mapping is a review aid, not a proof that prose is semantically
-complete. An independent reviewer must split compound obligations or add missing
+production bindings, evidence and decision dependencies. The COS-01 inventory preserves the 207 UCTP clause IDs and documents their reviewed scope. Production bindings and receipts remain per-requirement work. An independent reviewer must split compound obligations or add missing
 rows before accepting coverage. Never silently renumber existing IDs.
 
 ## Local documentation checks
@@ -63,7 +52,7 @@ python3 scripts/check-orchestration-verification.py --ready
 ```
 
 This is a readiness assertion, not a test runner. It intentionally fails now:
-implementation, integrated evidence, contract decisions and independent reviews
+integrated production evidence, independent reviews and gate impact decisions
 are pending. Even a future successful readiness check does not authorize a
 matrix run, waive gate criteria or establish carrier qualification.
 
@@ -77,6 +66,31 @@ verification; task dependencies must not wait for downstream integration evidenc
 that cannot exist until those dependencies are implemented. Detailed task outputs
 and verification methods are in the generated dashboard. No packet is started by
 this documentation change.
+
+## Verifying the selected handoff strategy
+
+The selected design gives one Rust owner authority over each live Session, keeps SQLite as the durable ledger, and sends asynchronous revision hints to authorized subscribers whose view changed. The six work packets below refine the existing 126 planned proof cases. Each packet’s fixture, positive observation, intended causal failure, restored result and promotion condition appear in the generated dashboard. [Strategy](connect-session-runtime-proposal.html#selected-handoff-strategy) · [Assigned verification packets](connect-orchestration-verification.html#handoff-strategy-verification) · [Original proof selectors](orchestration-readiness/planned-proofs.json)
+
+| Packet | Review question |
+| --- | --- |
+| [COS-04](connect-orchestration-verification.html#packet-COS-04-session-authority-fence) | Does revocation withdraw exactly the affected generation while unrelated established media continues under control and Store contention? |
+| [COS-05](connect-orchestration-verification.html#packet-COS-05-rust-session-handoff) | Does the signed public handoff select exactly once and recover the same original through uncertainty? |
+| [COS-07A](connect-orchestration-verification.html#packet-COS-07A-media-continuity) | Which generation is audible or visible before, during and after selection, and where does a measured gap first appear? |
+| [COS-08](connect-orchestration-verification.html#packet-COS-08-selective-session-views) | Who receives each signed revision hint for their authorized local or whole-Session interest, and how does a slow or reconnected reader converge? |
+| [COS-09](connect-orchestration-verification.html#packet-COS-09-runtime-comparison) | Do matched, repeated observations meet the pre-agreed continuity and control criteria? |
+| [COS-10](connect-orchestration-verification.html#packet-COS-10-runtime-rollout) | Can the deployment advance, stop or roll back safely, and which scopes have measured qualification? |
+
+**Before execution.** The coordinator pins the source, dependencies, server/SDK build, statechart, signing profile, artifact identities, exact selectors, cohort schedule, sample size, fault timing and expected assertion IDs. Use the proposed selectors in the proof inventory until real production bindings exist. For example, the prospective held-signaling positive has selector `co_r025_p` under `crates/connect-server/tests/orchestration_qualification.rs`. Once that target and its normal-build server are wired, its planned invocation is:
+
+```sh
+cargo test --offline --locked -p connect-server --test orchestration_qualification co_r025_p -- --exact
+```
+
+Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
+
+**Measure the same events.** Freeze the three-party PCMU media workload plus four signed control-only members. For the participant-local byte oracle, reconcile seven signed barriers to per-recipient write completions, original signed frame lengths and measured UDP payload totals. Add whole-Session interest as a separate case. For media use source and generation identities to connect submission, relay and receiver decoding across the physical cut. Record control-ready-to-publication, SDK-to-publication, SDK-to-terminal, first decoded duplex, the continuing Observer gap and distinct markers. A playout claim requires a playout observation. The pilot’s slow application reader and a saturated transport writer exercise different boundaries.
+
+**Promotion decision.** Compare the agreed configurations serially on the Mac using balanced order and independent Session state. Have the owner and reviewer freeze a continuity tolerance, estimator, confidence rule, workload and stopping rule before results are visible. A missing receipt, an unexplained widening outside that tolerance, or an inconclusive comparison keeps default rollout open. Preserve every attempt in the existing ledger. Scope 100,000 resident Sessions, active media, carrier failover and G6-058 separately. The full matrix requires explicit owner approval. [Matched pilot results](connect-native-session-handoff-pilot.html#selective-delivery-results) · [Capacity proposal](connect-session-runtime-proposal.html#latency-and-capacity-proposal)
 
 ## Advancement rules
 
@@ -197,11 +211,7 @@ No merge or release is implied. Future implementation and test authorization
 must follow the current owner instruction, with the full matrix separately
 approved.
 
-Decision status and specification status are separate: `approved` records the owner
-choice and its `approval_reference`; `specification_status` remains `pending-cos-01`
-until the exact contract is written. Marking it `complete` requires a repository
-`specification_reference` and an accepted independent `specification_review` naming
-its author, reviewer and review date. Neither milestone supplies runtime evidence.
+The ledger records the owner’s decision and the independent review of its specification separately. VC-D03, VC-D04 and VC-D08 each have an approved decision, a complete specification, a repository reference and a named reviewer. Runtime qualification requires implementation evidence for each obligation.
 
 
 ## Contract investigation and detailed implementation
@@ -221,4 +231,4 @@ Use `--source /absolute/path/to/audited-worktree` on the audit checker to rechec
 
 ## Starting the implementation
 
-Use the [reviewed implementation entry](connect-orchestration-readiness.html) for COS-02. The [entry package](orchestration-readiness/README.md) contains source reconciliation, the executable design model, profile defaults, writer policy and the original gate porting scopes. The start checker validates design inputs. The separate product readiness check continues to require observed product evidence.
+The [reviewed implementation entry](connect-orchestration-readiness.html) records the original COS-02 start conditions. The [selected handoff packets](connect-orchestration-verification.html#handoff-strategy-verification) show the subsequent work and its verification criteria. The [entry package](orchestration-readiness/README.md) contains source reconciliation, the executable design model, profile defaults, writer policy and the original gate porting scopes. The start checker validates design inputs. The separate product readiness check continues to require observed product evidence.

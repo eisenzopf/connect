@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="440" height="967" viewBox="0 0 440 967" role="img" aria-labelledby="planes-title planes-desc">
   <title id="planes-title">Connect control and media planes</title>
-  <desc id="planes-desc">Business workflows remain in the application. Connect SDKs use signed UCTP version 2 with the connect/2 profile or the HTTP facade through the same command router. The Conversation control owner decides state changes. Journal and effect workers execute asynchronously. Control publishes or revokes exact route generations, and independent Core media reports outcomes. Media packets flow from source through Core forwarding or mixing to the receiver under installed routes, with no per-packet control or SQL call. Adapters handle SIP and RTP, WebRTC, Native QUIC and WebTransport, and the WebSocket control plus WebRTC media profile.</desc>
+  <desc id="planes-desc">Business workflows remain in the application. Connect SDKs use signed UCTP version 2 with the connect/2 profile or the HTTP facade through the same command router. The Conversation owner controls shared policy. A Rust Session owner decides live topology changes. Journal and effect workers execute asynchronously. Control publishes or revokes exact route generations, and independent Core media reports outcomes. Media packets flow from source through Core forwarding or mixing to the receiver under installed routes, with no per-packet control or SQL call. Adapters handle SIP and RTP, WebRTC, Native QUIC and WebTransport, and the WebSocket control plus WebRTC media profile.</desc>
   <defs>
     <style>
       svg { font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; color-scheme: light dark }
@@ -55,8 +55,8 @@
   <rect class="control" x="24" y="344" width="392" height="202" rx="14"/>
   <text class="blue" x="42" y="371" font-size="16" font-weight="700">CONTROL PLANE</text>
   <rect class="card" x="40" y="382" width="360" height="64" rx="10"/>
-  <text class="ink" x="56" y="409" font-size="20" font-weight="700">Conversation control owner</text>
-  <text class="detail" x="56" y="433" font-size="17">Decides authorized state changes</text>
+  <text class="ink" x="56" y="409" font-size="20" font-weight="700">Conversation and Session owners</text>
+  <text class="detail" x="56" y="433" font-size="17">Shared policy and live Session state</text>
   <path class="command" d="M220 446V462" marker-end="url(#command-arrow)" aria-hidden="true"/>
   <rect class="card" x="40" y="466" width="360" height="64" rx="10"/>
   <text class="ink" x="56" y="493" font-size="20" font-weight="700">Journal and effect workers</text>

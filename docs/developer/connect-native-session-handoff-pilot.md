@@ -1,6 +1,6 @@
 # One signed native Session handoff
 
-**Selective delivery on the Mac Studio.** Seven recipients fell to three with 57.1% fewer signed update bytes. [Measurements by participant and decoded audio](#selective-delivery-results)
+**Selective delivery on the Mac Studio.** Seven recipients fell to three with 57.1% fewer signed update bytes. [Measurements by participant and decoded audio](#selective-delivery-results) · [Selected implementation strategy](connect-session-runtime-proposal.md#selected-handoff-strategy) · [Assigned verification packets](connect-orchestration-verification.html#handoff-strategy-verification)
 
 **December 2, 2026 · The Rust-owned Session and the SQLite control both passed.** Reservation fell from 1,109 to 12 top-level SQL statements. SDK submission to publication fell from 279.122 to 62.721 ms. The continuing audio leg had a longer gap in the Rust run. [Paired comparison and adoption recommendation](#rust-owned-session-comparison)
 

@@ -49,6 +49,11 @@ class VerificationChecks(unittest.TestCase):
     def setUp(self):
         self.data = copy.deepcopy(self.base)
 
+    def test_strategy_index_cannot_omit_a_planned_proof_packet(self):
+        self.data['runtime_strategy']['work_packet_ids'].pop()
+        self.assertIn('Runtime strategy index must list the six assigned handoff verification packets',
+                      self.errors())
+
     def errors(self):
         return checker.validate(self.root, self.data)
 
@@ -99,6 +104,31 @@ class VerificationChecks(unittest.TestCase):
         self.assertIn('id="results-' + packet['id'] + '"', page)
         self.assertIn('intended-failure</strong> · original &lt;scope&gt; held', page)
         self.assertNotIn('original <scope> held', page)
+
+    def test_strategy_packet_requires_both_existing_case_ids_for_every_obligation(self):
+        packets = self.data['delivery_loop']['work_packets']
+        sample = next(packet for packet in packets if packet['id'] in checker.HANDOFF_PACKETS)
+        sample['strategy_verification']['case_ids'].pop()
+        self.assert_rejected('map its exact positive and counterexample cases')
+
+    def test_strategy_packet_requires_real_proof_and_restoration_plan(self):
+        packets = self.data['delivery_loop']['work_packets']
+        sample = next(packet for packet in packets if packet['id'] in checker.HANDOFF_PACKETS)
+        sample['strategy_verification']['proof_ids'] = ['COS-UNDEFINED']
+        sample['strategy_verification']['restored'] = ''
+        self.assert_rejected('Unknown or duplicate handoff proof')
+        self.assert_rejected('Missing handoff verification instruction restored')
+
+    def test_dashboard_displays_strategy_verification_without_reporting_a_pass(self):
+        packets = self.data['delivery_loop']['work_packets']
+        sample = next(packet for packet in packets if packet['id'] in checker.HANDOFF_PACKETS)
+        sample['strategy_verification']['counterexample'] = 'Hold <control> until release'
+        section = checker.render_handoff_packets([sample])
+        self.assertIn('packet-' + sample['id'], section)
+        self.assertIn(sample['strategy_verification']['case_ids'][0], section)
+        self.assertIn('Hold &lt;control&gt; until release', section)
+        self.assertNotIn('Hold <control> until release', section)
+        self.assertIn('Restored positive', section)
 
     def test_complete_synthetic_provenance_is_structurally_accepted(self):
         self.seed_verified_fixture()

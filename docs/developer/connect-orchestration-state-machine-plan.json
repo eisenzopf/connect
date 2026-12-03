@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 22,
+  "revision": 23,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "ceedadc3d11926ead513f5755b2030abf5d3a15b6fcfa44e0b618567cacac901",
+  "html_sha256": "b21d7c580dca9d986da7f686fbefe16d4fa66cf459c1f82fc3f4c713f5d70411",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -21,9 +21,9 @@
   "decisions": {
     "authoring": "Versioned modular YAML statecharts with one root manifest",
     "engine": "Typed deterministic Rust reducer with no I/O",
-    "control_ownership": "One bounded Conversation owner; Session-specific effects outside decision turns",
+    "control_ownership": "A Conversation owner serializes changes to shared membership and role defaults. A Rust Session owner decides live topology at the affected tenant/Session/incarnation. One original coordinates any cross-scope transition and its required revisions.",
     "physical_ownership": "Core is sole route publication owner; exact receiver proves decoding/presentation",
-    "journal": "Existing Store intent/effect/receipt contract, including explicit ephemeral mode",
+    "journal": "SQLite records durable acceptance, quota reservation, effect attempts, settlement and recoverable receipts. The first rollout uses the existing schema and storage-profile promises.",
     "media": "Installed bindings and exact local security fences; no orchestration/SQL/signaling wait per packet",
     "migration": "One owner for all overlapping mutations; no dual writers",
     "overlap": "Bounded explicitly authorized old receive-only drain, distinct from Observe; public send ownership changes once",
@@ -45,7 +45,9 @@
       ],
       "reference": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
       "scope": "Approved strategy with independent local implementation specification review. See implementation_entry."
-    }
+    },
+    "view_delivery": "After a committed visible change, send bounded revision hints keyed by the subscriber’s authorized view and membership epoch. A local role/routes interest and a whole-Session topology interest select different recipients. Authorized snapshot and durable cursor recovery survive dropped hints.",
+    "rollout": "Choose Rust live Session ownership and selective participant-local delivery for the planned native Session/Observe slice. Enable by qualified profile after matched decoded Observer continuity, independent review of normal-build integration, and a fenced rollback rehearsal."
   },
   "progress": {
     "tasks": 10,
@@ -833,19 +835,19 @@
     },
     {
       "path": "connect-orchestration-delivery-loop.html",
-      "sha256": "2704f2fec0c5aad12b63febe2508d724f6be47aa27ee088af45c68c9e72f752e"
+      "sha256": "0f29162847a5ff97a867341daa314ba3acef3559384b7064a7137ca2af1802c3"
     },
     {
       "path": "connect-orchestration-implementation-details.html",
-      "sha256": "60ad7b15b113d932351bc03d82bb739e350ddd2255380d824453aa917cb08179"
+      "sha256": "a095e6a17426c259069fbc968f0d86ab6101c0594656e1e82a5723dc35ca78c9"
     },
     {
       "path": "connect-orchestration-implementation-details.json",
-      "sha256": "b59bb1ea3ba251005a94e3a891c44bef3b4ec0b727c63dbcbbc96d1a81392bc3"
+      "sha256": "d001ab203f3d1fee46fe6b22b08c30d4be1a219c426dc47b11133f40fd7790fd"
     },
     {
       "path": "connect-orchestration-readiness.html",
-      "sha256": "d52392f86eda597104b0a0bf5c1146072db85029e13a07f7313397ca36ab4c53"
+      "sha256": "b51080f87f8ff21ae067f37cd5fba330a54d2000ba538c4a7fddb1513ecfdd24"
     },
     {
       "path": "connect-uctp-conformance-audit.json",
@@ -853,7 +855,7 @@
     },
     {
       "path": "connect-voip3-uctp-design.html",
-      "sha256": "eba18a416ea50ca2f1427d2d5a06463691e77bb2edb898f19cb0d19b9f6dc304"
+      "sha256": "e9a0b7d7dc1611c47bbce612c3143353ff3d39f2ca75e073cd16e4da54e78430"
     },
     {
       "path": "diagrams/connect-message-file-lifecycle.svg",
@@ -865,7 +867,7 @@
     },
     {
       "path": "diagrams/connect-voip3-control-media.svg",
-      "sha256": "6840bc8dc47e291f8147c57b75721e7290e9b7be51851d0eacf9e0071b467bbe"
+      "sha256": "8e32c3a448c51895b5f2e4357c76e73cc5773b08c9756be58db9faa1ede17bec"
     },
     {
       "path": "diagrams/connect-voip3-lifecycles.svg",
@@ -877,7 +879,7 @@
     },
     {
       "path": "orchestration-readiness/README.md",
-      "sha256": "21d0261f35c5e96646d17f19c34ef9649a2ce7627883289257af14df1a1bd875"
+      "sha256": "9406e38d1e633afd62fcbc577b339167092fb1f04c8971dc413c15e522e51545"
     },
     {
       "path": "orchestration-readiness/contract-bindings.json",
@@ -893,7 +895,7 @@
     },
     {
       "path": "orchestration-readiness/model-guide.md",
-      "sha256": "efa7b3574b70bf2c42e9c6f3e9bf76a2ea4f403801e94173fe6f0dac9f01678a"
+      "sha256": "89f49ecb57a17c1ec407ea713f31ab75320440b2d7cc4f457b930447ca53b753"
     },
     {
       "path": "orchestration-readiness/model-traces.json",
@@ -926,6 +928,22 @@
     {
       "path": "orchestration-readiness/writer-rules.json",
       "sha256": "7c2f34d2de5756e167e5cc555d99cd1a8b8d440df403351e4ad95d3d3e8bbffd"
+    },
+    {
+      "path": "connect-session-runtime-proposal.md",
+      "sha256": "79ed5ca6825a0162f57d1c63bad1b946cbd1e91b996423a8f4d9cc74e412cc09"
+    },
+    {
+      "path": "connect-session-runtime-proposal.html",
+      "sha256": "447a151a80e3b8fd46faf1c8140b2681123340825e796808773e72034f0c67b1"
+    },
+    {
+      "path": "orchestration-readiness/native-session-owner-comparison.json",
+      "sha256": "18527f00c9641581d47fe30d29c34777254d28642d191049ed58439e6e530d33"
+    },
+    {
+      "path": "orchestration-readiness/native-selective-update-comparison.json",
+      "sha256": "837203ce8950856f64825b15e3f777520df1af6cc0588067f221f8044a95a44f"
     }
   ],
   "contract_coverage_design": {
@@ -1909,19 +1927,21 @@
       },
       {
         "id": "CO-R024",
-        "title": "Short decisions per Conversation, no global serialization",
+        "title": "Short decisions scoped to Conversation policy and live Session topology",
         "design_section": "architecture",
         "contract_refs": [
           "contracts/connect-uctp.md"
         ],
         "tasks": [
-          "COS-03"
+          "COS-03",
+          "COS-04",
+          "COS-05"
         ],
         "proof_ids": [
           "COS-T02",
           "VC-P02"
         ],
-        "enforcement_boundary": "Conversation owner/executor",
+        "enforcement_boundary": "Conversation policy owner, Rust Session owner and bounded executor",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "status": "specified",
@@ -3447,7 +3467,7 @@
     "section_coverage": [
       {
         "section": "orchestration-strategy",
-        "sha256": "5176f8754b47f3abc693ef0ea9f148058a3112fd000085404cd16d6a133cea14",
+        "sha256": "72956f9389f062e70688546507edfed354d843829ec6d53f8cf8d22da7b7c54b",
         "requirements": [
           "CO-R001",
           "CO-R002",
@@ -3509,7 +3529,7 @@
       },
       {
         "section": "architecture",
-        "sha256": "eb2e9c0245eba28204d3eb1d6c8860ed034f2176ae580170126fcd8029f2a217",
+        "sha256": "3c1ad45026c7a6226ff084eaacb52cb2bfe174473c3fa40c0616bf266d247089",
         "requirements": [
           "CO-R024",
           "CO-R025",
@@ -3525,7 +3545,7 @@
       },
       {
         "section": "state-model",
-        "sha256": "661672c6a27670c2b1df47bb2dabdf7a996414469ebb24d32293398a498f6aaa",
+        "sha256": "76c6a26ca33874b6cbe46f660e0e5d402a5cf042f862cd9974f477d68233fb84",
         "requirements": [
           "CO-R032",
           "CO-R033",
@@ -7367,9 +7387,10 @@
         "deliverables": [
           "Exact state-change dependency fences",
           "Current-authority comparison at physical publication",
-          "Removal of media-path signaling/SQL admission waits"
+          "Removal of media-path signaling/SQL admission waits",
+          "Writer enrollment and exact local revocation fences across the Session owner transfer"
         ],
-        "verification_method": "Exercise both revoke/publish orders, unchanged DTMF-only scope and revoked media scope; unrelated routes survive and exact withdrawn route stops.",
+        "verification_method": "Exercise both revoke/publish orders, unchanged DTMF-only scope and revoked media scope; unrelated routes survive and exact withdrawn route stops. Hold signaling and an unrelated writer, race withdrawal against publication, and verify affected-only enforcement with decoded packets.",
         "requirement_ids": [
           "CO-R008",
           "CO-R016",
@@ -7380,7 +7401,8 @@
           "CO-R042",
           "CO-R044",
           "CO-R053",
-          "CO-R057"
+          "CO-R057",
+          "CO-R024"
         ],
         "milestone_evidence": [],
         "review": null
@@ -7400,14 +7422,16 @@
         "deliverables": [
           "One ordinary signed Native handoff through new control owner",
           "Real source/receiver proof, overlap and independent terminal settlement",
-          "Initial integrated causal experiment and reviewed source identities"
+          "Initial integrated causal experiment and reviewed source identities",
+          "Normal-build signed Rust-owned native Session/Observe with SQLite durable custody"
         ],
-        "verification_method": "Delay readiness, hold settlement, lose publication notification and inject early retirement; verify correct continuity, recovery, revocation and joined cleanup.",
+        "verification_method": "Delay readiness, hold settlement, lose publication notification and inject early retirement; verify correct continuity, recovery, revocation and joined cleanup. Verify hydration, reservation and physical publication separately. Repeat in the same Session and with disjoint Sessions. Replay or restart must recover the one original.",
         "requirement_ids": [
           "CO-R040",
           "CO-R041",
           "CO-R043",
-          "CO-R047"
+          "CO-R047",
+          "CO-R024"
         ],
         "milestone_evidence": [],
         "review": null
@@ -7424,9 +7448,10 @@
         "deliverables": [
           "Remaining lifecycle charts and normal-entry bindings",
           "Replacement, consultation, return, roles, membership, Message/Artifact and End effects",
-          "Removed competing decisions in migrated scope; necessary revoke/end wired"
+          "Removed competing decisions in migrated scope; necessary revoke/end wired",
+          "Ownership and update rules on each migrated lifecycle branch"
         ],
-        "verification_method": "Exercise scoped outcomes and collisions, private audiences, uncertainty and cancellation at each boundary; demonstrate no parallel legacy authority.",
+        "verification_method": "Exercise scoped outcomes and collisions, private audiences, uncertainty and cancellation at each boundary; demonstrate no parallel legacy authority. Prove scope and preserved assignments on Observe, Leave, device replacement and Conversation-wide policy changes.",
         "requirement_ids": [
           "CO-R005",
           "CO-R006",
@@ -7510,9 +7535,10 @@
         "deliverables": [
           "Server HTTP/UCTP and Rust/TypeScript/Python SDK bindings",
           "Current fixtures/examples plus matching schemas/OpenAPI",
-          "Actual server/helper/patch identity and physical notification/replay path"
+          "Actual server/helper/patch identity and physical notification/replay path",
+          "Typed view subscriptions, recipient selection and snapshot/cursor recovery through server and SDK entry points"
         ],
-        "verification_method": "Run ordinary clients to actual observers without test-only routing; hold terminal SQL and drop release while checking public output and old-route overlap.",
+        "verification_method": "Run ordinary clients to actual observers without test-only routing; hold terminal SQL and drop release while checking public output and old-route overlap. Challenge subscriber scope, mid-registration commits, queue overflow, reconnect, two devices and out-of-order revisions. Verify durable events and finite HTTP/OpenAPI recovery.",
         "requirement_ids": [
           "CO-R003",
           "CO-R011",
@@ -7557,9 +7583,10 @@
         "deliverables": [
           "Causal and restored-positive experiment for each RA-F01–12 failure",
           "Requirement/profile test cohorts, all attempts and affected gate regressions",
-          "Independent reviewer receipts and open-gap list"
+          "Independent reviewer receipts and open-gap list",
+          "Matched ownership and delivery comparisons with a predeclared Observer continuity margin"
         ],
-        "verification_method": "Every required positive and intended counterexample has attributed normal-entry evidence; repeat timing-sensitive cohorts as predeclared, preserve failures, enforce existing limits.",
+        "verification_method": "Every required positive and intended counterexample has attributed normal-entry evidence; repeat timing-sensitive cohorts as predeclared, preserve failures, enforce existing limits. Use one ordinary build, fixed workload and balanced order. Measure decoded continuity, control bytes, journal fanout and time to physical publication independently.",
         "requirement_ids": [
           "CO-R038",
           "CO-R059",
@@ -7580,9 +7607,10 @@
         "deliverables": [
           "Removed duplicate authorities and temporary fallback policies",
           "Exact final candidate/source/dependency/browser fingerprints",
-          "Gate impact closure and owner-facing matrix readiness report"
+          "Gate impact closure and owner-facing matrix readiness report",
+          "Profile enablement and rollback preserving the original owner and attempt through recovery"
         ],
-        "verification_method": "Verify all required milestones/evidence and inventory; check resource/environment readiness, disclose supported-profile/carrier gaps, retain separate matrix permission.",
+        "verification_method": "Verify all required milestones/evidence and inventory; check resource/environment readiness, disclose supported-profile/carrier gaps, retain separate matrix permission. Challenge stale owners, overload, rollback and owner reclamation. Review the candidate’s integrated evidence before asking for the full matrix.",
         "requirement_ids": [
           "CO-R037",
           "CO-R059",
@@ -7604,9 +7632,10 @@
         "deliverables": [
           "Minimum Core/Native generation-aware readiness/publication",
           "Atomic authorized old receive-only drain and bounded cutoff",
-          "Original physical witness and joined worker retirement"
+          "Original physical witness and joined worker retirement",
+          "Prepared native publication and generation-bound receiver overlap evidence"
         ],
-        "verification_method": "Show old route under delayed candidate, exact one-time cut, duplicate/stale refusal and both authority race orders.",
+        "verification_method": "Show old route under delayed candidate, exact one-time cut, duplicate/stale refusal and both authority race orders. Keep the incumbent playing during prepare. Attribute receiver gaps to sender, relay, decoder or playout under isolated signaling stalls.",
         "requirement_ids": [
           "CO-R003",
           "CO-R009",
@@ -7646,9 +7675,10 @@
         "deliverables": [
           "SIP/WebRTC/QUIC/WT/fallback capability and evidence implementations",
           "Media/repair paths without signaling registry dependencies",
-          "Registered upstream patches and native protocol/clock tests"
+          "Registered upstream patches and native protocol/clock tests",
+          "Per-adapter readiness, stop and overlap on qualified routes"
         ],
-        "verification_method": "Fresh decoded output and actual repair under held native owners; preserve SDP/directions/PT/SRTP/ICE/clock rules and explicit unsupported cases.",
+        "verification_method": "Fresh decoded output and actual repair under held native owners; preserve SDP/directions/PT/SRTP/ICE/clock rules and explicit unsupported cases. Use each supported adapter’s native evidence; prove a targeted stop and continued unaffected media on the normal path.",
         "requirement_ids": [
           "CO-R003",
           "CO-R009",
@@ -8733,6 +8763,392 @@
           "reference": "docs/developer/cos-03-progress.md"
         },
         "next_action": "Review the traced Rust Session runtime proposal before changing live authority or starting the next implementation slice. Deployment-wide COS-T09, adapter/video integration and the full matrix retain their own qualification and authorization."
+      },
+      {
+        "id": "COS-04-session-authority-fence",
+        "task_id": "COS-04",
+        "requirement_ids": [
+          "CO-R025",
+          "CO-R026",
+          "CO-R042",
+          "CO-R053"
+        ],
+        "failure_ids": [
+          "RA-F06",
+          "RA-F07"
+        ],
+        "stage": "specify",
+        "owner": "/root/ephemeral_store",
+        "reviewer": "/root/mac_fixture_readiness",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/native-session-owner-comparison.json",
+          "docs/developer/orchestration-readiness/writer-rules.json"
+        ],
+        "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
+        "cause_hypothesis": "A competing mutation can invalidate a candidate during activation. A stale grant or a broad signaling lock could leak media or suspend other Sessions.",
+        "production_path": "Signed command → server authorizer → original Session incarnation, membership and scope generations → one atomic route publication → installed media handles.",
+        "scope_files": [
+          "crates/connect-store/src/peer_authority",
+          "crates/connect-service",
+          "crates/connect-server/tests"
+        ],
+        "oracle": "Fresh decoded markers continue on unaffected routes throughout each hold. Revocation before the cut denies activation; revocation after it withdraws exactly the affected generation. A late packet or notification cannot restore that authority.",
+        "test_plan": "Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut.",
+        "dependency_review": "Use the COS-03 owned effect and the COS-02 reducer. Review each writer and its affected Session or participant generation before enabling admission.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Bind exact writer and media-counter locations to a normal-build, signed test target.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T03",
+            "COS-T05",
+            "COS-T06"
+          ],
+          "case_ids": [
+            "CO-R025-P",
+            "CO-R025-N",
+            "CO-R026-P",
+            "CO-R026-N",
+            "CO-R042-P",
+            "CO-R042-N",
+            "CO-R053-P",
+            "CO-R053-N"
+          ],
+          "counterexample": "In an isolated derived artifact restore the old per-packet lookup, split the check from publication, or omit the exact withdrawal. Each perturbation must trip its named media-progress, privacy or stale-generation assertion.",
+          "restored": "Restore the identical clean artifact, original timetable and principals. Recheck fresh samples and deduplicated operation recovery in both revocation orders.",
+          "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups.",
+          "promotion": "Zero unauthorized fresh markers, duplicate physical selections or media-path Store/signaling queries. Existing permissions govern every replay."
+        }
+      },
+      {
+        "id": "COS-05-rust-session-handoff",
+        "task_id": "COS-05",
+        "requirement_ids": [
+          "CO-R033",
+          "CO-R034",
+          "CO-R035",
+          "CO-R040",
+          "CO-R041",
+          "CO-R042",
+          "CO-R043",
+          "CO-R046",
+          "CO-R047"
+        ],
+        "failure_ids": [
+          "RA-F03"
+        ],
+        "stage": "specify",
+        "owner": "/root/integration_audit",
+        "reviewer": "/root/mac_fixture_readiness",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/native-session-owner-comparison.json",
+          "docs/developer/orchestration-readiness/model.yaml"
+        ],
+        "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
+        "cause_hypothesis": "An SQL-backed scene rebuild can dominate reservation; moving authority to Rust is safe only if one original controls a prepared physical cut and recovery remains durable.",
+        "production_path": "Public Rust SDK session.handoff → normal server handler → scoped Rust Session owner → reserve the durable original and record the effect intent/attempt in SQLite → publish through the prepared rvoip media gate → settle the physical outcome, journal and recoverable receipt → dispatch authorized revision hints.",
+        "scope_files": [
+          "crates/connect-orchestration",
+          "crates/connect-store",
+          "crates/connect-service",
+          "crates/connect-server/tests"
+        ],
+        "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
+        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion.",
+        "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Port a signed Session/Observe native cohort and its replay/crash oracle, then extend only to the explicitly supported scopes.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T02",
+            "COS-T04",
+            "COS-T06",
+            "COS-T08"
+          ],
+          "case_ids": [
+            "CO-R033-P",
+            "CO-R033-N",
+            "CO-R034-P",
+            "CO-R034-N",
+            "CO-R035-P",
+            "CO-R035-N",
+            "CO-R040-P",
+            "CO-R040-N",
+            "CO-R041-P",
+            "CO-R041-N",
+            "CO-R042-P",
+            "CO-R042-N",
+            "CO-R043-P",
+            "CO-R043-N",
+            "CO-R046-P",
+            "CO-R046-N",
+            "CO-R047-P",
+            "CO-R047-N"
+          ],
+          "counterexample": "Substitute a stale readiness marker, release the old route early, or force a second attempt after uncertain publication. The target oracle must detect the wrong generation, continuity break or duplicate physical effect respectively.",
+          "restored": "Repeat each injection schedule without the perturbation. A fresh SDK recovers the original without changing its deadline or replaying the physical effect.",
+          "receipt": "Original/effect and owner incarnation, candidate readiness, old/new media, physical witness, per-stage top-level SQL counts and setup transfer cost, durable journal and terminal receipt, worker joins.",
+          "promotion": "No conflicting live owners, duplicate effect, audience violation or unresolved evidence misreported as success. Decoded continuity also passes the separately specified comparison gate."
+        }
+      },
+      {
+        "id": "COS-07A-media-continuity",
+        "task_id": "COS-07A",
+        "requirement_ids": [
+          "CO-R025",
+          "CO-R029",
+          "CO-R040",
+          "CO-R041",
+          "CO-R043",
+          "CO-R044"
+        ],
+        "failure_ids": [],
+        "stage": "specify",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/integration_audit",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/native-session-owner-comparison.json",
+          "docs/developer/orchestration-readiness/native-selective-update-comparison.json"
+        ],
+        "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
+        "cause_hypothesis": "The pilot shortened command latency while the continuing Observer decoded a wider gap. Receiver scheduling, ingress starvation and early retirement need distinguishable measurements.",
+        "production_path": "Existing authorized old route and staged candidate → per-generation rvoip route → public receiver decode while control/SQL/writer acknowledgements are delayed.",
+        "scope_files": [
+          "crates/connect-service",
+          "crates/connect-server/tests",
+          "dependencies/source-lock.json",
+          "patches/rvoip"
+        ],
+        "oracle": "Observe old authorized media before, through preparation and across publication. The continuing incoming→Observer leg has marked audio on both sides; the new public pair decodes independently. The held control reader can resume after healthy readers finish.",
+        "test_plan": "Port the three-source marker fixture and exact CO-R025/029/040/041/043/044 paired cases. Hold control writes and candidate readiness independently; inject an identifiable stale frame. For video integration use decoded candidate keyframe and advancing presentation.",
+        "dependency_review": "Identify actual selected generations and physical cut. Arm the candidate on an isolated private/prepared receiver; native audio precedes broader COS-07B video and adapter coverage.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Bind sender, relay and receiver monotonic observations and preserve the independent approved audio/video profile for affected tracks.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T03",
+            "COS-T04",
+            "COS-T06"
+          ],
+          "case_ids": [
+            "CO-R025-P",
+            "CO-R025-N",
+            "CO-R029-P",
+            "CO-R029-N",
+            "CO-R040-P",
+            "CO-R040-N",
+            "CO-R041-P",
+            "CO-R041-N",
+            "CO-R043-P",
+            "CO-R043-N",
+            "CO-R044-P",
+            "CO-R044-N"
+          ],
+          "counterexample": "Reintroduce an ACK dependency or early route withdrawal. The intended receiver-progress oracle must fail while an unaffected reference source continues. An unrelated keyframe or private audio at public output separately fails its audience check.",
+          "restored": "Return to the same clean build, sequence, windows and relative fault timing. Confirm progress and bounded old-route retirement; classify silence from source cadence separately from gaps after receipt.",
+          "receipt": "Monotonic per-generation sender, relay ingress/egress, receiver dequeue/decode, publication and old-route retirement. Record observed decoded gaps, coverage, duplicates, source identity and first public duplex decode. Add a playout clock if claiming audible interruption.",
+          "promotion": "No privacy crossover, double publisher, stale generation or missing required leg. Apply the frozen media profile and the owner-reviewed continuity tolerance in COS-09; 20 ms source cadence is an observation scale."
+        }
+      },
+      {
+        "id": "COS-08-selective-session-views",
+        "task_id": "COS-08",
+        "requirement_ids": [
+          "CO-R008",
+          "CO-R026",
+          "CO-R029",
+          "CO-R036",
+          "CO-R048",
+          "CO-R053"
+        ],
+        "failure_ids": [],
+        "stage": "specify",
+        "owner": "/root/mac_fixture_readiness",
+        "reviewer": "/root/ephemeral_store",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/native-selective-update-comparison.json",
+          "docs/developer/orchestration-readiness/profiles.json"
+        ],
+        "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
+        "cause_hypothesis": "Sending a revision hint to every reader wastes bytes. Filtering by changed principals alone could miss whole-Session interests or expose a revoked member.",
+        "production_path": "Durable committed change → affected-interest index → independent bounded notification workers → current grant → signed consumer frame → scoped snapshot/journal catch-up through each supported SDK.",
+        "scope_files": [
+          "contracts",
+          "crates/connect-service",
+          "crates/connect-client",
+          "crates/connect-server/tests",
+          "sdk"
+        ],
+        "oracle": "Three affected local readers receive one authorized hint each and four unchanged local readers receive zero, proven by same-stream barriers. The additional authorized whole-Session watcher receives the committed revision. Healthy readers and decoded Observer audio progress independently; every entitled reconnect converges through its authorized journal or snapshot.",
+        "test_plan": "Port CO-R048-P/N and CO-R053-P/N through normal SDK/server entry points. Exercise seven participant-local readers, four control-only, plus a separate whole-Session subscriber. Close, lag, revoke/rejoin, duplicate and overflow individual subscriptions and reconnect with an old cursor.",
+        "dependency_review": "Freeze the contract for interest, cursor, session/membership epoch, coalescing, overflow and resync; retain cross-transport framing and the public SDK API. Audit generated OpenAPI when the HTTP surface changes.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Define explicit affected-local and whole-Session subscribers, then port the seven-person signed cohort and independent per-language consumers.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T01",
+            "COS-T05",
+            "COS-T08",
+            "COS-T09"
+          ],
+          "case_ids": [
+            "CO-R008-P",
+            "CO-R008-N",
+            "CO-R026-P",
+            "CO-R026-N",
+            "CO-R029-P",
+            "CO-R029-N",
+            "CO-R036-P",
+            "CO-R036-N",
+            "CO-R048-P",
+            "CO-R048-N",
+            "CO-R053-P",
+            "CO-R053-N"
+          ],
+          "counterexample": "Restore broad delivery for local views, drop the whole-Session reader, bypass grant revalidation, or stall one queue synchronously. Assert exact wrong recipient, stale grant, missing topology update or held healthy progress for each named injection.",
+          "restored": "Reapply the selector and per-recipient authorization. Reconcile all visible projections to the committed revision via a fresh client. Revoke one reader and prove others keep receiving.",
+          "receipt": "Signed writer completions matched one-to-one to original verified frame bytes, per-principal zero-or-one counts and signed barriers, additional whole-Session receipts, UDP receive deltas, queue caps/resync and markers; transport-specific framing scoped explicitly.",
+          "promotion": "Original seven-reader fixture selects exactly 3/7 with fewer signed update bytes than broad. Check aggregate UDP separately. Payload size may change with reviewed wire contracts; 447 bytes is the pilot observation."
+        }
+      },
+      {
+        "id": "COS-09-runtime-comparison",
+        "task_id": "COS-09",
+        "requirement_ids": [
+          "CO-R025",
+          "CO-R029",
+          "CO-R036",
+          "CO-R040",
+          "CO-R059",
+          "CO-R062"
+        ],
+        "failure_ids": [],
+        "stage": "specify",
+        "owner": "/root",
+        "reviewer": "/root/mac_fixture_readiness",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/native-session-owner-comparison.json",
+          "docs/developer/orchestration-readiness/native-selective-update-comparison.json",
+          "docs/developer/orchestration-readiness/planned-proofs.json"
+        ],
+        "profile": "Local ARM64 Mac, native signed Session/Observe. Preserve the authorized production profile of each boundary.",
+        "cause_hypothesis": "One ordered run per arm cannot attribute an audio gap to state ownership or recipient selection. A faster control result can conceal a slower receiver.",
+        "production_path": "Matched normal signed SDK → server → actual owner and adapter → same decoded receiver, durable result and signed stream barriers.",
+        "scope_files": [
+          "crates/connect-server/tests",
+          "scripts",
+          "docs/evidence/gate-6"
+        ],
+        "oracle": "Reconcile per-recipient data volumes and judge control latency, ready-to-publication, first decoded duplex, Observer gap, fresh marker coverage and setup costs separately. Attribute any longer gap to observed boundaries before generalizing.",
+        "test_plan": "One comparable build and workload: seven subscribed people, three native media endpoints, identical credentials, seeds, warm-up and held Observer. Balance run order across SQLite/broad, Rust/broad and Rust/selective, supplying the same broad delivery lane to SQLite for comparison. Freeze repetitions, confidence method and analysis window first. Run serially on Mac; add a fourth arm only for an owner-by-notification interaction claim.",
+        "dependency_review": "Require explicitly supported, public entry at COS-05 and COS-08. Freeze receiver observation, configured workloads, sample size and non-inferiority margin before collection.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Pre-register the matched experiment and owner-reviewed Observer audio margin. Preserve inconclusive, failed and blocked attempts.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T03",
+            "COS-T04",
+            "COS-T06",
+            "COS-T09"
+          ],
+          "case_ids": [
+            "CO-R025-P",
+            "CO-R025-N",
+            "CO-R029-P",
+            "CO-R029-N",
+            "CO-R036-P",
+            "CO-R036-N",
+            "CO-R040-P",
+            "CO-R040-N",
+            "CO-R059-P",
+            "CO-R059-N",
+            "CO-R062-P",
+            "CO-R062-N"
+          ],
+          "counterexample": "Blind the runner to implementation-reported success; substitute early route retirement or miscount a signed frame in an isolated negative artifact. The observer or byte reconciliation must catch the intended defect. A setup failure or unavailable observation is inconclusive.",
+          "restored": "Run the same cohort on restored clean artifacts. Compare paired differences including uncertainty. For historical matrix failures track each applicable RA-F mapping to its own integrated positive/negative/restored proof.",
+          "receipt": "All raw attempt digests, versions, process clock and load, fixtures, same-binary or deliberately derived-build identities, paired observations, failed/blocked results, exact independent assertion and sign-off.",
+          "promotion": "Hold default rollout if decoded Observer continuity exceeds the pre-agreed margin or the data are inconclusive. Five pilot unit controls and two one-off handoffs provide baseline evidence only."
+        }
+      },
+      {
+        "id": "COS-10-runtime-rollout",
+        "task_id": "COS-10",
+        "requirement_ids": [
+          "CO-R024",
+          "CO-R035",
+          "CO-R036",
+          "CO-R037",
+          "CO-R059",
+          "CO-R060",
+          "CO-R063"
+        ],
+        "failure_ids": [],
+        "stage": "specify",
+        "owner": "/root",
+        "reviewer": "/root/integration_audit",
+        "source_baseline": "main d2297bd9; native comparison 734c0330; seven-subscriber pilot 005a3471. Freeze the actual integration commit and dependency lock at execution.",
+        "contract_refs": [
+          "docs/developer/orchestration-readiness/gate-porting.json",
+          "docs/developer/connect-session-runtime-proposal.md"
+        ],
+        "profile": "Separate local native, carrier capacity/soak, and owner-authorized matrix profiles.",
+        "cause_hypothesis": "Mixed owners or unsafe fallback can duplicate an effect. A fast one-Session sample can conceal global scans, unbounded memory and pressure behavior.",
+        "production_path": "Scoped deployment admission → active owner epoch → all command writers and effect adaptors → immutable media handles, original journal and per-view recovery.",
+        "scope_files": [
+          "crates/connect-service",
+          "crates/connect-store",
+          "crates/connect-server",
+          "docs/evidence/gate-6"
+        ],
+        "oracle": "Active Sessions have one authority and one effect lineage. Rollback routes new or quiescent Sessions to the previous mode after custody settles. Fresh media continues for unaffected parties and all owned resources join on teardown.",
+        "test_plan": "Rehearse per-Session activation and drain. Restart before and after a possible cut; reassign an epoch, reissue stale work and recover originals. Double unrelated resident Sessions and vary hot-Session/tenant skew, slow readers and churn. Run the declared resident-control population independently from sustained active RTP/AV load.",
+        "dependency_review": "Require all packet reviews, normal-feature entry checks, unaffected default storage profiles, covered protocol capabilities and relevant gate impact reviews.",
+        "attempts": [],
+        "causal_experiments": [],
+        "review": null,
+        "next_action": "Document a reversible enablement/rollback rehearsal; reserve the 32-cell run for separate owner authorization.",
+        "strategy_verification": {
+          "proof_ids": [
+            "COS-T01",
+            "COS-T08",
+            "COS-T09"
+          ],
+          "case_ids": [
+            "CO-R024-P",
+            "CO-R024-N",
+            "CO-R035-P",
+            "CO-R035-N",
+            "CO-R036-P",
+            "CO-R036-N",
+            "CO-R037-P",
+            "CO-R037-N",
+            "CO-R059-P",
+            "CO-R059-N",
+            "CO-R060-P",
+            "CO-R060-N",
+            "CO-R063-P",
+            "CO-R063-N"
+          ],
+          "counterexample": "Let old and new writers overlap or readmit stale work after reassignment; attempt hot fallback with an unsettled physical outcome. The epoch/original-effect assertions must reject each fault. Inject an unbounded slow-reader queue to exercise the agreed pressure bound.",
+          "restored": "Restore correct fencing and queue bounds, repeat the same failure schedules and recover an uncertain original without reissuing the cut. Verify cleanup and retained evidence at configured capacity.",
+          "receipt": "Exact source/build/owner epochs; offered/admitted/rejected operations, queue depth, throughput, RSS/heap after churn, joins, p99/p99.9/max, independent decoded media traces. Report residents and actively forwarding media separately.",
+          "promotion": "No numerical carrier claim before a declared workload passes. Preserve the existing 32-cell profiles and resource checks. Present the coordinator report and obtain owner permission before the full matrix."
+        }
       }
     ],
     "work_packet_fields": [
@@ -8780,5 +9196,23 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 component verified locally on 3121332f. Independent review accepted scoped ownership and bounded effects. All 64 Store checks, 37 Service checks and four native audio scenarios passed. The Rust runtime redesign is proposed for review."
+  "implementation_status": "COS-03 component-ready on 3121332f. Selected for the subsequent implementation and qualification tasks: Rust live Session authority, SQLite durable custody and selective post-commit participant views. The two signed pilot comparisons are reference measurements. Normal-build integration, Observer continuity qualification and production enablement are pending.",
+  "runtime_strategy": {
+    "status": "selected-for-implementation-planning",
+    "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
+    "first_profile": "Signed native PCMU Session/Observe with three negotiated media endpoints and authorized participant-local subscriptions.",
+    "comparison_receipts": [
+      "orchestration-readiness/native-session-owner-comparison.json",
+      "orchestration-readiness/native-selective-update-comparison.json"
+    ],
+    "product_qualification": "pending",
+    "work_packet_ids": [
+      "COS-04-session-authority-fence",
+      "COS-05-rust-session-handoff",
+      "COS-07A-media-continuity",
+      "COS-08-selective-session-views",
+      "COS-09-runtime-comparison",
+      "COS-10-runtime-rollout"
+    ]
+  }
 }
