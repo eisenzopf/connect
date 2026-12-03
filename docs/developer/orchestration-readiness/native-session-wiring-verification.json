@@ -469,5 +469,55 @@
       "full_cohort": "Two of three cases passed. The separate candidate revocation case failed during consultation setup."
     },
     "final_source_status": "A matched fault challenge and restored ordinary run on 46a88711 remain pending."
+  },
+  "proposed_concurrent_control_scenarios": {
+    "reviewed_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
+    "status": "Source review only. The two schedules below have yet to be exercised. The earlier single-Session consultation startup trace does not identify either condition.",
+    "scenarios": [
+      {
+        "id": "COS04-private-group-writer",
+        "owner_packets": [
+          "COS-03-scoped-effects",
+          "COS-04-session-authority-fence"
+        ],
+        "phase": "Private RTP registration before Core publishes the consultation audience",
+        "code": [
+          "crates/connect-service/src/canonical_media/established_native/private_rtp.rs:663",
+          "crates/connect-service/src/canonical_media.rs:157",
+          "crates/connect-service/src/canonical_media/published.rs:32",
+          "crates/connect-service/src/canonical_media/published.rs:82",
+          "crates/connect-service/src/canonical_media/established_native/private_rtp.rs:1106",
+          "crates/connect-service/src/canonical_consultation.rs:420"
+        ],
+        "observation": "Policy::register_private_group takes the shared private_rtp writer with try_lock. A busy writer returns NotReady. When Core returns that error, canonical_consultation records the Started attempt as uncertain. A successful registration scans the alias map to prune it. Dropping its writer clones the map into an immutable ArcSwap snapshot. Packet routing loads that published snapshot.",
+        "proposed_reproduction": "Pause an ordinary Session A registration after writer acquisition. Stage a signed consultation in Session B with disjoint endpoints under the same Policy. Record the exact B registration result, whether publication occurred, and the fresh public original and attempt. Independently measure decoded markers on a previously established third route during the hold. Repeat with A released before B registers.",
+        "proposed_fix_and_acceptance": "If reproduced, scope registration to the affected endpoints or Session and atomically publish their aliases. Preserve capacity, overlapping-endpoint conflict checks and revocation. B must publish once on its original with A held and established traffic must continue. Force a same-endpoint collision to prove exclusion. Restore the shared writer in an isolated build to make the disjoint case fail, then repeat the clean control.",
+        "limit": "Shared registration and map-copy cost are visible in source. The frequency, elapsed cost and impact on concurrent Sessions have not been measured."
+      },
+      {
+        "id": "COS03-consultation-ready-wake",
+        "owner_packets": [
+          "COS-03-scoped-effects",
+          "COS-04-session-authority-fence"
+        ],
+        "phase": "Consultation still Accepted while the candidate becomes ready",
+        "code": [
+          "crates/connect-service/src/canonical_consultation.rs:36",
+          "crates/connect-service/src/canonical_consultation.rs:71",
+          "crates/connect-service/src/canonical_consultation.rs:161",
+          "crates/connect-service/src/canonical_consultation.rs:317",
+          "crates/connect-service/src/canonical_consultation.rs:682"
+        ],
+        "observation": "Planning returns None without a candidate, and the worker exits successfully before preparing or starting the original. A readiness wake queued while its record ID is still registered is suppressed as a duplicate. Job::drop later removes the ID without remembering a wake. In the absence of another trigger, the original can remain Accepted.",
+        "proposed_reproduction": "At a deterministic barrier, pause the original worker after it sees no candidate and before Job::drop. Make the exact candidate ready and deliver its sole resume event while that worker still owns the queue slot. Release the worker. Observe the same original through a fresh SDK reader, count Begin and Core publication, and withhold any second event. Controls deliver readiness before planning and immediately after removal.",
+        "proposed_fix_and_acceptance": "If reproduced, remember a pending wake or readiness generation on the original. Recheck ownership and consume the wake atomically when relinquishing the slot. The held schedule and both controls must complete on the same original with one Begin and one physical publication. Duplicate wakes and withdrawal must preserve exact-once execution and current authorization. Restore the drop-on-duplicate branch to reproduce the failure, then rerun the clean control.",
+        "limit": "The code admits this ordering. The single-Session startup that reached Started and became uncertain has a different observed lifecycle."
+      }
+    ],
+    "next_rollout_tasks": [
+      "Complete the pending ordinary signed integration and matched post-publication signaling counter and restored control on the same source.",
+      "Run the two deterministic prepublication schedules on the local Mac and capture record identity, effect count and receiver observations. Change the product only for reproducible failures and verify each repair with a fault and restored control.",
+      "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility."
+    ]
   }
 }

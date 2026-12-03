@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 36,
+  "revision": 37,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8105,7 +8105,7 @@
           "crates/connect-server/tests"
         ],
         "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow native planning, both original metadata reads and an independent SQL writer. Wrong or revoked credentials, altered commands, cancellation and expiry must still refuse metadata. Retry verified preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt. Both initial and refreshed native scene reads must complete with the ordinary immediate status poll under the original deadline.",
-        "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
+        "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes. Proposed concurrent scenario COS03-consultation-ready-wake will deliver a single candidate-ready event after an empty plan and before the worker drops its slot. Verify one Begin and one publication on the original without a second wake. Check both neighboring event orders, duplicate wakes and withdrawal.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
         "attempts": [
           {
@@ -8764,7 +8764,7 @@
           ],
           "reference": "docs/developer/cos-03-progress.md"
         },
-        "next_action": "Review the traced Rust Session runtime proposal before changing live authority or starting the next implementation slice. Deployment-wide COS-T09, adapter/video integration and the full matrix retain their own qualification and authorization."
+        "next_action": "Exercise COS03-consultation-ready-wake on the ordinary Mac path. Record the original state and effect count across the forced race before choosing a queue change. Pair with the COS-04 disjoint-Session registration scenario. Deployment-wide, adapter and video qualification remain open."
       },
       {
         "id": "COS-04-session-authority-fence",
@@ -8796,7 +8796,7 @@
           "crates/connect-server/tests"
         ],
         "oracle": "Fresh decoded markers continue on unaffected routes throughout each hold. Revocation before the cut denies activation; revocation after it withdraws exactly the affected generation. A late packet or notification cannot restore that authority.",
-        "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut. Compare the production SQL baseline and optimized plans on 10,000 unrelated rows, including hidden and multiply-referenced journal events. Verify fresh and upgraded databases and signed original recovery. Record VM steps and full scans separately from reservation SQL.",
+        "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut. Compare the production SQL baseline and optimized plans on 10,000 unrelated rows, including hidden and multiply-referenced journal events. Verify fresh and upgraded databases and signed original recovery. Record VM steps and full scans separately from reservation SQL. Proposed concurrent scenario COS04-private-group-writer will hold Session A’s private RTP registry writer while disjoint Session B registers. Observe the public original state, independent packet flow and a genuine conflicting-endpoint control. Measure registration cost across registry sizes.",
         "dependency_review": "Use the COS-03 owned effect and the COS-02 reducer. Review each writer and its affected Session or participant generation before enabling admission.",
         "attempts": [
           {
@@ -8884,7 +8884,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Confirm the three signed integration cases on 46a88711 and review original identity and revocation evidence before expanding eligibility.",
+        "next_action": "Confirm the three signed integration cases and matched signaling counter on the frozen source. Exercise disjoint registration and the candidate-ready wake before broadening eligibility. The readiness evidence file gives the race schedules, controls and rollout order.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -9331,7 +9331,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "On the Mac, 46a88711 passed 58 distinct Store tests in 68 executions. All 18 consultation audience tests passed, including four private route installations under the held command connection. In a derived c4503fad build, restoring a signaling read after publication stopped fresh decoded audio under a held Conversation writer. Signed integration and a matched signaling challenge and restored run on 46a88711 remain pending. The full matrix stays paused.",
+  "implementation_status": "On the Mac, 46a88711 passed 58 distinct Store tests in 68 executions. All 18 consultation audience tests passed, including four private route installations under the held command connection. In a derived c4503fad build, restoring a signaling read after publication stopped fresh decoded audio under a held Conversation writer. Signed integration and a matched signaling challenge and restored run on 46a88711 remain pending. The full matrix stays paused. Two further control-path risks from source review await concurrent reproduction. Their schedules are recorded under COS-03 and COS-04.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
