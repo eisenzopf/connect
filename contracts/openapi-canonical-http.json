@@ -3475,12 +3475,41 @@
             "minItems": 1,
             "maxItems": 256,
             "uniqueItems": true
+          },
+          "receiver_video_release": {
+            "$ref": "#/components/schemas/WireWebRtcReceiverVideoRelease"
           }
         },
         "required": [
           "streams"
         ],
-        "additionalProperties": true
+        "additionalProperties": true,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "receiver_video_release"
+              ]
+            },
+            "then": {
+              "properties": {
+                "streams": {
+                  "maxItems": 1,
+                  "items": {
+                    "properties": {
+                      "kind": {
+                        "const": "video"
+                      },
+                      "direction": {
+                        "const": "recvonly"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "WireStreamEpoch": {
         "type": "object",
@@ -6419,6 +6448,30 @@
                 "sid",
                 "connid"
               ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "connection.ready"
+                },
+                "payload": {
+                  "required": [
+                    "receiver_video_release"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "operation_id"
+              ],
+              "not": {
+                "required": [
+                  "in_reply_to"
+                ]
+              }
             }
           },
           {
