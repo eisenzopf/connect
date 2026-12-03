@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 48,
+  "revision": 49,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9498,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The latest signed Mac run on 638cf343 cleared the lifetime failure. Only the deliberately disconnected Observer closed. The second private consultation applied, decoded audio, completed and recorded one confirmed effect. The second public handoff still could not start because its new Rust owner was missing. The server renews the private routes after completion; that path checked a public route for permission to renew the private pair. A focused reproduction and repair are in progress. Current component runs passed 71 Store, 53 Service and 197 Core cases. Full G6-058 is paused.",
+  "implementation_status": "On Mac, an old-binary counter-test reproduced the failure to renew the second confirmed consultation. On 8452b101, renewal uses the selected private audience. Three focused Store checks passed, including traffic on four admitted routes while the database was held. All 71 Store and 53 Service regressions passed. The preceding signed run completed and decoded the second private consultation; confirmation of its subsequent public handoff on the repaired server is pending. Full G6-058 is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

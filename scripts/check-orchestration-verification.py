@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = 'docs/developer/connect-orchestration-state-machine-plan.json'
@@ -321,6 +322,22 @@ def render_handoff_packets(packets):
             ''.join(articles) + '</section>')
 
 
+def render_attempt_receipt(reference):
+    if not reference:
+        return ''
+    filename, _, fragment = reference.partition('#')
+    folder = Path(LEDGER).parent
+    try:
+        relative = Path(filename).relative_to(folder)
+        safe_file(ROOT / folder, relative)
+    except ValueError:
+        return ' · ' + html.escape(reference)
+    href = quote(relative.as_posix())
+    if fragment:
+        href += '#' + quote(fragment, safe='')
+    return ' · <a href="' + html.escape(href, quote=True) + '">Receipt</a>'
+
+
 def render(data):
     v = data['verification']; esc = html.escape
     link = lambda p, title: '<a href="' + esc(p, quote=True) + '">' + esc(title) + '</a>'
@@ -345,7 +362,8 @@ def render(data):
         if attempts:
             rows = ''.join(
                 '<li><strong>' + esc(a['outcome']) + '</strong> · ' +
-                esc(a.get('observed') or a['id']) + ' <small>(' + esc(a['id']) + ')</small></li>'
+                esc(a.get('observed') or a['id']) + ' <small>(' + esc(a['id']) + ')' +
+                render_attempt_receipt(a.get('evidence_reference')) + '</small></li>'
                 for a in reversed(attempts)
             )
             packet_results.append(

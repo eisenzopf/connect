@@ -102,11 +102,21 @@ class VerificationChecks(unittest.TestCase):
     def test_dashboard_shows_recorded_attempt_outcomes_and_escapes_observations(self):
         packet = self.data['delivery_loop']['work_packets'][-1]
         packet['attempts'] = [dict(id='held-scope', outcome='intended-failure',
-                                   observed='original <scope> held')]
+                                   observed='original <scope> held',
+                                   evidence_reference='docs/developer/cos-03-progress.md#held-handoff-proof')]
         page = checker.render(self.data)
         self.assertIn('id="results-' + packet['id'] + '"', page)
         self.assertIn('intended-failure</strong> · original &lt;scope&gt; held', page)
         self.assertNotIn('original <scope> held', page)
+        self.assertIn('(held-scope) · <a href="cos-03-progress.md#held-handoff-proof">Receipt</a>', page)
+
+    def test_receipts_leave_external_missing_and_nonfile_references_as_plain_text(self):
+        for reference in ('fixture <log>', 'https://example.org/log', 'docs/developer',
+                          'docs/developer/../connect-gate-6-plan.html', 'docs/developer/missing.json'):
+            with self.subTest(reference=reference):
+                rendered = checker.render_attempt_receipt(reference)
+                self.assertNotIn('<a ', rendered)
+                self.assertIn(checker.html.escape(reference), rendered)
 
     def test_strategy_packet_requires_both_existing_case_ids_for_every_obligation(self):
         packets = self.data['delivery_loop']['work_packets']
