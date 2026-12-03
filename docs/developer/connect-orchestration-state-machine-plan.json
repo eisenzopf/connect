@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 14,
-  "status": "cos-03-in-progress",
+  "revision": 22,
+  "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "92c263c92d2519cdcf60bf4794b3ac6bc7bb5a965b359189013bc4c4e822b6ed",
+  "html_sha256": "ceedadc3d11926ead513f5755b2030abf5d3a15b6fcfa44e0b618567cacac901",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -49,9 +49,9 @@
   },
   "progress": {
     "tasks": 10,
-    "implemented": 1,
+    "implemented": 2,
     "verified": 0,
-    "component_ready": 1
+    "component_ready": 2
   },
   "tasks": [
     {
@@ -114,7 +114,7 @@
       "owner": "/root/ephemeral_store",
       "reviewer": "/root/integration_audit",
       "title": "COS-03 · Install scoped control owners and asynchronous effect custody",
-      "status": "in-progress",
+      "status": "component-ready",
       "depends_on": [
         "COS-02"
       ],
@@ -128,8 +128,10 @@
         "RA-F03",
         "RA-F07"
       ],
-      "evidence": [],
-      "review_status": "pending-implementation",
+      "evidence": [
+        "docs/developer/cos-03-progress.md"
+      ],
+      "review_status": "accepted-for-component-scope",
       "vision_requirements": [
         "Reserve immutable file generation and bounded bulk effect capacity; hashing/publication and storage work cannot monopolize decision/media workers"
       ]
@@ -7309,7 +7311,7 @@
       },
       {
         "task_id": "COS-03",
-        "stage": "challenge",
+        "stage": "review",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "depends_on": [
@@ -7335,8 +7337,24 @@
           "CO-R046",
           "CO-R057"
         ],
-        "milestone_evidence": [],
-        "review": null
+        "milestone_evidence": [
+          "docs/developer/cos-03-progress.md"
+        ],
+        "review": {
+          "decision": "accepted for scoped control owner and asynchronous effect component",
+          "reviewers": [
+            "/root/effects (independent final work-packet review and raw proof checks)",
+            "/root/proof (normal-entry observation and evidence review)",
+            "/root (source, causal challenges and independent log digests)"
+          ],
+          "reference": "docs/developer/cos-03-progress.md"
+        },
+        "execution_team": {
+          "scoped_ownership": "/root/scoped_owner",
+          "effect_custody": "/root/effects",
+          "independent_evidence": "/root/proof",
+          "coordinator": "/root"
+        }
       },
       {
         "task_id": "COS-04",
@@ -8039,7 +8057,7 @@
           "RA-F03",
           "RA-F07"
         ],
-        "stage": "challenge",
+        "stage": "review",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "source_baseline": "4b3d6c51a14312d26dc0a6c22ec30a98039a51bf",
@@ -8048,15 +8066,15 @@
           "docs/developer/orchestration-readiness/model.yaml"
         ],
         "profile": "local Mac Studio scoped service controls",
-        "cause_hypothesis": "A process-wide role projection mutex can serialize independent native Session work. An awaited effect must also release its Conversation decision turn.",
-        "production_path": "Connect Service control owners, Store original operation custody and native session role projection.",
+        "cause_hypothesis": "A held Conversation decision turn and a process-global Session role mutex serialized disjoint work. In the signed handoff, fresh status Get requested a writer, the preflight worker exited on transient refusal, and the origin and context metadata lookups separately requested broad writers under a signed reader. The cold scene planner then lost its second primary SQL capture to the original status reader, restarting the entire two-phase read and repeatedly colliding.",
+        "production_path": "Store signed and legacy status Get, Store native handoff origin and context reads, Service preflight supervisor, scoped effect ownership and role projection, Core route publication and Store settlement.",
         "scope_files": [
           "crates/connect-service",
           "crates/connect-store",
           "crates/connect-orchestration",
           "crates/connect-server/tests"
         ],
-        "oracle": "Keep an entered effect held while a second handoff completes in a disjoint Session of the same Conversation. Conflicting work must retain its original identity and capacity.",
+        "oracle": "Complete a second disjoint handoff with the first effect and its waiter held. A fresh unclaimed Get must allow native planning, both original metadata reads and an independent SQL writer. Wrong or revoked credentials, altered commands, cancellation and expiry must still refuse metadata. Retry verified preflight only before submission. The native fixture must decode under immediate polling with its original effect and receipt. Both initial and refreshed native scene reads must complete with the ordinary immediate status poll under the original deadline.",
         "test_plan": "Hold individual effects and flood bounded queues; unrelated work continues, failures remain explicit, original outcomes reconcile and cleanup completes.",
         "dependency_review": "COS-02 component verified on the Mac Studio.",
         "attempts": [
@@ -8284,6 +8302,335 @@
             "command": "cargo test --locked --offline -p connect-store --lib handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
             "observed": "Repeating uncertain settlement preserved one original attempt.",
             "output_sha256": "b56f64ff5d0136a7e40f118b690c4d3af29678c250e688e4556abab58de6e04c"
+          },
+          {
+            "id": "COS03-linked-service",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
+            "source_identity": "1af846c2",
+            "command": "cargo test --locked --offline -p connect-service --lib -- orchestration_owner canonical_runtime::role_scopes service_installations_share_tenant_capacity pending_store_read_leaves_role_free --test-threads=1",
+            "observed": "33 local linked Service tests passed, including both stalled-handoff tests and separate Service installations.",
+            "output_sha256": "5798e200b38a7468e5b53ef7d87fbfb523fa53fadea99c94e8c0ce7a4f6e9214"
+          },
+          {
+            "id": "COS03-native-live-first",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Session Observe and Leave completed. Conversation Observe remained Accepted at revision zero; Leave unexecuted.",
+            "output_sha256": "de896b70c4ec2fd2402cadec4a7658e5633b4b334479ba1ab1d7701411e4154b"
+          },
+          {
+            "id": "COS03-native-live-repeat",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Same Conversation Observe failure. Worker returned authority-busy before the first effect.",
+            "output_sha256": "f8c51ee72c4a7e2c8b2385647226796099a60ac64186156bc5fc935d54004018"
+          },
+          {
+            "id": "COS03-delayed-observer",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Isolated diagnostic: deferring the first status request alone allowed the Conversation Observe handoff to complete with live audio.",
+            "output_sha256": "66f6f4f547aba8e842ab493e3ae51ba3dc6d97e8ca1b5e13d1fa5f94e425df90"
+          },
+          {
+            "id": "COS03-artifact-legacy-entry",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Two historical file cases stopped at a retired Conversation setup command before file I/O.",
+            "output_sha256": "97b7765c4cc9013d5bb8f137cabba739dd3dfff6aa2e2ae3256e43c11faccc11"
+          },
+          {
+            "id": "COS03-artifact-current-setup",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Both original Gate 4 artifact grant cases passed with current setup.",
+            "output_sha256": "12323fb50800c8ed0984e1eff5bc9156203bca263c3eab90adf13bc8f8d484b5"
+          },
+          {
+            "id": "COS03-attachment-current-setup",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Gate 6 attachment audience, SDK and deletion assertions passed on current setup.",
+            "output_sha256": "da09cb4ef17670f0a52b2e8e7d30404b2799d8e8b3802b6c53459ae7c330d271"
+          },
+          {
+            "id": "COS03-signed-task-artifact",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "Mac local Cargo-built server and SDK libraries, incremental COS-03 implementation; fixtures through b753308a",
+            "observed": "Signed UCTP/2 Conversation and named Task file begin, append, finish, same-ID replay and byte read passed.",
+            "output_sha256": "bf45ebba719b87ba211f35ee5e349d10354ac9159bdd7dd5dfe2f52fa3617b56"
+          },
+          {
+            "id": "COS03-immediate-observer-control",
+            "outcome": "unexpected-failure",
+            "source_identity": "pre-fix product libraries through b753308a, isolated original Conversation Observe case",
+            "observed": "Immediate status polling reproduced Accepted revision 0 and zero effects after 21.77 seconds. The paired delayed first read completed and decoded.",
+            "output_sha256": "040e1bfa9510f58dca7c3a79f25d8749a9205c8694ea4ed831d945b207dc5281",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-status-read-staleness",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "Both tests passed. A held fresh Get allowed native planning and an independent SQL writer. An expiry crossing required recovery under fresh writer authority.",
+            "output_sha256": "ab4143ea4f287f2cf1ae856d332103368e07596abe9fcb239e778a9fd5cc823d",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-status-preflight-control-cohort",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "33 of 33 Store scope, status, recovery and preflight checks passed, including two status-reader and four no-effect disposition tests.",
+            "output_sha256": "206f96672d04d26ec1f9bccacc926eb8738b209bab19ba7b06826a0f005a698c",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-positive",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "3/3 supervisor checks passed on exact production source.",
+            "output_sha256": "fa5fcba69b46d7dfd54d0b516ea0edc293603b29a9c34775aa6f1e691269d226",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-negative",
+            "outcome": "intended-failure",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64 with isolated one-shot Prepare mutation",
+            "observed": "A one-shot Prepare exit broke the verified-original retry and reconciliation assertions. Two tests failed, one passed.",
+            "output_sha256": "1108f1a7710ef2785cdac38ddf7c3698b083b63a425e69fbf16683401deb7f3f",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-preflight-worker-restored",
+            "outcome": "pass",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64",
+            "observed": "Restored production behavior passed all three supervisor checks.",
+            "output_sha256": "a2d327be7264288b65e26523763af800cb5c569ab65b3231b520cd88ee8a74f7",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation"
+          },
+          {
+            "id": "COS03-origin-context-broad-writer",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "product c488fa41 in isolated Store test with held signed Get, Mac Studio",
+            "observed": "Both metadata reads returned authority-busy after 2.00 seconds with the same signed status reader held. The expected success assertion failed.",
+            "output_sha256": "b0db5ee0c8f76d9dbb21a11f77414a85d2fcfaa6d97e6d82824d32b3838b6624"
+          },
+          {
+            "id": "COS03-origin-context-read-controls",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "source_identity": "isolated Store with native typed read grants, Mac Studio",
+            "observed": "Three of three passed. Identical origin/context under the held grant in 1.65/1.42 ms. Wrong original, intent, credential, revoked credential, cancellation and expiry were refused.",
+            "output_sha256": "333b723b98649bfd58e6617923ba15c3fcaba2cef4d95b591aef2132b2b6b013"
+          },
+          {
+            "id": "COS03-service-linked-36",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#current-verification-on-the-mac-studio",
+            "source_identity": "product c488fa41bd80f2fbdf683bd6c87b1b14fa6bb0f7, local macOS arm64 Cargo-linked Service tests",
+            "observed": "36 of 36 passed, including two Service installations, same- and different-Conversation handoff isolation, scoped Session role and preflight-supervisor cases.",
+            "output_sha256": "365efed1a2f58650a0b49fd533b99fd026595c49296627e0b06ddae4bef9e0d3"
+          },
+          {
+            "id": "COS03-native-metadata-store-cohort",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#current-verification-on-the-mac-studio",
+            "source_identity": "product 3f5c06ebe516d15f1bed4006926931bad403dd89, local macOS arm64 Cargo-linked Store tests",
+            "observed": "53 of 53 passed in 89.49s, including three new native metadata checks, signed Get, preflight, native custody and peer-operation boundaries. Same-guard original/context reads took 1.67/1.43 ms.",
+            "output_sha256": "06ee712b1a88995b2ce1674e6c7ea369699adaf3098d2ef753dd48e7bfd9346b"
+          },
+          {
+            "id": "COS03-preflight-observe-second-sql",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product c488fa41, local macOS arm64 linked canonical native fixture with immediate status polling",
+            "observed": "Both Session cases completed and decoded. Conversation/Observe remained Accepted, revision 0, zero effects. The initial scene read returned Current state is busy 522 times. Conversation/Leave did not start.",
+            "output_sha256": "02c0c3b17268ee0e45876e7d1ceee037ab4fc72308512a9ee8cafe55fff4c5ad"
+          },
+          {
+            "id": "COS03-scene-read-sql-custody",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product c488fa41, local macOS arm64 linked canonical native fixture with immediate status polling",
+            "observed": "Conversation/Observe had 531 immediate primary SQL refusals in 15.01s. 506 overlapped the status scope derivation on the primary Store connection. 507 first captures preceded only one successful second capture, followed by a refused scene refresh. Longest observed custody in this interval was 12.10ms.",
+            "output_sha256": "80c149da7a14c9857f3e77a85058fc97c28fac90e8441456c8ff35304314fd29"
+          },
+          {
+            "id": "COS03-intermediate-native-audio-four",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product 3f5c06ebe516d15f1bed4006926931bad403dd89, single four-case canonical native fixture on local Mac Studio",
+            "observed": "Four cases completed, decoding both directions and after planning-read expiry, with immediate status polling. Total 129.77s. Conversation/Observe still needed 287 scene retries and Conversation/Leave 65.",
+            "output_sha256": "5d66be1d89a0b3d054acb9137b49034f90e6c35a6ffab1ef222618230d983358"
+          },
+          {
+            "id": "COS03-cold-scene-primary-counter",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store fixture on pre-control-reader code",
+            "observed": "Holding primary SQL made the initial scene and refreshed selection fail the required read assertion.",
+            "output_sha256": "c4dddbc7e9a78c9d74a51406df1fdc898e1d344a7a419f07768b10b37dd6d779"
+          },
+          {
+            "id": "COS03-prepared-scene-primary-counter",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store fixture with original prepared primary-SQL dependency",
+            "observed": "The exact prepared scene read hit primary SQL custody before Begin.",
+            "output_sha256": "7933dc5bbd646f5bb564fabb10b6b1b41c0ee2014753f01602994da39ec171c8"
+          },
+          {
+            "id": "COS03-cold-prepared-scenes-fixed",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated Store with native control readers, Mac Studio",
+            "observed": "4 passed. Initial, refreshed and prepared reads succeeded under held primary SQL. The pool-limit and withdrawn-source check and ephemeral runtime regression passed.",
+            "output_sha256": "a966ec02570213a41c5cd7ab9da6792d261489230ac4fab7b1b8d539cc123c89"
+          },
+          {
+            "id": "COS03-control-reader-store-linked",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64 Cargo-linked Store",
+            "observed": "59 of 59 passed in 98.26s. Origin, context, current principal, initial and refreshed scene and prepared-lease read all completed while primary SQL remained held. Cancellation, expiry, credential, immutable-intent and budget controls passed.",
+            "output_sha256": "8bff1ff10fb52abd3eab72e61c1a6a7065284934db2e779edd70ffd481fb2641"
+          },
+          {
+            "id": "COS03-primary-metadata-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "isolated handoff_source.rs SHA-256 233a1b0d0c69a29e8409be49ab235fde4801379b19d63ab1e4ddefeb7281407f",
+            "observed": "Changing only the two query-only checkouts back to primary SQL timed out at the pre-release original/context/principal assertion.",
+            "output_sha256": "40d2a4e25e8f5e00a9a79279dc505bbe41680fe16f6fe15a84637501473b74bf"
+          },
+          {
+            "id": "COS03-primary-metadata-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "source_identity": "restored handoff_source.rs SHA-256 6b1856d647ed03d0384d8e55e293303f42636ad89b710f3d83473fe079d4673c, identical to product 4203f30e",
+            "observed": "The same fixture returned the original metadata and principal before primary release.",
+            "output_sha256": "32b252c8ed61f9b5b5ca37342bd6693daabfc8512e586ce17666584c6e00749d"
+          },
+          {
+            "id": "COS03-control-reader-service-36",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "36/36 linked Service checks passed in 1.34s.",
+            "output_sha256": "b803200d23feeb9213f0be9e7fd0a2899fe220e34dd5c08cd48435ede28ff88c"
+          },
+          {
+            "id": "COS03-control-reader-file-api-four",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "All four Gate 4 and Gate 6 public file API tests passed.",
+            "output_sha256": "7adb56df5aff8d79ab9f1199c5ab4c046bc9fa943371bf5fbb17ccb25edde6aa"
+          },
+          {
+            "id": "COS03-control-reader-native-final-writer",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "product 4203f30e897dce0af4b32fe0323f0427d69c6d38, local macOS arm64",
+            "observed": "Both Session cases completed. Conversation/Observe had zero scene-read busy refusals and retained one original started effect. The started-scene-writer cutoff expired before the cut could publish. Conversation/Leave did not start.",
+            "output_sha256": "3b6694d3181950431ec421b11a536f72437fbb67207c23713ae5648749ce9598"
+          },
+          {
+            "id": "COS03-final-epoch-positive",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "Rust source extracted from Connect Service managed_final.rs with local Cargo dependencies",
+            "observed": "Exact-source boundary cases passed, including subsecond crossing, the original lease ceiling and expired budget.",
+            "output_sha256": "3d22d9d8619cec980fe6b84d2cf856cd03cfeb8c04bc6fd8cb4c6dc55ffda288"
+          },
+          {
+            "id": "COS03-final-epoch-negative",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "isolated restored previous sum of two already-truncated intervals",
+            "observed": "Restoring the old double truncation returned epoch second 104 instead of 105.",
+            "output_sha256": "51a112176b5c89904eeeb557801d86129d581a716bf9254ab2f0e613c41a2d27"
+          },
+          {
+            "id": "COS03-final-epoch-restored",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "source_identity": "Rust source extracted from Connect Service managed_final.rs with local Cargo dependencies",
+            "observed": "Restoring one conservative projection of the original deadline passed.",
+            "output_sha256": "3d22d9d8619cec980fe6b84d2cf856cd03cfeb8c04bc6fd8cb4c6dc55ffda288"
+          },
+          {
+            "id": "COS03-control-reader-native-sql-diagnostic",
+            "outcome": "pass",
+            "source_identity": "same 4203f30e native executable with local Store SQL custody timing enabled",
+            "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "observed": "All four original cases passed in 121.35s with extra diagnostics. The paired original run exposed the intermittent final-writer refusal.",
+            "output_sha256": "4521106937a01bc30b08cd28c13eb5bbba8eec826f0633369cb1ae608383f757"
+          },
+          {
+            "id": "COS03-store-handoff-statement-counts",
+            "outcome": "pass",
+            "source_identity": "eight independently seeded macOS arm64 Store fixtures on product 4203f30e897dce0af4b32fe0323f0427d69c6d38, scratch-only SQLite trace counts on the command and query-only connections",
+            "evidence_reference": "docs/developer/cos-03-progress.md#measured-store-statement-counts",
+            "observed": "Store original lookup through completion averaged 5,255.5 top-level reads, 36.5 DML, 18 BEGIN and 18 COMMIT per handoff. Prepare through completion averaged 3,968 reads. Each scope and outgoing-role combination reproduced twice. Physical media, status polling, dispatch and setup are outside the count. Prepared statements are counted per execution and SQLite nested callbacks are separate. Summary SHA-256 f4690b1d4ef9c473ee3ceaac9c5a6281afd39439c9cc4897951f772033a5c08b.",
+            "output_sha256": "bd4a643cfcee4b47fa3b5be21478dcce7e97cc619002888f98d9b29d69d9e114"
+          },
+          {
+            "id": "COS03-typed-handoff-status-red",
+            "outcome": "intended-failure",
+            "source_identity": "isolated Store fixture against 4203f30e897dce0af4b32fe0323f0427d69c6d38",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "With an unrelated SQLite writer and an unexpired prepared handoff, direct and signed operation.get both returned storage-unavailable. No physical cut was requested.",
+            "output_sha256": "024a8f3c2ac2e17e4e4851fb6da849b1008390bf718bf74d5858c451240ffa9b"
+          },
+          {
+            "id": "COS03-current-get-and-crossed-lease",
+            "outcome": "pass",
+            "source_identity": "isolated preintegration candidate for committed Store Get on 3121332f13099e20d60530764a5ace5fcc761593",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "Two local controls passed. Direct, HTTP-asserted and signed Get returned the original Prepared and Submitting effects while another writer and the primary mutex were held. At lease expiry a stale signed reader could not mutate. A fresh writer settled the original as Failed or Unknown according to whether submission had begun.",
+            "output_sha256": "8bd454422893326ba8216cd5c8680910cabdf6d360bf9099f198d5cc8874b7ef"
+          },
+          {
+            "id": "COS03-started-writer-initial-cohort",
+            "outcome": "unexpected-failure",
+            "source_identity": "working candidate before single-scene consolidation in 3121332f13099e20d60530764a5ace5fcc761593",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "63/64 Store controls passed. The original Started writer exceeded its 100 ms deadline while recomputing one authorized handoff scene under the same acquired scope.",
+            "output_sha256": "b878a224df1b70306dedc564702fc05187261fb2c266dba2d0e5ca3595600288"
+          },
+          {
+            "id": "COS03-started-writer-integrated-store",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal Cargo-linked macOS arm64 Store",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "64 passed, zero failed or ignored, in 105.92 s. Reusing one scene under the acquired scope cleared the 100 ms failure. The cohort also verified the original cut deadline, sealed route, status through occupied SQL and revocation/expiry.",
+            "output_sha256": "562fecd42db1e18913d1205a43917fa5b2b7810d179698c9870f6a814aed8122"
+          },
+          {
+            "id": "COS03-started-writer-integrated-service",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal macOS arm64 Cargo-linked Connect Service",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "37 local Service tests passed in 1.35 seconds, zero failures or ignored cases. Covered scoped handoffs in the same and different Conversations, quota across Services, original completion custody, preflight retry, Session projection availability and deadline rounding.",
+            "output_sha256": "b16e529246c1730c46c903f389802995cbdfbcb9b8f84bbf908d6235b840c8c9"
+          },
+          {
+            "id": "COS03-started-writer-integrated-native",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal Cargo-linked macOS arm64 connect-server with test-support",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "One local server test passed in 118.81 seconds. All four sequential native audio handoffs completed: Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. After the original planning reader expired the expected receivers counted [100,100], [81], [100,100], and [100] audio frames from 100 sent per scenario. The fixture verified the original single effect and roles. One run, native audio only.",
+            "output_sha256": "6aa77772e0ab42d9cdc33412b42c04ccd5e6614dd013aa2999a7439d252ba399"
           }
         ],
         "causal_experiments": [
@@ -8349,10 +8696,45 @@
             ],
             "perturbation_reference": "docs/developer/cos-03-progress.md#latest-focused-results",
             "change": "FAILED"
+          },
+          {
+            "attempt_ids": [
+              "COS03-preflight-worker-positive",
+              "COS03-preflight-worker-negative",
+              "COS03-preflight-worker-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#live-conversation-handoff-investigation",
+            "change": "Return the original error immediately when Prepare is temporarily refused, removing the authenticated same-original recovery check and retry."
+          },
+          {
+            "attempt_ids": [
+              "COS03-control-reader-store-linked",
+              "COS03-primary-metadata-negative",
+              "COS03-primary-metadata-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#sql-contention-during-planning",
+            "change": "Replace both native handoff metadata observer checkouts with the primary command connection, retaining the original grant and all revalidation."
+          },
+          {
+            "attempt_ids": [
+              "COS03-final-epoch-positive",
+              "COS03-final-epoch-negative",
+              "COS03-final-epoch-restored"
+            ],
+            "perturbation_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
+            "change": "Project wall time and remaining duration separately to whole seconds, retaining the same monotonic deadline and lease ceiling."
           }
         ],
-        "review": null,
-        "next_action": "Verify the normal native path, physical drain and shared process counters, then complete independent component review."
+        "review": {
+          "decision": "accepted for scoped control owner and asynchronous effect component",
+          "reviewers": [
+            "/root/effects (independent final work-packet review and raw proof checks)",
+            "/root/proof (normal-entry observation and evidence review)",
+            "/root (source, causal challenges and independent log digests)"
+          ],
+          "reference": "docs/developer/cos-03-progress.md"
+        },
+        "next_action": "Review the traced Rust Session runtime proposal before changing live authority or starting the next implementation slice. Deployment-wide COS-T09, adapter/video integration and the full matrix retain their own qualification and authorization."
       }
     ],
     "work_packet_fields": [
@@ -8400,5 +8782,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 has 29 focused owner and effect passes, five causal controls and 37 Store regression passes. Original uncertainty replay is idempotent. Linked Service and signed native verification are pending."
+  "implementation_status": "COS-03 component verified locally on 3121332f. Independent review accepted scoped ownership and bounded effects. All 64 Store checks, 37 Service checks and four native audio scenarios passed. The Rust runtime redesign is proposed for review."
 }
