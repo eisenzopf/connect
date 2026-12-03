@@ -1,0 +1,986 @@
+{
+  "date": "2026-12-03",
+  "scope": "COS-05 signed native Session/Observe, recorded physical switch before role projection, server SIGKILL and fresh participant audio on the same Mac listener.",
+  "platform": {
+    "hardware": "Mac Studio",
+    "arch": "arm64",
+    "macOS": "26.6.2"
+  },
+  "source": "38fcf7080f0f22f7934662394701e74bdbda0b54",
+  "build": {
+    "commit_tree": "46c6fd5a2970dd267e347524b776c8e2c7fe4295",
+    "sha256": "3c3f6ac961f387e77f47bce4ec104f0791648f95c2456a3f8a1134c5cbc1c289",
+    "package_features": {
+      "connect-orchestration": [],
+      "connect-store": [],
+      "connect-service": [],
+      "connect-client": [],
+      "connect-installation-conformance": [],
+      "connect-server": [
+        "cli",
+        "default"
+      ]
+    },
+    "cargo_lock_sha256": "3d86d51f2f365d59c7d4c2a27544f9cb77030d064e415ee3f133b7ddbdd0af89",
+    "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+    "chart_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+    "trace_sha256": "7d7a37f7a72a4a965272aec69c9a490b3679358a4d4da0e614532de978b8adec"
+  },
+  "selector": "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart",
+  "reproduce": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart -- --exact --test-threads=1 --nocapture",
+  "measurement": {
+    "codec": "Mono PCMU at 8 kHz, 160 samples per 20 ms RTP packet on native QUIC",
+    "order": [
+      "retained caller",
+      "outgoing participant with fresh receive-only offer",
+      "incoming speaker"
+    ],
+    "expected_paths": [
+      "retained to incoming",
+      "incoming to retained",
+      "retained to outgoing receiver",
+      "incoming to outgoing receiver"
+    ],
+    "acceptance": "Decode more than ten different source-specific markers on each of the four paths in each phase. Reject any old-source, self, or forbidden-path marker. The evidence comes from decoded audio at each receiving endpoint.",
+    "windows": "Disjoint marker bands before replay, throughout the old-socket challenge and exact replay, and after replay; 650 ms minimum for each phase.",
+    "authorization": "Reused currently authorized identities and membership epochs; newly signed offers, peer transports and subscriptions on all three Connections. The outgoing participant negotiated receive-only. It made a local send attempt which the SDK rejected before submission.",
+    "scope_limit": "The callers initiate reconnection explicitly. Qualification covers audio after fresh admission. Automatic reconnect and outage-duration measurement remain separate. The captured role observation describes the old group. The original remains Unknown with one confirmed switch."
+  },
+  "runs": [
+    {
+      "run": "first",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 20.35,
+      "output_sha256": "cff9ab5a894f85d79dc5e09a974fc09541a3a6779b1b605a171e04838895da27",
+      "original": "opr_bc1c387d-8923-4423-b1ec-158220a79a73",
+      "precrash": {
+        "state": "preparing",
+        "revision": 3,
+        "publications": 1,
+        "exit_signal": 9,
+        "admission": {
+          "admission_digest": "942960c46a0a7b9bff87c25a1ea61c6221ee4c56ae1248243a9d5d0865817378",
+          "admission_observation_id": "obs_78edf182-44f7-4fc8-8cc5-157e8895d16c",
+          "fact": {
+            "incarnation": "670a1f09-57eb-4da8-8f2e-1c331cae7335",
+            "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+            "model_version": 2,
+            "store_schema_version": 135
+          },
+          "record_id": "opr_bc1c387d-8923-4423-b1ec-158220a79a73"
+        },
+        "applied": {
+          "attempt_id": "nha_b2fce57d-8f0a-4311-a0d6-3ce5209311e6",
+          "effect_id": "nhe_fe87b8e4-0eee-427b-8f2c-781a7469f15d",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_ad6cbabd-a877-45db-9d28-5e9effbca995",
+            "target_participant": "part_0e2800bf-9e4e-4b56-b064-e6f3372eea1d"
+          },
+          "observation_count": 1,
+          "observation_digest": "68982c641399455b66893d8de2e0ee92e2715add3df8ddb3f3a1938fb1791a9d",
+          "observation_id": "nho_657af1a9-1fd1-4912-828a-02e912a3ba1f",
+          "physical_receipt_sha256": "f1449493579a0f071ee7ad036227b6d853c28916eabb3ceedc6c5cdb2f95ae1c",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        }
+      },
+      "original_after_recovery_reconnect_and_replay": {
+        "admission_digest": "942960c46a0a7b9bff87c25a1ea61c6221ee4c56ae1248243a9d5d0865817378",
+        "admission_observation_id": "obs_78edf182-44f7-4fc8-8cc5-157e8895d16c",
+        "applied_observation_digest": "68982c641399455b66893d8de2e0ee92e2715add3df8ddb3f3a1938fb1791a9d",
+        "applied_observation_id": "nho_657af1a9-1fd1-4912-828a-02e912a3ba1f",
+        "attempt": 1,
+        "attempt_id": "nha_b2fce57d-8f0a-4311-a0d6-3ce5209311e6",
+        "effect_id": "nhe_fe87b8e4-0eee-427b-8f2c-781a7469f15d",
+        "effect_state": "confirmed",
+        "handoff_completion_events": 0,
+        "incoming_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "logical_operation_id": "qualification-handoff-successor",
+        "outgoing_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "physical_publications_after_restart": 0,
+        "record_id": "opr_bc1c387d-8923-4423-b1ec-158220a79a73",
+        "revision": 4,
+        "state": "unknown",
+        "submission_generation": 1
+      },
+      "original_identical_at_all_three_reads": true,
+      "exact_replay_returned_original": true,
+      "publications_after_shutdown": 0,
+      "old_peer_probes": {
+        "before_crash": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_listener_down": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "after_restart": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_new_audio_active": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        }
+      },
+      "fresh": {
+        "conversation": "conv_21722c131f614914843a44aee1f0fe08",
+        "fresh_runtime": "runtime_7997f5023c5e40998a92d91e1f4f9617",
+        "media": {
+          "after_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                32,
+                32
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                32,
+                32,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2120,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "before_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                32,
+                32
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                32,
+                32,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2000,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "during_replay_and_old_socket_probe": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                34,
+                34
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                34,
+                34,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2060,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 34
+          },
+          "order": [
+            "retained",
+            "outgoing-receive-only",
+            "incoming"
+          ],
+          "recvonly_send_attempt": {
+            "certainty": "NotSubmitted",
+            "kind": "Validation"
+          }
+        },
+        "peers": [
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-99",
+            "endpoint": "ep_9515afa0-909c-41fe-8a96-2c4ceb38960c",
+            "generation": 1,
+            "identity": "85426abe-6b60-4346-b573-40f10d957b0c",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-retained",
+            "new_runtime_connection": "conn_a304ab24bac748589056715d9c809fcf",
+            "new_stream": "fresh-retained-voice",
+            "offer_operation": "offer-fresh-retained",
+            "offer_record": "opr_70e1ba60-adcb-450f-9d9d-92293254236c",
+            "old_connection": "retained",
+            "old_runtime_connection": "conn_b1c8bb8dbc424747be3cf98beb6c821c",
+            "old_stream": "retained-voice",
+            "participant": "part_6950a5294c54866a621469b1de56a321",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-221",
+            "endpoint": "ep_d3c571fc-41f0-4889-a0cd-9bae89ec809f",
+            "generation": 1,
+            "identity": "id_e3dbb76e-f9ea-41da-914b-942448bec5fd",
+            "membership_epoch": 1,
+            "negotiated_direction": "recvonly",
+            "new_connection": "fresh-candidate",
+            "new_runtime_connection": "conn_02241e8d6b754fcf87f14368d19f0c45",
+            "new_stream": "fresh-candidate-voice",
+            "offer_operation": "offer-fresh-candidate",
+            "offer_record": "opr_fded5143-21d9-4fc9-a790-fe7a566c58cb",
+            "old_connection": "candidate",
+            "old_runtime_connection": "conn_4135d158b54940bd8eb8642e1cd8c126",
+            "old_stream": "candidate-voice",
+            "participant": "part_ad6cbabd-a877-45db-9d28-5e9effbca995",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-222",
+            "endpoint": "ep_5bafe98e-ce9b-48f2-b747-d5e4baecc160",
+            "generation": 1,
+            "identity": "id_89cf923b-3a13-4242-8f7a-de7cafc1ebd0",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-successor",
+            "new_runtime_connection": "conn_5df02c91d856450199d931ea6ed848f0",
+            "new_stream": "fresh-successor-voice",
+            "offer_operation": "offer-fresh-successor",
+            "offer_record": "opr_e21944e7-6b20-48e0-a782-69285b6665cc",
+            "old_connection": "successor",
+            "old_runtime_connection": "conn_720328f933f544fa8aceec8d9ce7c4fb",
+            "old_stream": "successor-voice",
+            "participant": "part_0e2800bf-9e4e-4b56-b064-e6f3372eea1d",
+            "stream_local_id": 1
+          }
+        ],
+        "previous_runtime": "runtime_7abb030014144d39b700e019aad33d22",
+        "session": "native-session",
+        "subscriptions": [
+          {
+            "operation": "select-fresh-retained",
+            "receiver": "fresh-retained",
+            "record": "opr_a17189e9-188b-4e38-ba6f-a4c12bacbc10",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-successor-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-successor",
+            "receiver": "fresh-successor",
+            "record": "opr_7da7ba55-d1c2-4de0-9794-265b47d0993b",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-candidate",
+            "receiver": "fresh-candidate",
+            "record": "opr_e26bb524-f340-4843-be17-46c485bc5a82",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice",
+              "fresh-successor-voice"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "direct",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 15.13,
+      "output_sha256": "acf74aa5bf75f9c459ff54faebbedaab0d9180a9167343c9eae6393156894389",
+      "original": "opr_baaa520b-17f9-476c-849b-851f8918d853",
+      "precrash": {
+        "state": "preparing",
+        "revision": 3,
+        "publications": 1,
+        "exit_signal": 9,
+        "admission": {
+          "admission_digest": "db4fb37d88fa245538d5f278d7e4557ef7e6fcca82c0e8a1b07e69daa906b2aa",
+          "admission_observation_id": "obs_a0a9bf20-f0b4-44ac-bd0c-5c6189ace7f1",
+          "fact": {
+            "incarnation": "31099272-77df-4797-b70c-6ca04a64d621",
+            "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+            "model_version": 2,
+            "store_schema_version": 135
+          },
+          "record_id": "opr_baaa520b-17f9-476c-849b-851f8918d853"
+        },
+        "applied": {
+          "attempt_id": "nha_a1fa67dc-07c4-46b5-85e9-a866b3c4b7c9",
+          "effect_id": "nhe_dcc13d16-14b2-4564-81c6-126c0388692b",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_3724d010-2e67-44ad-aa2a-22ed25585c67",
+            "target_participant": "part_a139f8b8-a42d-4423-b7fc-c0390681094b"
+          },
+          "observation_count": 1,
+          "observation_digest": "4c16d9895356359dcfe276702334bcb39e735be19589732c7b3fe0615f8c7f6c",
+          "observation_id": "nho_6b4e34ca-7a7a-4a7a-ac8c-25f5eaafe9cb",
+          "physical_receipt_sha256": "377d7b7e5a2c3b8665354240ebcb1c901d8acd7d41136c52925d9ade9feb3fbe",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        }
+      },
+      "original_after_recovery_reconnect_and_replay": {
+        "admission_digest": "db4fb37d88fa245538d5f278d7e4557ef7e6fcca82c0e8a1b07e69daa906b2aa",
+        "admission_observation_id": "obs_a0a9bf20-f0b4-44ac-bd0c-5c6189ace7f1",
+        "applied_observation_digest": "4c16d9895356359dcfe276702334bcb39e735be19589732c7b3fe0615f8c7f6c",
+        "applied_observation_id": "nho_6b4e34ca-7a7a-4a7a-ac8c-25f5eaafe9cb",
+        "attempt": 1,
+        "attempt_id": "nha_a1fa67dc-07c4-46b5-85e9-a866b3c4b7c9",
+        "effect_id": "nhe_dcc13d16-14b2-4564-81c6-126c0388692b",
+        "effect_state": "confirmed",
+        "handoff_completion_events": 0,
+        "incoming_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "logical_operation_id": "qualification-handoff-successor",
+        "outgoing_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "physical_publications_after_restart": 0,
+        "record_id": "opr_baaa520b-17f9-476c-849b-851f8918d853",
+        "revision": 4,
+        "state": "unknown",
+        "submission_generation": 1
+      },
+      "original_identical_at_all_three_reads": true,
+      "exact_replay_returned_original": true,
+      "publications_after_shutdown": 0,
+      "old_peer_probes": {
+        "before_crash": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_listener_down": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "after_restart": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_new_audio_active": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        }
+      },
+      "fresh": {
+        "conversation": "conv_79c28c441a6849af8f19df89eb32fbfb",
+        "fresh_runtime": "runtime_1a6b97e72cd84d409a4cced0efed633f",
+        "media": {
+          "after_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                25
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                26,
+                26,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2120,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "before_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                27,
+                27
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                28,
+                28,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2000,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "during_replay_and_old_socket_probe": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                30,
+                30
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                30,
+                30,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2060,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 36
+          },
+          "order": [
+            "retained",
+            "outgoing-receive-only",
+            "incoming"
+          ],
+          "recvonly_send_attempt": {
+            "certainty": "NotSubmitted",
+            "kind": "Validation"
+          }
+        },
+        "peers": [
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-99",
+            "endpoint": "ep_f0f1c5e6-7c53-48f6-b5a5-5631aec81f9c",
+            "generation": 1,
+            "identity": "9fdadfa2-6d33-48e7-85f9-b7f142863001",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-retained",
+            "new_runtime_connection": "conn_9cbca23013124e0ba55fe997187e9e35",
+            "new_stream": "fresh-retained-voice",
+            "offer_operation": "offer-fresh-retained",
+            "offer_record": "opr_f978e1e5-9832-4459-a374-e93434beadd1",
+            "old_connection": "retained",
+            "old_runtime_connection": "conn_b9940b64dc4d48d7b7a6aa79c9f688e0",
+            "old_stream": "retained-voice",
+            "participant": "part_7544be5c7c108106f0be42efaabc78cb",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-221",
+            "endpoint": "ep_b9b0b446-5d33-4bab-8840-9826d6e7f310",
+            "generation": 1,
+            "identity": "id_ea239f20-3eec-4b00-b165-0d722252e736",
+            "membership_epoch": 1,
+            "negotiated_direction": "recvonly",
+            "new_connection": "fresh-candidate",
+            "new_runtime_connection": "conn_94da99320caf4e2782c6038b02106e5e",
+            "new_stream": "fresh-candidate-voice",
+            "offer_operation": "offer-fresh-candidate",
+            "offer_record": "opr_390779be-8d69-471e-bc72-79302144544b",
+            "old_connection": "candidate",
+            "old_runtime_connection": "conn_cb4647e3edcf4aeb851841f9c9808787",
+            "old_stream": "candidate-voice",
+            "participant": "part_3724d010-2e67-44ad-aa2a-22ed25585c67",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-222",
+            "endpoint": "ep_cda2c337-7eb7-4c2b-884c-d0af711e42f9",
+            "generation": 1,
+            "identity": "id_526c024a-36ed-4340-ac5b-a9cca3303f09",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-successor",
+            "new_runtime_connection": "conn_db95303db8ab4cf58809ace40daba42d",
+            "new_stream": "fresh-successor-voice",
+            "offer_operation": "offer-fresh-successor",
+            "offer_record": "opr_034babe0-01f4-4be2-bc13-60892e57f6a2",
+            "old_connection": "successor",
+            "old_runtime_connection": "conn_cd0d079460d74ccd8b12614ae71ea079",
+            "old_stream": "successor-voice",
+            "participant": "part_a139f8b8-a42d-4423-b7fc-c0390681094b",
+            "stream_local_id": 1
+          }
+        ],
+        "previous_runtime": "runtime_e3f49edc59fe4f019fd85fb73616350a",
+        "session": "native-session",
+        "subscriptions": [
+          {
+            "operation": "select-fresh-retained",
+            "receiver": "fresh-retained",
+            "record": "opr_99856302-48fd-44cc-af65-374aa6f1356d",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-successor-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-successor",
+            "receiver": "fresh-successor",
+            "record": "opr_065ebd9c-92d7-423d-b8d7-91ede62cad2e",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-candidate",
+            "receiver": "fresh-candidate",
+            "record": "opr_e415d327-5899-4563-a65a-bbfac19d2bef",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice",
+              "fresh-successor-voice"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "run": "regression",
+      "passed": 15,
+      "failed": 0,
+      "ignored": 0,
+      "seconds": 119.49,
+      "output_sha256": "10cc2cf0f45455affc04c422feef40f317ea349ed81b72f91e4d3cbcbbd3b99e",
+      "original": "opr_fb05c269-3246-43e9-9b93-a0306f60e951",
+      "precrash": {
+        "state": "preparing",
+        "revision": 3,
+        "publications": 1,
+        "exit_signal": 9,
+        "admission": {
+          "admission_digest": "a667487d2bd7ee7927b50a44cc077f44db5668a35b7ea4e799159457cdc55e37",
+          "admission_observation_id": "obs_775e9bc3-0758-4ec8-a86e-4cbb6e1c1b16",
+          "fact": {
+            "incarnation": "2506eafe-c229-4054-a8ed-41c2fe678ee4",
+            "model_sha256": "d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55",
+            "model_version": 2,
+            "store_schema_version": 135
+          },
+          "record_id": "opr_fb05c269-3246-43e9-9b93-a0306f60e951"
+        },
+        "applied": {
+          "attempt_id": "nha_683ce884-3d59-45a8-b6a5-d57251cc281a",
+          "effect_id": "nhe_ea6ccba7-a96b-42ac-bc94-50bb736d1a75",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_afa709a7-b8d0-4355-b7d8-0d5e8bc2e156",
+            "target_participant": "part_d1a83c22-3928-42a5-9373-292ab4271513"
+          },
+          "observation_count": 1,
+          "observation_digest": "ac17d34366aa250d12abcb91cd6278c1d84f27d46fc6e037d6a9296128424ac7",
+          "observation_id": "nho_6773753f-3a65-4060-ba98-b687bd0edfe6",
+          "physical_receipt_sha256": "4ce4eb38bf7b5a73d6df3c59a7039216205ad9ea00e80f1d06a8e57f0f6f84b3",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        }
+      },
+      "original_after_recovery_reconnect_and_replay": {
+        "admission_digest": "a667487d2bd7ee7927b50a44cc077f44db5668a35b7ea4e799159457cdc55e37",
+        "admission_observation_id": "obs_775e9bc3-0758-4ec8-a86e-4cbb6e1c1b16",
+        "applied_observation_digest": "ac17d34366aa250d12abcb91cd6278c1d84f27d46fc6e037d6a9296128424ac7",
+        "applied_observation_id": "nho_6773753f-3a65-4060-ba98-b687bd0edfe6",
+        "attempt": 1,
+        "attempt_id": "nha_683ce884-3d59-45a8-b6a5-d57251cc281a",
+        "effect_id": "nhe_ea6ccba7-a96b-42ac-bc94-50bb736d1a75",
+        "effect_state": "confirmed",
+        "handoff_completion_events": 0,
+        "incoming_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "logical_operation_id": "qualification-handoff-successor",
+        "outgoing_membership": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "physical_publications_after_restart": 0,
+        "record_id": "opr_fb05c269-3246-43e9-9b93-a0306f60e951",
+        "revision": 4,
+        "state": "unknown",
+        "submission_generation": 1
+      },
+      "original_identical_at_all_three_reads": true,
+      "exact_replay_returned_original": true,
+      "publications_after_shutdown": 0,
+      "old_peer_probes": {
+        "before_crash": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_listener_down": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "after_restart": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "while_new_audio_active": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        }
+      },
+      "fresh": {
+        "conversation": "conv_f93c53cf714f487fbacd5ba074f9d17e",
+        "fresh_runtime": "runtime_b30655d9213143d386044b4a2dfd7415",
+        "media": {
+          "after_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                33,
+                33
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                33,
+                33,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2120,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "before_replay": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                33,
+                33
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                33,
+                33,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2000,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 33
+          },
+          "during_replay_and_old_socket_probe": {
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                36,
+                36
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                36,
+                36,
+                0
+              ]
+            ],
+            "distinct_markers_per_band": 60,
+            "marker_base": 2060,
+            "old_or_forbidden_markers_decoded": 0,
+            "submitted_each_speaker": 36
+          },
+          "order": [
+            "retained",
+            "outgoing-receive-only",
+            "incoming"
+          ],
+          "recvonly_send_attempt": {
+            "certainty": "NotSubmitted",
+            "kind": "Validation"
+          }
+        },
+        "peers": [
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-99",
+            "endpoint": "ep_28b46e8a-fae2-408c-818d-85cc06edf677",
+            "generation": 1,
+            "identity": "20a2402f-f4a0-475e-818e-a5794fd048e7",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-retained",
+            "new_runtime_connection": "conn_0659128196dd40f6a864d7e6d0677e57",
+            "new_stream": "fresh-retained-voice",
+            "offer_operation": "offer-fresh-retained",
+            "offer_record": "opr_e89b6270-d603-48d6-b44c-432d86c53a99",
+            "old_connection": "retained",
+            "old_runtime_connection": "conn_ab3c74b69c4c4d6481fab08cb73edf40",
+            "old_stream": "retained-voice",
+            "participant": "part_8310619e9145ef6c91a0a23be5061af2",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-221",
+            "endpoint": "ep_74365b0b-29fb-4648-9a30-55187607fea0",
+            "generation": 1,
+            "identity": "id_08ef6e2a-e6fa-4a6a-954f-41a73c7167d0",
+            "membership_epoch": 1,
+            "negotiated_direction": "recvonly",
+            "new_connection": "fresh-candidate",
+            "new_runtime_connection": "conn_1ef060c03f294db5b00d5416993c5a11",
+            "new_stream": "fresh-candidate-voice",
+            "offer_operation": "offer-fresh-candidate",
+            "offer_record": "opr_3cfd45cd-559a-4627-9a2d-74ad855f933e",
+            "old_connection": "candidate",
+            "old_runtime_connection": "conn_0cbdd82ae68f42d69f54ce5e379d6bad",
+            "old_stream": "candidate-voice",
+            "participant": "part_afa709a7-b8d0-4355-b7d8-0d5e8bc2e156",
+            "stream_local_id": 1
+          },
+          {
+            "codec": {
+              "name": "pcmu",
+              "params": {
+                "channels": 1,
+                "payload_type": 0,
+                "sample_rate": 8000
+              }
+            },
+            "device": "native-party-device-222",
+            "endpoint": "ep_9e48c266-4329-49c9-ab0d-a767c6fd35fd",
+            "generation": 1,
+            "identity": "id_b2172685-b659-4b5e-94eb-578239a4a497",
+            "membership_epoch": 1,
+            "negotiated_direction": "sendrecv",
+            "new_connection": "fresh-successor",
+            "new_runtime_connection": "conn_753b295d0cc943d8a0aa7d622f82fa5e",
+            "new_stream": "fresh-successor-voice",
+            "offer_operation": "offer-fresh-successor",
+            "offer_record": "opr_71e37eb5-75ec-4588-a897-7c5e489c6090",
+            "old_connection": "successor",
+            "old_runtime_connection": "conn_468c2a0dd2184915a77e43c2b023ae94",
+            "old_stream": "successor-voice",
+            "participant": "part_d1a83c22-3928-42a5-9373-292ab4271513",
+            "stream_local_id": 1
+          }
+        ],
+        "previous_runtime": "runtime_ee95bf8e45604ec8aeb274c4a8fdab6b",
+        "session": "native-session",
+        "subscriptions": [
+          {
+            "operation": "select-fresh-retained",
+            "receiver": "fresh-retained",
+            "record": "opr_53e99c9c-b4e7-4401-ab05-4f7a80418576",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-successor-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-successor",
+            "receiver": "fresh-successor",
+            "record": "opr_0008518d-9e14-406e-b250-4fda0ea1cd97",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice"
+            ]
+          },
+          {
+            "operation": "select-fresh-candidate",
+            "receiver": "fresh-candidate",
+            "record": "opr_2fc95524-43db-4e13-806f-8c12fa2e04fa",
+            "stream_revision": 2,
+            "subscribed_streams": [
+              "fresh-retained-voice",
+              "fresh-successor-voice"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "mac_signed_suite_selectors": [
+    "co_r025_legacy_scene_planner_positive_control",
+    "co_r025_native_session_owner_handoff",
+    "co_r026_candidate_revocation_refuses_publication",
+    "pcmu::alaw_transport_markers_reject_the_other_speakers_and_both_silences",
+    "pcmu::captured_marker_rejects_another_frequency_and_silence",
+    "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex",
+    "successive::co_r025_successive_signed_handoffs_keep_the_retained_physical_connection",
+    "successive_cancel::cancelled_second_handoff_keeps_its_private_audio_and_original",
+    "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart",
+    "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+    "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement",
+    "successive_interruption::co_r025_server_death_before_second_handoff_effect",
+    "successive_reserved_stale::co_r025_lost_candidate_after_reservation_settles_only_the_unstarted_intent",
+    "successive_reserved_stale::co_r025_reserved_handoff_waits_for_delayed_candidate_retirement",
+    "successive_stale::co_r025_second_handoff_refuses_previously_ready_disconnected_candidate"
+  ],
+  "store_admission_controls": {
+    "passed": 6,
+    "output_sha256": "61be00c0b19fb3c6003461103e31cb64f16b22b10249ab1d60af8f16c2d98eb2",
+    "selectors": [
+      "connection_control::tests::native_connection_projection_rechecks_slot_generation_instead_of_replaying_receipt_facts",
+      "connection_control::tests::native_connection_projection_refuses_binding_other_credential_foreign_store_and_expiry",
+      "connection_control::tests::native_stream_authority::flow_facts::reconnect_connected_native_activation_preserves_started_session_without_requiring_new_packets",
+      "connection_control::tests::native_stream_authority::flow_facts::reconnect_expired_before_timer_reconciliation_refuses_preparation_without_a_dormant_slot",
+      "connection_control::tests::native_stream_authority::flow_facts::reconnect_revoked_credential_ceiling_endpoint_and_stale_runtime_cannot_extend_grace",
+      "connection_control::tests::six_durable_slots_for_four_members_replay_one_offer_and_stable_core_mapping_without_readiness"
+    ]
+  }
+}
