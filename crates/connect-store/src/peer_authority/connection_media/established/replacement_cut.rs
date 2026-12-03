@@ -31,12 +31,7 @@ impl NativeEstablishedReplacementPermit {
         }
     }
     pub fn into_binding<T: Send + Sync + 'static>(self, payload: T) -> NativeEstablishedMedia<T> {
-        NativeEstablishedMedia {
-            route: self.route,
-            seal: self.seal,
-            payload,
-            expires_at: self.expires_at,
-        }
+        NativeEstablishedMedia::new(self.route, self.seal, payload, self.expires_at)
     }
 }
 

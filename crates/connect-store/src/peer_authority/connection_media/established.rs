@@ -22,14 +22,44 @@ pub struct NativeEstablishedMedia<T> {
     seal: Arc<Seal>,
     payload: T,
     expires_at: i64,
+    source_may_publish: bool,
 }
 impl<T> NativeEstablishedMedia<T> {
-    pub fn admit(&self) -> Result<&T> {
+    fn new(route: Arc<Route>, seal: Arc<Seal>, payload: T, expires_at: i64) -> Self {
+        // A unary RTP route admits the target's ingress. A selected receive
+        // edge carries its source's media, even when the target is an Observer.
+        let publisher = seal
+            .captured
+            .source
+            .as_ref()
+            .unwrap_or(&seal.captured.target);
+        let source_may_publish =
+            connect_protocol::session_control::role_permits_rtp_source(&publisher.role);
+        Self {
+            route,
+            seal,
+            payload,
+            expires_at,
+            source_may_publish,
+        }
+    }
+
+    /// A negotiated selection can stay installed for an Observer. Only the
+    /// control plane uses its binding to wire listeners and track later changes.
+    pub fn selected_binding(&self) -> Result<&T> {
         if self.route.epoch.current() {
             Ok(&self.payload)
         } else {
             Err(Error::forbidden())
         }
+    }
+    /// Admit media using the source permission captured under the same
+    /// Session-participant fence that revokes old grants before role commit.
+    pub fn admit(&self) -> Result<&T> {
+        if !self.source_may_publish {
+            return Err(Error::forbidden());
+        }
+        self.selected_binding()
     }
     /// Distinguish definitive stop from an exact write awaiting reconciliation.
     pub fn is_terminal(&self) -> bool {
@@ -39,6 +69,7 @@ impl<T> NativeEstablishedMedia<T> {
         NativeMediaSnapshotEpoch {
             route: self.route.epoch.clone(),
             source: None,
+            source_may_publish: self.source_may_publish,
         }
     }
     pub fn expires_at(&self) -> i64 {
@@ -610,7 +641,7 @@ impl Store {
     where
         T: Send + Sync + 'static,
     {
-        incumbent.admit()?;
+        incumbent.selected_binding()?;
         self.stage_credential_rtp(
             plan,
             attempt,
@@ -734,12 +765,9 @@ impl Store {
         // change between checking unrotated peers and indexing this grant.
         let route = self.build_established_route(seal.clone(), &owner)?;
         drop(c);
-        Ok(Some(NativeEstablishedMedia {
-            route,
-            seal,
-            payload,
-            expires_at,
-        }))
+        Ok(Some(NativeEstablishedMedia::new(
+            route, seal, payload, expires_at,
+        )))
     }
 
     /// Capture an ordinary signed source Read for a control-side selected Port
@@ -876,12 +904,9 @@ impl Store {
             return Err(Error::forbidden());
         }
         let route = self.build_established_route(seal.clone(), &read.owner)?;
-        Ok(NativeEstablishedMedia {
-            route,
-            seal,
-            payload,
-            expires_at,
-        })
+        Ok(NativeEstablishedMedia::new(
+            route, seal, payload, expires_at,
+        ))
     }
     fn build_established_route(
         &self,

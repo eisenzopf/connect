@@ -105,6 +105,25 @@ pub(in super::super) async fn committed_observer_phase(
             .range(base + OUTGOING_TICKS - 8..)
             .count()
     });
+    // Measure all emitted control markers, including any missing at either edge.
+    // Each marker represents 20 ms of source audio. Receiver playout is separate.
+    let longest_missing = |source: usize, receiver: usize| {
+        let mut run = 0;
+        let mut longest = 0;
+        for marker in base..base + PHASE_TICKS {
+            if received[source][receiver].contains(&marker) {
+                run = 0;
+            } else {
+                run += 1;
+                longest = longest.max(run);
+            }
+        }
+        longest
+    };
+    let control_gaps = json!({
+        "retained_to_incoming":longest_missing(0, 2), "incoming_to_retained":longest_missing(2, 0),
+        "retained_to_outgoing":longest_missing(0, 1), "incoming_to_outgoing":longest_missing(2, 1),
+    });
     let distinct = received.map(|row| row.map(|markers| markers.len()));
     let prior = earlier.map(|row| row.map(|markers| markers.len()));
     let receipt = json!({
@@ -115,6 +134,7 @@ pub(in super::super) async fn committed_observer_phase(
         "outgoing_first_last_arrival_by_receiver_ordinal_and_elapsed_ms":outgoing_arrivals,
         "last_eight_outgoing_markers_decoded_at_retained_and_incoming":settled_b,
         "phase_elapsed_ms":started.elapsed().as_millis() as u64,
+        "longest_consecutive_missing_control_markers_including_phase_edges":control_gaps,
         "outgoing_submit_errors":outgoing_submit_errors, "outgoing_receive_error":outgoing_receive_error,
         "distinct_decoded_by_source_and_receiver":distinct, "earlier_phase_decoded_separately":prior,
         "retained_to_incoming_and_reverse_after_last_outgoing_send":controls_after_b,

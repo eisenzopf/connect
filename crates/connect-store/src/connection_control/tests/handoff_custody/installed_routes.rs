@@ -19,6 +19,79 @@ fn request(
 }
 
 #[test]
+fn committed_observer_fences_existing_and_reinstalled_rtp_publish_routes_only() {
+    use connect_protocol::session_control::{Action, Request};
+
+    let (f, sources, _, _) = consultation_reads::fixture();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let install = |target, source| {
+        let route = request(&sources, target, source);
+        f.store
+            .try_install_native_selected_rtp(
+                &route.target,
+                route.source.as_deref(),
+                &route.footprint,
+                |_| Ok(()),
+            )
+            .unwrap()
+    };
+    let set_role = |role: &str, id: &str| {
+        let revision = f
+            .store
+            .session_view(&f.keys[0], &f.cid, sources[0].session_id())
+            .unwrap()
+            .topology_revision;
+        f.store
+            .execute(
+                &f.keys[0],
+                &connect_protocol::Operation::SessionControl {
+                    request: Request {
+                        operation_id: id.into(),
+                        conversation_id: f.cid.clone(),
+                        session_id: sources[0].session_id().into(),
+                        by_participant: None,
+                        expected_revision: Some(revision),
+                        action: Action::Role {
+                            participant_id: sources[0].participant_id().into(),
+                            role: role.into(),
+                        },
+                    },
+                },
+            )
+            .unwrap();
+    };
+    let publish = install(0, None);
+    let to_listener = install(1, Some(0));
+    let independent = install(1, Some(2));
+    let publish_epoch = publish.packet_epoch();
+    let listener_epoch = to_listener.packet_epoch();
+    let independent_epoch = independent.packet_epoch();
+    assert!(publish_epoch.current() && listener_epoch.current() && independent_epoch.current());
+
+    set_role("observer", "public-role-demotion");
+    assert!(!publish_epoch.current() && !listener_epoch.current());
+    assert!(publish.admit().is_err() && to_listener.admit().is_err());
+    assert!(independent_epoch.current() && independent.admit().is_ok());
+
+    // Control may rebuild selected routes while the native mixer still has the
+    // earlier role. The same committed rights must fence every such installation.
+    let muted_publish = install(0, None);
+    let muted_to_listener = install(1, Some(0));
+    for edge in [&muted_publish, &muted_to_listener] {
+        assert!(!edge.packet_epoch().current());
+        assert!(edge.admit().is_err());
+    }
+    let listening = install(0, Some(2));
+    assert!(listening.packet_epoch().current() && listening.admit().is_ok());
+
+    set_role("participant", "public-role-restoration");
+    assert!(!publish_epoch.current() && !listener_epoch.current());
+    assert!(independent_epoch.current() && independent.admit().is_ok());
+    assert!(install(0, None).admit().is_ok());
+    assert!(install(1, Some(0)).admit().is_ok());
+}
+
+#[test]
 fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_receipt() {
     let (f, sources, origin) = fixture(OutgoingDisposition::Leave);
     let _watch = f.store.start_media_authorization_watcher().unwrap();

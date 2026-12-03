@@ -73,7 +73,13 @@ fn fence(
 }
 fn current(route: &PrivateRoute) -> Option<&PrivateRoute> {
     match route {
-        PrivateRoute::Signed(selected) if selected.lease.epoch.current() => Some(route),
+        PrivateRoute::Signed(selected)
+            if selected.lease.epoch.live()
+                && selected.lease.epoch.visible()
+                && selected.authority.selected_binding().is_ok() =>
+        {
+            Some(route)
+        }
         PrivateRoute::Sip(selected) if selected.packet.credential_current() => Some(route),
         PrivateRoute::Credentials(routes) => routes.iter().find_map(current),
         _ => None,

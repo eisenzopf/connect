@@ -5,6 +5,12 @@ use serde_json::Value;
 mod targets;
 pub use targets::{sip_authority, Target};
 
+/// A committed Observer can listen on media routes but cannot be their RTP source.
+/// All remaining source, stream and transport authority still applies.
+pub fn role_permits_rtp_source(role: &str) -> bool {
+    role != "observer"
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -852,6 +852,7 @@ impl Leg {
             stage = "pair-current";
             if !read.current()
                 || !read.phone().is_connected()
+                || !connect_protocol::session_control::role_permits_rtp_source(read.phone().role())
                 || !read
                     .native()
                     .ok_or(StreamControlError::Authority)?

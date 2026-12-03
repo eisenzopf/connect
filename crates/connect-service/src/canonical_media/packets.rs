@@ -257,6 +257,15 @@ impl Policy {
             if !read.current() {
                 return Err(StreamControlError::Authority);
             }
+            // The fallback RTP path serves original/queued packets as well as
+            // unqueued media. Control and reliable Data use their own authority.
+            if !matches!(scope.purpose, MediaPurpose::Control)
+                && !connect_protocol::session_control::role_permits_rtp_source(
+                    &read.source().unwrap_or(read.target()).presence_role,
+                )
+            {
+                return Err(StreamControlError::Authority);
+            }
             // Local engine preparation can precede the durable readiness commit.
             // Fresh publication/delivery cannot use that intermediate state.
             if matches!(scope.purpose, MediaPurpose::Publish) && read.target().publication_suspended

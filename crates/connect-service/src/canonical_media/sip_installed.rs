@@ -20,6 +20,7 @@ pub(crate) struct Sides {
     pub(super) target: MediaOwner,
     pub(super) source: Option<MediaOwner>,
     pub(super) phone_role: String,
+    source_may_publish: bool,
 }
 pub(super) struct Installed {
     permit: SipEstablishedMedia<Sides>,
@@ -37,6 +38,7 @@ struct Lease {
 }
 struct Epoch {
     authority: SipEstablishedPacketEpoch,
+    source_may_publish: bool,
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
     stop: CancellationToken,
@@ -81,13 +83,16 @@ impl Epoch {
                 .is_none_or(|source| !source.is_retired())
             && self.authority.current()
     }
+    fn selected(&self) -> bool {
+        self.ready()
+            && self.cut.as_ref().is_none_or(Visibility::published)
+            && self.credential.current()
+    }
 }
 
 impl PacketEpoch for Epoch {
     fn current(&self) -> bool {
-        self.ready()
-            && self.cut.as_ref().is_none_or(Visibility::published)
-            && self.credential.current()
+        self.source_may_publish && self.selected()
     }
 }
 
@@ -125,7 +130,7 @@ pub(crate) struct CutOwner {
 
 impl CutOwner {
     pub(crate) fn is_current(&self) -> bool {
-        self.epoch.current()
+        self.epoch.selected()
     }
 
     pub(super) fn stop(&self) -> CancellationToken {
@@ -291,6 +296,9 @@ impl<'a> Requested<'a> {
                 target: phone,
                 source: None,
                 phone_role: role.into(),
+                source_may_publish: connect_protocol::session_control::role_permits_rtp_source(
+                    role,
+                ),
             }),
             (direction, Some(entry), Some(read)) => {
                 let (port, receiving) = if direction == Direction::OutOfSip {
@@ -323,6 +331,8 @@ impl<'a> Requested<'a> {
                         target: native,
                         source: Some(phone),
                         phone_role: role.into(),
+                        source_may_publish:
+                            connect_protocol::session_control::role_permits_rtp_source(role),
                     })
                 } else {
                     phone.may_route_source = true;
@@ -333,6 +343,10 @@ impl<'a> Requested<'a> {
                         target: phone,
                         source: Some(native),
                         phone_role: role.into(),
+                        source_may_publish:
+                            connect_protocol::session_control::role_permits_rtp_source(
+                                &read.projection.presence_role,
+                            ),
                     })
                 }
             }
@@ -366,7 +380,7 @@ impl PacketRoutes {
         let route = paths
             .publish
             .iter()
-            .find(|route| route.lease.epoch.current())
+            .find(|route| route.lease.epoch.selected())
             .ok_or(StreamControlError::NotReady)?;
         Ok(CutOwner {
             owner: route.lease.owner.clone(),
@@ -590,6 +604,7 @@ impl Installed {
             expires,
             epoch: Arc::new(Epoch {
                 authority: permit.packet_epoch(),
+                source_may_publish: sides.source_may_publish,
                 target_port: request.target.clone(),
                 source_port: request.source.cloned(),
                 stop,
@@ -925,7 +940,7 @@ pub(super) fn stage_sip_selected(
     if published
         .routes(request.direction, request.key())
         .iter()
-        .any(|route| route.matches_request(&request) && route.lease.epoch.current())
+        .any(|route| route.matches_request(&request) && route.lease.epoch.selected())
     {
         return Ok(None);
     }

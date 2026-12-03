@@ -112,7 +112,7 @@ impl PrivateRoute {
     fn ready(&self) -> bool {
         match self {
             Self::Signed(route) => {
-                route.lease.epoch.store.current() && !route.selection.is_retired()
+                route.authority.selected_binding().is_ok() && !route.selection.is_retired()
             }
             Self::Sip(route) => route.packet.ready(),
             Self::Credentials(routes) => routes.iter().any(Self::ready),
@@ -1184,7 +1184,7 @@ fn private_route(
 ) -> connect_protocol::Result<Route> {
     let expires_at = chrono::DateTime::from_timestamp(authority.expires_at(), 0)
         .ok_or_else(connect_protocol::Error::forbidden)?;
-    let facts = authority.admit()?;
+    let facts = authority.selected_binding()?;
     let selection = facts.selection.clone();
     let lease = Arc::new(Lease {
         owner: facts.owner.clone(),

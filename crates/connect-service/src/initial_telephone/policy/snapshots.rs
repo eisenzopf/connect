@@ -257,6 +257,9 @@ impl Leg {
             if !read.current()
                 || !read.phone().is_connected()
                 || !read.phone().may_receive()
+                || !connect_protocol::session_control::role_permits_rtp_source(
+                    &current_native.target().presence_role,
+                )
                 || current_native.target().handoff_preparation
                 || current_native.target().publication_suspended
             {
