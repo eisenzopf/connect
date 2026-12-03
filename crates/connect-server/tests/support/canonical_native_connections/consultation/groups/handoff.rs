@@ -561,6 +561,19 @@ async fn handoff_case_with_pilot(
     )
     .await;
     wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
+    #[cfg(feature = "test-support")]
+    if pilot.is_some() && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner") {
+        // The prior operation's journal can reach Completed just before the
+        // private transports finish promotion. Keep sending while the actual
+        // consultation publishes its owner; no fixture state is injected.
+        let installed = async {
+            while f.server.store.native_session_owner(&group.command.session_id).is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        with_live_media(&mut peers, None, tokio::time::timeout(Duration::from_secs(5), installed))
+            .await.expect("completed private consultation must install its live Session owner");
+    }
     if transport_recovery {
         let mut observer =
             crate::canonical_mcp::TransitionProbe::observe(&f, &group.command, &group.key.token)
