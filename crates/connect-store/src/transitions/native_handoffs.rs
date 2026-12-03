@@ -271,8 +271,7 @@ impl NativeHandoffAdmission {
         self.lease.session_owner_reservation()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn has_prepared_writer_scopes(&self) -> bool {
+    pub(crate) fn has_prepared_writer_scopes(&self) -> bool {
         self.lease.has_prepared_writer_scopes()
     }
 
@@ -694,21 +693,18 @@ impl Store {
         read: NativeHandoffRead,
         plan: serde_json::Value,
     ) -> Result<Option<NativeHandoffLease>> {
-        self.prepare_native_handoff_in(read, plan, false)
+        let retain_writer_scopes = read.supports_prepared_sql_handoff();
+        self.prepare_native_handoff_in(read, plan, retain_writer_scopes)
     }
 
+    /// Keep the former SQLite plan available for a matched test control.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn prepare_native_handoff_pilot(
+    pub fn prepare_native_handoff_unoptimized_for_test(
         &self,
         read: NativeHandoffRead,
         plan: serde_json::Value,
     ) -> Result<Option<NativeHandoffLease>> {
-        if read.context().role_scope != RoleScope::Session
-            || read.context().outgoing != OutgoingDisposition::Observe
-        {
-            return Err(Error::forbidden());
-        }
-        self.prepare_native_handoff_in(read, plan, true)
+        self.prepare_native_handoff_in(read, plan, false)
     }
 
     fn prepare_native_handoff_in(
@@ -1019,6 +1015,10 @@ impl Store {
             wait.check()?;
         }
         tx.commit().map_err(|_| Error::storage())?;
+        if lease.session_owner_reservation().is_none() {
+            let lane = if lease.has_prepared_writer_scopes() { "sqlite_prepared_begin" } else { "sqlite_legacy_begin" };
+            tracing::debug!(target: "connect_store::native_handoff_planner", record=lease.record_id(), lane, "SQLite handoff Begin committed");
+        }
         Ok(Some((
             NativeHandoffAttempt {
                 lease,

@@ -271,16 +271,12 @@ async fn signed_handoff(cohort: Cohort) {
             restored.snapshot.record_id.unwrap()
         })
         .await;
-    let (rust_scenes, sqlite_scenes) = planners.counts(record.as_str());
+    let counts = planners.counts(record.as_str());
     if !rust_owner {
-        assert!(
-            sqlite_scenes > 0,
-            "the SQLite comparator must execute the traced scene planner"
-        );
-        assert_eq!(rust_scenes, 0);
+        counts.verify_sqlite();
         println!(
             "native-planner-receipt {}",
-            json!({"original":record.as_str(),"sqlite_scene_reads":sqlite_scenes,"rust_scene_reads":rust_scenes})
+            json!({"original":record.as_str(),"sqlite_scene_reads":counts.sqlite_scenes,"rust_scene_reads":counts.rust_scenes,"sqlite_execution":counts.sqlite_receipt()})
         );
         owner.shutdown().await.unwrap();
         incoming_control.shutdown().await.unwrap();
@@ -288,14 +284,7 @@ async fn signed_handoff(cohort: Cohort) {
         f.server.shutdown().await.unwrap();
         return;
     }
-    assert!(
-        rust_scenes > 0,
-        "original never reached the Rust live scene planner"
-    );
-    assert_eq!(
-        sqlite_scenes, 0,
-        "warm original unexpectedly used SQL scene planning"
-    );
+    counts.verify_rust();
     let (observed_publication, live) = publication.unwrap();
     assert_eq!(live.session_id(), SID);
     assert_eq!(live.tenant(), "tnt_default");
@@ -357,7 +346,7 @@ async fn signed_handoff(cohort: Cohort) {
     programme.require_routes("observer-grant-revoked", &revoked, &[(0, 2), (2, 0)]);
     println!(
         "native-owner-receipt {}",
-        json!({"session":SID,"owner_incarnation":live.incarnation(),"original":record.as_str(),"attempt":1,"rust_scene_reads":rust_scenes,"sqlite_scene_reads":sqlite_scenes,
+        json!({"session":SID,"owner_incarnation":live.incarnation(),"original":record.as_str(),"attempt":1,"rust_scene_reads":counts.rust_scenes,"sqlite_scene_reads":counts.sqlite_scenes,"sqlite_execution":counts.sqlite_receipt(),
         "physical_owner_publication_observed_us":observed_publication.duration_since(stamp).as_micros(),"sdk_submit_us":submit.duration_since(stamp).as_micros(),
         "sdk_admission_reply_us":submission_reply.duration_since(stamp).as_micros(),"submitting_control_closed_us":submitter_closed.duration_since(stamp).as_micros(),"fresh_sdk_recovery_started_us":recovery_started.duration_since(stamp).as_micros(),
         "continuing_observer":observer,"receiver_windows":[programme.receipt("private",&prepared),programme.receipt("public",&post),programme.receipt("sqlite-writer-held",&sql),programme.receipt("signaling-writer-held",&held),programme.receipt("observer-grant-revoked",&revoked)]})

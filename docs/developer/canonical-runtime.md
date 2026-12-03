@@ -41,6 +41,14 @@ existing [HTTP operation recovery interface](../../contracts/openapi-operations.
 retain their existing representations. A participant cannot enable this deployment
 option through an SDK request. Other profiles follow their existing control paths.
 
+For the SQLite execution path, a three-connection QUIC audio Session/Observe
+handoff retains the writer scope names from preparation. At Begin, the Store
+acquires those scopes and validates the current scene and original operation in
+the same transaction before recording the one submission. It then reads the
+three endpoints in one committed snapshot to stage the selected audio routes.
+Revocation, expiry, generation, negotiated format and recipient rights still
+govern each route. The signed three-party profile selects six routes.
+
 Both modes use the indexed Session route lookup wherever the Store reads installed
 routes. Public operation recovery selects journal events by their operation references
 before checking the current reader’s visibility. It returns the visible total and

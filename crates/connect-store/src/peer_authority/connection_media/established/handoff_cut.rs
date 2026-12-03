@@ -292,20 +292,22 @@ impl Store {
         read: &crate::NativeHandoffRead,
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
-        self.stage_handoff_routes(attempt, read, requests, false)
+        let project = attempt.has_prepared_writer_scopes() && requests.iter().all(|request| {
+            request.footprint.target.iter().chain(request.footprint.source.iter().flatten())
+                .all(|format| format.medium == "audio")
+        });
+        self.stage_handoff_routes(attempt, read, requests, project)
     }
 
-    /// Local pilot for a Session-scoped observer transfer. Use the same Started
-    /// Writer and original route admission while projecting each selected peer
-    /// once in a single committed snapshot.
+    /// Original per-edge SQL used only as an explicit matched comparison.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn stage_native_handoff_rtp_cut_pilot(
+    pub fn stage_native_handoff_rtp_cut_unoptimized_for_test(
         &self,
         attempt: &crate::NativeHandoffAdmission,
         read: &crate::NativeHandoffRead,
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
-        self.stage_handoff_routes(attempt, read, requests, true)
+        self.stage_handoff_routes(attempt, read, requests, false)
     }
 
     fn stage_handoff_routes(
@@ -372,6 +374,9 @@ impl Store {
                 }
         })?;
         c.commit().map_err(|_| Error::storage())?;
+        let lane = if use_projection { "sqlite_projected_routes" } else { "sqlite_legacy_routes" };
+        tracing::debug!(target: "connect_store::native_handoff_planner", record=attempt.record_id(), lane,
+            routes=permits.len() as u64, "SQLite handoff route selection completed");
         Ok(permits)
     }
 

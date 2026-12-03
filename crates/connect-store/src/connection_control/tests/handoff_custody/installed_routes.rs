@@ -420,12 +420,12 @@ fn pilot_handoff_projection_matches_original_selected_routes_with_less_sql() {
     pilot.reset_after_calibration();
     let baseline = scope("baseline_selected", || {
         f.store
-            .stage_native_handoff_rtp_cut(&admission, &cut, selected())
+            .stage_native_handoff_rtp_cut_unoptimized_for_test(&admission, &cut, selected())
     })
     .unwrap();
     let candidate = scope("candidate_selected", || {
         f.store
-            .stage_native_handoff_rtp_cut_pilot(&admission, &cut, selected())
+            .stage_native_handoff_rtp_cut(&admission, &cut, selected())
     })
     .unwrap();
 
@@ -501,7 +501,7 @@ fn pilot_handoff_projection_denies_unselected_senders_formats_and_foreign_origin
     ] {
         assert_eq!(
             f.store
-                .stage_native_handoff_rtp_cut_pilot(&admission, &cut, denied)
+                .stage_native_handoff_rtp_cut(&admission, &cut, denied)
                 .err()
                 .unwrap()
                 .code,
@@ -518,7 +518,7 @@ fn pilot_handoff_projection_denies_unselected_senders_formats_and_foreign_origin
     let foreign = begin(&other, other_lease);
     assert!(f
         .store
-        .stage_native_handoff_rtp_cut_pilot(
+        .stage_native_handoff_rtp_cut(
             &foreign.admission(),
             &cut,
             vec![request(&sources, 1, None)]
@@ -529,7 +529,7 @@ fn pilot_handoff_projection_denies_unselected_senders_formats_and_foreign_origin
     assert!(cut.limit(crate::now()).is_err());
     assert_eq!(
         f.store
-            .stage_native_handoff_rtp_cut_pilot(&admission, &cut, vec![request(&sources, 1, None)])
+            .stage_native_handoff_rtp_cut(&admission, &cut, vec![request(&sources, 1, None)])
             .err()
             .unwrap()
             .code,

@@ -52,6 +52,24 @@ impl NativeHandoffRead {
     pub fn media(&self, target: &str, source: Option<&str>) -> Option<&NativeMediaRead> {
         self.reads.get(&(target.into(), source.map(str::to_owned)))
     }
+    /// The SQLite control-path optimization was verified on the three-leg native
+    /// audio Session/Observe handoff. Read only already-loaded selection facts.
+    pub(crate) fn supports_prepared_sql_handoff(&self) -> bool {
+        self.context.role_scope == connect_protocol::transitions::RoleScope::Session
+            && self.context.outgoing == OutgoingDisposition::Observe
+            && self.selection.sources.len() == 3
+            && self.selection.sources.iter().all(|source| {
+                self.media(source.connection_id(), None).is_some_and(|read| {
+                    let view = read.target();
+                    view.endpoint_transport == connect_protocol::provisioning::EndpointTransport::Quic
+                        && view.offer["substrate"] == "quic"
+                        && view.offer["streams_offered"].as_array().is_some_and(|streams| {
+                            !streams.is_empty() && streams.iter().all(|s| s["kind"] == "audio")
+                        })
+                })
+            })
+    }
+
     pub fn into_selection(self) -> Result<NativeHandoffSelection> {
         if !self.current() {
             return Err(Error::forbidden());

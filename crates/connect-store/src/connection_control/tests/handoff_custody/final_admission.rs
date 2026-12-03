@@ -22,6 +22,8 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
         for denial in ["none", "cancel", "observed", "provider"] {
             let (f, sources, origin) = fixture(disposition.clone());
             let selected = prepare(&f, &sources, &origin, disposition);
+            assert_eq!(selected.has_prepared_writer_scopes(), disposition == OutgoingDisposition::Observe);
+
             let planning = f.store.native_handoff_attempt_read(&selected).unwrap();
             let original_until = planning.expires_at();
             let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(100));
@@ -163,7 +165,7 @@ fn pilot_begin_revalidates_one_scene_and_preserves_the_original_attempt() {
     let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
     let lease = f
         .store
-        .prepare_native_handoff_pilot(read, intent)
+        .prepare_native_handoff(read, intent)
         .unwrap()
         .unwrap();
     let until = (crate::now() + 5).min(lease.expires_at());
@@ -204,7 +206,7 @@ fn pilot_prepared_scope_names_cannot_authorize_a_revoked_candidate() {
     let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
     let lease = f
         .store
-        .prepare_native_handoff_pilot(read, intent)
+        .prepare_native_handoff(read, intent)
         .unwrap()
         .unwrap();
     let admin = f.store.revalidate(&f.admin).unwrap();
@@ -242,11 +244,11 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
         let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
         let lease = if candidate {
             scope("candidate_prepare", || {
-                f.store.prepare_native_handoff_pilot(read, intent)
+                f.store.prepare_native_handoff(read, intent)
             })
         } else {
             scope("current_prepare", || {
-                f.store.prepare_native_handoff(read, intent)
+                f.store.prepare_native_handoff_unoptimized_for_test(read, intent)
             })
         }
         .unwrap()

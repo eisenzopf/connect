@@ -38,26 +38,9 @@ pub(super) fn session_observe(command: &TransitionCommand) -> bool {
 }
 
 #[cfg(feature = "test-support")]
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum HandoffTrial {
-    Current,
-    RouteProjection,
-    RustOwner,
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) fn handoff_trial(command: &TransitionCommand) -> Option<HandoffTrial> {
-    if !session_observe(command) {
-        return None;
-    }
-    match std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() {
-        Ok("current") => Some(HandoffTrial::Current),
-        Ok("rust-owner") => Some(HandoffTrial::RustOwner),
-        Err(std::env::VarError::NotPresent)
-            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref()
-                == Some(std::ffi::OsStr::new("1")) => Some(HandoffTrial::RouteProjection),
-        _ => None,
-    }
+fn historical_sql_handoff_control(command: &TransitionCommand) -> bool {
+    session_observe(command)
+        && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("current")
 }
 
 pub(super) fn pilot_mark(_name: &'static str) {
@@ -662,7 +645,7 @@ impl Runtime {
         if tokio::time::Instant::now() >= until { return Err(preflight_timeout()); }
         let pin = permit.worker_pin();
         #[cfg(feature = "test-support")]
-        let trial = handoff_trial(&command);
+        let historical_control = historical_sql_handoff_control(&command);
         let Some(lease) = handoff_store_call("reserve_original", move || {
             let _pin = pin;
             if let Some(owner) = session_owner {
@@ -673,8 +656,8 @@ impl Runtime {
                 return Ok(lease);
             }
             #[cfg(feature = "test-support")]
-            if trial == Some(HandoffTrial::RouteProjection) {
-                return store.prepare_native_handoff_pilot(read, intent);
+            if historical_control {
+                return store.prepare_native_handoff_unoptimized_for_test(read, intent);
             }
             store.prepare_native_handoff(read, intent)
         }).await?

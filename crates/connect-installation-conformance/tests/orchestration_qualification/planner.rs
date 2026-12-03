@@ -9,7 +9,55 @@ use tracing::{
 };
 use tracing_subscriber::{filter::Targets, layer::Context, prelude::*, Layer};
 
-pub(super) struct Planners(Mutex<BTreeMap<String, (u64, u64)>>);
+#[derive(Clone, Default, Debug)]
+pub(super) struct Counts {
+    pub(super) rust_scenes: u64,
+    pub(super) sqlite_scenes: u64,
+    prepared_begins: u64,
+    legacy_begins: u64,
+    projected_routes: Vec<u64>,
+    legacy_projections: u64,
+}
+impl Counts {
+    pub(super) fn verify_sqlite(&self) {
+        assert_eq!(self.rust_scenes, 0, "{self:?}");
+        assert!(
+            self.sqlite_scenes > 0,
+            "SQLite scene counter positive control: {self:?}"
+        );
+        assert_eq!(
+            self.prepared_begins, 1,
+            "one committed prepared Begin for the original: {self:?}"
+        );
+        assert!(
+            !self.projected_routes.is_empty(),
+            "no committed route projection: {self:?}"
+        );
+        assert!(
+            self.projected_routes.iter().all(|&routes| routes == 6),
+            "all six directed routes must be projected in one snapshot: {self:?}"
+        );
+        assert_eq!(self.legacy_begins, 0, "{self:?}");
+        assert_eq!(self.legacy_projections, 0, "{self:?}");
+    }
+    pub(super) fn verify_rust(&self) {
+        assert!(
+            self.rust_scenes > 0,
+            "original never entered the Rust scene planner: {self:?}"
+        );
+        assert_eq!(self.sqlite_scenes, 0, "{self:?}");
+        assert_eq!(self.prepared_begins, 0, "{self:?}");
+        assert_eq!(self.legacy_begins, 0, "{self:?}");
+        assert!(self.projected_routes.is_empty(), "{self:?}");
+        assert_eq!(self.legacy_projections, 0, "{self:?}");
+    }
+    pub(super) fn sqlite_receipt(&self) -> serde_json::Value {
+        serde_json::json!({"committed_prepared_begins": self.prepared_begins, "committed_legacy_begins": self.legacy_begins,
+            "committed_projected_route_counts": self.projected_routes,"committed_legacy_route_selections": self.legacy_projections})
+    }
+}
+
+pub(super) struct Planners(Mutex<BTreeMap<String, Counts>>);
 pub(super) fn observe() -> &'static Planners {
     static COUNTERS: OnceLock<Planners> = OnceLock::new();
     let counts = COUNTERS.get_or_init(|| Planners(Mutex::default()));
@@ -25,12 +73,12 @@ pub(super) fn observe() -> &'static Planners {
     counts
 }
 impl Planners {
-    pub(super) fn counts(&self, record: &str) -> (u64, u64) {
+    pub(super) fn counts(&self, record: &str) -> Counts {
         self.0
             .lock()
             .unwrap()
             .get(record)
-            .copied()
+            .cloned()
             .unwrap_or_default()
     }
 }
@@ -38,6 +86,7 @@ impl Planners {
 struct Fields {
     record: String,
     lane: String,
+    routes: Option<u64>,
 }
 impl Visit for Fields {
     fn record_str(&mut self, key: &Field, value: &str) {
@@ -45,6 +94,11 @@ impl Visit for Fields {
             "record" => self.record = value.into(),
             "lane" => self.lane = value.into(),
             _ => {}
+        }
+    }
+    fn record_u64(&mut self, key: &Field, value: u64) {
+        if key.name() == "routes" {
+            self.routes = Some(value);
         }
     }
     fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
@@ -59,11 +113,19 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             "planner must record its durable original ID"
         );
         let mut counts = self.0 .0.lock().unwrap();
-        let pair = counts.entry(fields.record).or_default();
+        let original = counts.entry(fields.record).or_default();
         match fields.lane.as_str() {
-            "rust" => pair.0 += 1,
-            "sqlite" => pair.1 += 1,
-            _ => panic!("unrecognized scene planner {}", fields.lane),
+            "rust" => original.rust_scenes += 1,
+            "sqlite" => original.sqlite_scenes += 1,
+            "sqlite_prepared_begin" => original.prepared_begins += 1,
+            "sqlite_legacy_begin" => original.legacy_begins += 1,
+            "sqlite_projected_routes" => original.projected_routes.push(
+                fields
+                    .routes
+                    .expect("committed projection reports its route count"),
+            ),
+            "sqlite_legacy_routes" => original.legacy_projections += 1,
+            _ => panic!("unrecognized handoff planner lane {}", fields.lane),
         }
     }
 }
