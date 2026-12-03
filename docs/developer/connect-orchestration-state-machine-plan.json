@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 19,
+  "revision": 20,
   "status": "cos-03-in-progress",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8557,6 +8557,14 @@
             "evidence_reference": "docs/developer/cos-03-progress.md#final-writer-after-store-begin",
             "observed": "All four original cases passed in 121.35s with extra diagnostics. The paired original run exposed the intermittent final-writer refusal.",
             "output_sha256": "4521106937a01bc30b08cd28c13eb5bbba8eec826f0633369cb1ae608383f757"
+          },
+          {
+            "id": "COS03-store-handoff-statement-counts",
+            "outcome": "pass",
+            "source_identity": "eight independently seeded macOS arm64 Store fixtures on product 4203f30e897dce0af4b32fe0323f0427d69c6d38, scratch-only SQLite trace counts on the command and query-only connections",
+            "evidence_reference": "docs/developer/cos-03-progress.md#measured-store-statement-counts",
+            "observed": "Store original lookup through completion averaged 5,255.5 top-level reads, 36.5 DML, 18 BEGIN and 18 COMMIT per handoff. Prepare through completion averaged 3,968 reads. Each scope and outgoing-role combination reproduced twice. Physical media, status polling, dispatch and setup are outside the count. Prepared statements are counted per execution and SQLite nested callbacks are separate. Summary SHA-256 f4690b1d4ef9c473ee3ceaac9c5a6281afd39439c9cc4897951f772033a5c08b.",
+            "output_sha256": "bd4a643cfcee4b47fa3b5be21478dcce7e97cc619002888f98d9b29d69d9e114"
           }
         ],
         "causal_experiments": [

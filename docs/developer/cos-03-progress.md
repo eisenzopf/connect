@@ -32,6 +32,17 @@ The reducer identifies effects and their original operation IDs. Today, the nati
 
 The control readers, isolated-worker and receipt-custody checks exercise these boundaries independently. The native fixture observes their combined behavior with real audio. [Local results](#current-verification-on-the-mac-studio) · [Stalled-handoff check](#held-handoff-proof)
 
+### Measured Store statement counts
+
+Eight local Store handoffs on `4203f30e` used eight fresh databases. Each scope and outgoing role combination ran twice with three endpoints. The fixture traced the production Store calls on the command connection and the query-only readers. Each repeated execution of a prepared statement counted once. Physical media, status polling, command admission and fixture setup were outside the counters.
+
+| Store interval | Read statements, min / median / mean / max | Write statements, min / median / mean / max | Transactions per handoff |
+| --- | --- | --- | --- |
+| Original lookup through completion | 5,163 / 5,255.5 / 5,255.5 / 5,348 | 31 / 36.5 / 36.5 / 42 | 18 BEGIN, 18 COMMIT |
+| Prepare through completion | 3,880 / 3,968 / 3,968 / 4,056 | 31 / 36.5 / 36.5 / 42 | 8 BEGIN, 8 COMMIT |
+
+Prepare and Begin accounted for an average of 1,025.5 and 1,097 top-level reads respectively. The initial and refreshed scene reads averaged 457.5 each. The prepared capture and the pre-Begin capture averaged 623.5 each. SQLite additionally reported averages of 399.5 nested read statements and 40 nested writes. Counts include read-only common table expressions. Each fixture's counts matched its independent repetition. The full application may do other work around these calls. Measuring time from handoff request to decoded media requires the live path. [Mac Studio counts and method](../../../cos-02-reducer/.local/cos-03/sql-statement-census/summary.json) · [Statement counters by stage](../../../cos-02-reducer/.local/cos-03/sql-statement-census/verified.log)
+
 ## Held handoff proof
 
 Handoff A reached its worker and stopped at `publishPending`. Its normal completion waiter remained pending. In that interval, handoff B completed publication, notification, journal settlement, presentation and retirement for a disjoint Session of the same Conversation. Releasing A completed its original ticket. The other-Conversation test exercises the same guarantee. The test uses a controlled publication backend at the Service boundary.
