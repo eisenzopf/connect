@@ -335,15 +335,12 @@ impl Runtime {
         let session = SessionId::from_string(origin.snapshot().session_id.clone());
         let participant = ParticipantId::from_string(origin.snapshot().participant_id.clone());
         let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
+        let mut enrolled_role = None;
         loop {
             if self.stop.is_cancelled() || signal_leg.cancelled() {
                 break;
             }
             if tokio::time::Instant::now() >= next_check {
-                if started.policy.installed_routes().is_ok_and(|routes| routes.needs_refresh()) {
-                    enrollment.invalidate();
-                }
-                self.enroll_selected_media_routes(&session, &id, &enrollment);
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.
                 let role = match started.policy.control_role_or(|| {
@@ -388,12 +385,33 @@ impl Runtime {
                 }
                 if let Some(role) = role {
                     let desired = crate::canonical_runtime::participant_role(&role);
-                    if self.core.try_participant_role_snapshot(&session, &participant)
-                        .is_ok_and(|(_, current)| current != Some(desired))
+                    let read_role = || {
+                        self.core
+                            .try_participant_role_snapshot(&session, &participant)
+                    };
+                    let mut observed = read_role();
+                    if observed
+                        .as_ref()
+                        .is_ok_and(|(_, current)| current.as_ref() != Some(&desired))
                     {
                         self.reconcile_connection_role(&id).await;
+                        observed = read_role();
+                    }
+                    // A promotion changes which audio source edges Core offers for
+                    // enrollment without changing a receiver's selection intent.
+                    // A sibling attachment can project this shared role first.
+                    if let Ok((_, current)) = observed {
+                        enrollment.observe_role(&mut enrolled_role, current, &desired);
                     }
                 }
+                if started
+                    .policy
+                    .installed_routes()
+                    .is_ok_and(|routes| routes.needs_refresh())
+                {
+                    enrollment.invalidate();
+                }
+                self.enroll_selected_media_routes(&session, &id, &enrollment);
                 next_check = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
             }
             if received.is_none() {

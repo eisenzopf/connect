@@ -2,6 +2,7 @@
 //! refresh job, never a packet grant. Packets can only read published handles.
 use super::sip_installed::Requested;
 use super::*;
+use rvoip_core::participant::ParticipantRole;
 use crate::canonical_runtime::Runtime;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,6 +19,20 @@ impl Default for EnrollmentGeneration {
 impl EnrollmentGeneration {
     pub(crate) fn invalidate(&self) {
         self.0.store(u64::MAX, Ordering::Release);
+    }
+
+    /// Audio source eligibility can change while selected stream identities stay
+    /// the same. A pending physical projection cannot complete the new role.
+    pub(crate) fn observe_role(
+        &self,
+        previous: &mut Option<ParticipantRole>,
+        observed: Option<ParticipantRole>,
+        desired: &ParticipantRole,
+    ) {
+        if observed.as_ref() == Some(desired) && *previous != observed {
+            self.invalidate();
+            *previous = observed;
+        }
     }
 }
 
@@ -261,5 +276,36 @@ impl Runtime {
         }
         completed.0.store(observed, Ordering::Release);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod role_enrollment_tests {
+    use super::*;
+
+    #[test]
+    fn sip_role_cycle_invalidates_enrollment_at_the_confirmed_role_even_with_unchanged_selection() {
+        let enrollment = EnrollmentGeneration::default();
+        let observer = ParticipantRole::Observer;
+        let speaker = ParticipantRole::Custom("participant".into());
+        let mut previous = Some(observer.clone());
+        let selection = 7;
+        enrollment.0.store(selection, Ordering::Release);
+
+        // The phone's last enrollment ran while Core still excluded it as an audio source.
+        enrollment.observe_role(&mut previous, Some(observer.clone()), &speaker);
+        assert_eq!(enrollment.0.load(Ordering::Acquire), selection);
+
+        // A sibling now finishes the shared role projection without moving the selection clock.
+        enrollment.observe_role(&mut previous, Some(speaker.clone()), &speaker);
+        assert_eq!(enrollment.0.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(previous.as_ref(), Some(&speaker));
+        enrollment.0.store(selection, Ordering::Release);
+
+        enrollment.observe_role(&mut previous, Some(speaker.clone()), &speaker);
+        assert_eq!(enrollment.0.load(Ordering::Acquire), selection);
+        enrollment.observe_role(&mut previous, Some(observer.clone()), &observer);
+        assert_eq!(enrollment.0.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(previous.as_ref(), Some(&observer));
     }
 }
