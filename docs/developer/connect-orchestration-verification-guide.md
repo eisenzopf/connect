@@ -154,6 +154,22 @@ subscriptions and the outgoing source markers decoded at each receiver. Exact
 replay must preserve the original operation and its physical switch count.
 The receipt line begins with `native-sendrecv-reconnect-receipt`.
 
+To check publication after the Session owner commits the outgoing participant’s
+Observer role, run the following Mac case.
+
+```sh
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections \
+  -- --exact --test-threads=1 --nocapture
+```
+
+Check the acknowledged role change against the stored Session membership. Compare
+what two subscribed peers decode from the outgoing participant before the commit,
+after it on the active connection, and following a fresh send/receive request.
+Use source markers generated in each phase. Inspect the healthy peers’ audio,
+the direction selected at reconnect, and the original handoff’s recorded effects.
+The receipt line begins with `native-committed-observer-receipt`.
+
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 
 **Measure the same events.** Freeze the three-party PCMU media workload plus four signed control-only members. For the participant-local byte oracle, reconcile seven signed barriers to per-recipient write completions, original signed frame lengths and measured UDP payload totals. Add whole-Session interest as a separate case. For media use source and generation identities to connect submission, relay and receiver decoding across the physical cut. Record control-ready-to-publication, SDK-to-publication, SDK-to-terminal, first decoded duplex, the continuing Observer gap and distinct markers. A playout claim requires a playout observation. The pilot’s slow application reader and a saturated transport writer exercise different boundaries.

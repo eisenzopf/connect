@@ -2,6 +2,10 @@
 use super::*;
 use std::{collections::BTreeSet, ops::Range};
 
+#[path = "media/observer.rs"]
+mod observer;
+pub(super) use observer::committed_observer_phase;
+
 const CADENCE: Duration = Duration::from_millis(20);
 // Disjoint from the pre-crash Programme and the old-socket probes (1900..1948).
 const FIRST: usize = 2000;
@@ -17,6 +21,13 @@ fn packet(source: usize, serial: u32, timestamp: u32, ordinal: usize) -> sdk::Rt
     rtp.extend_from_slice(&(0x4350_5500 + source as u32).to_be_bytes());
     rtp.extend_from_slice(&sequence::payload(source, ordinal));
     sdk::RtpPacket::new(serial, rtp).unwrap()
+}
+
+fn source_markers(packet: &sdk::RtpPacket) -> [Option<usize>; 3] {
+    assert_eq!(packet.header().payload_type, 0);
+    let pcmu: [u8; sequence::SAMPLES] = packet.payload().try_into().expect("20 ms mono PCMU");
+    let samples = pcmu.map(|s| decode_ulaw(s) as f32);
+    std::array::from_fn(|source| sequence::ordinal(&samples, source))
 }
 
 struct Programme<'a> {
@@ -68,11 +79,8 @@ impl Programme<'_> {
             let sdk::MediaPacket::Rtp(p) = frame.unwrap() else {
                 continue;
             };
-            assert_eq!(p.header().payload_type, 0);
-            let bytes: [u8; sequence::SAMPLES] = p.payload().try_into().expect("20 ms mono PCMU");
-            let samples = bytes.map(|s| decode_ulaw(s) as f32);
-            for source in 0..3 {
-                if let Some(marker) = sequence::ordinal(&samples, source) {
+            for (source, marker) in source_markers(&p).into_iter().enumerate() {
+                if let Some(marker) = marker {
                     assert!((minimum_fresh..markers.end).contains(&marker), "fresh receiver {receiver} decoded an old or future marker from {source}: {marker}");
                     assert!(subscribed(source, receiver), "fresh receiver decoded forbidden path {source}->{receiver}: marker {marker}");
                     if markers.contains(&marker) {
