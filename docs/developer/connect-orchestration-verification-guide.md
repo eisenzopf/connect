@@ -107,6 +107,21 @@ cargo test --locked --offline -p connect-installation-conformance --test orchest
 
 Omit the selector and `--exact` to run the full signed native fixture serially. G6-058 has a separate transport matrix runner.
 
+For the cross-version qualification on a Mac, use the following command from a
+committed checkout. Set `CARGO_TARGET_DIR` and `--work-dir` to a build volume
+with sufficient space. The script builds the same source with each reviewed
+chart, runs both signed directions serially, and saves the binary hashes, crash
+receipts and per-direction logs in a private run directory.
+
+```sh
+python3 scripts/check-native-handoff-model-recovery.py --work-dir .local/cos-05/model-recovery
+```
+
+The supported direction checks the original admission binding, the confirmed
+effect, and the physical switch count. The unsupported direction also checks
+the refusal on a signed read and replay, an independent operation on that
+server, and a later compatible reopen of the same original.
+
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 
 **Measure the same events.** Freeze the three-party PCMU media workload plus four signed control-only members. For the participant-local byte oracle, reconcile seven signed barriers to per-recipient write completions, original signed frame lengths and measured UDP payload totals. Add whole-Session interest as a separate case. For media use source and generation identities to connect submission, relay and receiver decoding across the physical cut. Record control-ready-to-publication, SDK-to-publication, SDK-to-terminal, first decoded duplex, the continuing Observer gap and distinct markers. A playout claim requires a playout observation. The pilot’s slow application reader and a saturated transport writer exercise different boundaries.

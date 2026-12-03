@@ -80,6 +80,14 @@ HTTP/native `operation.get` preserve the same `operation_id`, `record_id`,
 `core_queue_admission` result reports local queue admission; it does not prove
 recipient delivery or permit HTTP to acquire native writer custody.
 
+For an unfinished Rust Session-owned native handoff, an authorized original
+read or exact replay can report `unknown` with
+`problem.code=unsupported-orchestration-model`. Resume with a server that
+recognizes the model pinned at admission and retain the same logical operation
+ID. A compatible reader can also report `unknown` when it finds a confirmed
+physical switch and incomplete role projection. The confirmed effect remains
+available on the original. [Native handoff recovery](native-handoff.md#recovering-an-original-under-a-different-model)
+
 The SDK application adapter and server application entry points use one closed
 classification for genuine application-specific calls. They refuse canonical
 communication, including old provider call/SIP mutations, over the older
