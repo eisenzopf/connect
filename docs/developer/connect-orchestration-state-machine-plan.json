@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 27,
+  "revision": 28,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-02",
+  "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "1fd15ca7651542b1b8ef3c6008d9572a2a63e413e4f10a168740bd748899c94a",
+  "html_sha256": "8ed49c9e834f29c2df1e2ecf04d22e6890663d00824b42d19303e0bd722b891d",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -7389,7 +7389,8 @@
           "Exact state-change dependency fences",
           "Current-authority comparison at physical publication",
           "Removal of media-path signaling/SQL admission waits",
-          "Writer enrollment and exact local revocation fences across the Session owner transfer"
+          "Writer enrollment and exact local revocation fences across the Session owner transfer",
+          "Apply and verify indexed SQLite route discovery and operation-first visible causal history on fresh and upgraded databases before expanding the runtime."
         ],
         "verification_method": "Exercise both revoke/publish orders, unchanged DTMF-only scope and revoked media scope; unrelated routes survive and exact withdrawn route stops. Hold signaling and an unrelated writer, race withdrawal against publication, and verify affected-only enforcement with decoded packets.",
         "requirement_ids": [
@@ -8795,7 +8796,7 @@
           "crates/connect-server/tests"
         ],
         "oracle": "Fresh decoded markers continue on unaffected routes throughout each hold. Revocation before the cut denies activation; revocation after it withdraws exactly the affected generation. A late packet or notification cannot restore that authority.",
-        "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut.",
+        "test_plan": "First run the 16 reducer traces and the affected COS-03 ownership and effect checks on the production wiring. On a build with test-support disabled, capture which owner the signed command and a competing writer reach. Require both at the same Session incarnation, independent progress in a second Session of the same Conversation, and zero legacy SQL scene-planning calls on the warm eligible path. Port co_r025_p/n, co_r026_p/n, co_r042_p/n and co_r053_p/n into the planned orchestration_qualification integration target. Hold the real signaling owner, Store reader/writer and unrelated grant separately. Schedule revocation immediately before and immediately after the cut. Compare the production SQL baseline and optimized plans on 10,000 unrelated rows, including hidden and multiply-referenced journal events. Verify fresh and upgraded databases and signed original recovery. Record VM steps and full scans separately from reservation SQL.",
         "dependency_review": "Use the COS-03 owned effect and the COS-02 reducer. Review each writer and its affected Session or participant generation before enabling admission.",
         "attempts": [
           {
@@ -8828,7 +8829,7 @@
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Trace the normal signed Session/Observe path on the pinned integration build. Bind the reducer and effect completions to the tenant, Session and owner incarnation. Connect eligible Session commands and affected mutations to the same live owner. Preserve Conversation policy ownership and SQLite intent and receipt custody.",
+        "next_action": "Finish and verify both branches of the first checkpoint, then obtain independent review before extending the runtime.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T03",
@@ -8847,7 +8848,7 @@
           ],
           "counterexample": "In an isolated derived artifact restore the old per-packet lookup, split the check from publication, or omit the exact withdrawal. Each perturbation must trip its named media-progress, privacy or stale-generation assertion.",
           "restored": "Restore the identical clean artifact, original timetable and principals. Recheck fresh samples and deduplicated operation recovery in both revocation orders.",
-          "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups. Include the normal server build features, the command and writer owner identities, the two Session IDs and the warm scene-planning call count.",
+          "receipt": "Monotonic hold/acquire/release and publication boundaries, source sequence, decoded sample/route and epochs, onset of denial, original/effect IDs; counters for packet-side signaling/SQL lookups. Include the normal server build features, the command and writer owner identities, the two Session IDs and the warm scene-planning call count. Retained SQLite query results, migration version, actual query plans, VM steps and full-scan counts on the same synthetic data.",
           "promotion": "Zero unauthorized fresh markers, duplicate physical selections or media-path Store/signaling queries. Existing permissions govern every replay."
         }
       },
@@ -9224,8 +9225,8 @@
     "product_base": "725b8a5ea266bdc562a82aa018902c515758689c",
     "checker": "scripts/check-orchestration-start.py"
   },
-  "authorization_scope": "The owner authorized COS-04 production Session-owner wiring and focused Mac verification with parallel COS-07A media fixture work. The full matrix requires separate approval.",
-  "implementation_status": "The production candidate now connects signed admission, a Rust Session owner, scoped effect capacity and a statechart decision before the rvoip cut. Eight early Store checks passed locally. Independent review found a precommit rollback gap and a signed-versus-HTTP scope gap. Those repairs and the ordinary-build signed media proof are in progress. No matrix credit.",
+  "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
+  "implementation_status": "Priority one is the ordinary Rust Session handler together with the optimized remaining SQLite route and receipt queries. Eight early Store controls passed. The signed comparisons, migration and scaled query evidence, and independent integrated review are pending.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9242,6 +9243,18 @@
       "COS-08-selective-session-views",
       "COS-09-runtime-comparison",
       "COS-10-runtime-rollout"
-    ]
+    ],
+    "first_checkpoint": {
+      "status": "in-progress",
+      "scope": "COS-04 and focused native verification",
+      "plan": "connect-orchestration-state-machine-plan.html#runtime-storage-checkpoint",
+      "requires": [
+        "Ordinary-build signed Rust owner and an instrumented SQLite comparator",
+        "Measured Session route index deployed through normal database migration",
+        "Indexed operation history with current recipient visibility, exact results and bounded work at scale",
+        "Same-original recovery, selective revocation, rollback and uninterrupted authorized media under held writers"
+      ],
+      "before": "Broader adapter migration, selective notifications and rollout."
+    }
   }
 }
