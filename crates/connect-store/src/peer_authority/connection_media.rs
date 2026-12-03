@@ -5,6 +5,7 @@ use std::sync::Weak;
 mod admission;
 mod credential_refresh;
 mod established;
+pub(crate) use established::handoff_cut::{HandoffSeal as NativeInstalledHandoffSeal, OwnerSealFacts};
 pub(crate) use established::CutRoutes;
 pub(crate) use established::EstablishedSipPeer;
 mod retired_source;

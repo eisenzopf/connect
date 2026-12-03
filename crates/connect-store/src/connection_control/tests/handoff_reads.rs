@@ -748,6 +748,14 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
             .native_handoff_origin(&f.keys[0], command.clone())
             .is_ok()
     );
+    f.store.execute_operation_action(
+        &f.keys[0],
+        connect_protocol::transitions::OperationAction::Cancel {
+            operation_id: "release-earlier-sql-original".into(),
+            target_operation_id: command.operation_id.clone(), reason: None,
+        },
+    ).unwrap();
+    assert!(f.store.native_session_owner("session").unwrap().eligible());
     // A later unsigned original in exactly the enrolled scope also stays on
     // the SQLite planner. An API retry does not add a signed peer admission.
     let mut unsigned = command.clone();

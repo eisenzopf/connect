@@ -5,11 +5,18 @@ use futures_util::FutureExt;
 use rvoip_uctp::substrate::{RtpDatagram, RtpMediaPayload, pack_rtp_datagram, unpack_rtp_datagram};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::time::Instant;
+
 #[path = "../../../native_pcmu_sequence.rs"]
 mod sequence;
 use sequence::{LIMIT, SAMPLES, calibrate, ordinal, payload};
+
 const NAMES: [&str; 3] = ["retained", "outgoing", "incoming"];
-use std::time::Instant;
+
+#[test]
+fn pilot_markers_separate_silence_individual_and_mixed_original_sequences() {
+    calibrate();
+}
 
 struct Received {
     source: usize,

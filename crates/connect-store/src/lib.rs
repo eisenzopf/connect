@@ -124,6 +124,7 @@ mod user_delegation;
 pub use authority_fences::{
     AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CancelAuthorityWait,
 };
+pub use peer_authority::{NativeSessionOwner, NativeSessionReservation};
 pub use peer_authority::{
     AssistantContextFailure, AssistantProviderApplied, AssistantProviderAttempt,
     AssistantProviderClosed, AssistantProviderContext, AssistantProviderCreated,

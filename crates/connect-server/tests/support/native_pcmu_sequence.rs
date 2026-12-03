@@ -109,8 +109,3 @@ pub(crate) fn calibrate() {
         }
     }
 }
-
-#[test]
-fn pilot_markers_separate_silence_individual_and_mixed_original_sequences() {
-    calibrate();
-}

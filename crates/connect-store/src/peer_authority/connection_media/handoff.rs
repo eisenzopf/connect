@@ -1,5 +1,6 @@
 //! Current purpose-bound handoff routes; no native effect or role commit.
 mod session_owner;
+pub use session_owner::{NativeSessionOwner, NativeSessionReservation};
 use super::*;
 use crate::{NativeHandoffContext, NativeHandoffOrigin};
 use connect_protocol::{provisioning::IdentityKind, transitions::OutgoingDisposition};
