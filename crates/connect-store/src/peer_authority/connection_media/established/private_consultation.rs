@@ -424,26 +424,42 @@ impl Store {
         install: impl FnOnce(&NativeEstablishedMediaFacts<'_>) -> Result<T>,
     ) -> Result<NativeEstablishedMedia<T>> {
         let owner = current_owner(self, target)?;
-        let scopes = {
-            let c = self.try_connection()?;
-            if active::current_installed(self, &c, private.record_id())?.is_none() {
+        let confirmed = |c: &Connection| {
+            if active::current_installed(self, c, private.record_id())?.is_none() {
                 return Err(Error::forbidden());
             }
-            private
-                .checked_route(self, &c, target, source, &owner)?
-                .scopes
+            private.checked_route(self, c, target, source, &owner)
+        };
+        let scopes = {
+            let c = self.try_connection()?;
+            confirmed(&c)?.scopes
         };
         let interval = self.try_acquire_authority(&scopes)?;
-        let held = self.native_media_read_at(target, source, Some(&interval))?;
-        let c = self.try_connection()?;
-        if active::current_installed(self, &c, private.record_id())?.is_none() {
-            return Err(Error::forbidden());
-        }
-        let facts = private.checked_route(self, &c, target, source, &owner)?;
+        // Re-read this consultation under its complete authority interval. A
+        // physical speaker can still carry a previous public handoff's history.
+        let facts = snapshot::current_under(self, &interval, |c| {
+            let facts = confirmed(c)?;
+            self.remember_session_ready_origin(c, target)?;
+            if let Some(source) = source {
+                self.remember_session_ready_origin(c, source)?;
+            }
+            let scopes = facts.scopes.clone();
+            Ok((facts, scopes))
+        })?;
+        let held = NativeMediaRead {
+            target: facts.target.clone(),
+            source: facts.source.clone(),
+            _scopes: interval,
+            owner,
+            expires_at: facts.captured.expires_at,
+            may_subscribe: facts.may_subscribe,
+            _live: None,
+            _source_live: None,
+            established: None,
+        };
         let seal = self
             .private_audio_base_seal(target, source, &held, private, facts)?
             .selected_private_audio(footprint)?;
-        drop(c);
         self.publish_native_established(&held, seal, install)
     }
 

@@ -230,6 +230,9 @@ impl Runtime {
             for source in &sources {
                 let id = ConnectionId::from_string(source.runtime_connection_id());
                 if core.connection_transport(&id).map_err(denied)? != Transport::Quic {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %record, phase = "session-owner-profile", reason = "transport",
+                        "Consultation selected a transport outside the native owner profile");
                     return Ok(());
                 }
                 let controller = adapter.media_controller(&id).map_err(denied)?;
@@ -241,6 +244,9 @@ impl Runtime {
                         _ => Error::forbidden(),
                     })?;
                 if bindings.is_empty() || bindings.iter().any(|b| !pcmu_audio(&b.negotiated)) {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %record, phase = "session-owner-profile", reason = "streams",
+                        "Negotiated streams fall outside the native owner profile");
                     return Ok(());
                 }
                 revisions.insert(source.connection_id().to_owned(), revision);
@@ -251,6 +257,9 @@ impl Runtime {
             if installed {
                 crate::canonical_handoff::pilot_mark("rust_session_owner_installed");
             }
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %record, phase = "session-owner-transfer", installed,
+                "Store classified the decoded consultation's Session owner");
             Ok(())
         }).await
     }

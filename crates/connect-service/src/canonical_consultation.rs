@@ -364,6 +364,9 @@ impl Runtime {
         };
         let sid = SessionId::from_string(origin.request().session_id.clone());
         let session_owner = self.session_owner_enrollment(&origin, &plan)?;
+        tracing::debug!(target: "connect_service::canonical_consultation",
+            original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
+            "Classified the physical receivers for native Session ownership");
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
@@ -622,12 +625,22 @@ impl Runtime {
                 let record = record.to_owned();
                 store_call(move || media.promote_active_private_routes(&record))
             })
-            .await?;
+            .await
+            .inspect_err(|error| {
+                tracing::debug!(target: "connect_service::canonical_consultation",
+                    original = %record, phase = "promote-confirmed-rtp", code = %error.code,
+                    "Could not renew the decoded consultation's private RTP routes");
+            })?;
             if let (Some(enrollment), Some(installing)) = (enrollment, installing) {
                 retry_metadata(&self.stop, || {
                     self.install_consultation_owner(session.as_str(), record, enrollment)
                 })
-                .await?;
+                .await
+                .inspect_err(|error| {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %record, phase = "install-session-owner", code = %error.code,
+                        "Could not transfer the decoded native consultation to its Session owner");
+                })?;
                 installing.finish();
             }
         }

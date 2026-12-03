@@ -244,6 +244,15 @@ fn successive(remove_initiator: bool) {
     }
     drop(held_sql);
     drop(read);
+    assert_eq!(
+        f.store
+            .install_confirmed_native_private_audio(b, Some(&d), &seal, &footprint, |_| Ok(()))
+            .err()
+            .unwrap()
+            .code,
+        "forbidden",
+        "a staged cut cannot renew as confirmed"
+    );
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
         .unwrap()
@@ -266,6 +275,58 @@ fn successive(remove_initiator: bool) {
         .unwrap();
     assert!(f.store.try_native_connection_current(b).unwrap());
     observe();
+    // Service promotes the confirmed reciprocal and unary private routes before
+    // enrolling the next owner. Both members keep their exact physical origin.
+    let unary = crate::EstablishedRtpFootprint {
+        target: footprint.target.clone(),
+        source: None,
+    };
+    let mut installed = Vec::new();
+    for (target, source) in [(b, Some(&d)), (&d, Some(b)), (b, None), (&d, None)] {
+        let formats = if source.is_some() { &footprint } else { &unary };
+        let route = f
+            .store
+            .install_confirmed_native_private_audio(
+                target,
+                source.map(AsRef::as_ref),
+                &seal,
+                formats,
+                |facts| {
+                    assert_eq!(
+                        facts.target().runtime_connection_id,
+                        target.runtime_connection_id()
+                    );
+                    assert_eq!(
+                        facts
+                            .source()
+                            .map(|view| view.runtime_connection_id.as_str()),
+                        source.map(|src| src.runtime_connection_id())
+                    );
+                    Ok(())
+                },
+            )
+            .expect("promote the confirmed second private consultation");
+        installed.push(route);
+    }
+    for forbidden in [a, r] {
+        assert_eq!(
+            f.store
+                .install_confirmed_native_private_audio(
+                    &d,
+                    Some(forbidden),
+                    &seal,
+                    &footprint,
+                    |_| Ok(()),
+                )
+                .err()
+                .unwrap()
+                .code,
+            "forbidden"
+        );
+    }
+    let held_sql = f.store.connection().unwrap();
+    assert!(installed.iter().all(|route| route.admit().is_ok()));
+    drop(held_sql);
     if remove_initiator {
         let owner = enroll(
             &f,
@@ -328,6 +389,15 @@ fn successive(remove_initiator: bool) {
         2,
     );
     assert!(new_owner.published());
+    assert_eq!(
+        f.store
+            .install_confirmed_native_private_audio(b, Some(&d), &seal, &footprint, |_| Ok(()))
+            .err()
+            .unwrap()
+            .code,
+        "forbidden",
+        "H2 supersedes its original private consultation"
+    );
     observe();
     assert!(f.store.try_native_connection_current(&d).unwrap());
     assert!(f.store.try_native_connection_current(r).unwrap());
