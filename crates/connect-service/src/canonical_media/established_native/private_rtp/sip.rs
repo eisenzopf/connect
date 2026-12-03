@@ -128,10 +128,17 @@ impl Selected {
                 (native, Some(phone))
             }
         };
+        let source_role = match self.direction {
+            Direction::IntoSip => &permit.native().presence_role,
+            Direction::Publish | Direction::OutOfSip => permit.phone_role(),
+        };
         let payload = Sides {
             target,
             source,
             phone_role: permit.phone_role().into(),
+            source_may_publish: connect_protocol::session_control::role_permits_rtp_source(
+                source_role,
+            ),
         };
         Installed::from_permit(
             &requested,

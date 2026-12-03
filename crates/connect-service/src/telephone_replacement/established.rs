@@ -223,14 +223,15 @@ impl media::Policy {
         if let MediaPurpose::Receive { source } = scope.purpose {
             let entry = base.entry(&source.connection)?;
             let (route, read) = self.snapshot_read(Some(&entry))?;
-            if !read.permits_telephone_receive() {
+            let native = read.native().ok_or(StreamControlError::Authority)?.target();
+            if !read.permits_telephone_receive()
+                || !connect_protocol::session_control::role_permits_rtp_source(
+                    &native.presence_role,
+                )
+            {
                 return Err(StreamControlError::Authority);
             }
-            crate::canonical_media::source_matches(
-                source,
-                &entry,
-                read.native().ok_or(StreamControlError::Authority)?.target(),
-            )?;
+            crate::canonical_media::source_matches(source, &entry, native)?;
             let mut owner = self.snapshot_owner(&route, &read)?;
             owner.may_route_source = true;
             return Ok(Box::new(FreshPair { owner, _read: read }));
@@ -249,7 +250,9 @@ impl media::Policy {
             return programme.boxed_packet(scope);
         }
         let (route, read) = self.snapshot_read(Some(native))?;
-        if !read.permits_native_receive() {
+        if !read.permits_native_receive()
+            || !connect_protocol::session_control::role_permits_rtp_source(read.telephone().role())
+        {
             return Err(StreamControlError::Authority);
         }
         self.source_matches(source)?;

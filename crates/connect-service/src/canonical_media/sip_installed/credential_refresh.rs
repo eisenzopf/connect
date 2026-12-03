@@ -143,7 +143,7 @@ impl Policy {
             let incumbent = paths
                 .routes(old.direction, old.key())
                 .iter()
-                .find(|route| route.matches_request(&old) && route.lease.epoch.current())
+                .find(|route| route.matches_request(&old) && route.lease.epoch.selected())
                 .ok_or_else(|| packet_prepare_error(StreamControlError::NotReady))?;
             let originals = incumbent.permit.admit()?;
             let phone = if next.direction == Direction::IntoSip {

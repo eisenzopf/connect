@@ -323,31 +323,27 @@ replay preserved the original effect. Applications that require a continuing
 receive-only restriction across restart must account for this interval.
 [Signed outgoing-participant reconnect evidence](orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json)
 
-The Session owner can commit a separate signed `session.update` role change
-while the original handoff is still `unknown`. The Mac native audio check
-observed a gap between the role acknowledgment and enforcement on an existing
-connection. In one run, two subscribed peers each decoded four new audio
-markers from the outgoing participant after the acknowledgment. The markers
-were generated after the update returned. The last reached the two peers at
-85 and 86 ms. In a second run the incoming peer alone decoded one at 63 ms.
-In the remaining run neither peer decoded any post-acknowledgment markers.
-Applications cannot treat the acknowledgment as proof that publication
-on an existing native connection has already stopped.
+The Session owner can independently commit a signed `session.update` role
+change while the original handoff is still `unknown`. For native RTP, the
+Store invalidates affected packet grants during the role transaction, before
+the server acknowledges it. Each new grant captures the publishing
+participant’s committed role. On an incoming edge that participant is the
+source of the audio. An Observer can keep its negotiated send/receive stream
+and subscribe to other speakers while its own publication is disabled. The
+native role worker continues to update the mixer asynchronously.
 
-The same identity and membership epoch then made a fresh send/receive offer.
-The server selected send/receive and the SDK queued audio. Neither subscriber
-decoded the Observer on the fresh connection. The Observer continued to hear
-both other participants. Exact replay returned the original handoff at
-`unknown` revision 4 with its one confirmed effect.
-[Committed Observer publication evidence](orchestration-readiness/committed-observer-publishing.json)
+A rejected role update leaves the existing speaker authorized. After an
+acknowledged demotion, a packet submitted by the Observer must be inaudible
+to subscribers even if the SDK accepts the local send. Previously published
+audio can already be buffered at a receiver. The Mac check distinguishes
+these cases by generating a new set of source markers after the acknowledgment.
+It checks the active connection and a fresh signed connection for the same
+membership, alongside continued audio in both directions between the other
+peers. The original handoff and its one confirmed effect remain independently
+observable.
 
-The role command commits the Session change before returning its receipt.
-A separate native connection worker reconciles the participant’s live media
-role on a 100 ms cadence. The observed delivery window is consistent with
-that ordering. The audio measurements establish what reached the receivers;
-they do not time the internal role installation. The remaining COS-05 check
-is to tie revocation of that participant’s live publishing permission to the
-successful role acknowledgment while preserving listening and unrelated media.
-[Session update handler](../../crates/connect-service/src/canonical_sessions.rs) ·
-[Native connection worker](../../crates/connect-service/src/canonical_native.rs) ·
-[Role reconciliation](../../crates/connect-service/src/canonical_media/roles.rs)
+Earlier Mac runs caught post-acknowledgment publication on the active
+connection, with the latest new marker arriving 86 ms after acknowledgment.
+[Earlier signed evidence](orchestration-readiness/committed-observer-publishing.json) ·
+[Store grant construction](../../crates/connect-store/src/peer_authority/connection_media/established.rs) ·
+[Store commit boundary](../../crates/connect-store/src/authority_writer_boundary/route_changes.rs)

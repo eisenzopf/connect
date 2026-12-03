@@ -228,13 +228,12 @@ impl NativeQuicCut {
     }
 
     pub(crate) fn is_current(&self) -> bool {
-        self.routes
+        self.routes.iter().all(|entry| {
+            entry.route.lease.epoch.live() && entry.route.authority.selected_binding().is_ok()
+        }) && self
+            .sip
             .iter()
-            .all(|entry| entry.route.lease.epoch.live() && entry.route.lease.epoch.store.current())
-            && self
-                .sip
-                .iter()
-                .all(super::sip_installed::StagedSipRoute::ready)
+            .all(super::sip_installed::StagedSipRoute::ready)
     }
 
     pub(crate) fn stage_sip(&mut self, route: super::sip_installed::StagedSipRoute) {
@@ -1039,7 +1038,7 @@ impl NativeQuicBindings {
     ) -> connect_protocol::Result<Vec<Route>> {
         let expires_at = chrono::DateTime::from_timestamp(authority.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
-        let packet = authority.admit()?;
+        let packet = authority.selected_binding()?;
         let owner = packet.owner.clone();
         let selections = match packet.selection.as_ref() {
             RtpRouteSelection::Publish(ports) if ports.is_empty() => {

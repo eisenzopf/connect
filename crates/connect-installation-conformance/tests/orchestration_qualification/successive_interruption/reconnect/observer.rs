@@ -123,6 +123,32 @@ pub(in super::super) async fn exercise(
         b.evidence["membership_epoch"]
     );
     let revision = session.refresh(options()).await.unwrap().topology_revision;
+    // A rejected role update must leave the current publisher and its subscribers live.
+    let prior_revision =
+        sdk::TopologyRevision::try_from(revision.get().checked_sub(1).unwrap()).unwrap();
+    let rejected = session
+        .update(
+            sdk::SessionUpdate::RoleChange {
+                participant_id: pid.parse().unwrap(),
+                role: "observer".into(),
+            },
+            prior_revision,
+            mutation("stale-outgoing-session-observer".into()),
+        )
+        .await
+        .expect_err("stale topology must refuse the role change");
+    let stale_update = refusal(rejected);
+    assert!(
+        (stale_update["problem"]["code"] == 409
+            && stale_update["problem"]["reason"] == "operation_conflict")
+            || stale_update["problem"]["code"] == "conflict",
+        "unexpected cause of stale update refusal: {stale_update}"
+    );
+    assert_eq!(
+        session.refresh(options()).await.unwrap().topology_revision,
+        revision
+    );
+    assert_eq!(appearance(&mut witness, room, pid).await, before);
     let streams = [&r.stream, &b.stream, &d.stream];
     let active_before = media::committed_observer_phase(streams, 0, Instant::now()).await;
     let operation = session
@@ -218,7 +244,7 @@ pub(in super::super) async fn exercise(
             .await;
     let final_role = appearance(&mut witness, room, pid).await;
     assert_eq!(final_role, after);
-    let proof = json!({"role_commit":role_commit,"active_before":active_before,"active_after":active_after,"reconnected_after":reconnected_after,
+    let proof = json!({"role_commit":role_commit,"stale_update_refusal":stale_update,"active_before":active_before,"active_after":active_after,"reconnected_after":reconnected_after,
         "connections":{"retained":r.evidence,"active_outgoing":active_peer,"fresh_outgoing":fresh.evidence,"incoming":d.evidence},
         "fresh_sendrecv_offer_refusal":offer_refusal,"subscriptions":subscriptions,"signed_after_rejoin":final_role});
     println!("committed-observer-media {proof}");

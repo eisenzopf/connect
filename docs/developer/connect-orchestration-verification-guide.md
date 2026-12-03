@@ -163,12 +163,24 @@ cargo test --locked --offline -p connect-installation-conformance --test orchest
   -- --exact --test-threads=1 --nocapture
 ```
 
-Check the acknowledged role change against the stored Session membership. Compare
-what two subscribed peers decode from the outgoing participant before the commit,
-after it on the active connection, and following a fresh send/receive request.
-Use source markers generated in each phase. Inspect the healthy peers’ audio,
-the direction selected at reconnect, and the original handoff’s recorded effects.
-The receipt line begins with `native-committed-observer-receipt`.
+The signed case first submits a stale topology revision. That update must fail
+while the outgoing participant is still audible to both subscribers. It then
+commits the Observer role at the current revision. Verify that the acknowledged
+role matches the stored membership and that neither receiver decodes any
+source marker generated after acknowledgment, on the active connection or a
+fresh send/receive connection. Each phase records the Observer’s incoming
+audio and the audio exchanged between the other two peers. Exact replay must
+preserve the original handoff’s confirmed effect. The receipt line begins
+with `native-committed-observer-receipt`.
+
+The Store regression checks a retained packet grant, a grant installed after
+demotion, the listening direction, an unrelated route, and a later promotion.
+
+```sh
+cargo test --locked --offline -p connect-store --lib \
+  connection_control::tests::handoff_custody::installed_routes::committed_observer_fences_existing_and_reinstalled_rtp_publish_routes_only \
+  -- --exact --test-threads=1
+```
 
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 

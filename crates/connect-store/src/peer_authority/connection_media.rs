@@ -202,6 +202,9 @@ impl NativeMediaRead {
     pub fn packet_epoch(&self) -> Option<NativeMediaSnapshotEpoch> {
         self._live.as_ref().map(|lease| NativeMediaSnapshotEpoch {
             route: lease.packet_epoch(),
+            source_may_publish: connect_protocol::session_control::role_permits_rtp_source(
+                &self.source().unwrap_or(self.target()).presence_role,
+            ),
             source: self._source_live.as_ref().map(|lease| lease.packet_epoch()),
         })
     }
@@ -319,10 +322,13 @@ pub struct NativeMediaSnapshot {
 pub struct NativeMediaSnapshotEpoch {
     route: crate::media_authorization::Epoch,
     source: Option<crate::media_authorization::Epoch>,
+    source_may_publish: bool,
 }
 impl NativeMediaSnapshotEpoch {
     pub fn current(&self) -> bool {
-        self.route.current() && self.source.as_ref().is_none_or(|epoch| epoch.current())
+        self.source_may_publish
+            && self.route.current()
+            && self.source.as_ref().is_none_or(|epoch| epoch.current())
     }
     #[cfg(test)]
     pub(crate) fn sample_at_for_test(

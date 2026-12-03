@@ -28,7 +28,7 @@ impl StagedCredentialRtp {
                 .flat_map(|entry| &entry.inserted)
                 .all(|(_, _, route)| {
                     route.lease.epoch.live()
-                        && route.lease.epoch.store.current()
+                        && route.authority.selected_binding().is_ok()
                         && !route.selection.is_retired()
                 })
     }
