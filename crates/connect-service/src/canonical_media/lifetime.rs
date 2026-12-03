@@ -32,11 +32,15 @@ impl PhysicalRetirement {
     }
 
     pub(crate) fn peer_ended(&self) -> bool {
-        self.physical.get().is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+        self.physical
+            .get()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
     }
 
     pub(crate) fn notice(&self) -> Option<tokio_util::sync::CancellationToken> {
-        self.durable.get_or_init(|| Some(tokio_util::sync::CancellationToken::new())).clone()
+        self.durable
+            .get_or_init(|| Some(tokio_util::sync::CancellationToken::new()))
+            .clone()
     }
 
     pub(crate) fn committed(&self) {
@@ -136,14 +140,20 @@ mod tests {
         assert!(!waiting.is_cancelled());
         peer.cancel();
         assert!(refreshed.peer_ended() && !replacement.peer_ended());
-        assert!(!waiting.is_cancelled(), "physical EOF must not assert a durable result");
+        assert!(
+            !waiting.is_cancelled(),
+            "physical EOF must not assert a durable result"
+        );
         original.committed();
         assert!(waiting.is_cancelled() && refreshed.notice().unwrap().is_cancelled());
         assert!(!replacement.notice().unwrap().is_cancelled());
 
         let early = PhysicalRetirement::default();
         early.committed();
-        assert!(early.notice().is_none(), "a late subscriber must see the prior commit");
+        assert!(
+            early.notice().is_none(),
+            "a late subscriber must see the prior commit"
+        );
     }
 
     use super::*;

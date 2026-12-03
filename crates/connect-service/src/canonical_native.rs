@@ -409,7 +409,11 @@ impl Runtime {
         let id = ConnectionId::from_string(lease.runtime_connection_id().to_owned());
         // Credential changes preserve this control signal. It owns no media
         // connection or physical transport.
-        let retirement_notice = self.media.entry(&id).ok().map(|entry| entry.physical_retirement.clone());
+        let retirement_notice = self
+            .media
+            .entry(&id)
+            .ok()
+            .map(|entry| entry.physical_retirement.clone());
         let mut cleanup_cutoff = None;
         if succeeded {
             let mut reconciled_role = None;
