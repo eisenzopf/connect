@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="source-sha256" content="4f2c88f8a0d6ed384c54f0eaccc3113b7ecf917b05b682eaa12f589f10f2924a"><title>One signed native Session handoff</title><style>*{box-sizing:border-box}html{color-scheme:light dark;scroll-padding:1rem}body{margin:0;font:1rem/1.62 system-ui,-apple-system,sans-serif;background:#f5f8f8;color:#172f34}main{max-width:56rem;margin:1.5rem auto;padding:clamp(1rem,4vw,3rem);background:#fff;border:1px solid #b9c9c9;border-radius:.65rem}h1,h2{line-height:1.23}h1{font-size:clamp(2rem,5vw,3.2rem)}h2{border-top:1px solid #c5d1d1;padding-top:1rem;margin-top:1.8rem}a{color:#075767}li+li{margin-top:.65rem}th,td{text-align:left;vertical-align:top;padding:.65rem;border:1px solid #adbdbe}th{background:#ecf4f3}table{width:100%;border-collapse:collapse}code{font:.88em ui-monospace,monospace;overflow-wrap:anywhere}.cell-label{display:none}ul,ol{padding-left:1.4rem}@media(max-width:45rem){main{margin:.4rem;padding:1rem .75rem}table,tbody,tr,td{display:block;width:100%}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}td{border:0;border-bottom:1px solid #bbc9cb}tr{border:1px solid #adbdbe;margin:.6rem 0}td:last-child{border-bottom:0}.cell-label{display:block;font-size:.83em;color:#075767}body{overflow-wrap:anywhere}}@media(prefers-color-scheme:dark){body{background:#162027;color:#e3eded}main{background:#1c2c33}a,.cell-label{color:#95d6e0}th{background:#29424a}}</style></head><body><main><article><h1 id="one-signed-native-session-handoff">One signed native Session handoff</h1>
+<p><strong>December 2, 2026 · Registered before the live run.</strong> The adoption question is whether a Rust projection of the affected routes can remove repeated Store work while preserving one real handoff, its permissions and its audible result. The same-original Store comparison has completed. The single live trial is pending.</p>
+<p><a href="connect-session-runtime-proposal.html#statechart-review-and-worked-operations">Runtime proposal and worked examples</a> · <a href="connect-native-session-handoff-pilot.html">Local HTML</a> · <a href="cos-03-progress.md">COS-03 verification</a></p>
+<h2 id="scope-and-route">Scope and route</h2>
+<p>Run one EdDSA-signed <code>session.handoff</code> through the public Rust SDK, local native listener, Connect Service, Store and rvoip on the Mac Studio. Three native audio endpoints take part. The incoming speaker consults privately with the outgoing speaker before the change. The retained caller and incoming speaker become the public speaking pair. The outgoing speaker becomes an authorized receive-only Observer for this Session. The Conversation default stays in force for other Sessions.</p>
+<p>Use one public logical operation ID and trace the original effect through durable admission, actual physical publication, a terminal receipt, and SDK recovery. The specific test is <code>signed_native_session_observe_runtime_pilot</code>. The ordinary signed cohort expands to two signing algorithms and four policy combinations. This pilot selects just one combination.</p>
+<h2 id="scope-of-the-optimization">Scope of the optimization</h2>
+<p>The opt-in path reuses a validated scene when the original begins. A single committed snapshot supplies the selected origins’ state, credentials, lifetime and revocation keys. Rust evaluates each proposed route against those immutable facts while the exact authority is held. The physical cut still rechecks current ownership, actual transport evidence, cancellation, deadline and selected formats. Existing durable intent and outcome commits retain their contract. Further movement of live Session authority out of SQL needs a separate implementation decision.</p>
+<h2 id="evidence-available-before-the-live-trial">Evidence available before the live trial</h2>
+<table>
+<thead>
+<tr>
+<th scope="col">Baseline</th>
+<th scope="col">What was observed</th>
+<th scope="col">Valid comparison</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Matched Store control on one original, one held writer, three physical origins and six directed selections</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Original selector executed 434 top-level SQL statements, including 422 SELECTs. Candidate executed 181, including 176 SELECTs. The six in-memory edge decisions executed zero SQL. Both returned the same route roles, original bindings, supported formats, lifetimes and subscription rights for the fixture. The primary command connection was held during both selections.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong><strong>253 fewer statements, a 58.3% reduction in this selection stage.</strong> This has the same input and scope on both sides.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Authorization controls</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Two focused Store tests passed. They cover rejection of a stale deadline, foreign original, duplicate route, unsupported media format and invalid Observer source, and check which installed routes a candidate credential revocation withdraws. The SQL instrumentation separately passed a reader, writer and worker-thread self-check.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>Local safeguards and counter calibration. End-to-end audio still requires the trial.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Historical direct-controller run</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>A prior native audio fixture submitted the command via its HTTP controller helper. One completed Session/Observe case executed 6,696 SELECTs, 43 WITH statements and 33 writes in tagged Store calls. The prior run used earlier mixed Store/Service revisions.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>This identifies expensive phases. The command transport, build and measurement boundaries differ from this signed SDK pilot.</td>
+</tr>
+<tr>
+<td><strong class="cell-label" aria-hidden="true">Baseline</strong>Existing signed Rust fixture</td>
+<td><strong class="cell-label" aria-hidden="true">What was observed</strong>Its source exercises EdDSA and ES256 × Session/Conversation × Observe/Leave, eight cases in total. We do not have a matched legacy signed Session/Observe readiness-to-publication latency measurement for this comparison.</td>
+<td><strong class="cell-label" aria-hidden="true">Valid comparison</strong>One candidate observation can show whether it met the declared threshold. A signed-path speedup and a p99 require additional measurements.</td>
+</tr>
+</tbody>
+</table>
+<p><a href="orchestration-readiness/session-runtime-live-sql-census.json">Historical Store and live census</a> · <a href="https://github.com/eisenzopf/connect/blob/3121332f13099e20d60530764a5ace5fcc761593/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/sdk_movements.rs#L526">Existing signed SDK cohort</a></p>
+<h2 id="live-verification-criteria">Live verification criteria</h2>
+<ol>
+<li><strong>Identity and authority.</strong> The original completes once and can be recovered through the public SDK with the same identity. Check the retained endpoint, incoming role and Observer disposition. Preserve isolation of private consultation and prevent the Observer from publishing after the cut.</li>
+<li><strong>Decoded audio.</strong> Mark each source and sequence, decode at the actual receivers and verify required private and public directions. Report distinct observations, duplicates, unexpected audiences, last/first samples around the cut and interarrival gaps. A missing required leg or observed audience violation fails the functional trial. Report sampling limits and unresolved gaps explicitly.</li>
+<li><strong>Latency.</strong> Measure signed ingress, the instant when Core first matches usable duplex evidence to the original, adapter preparation, durable Begin, physical entry/publication and terminal recording on a local monotonic clock. Report both ingress-to-publication and command-ready-to-publication. The design target is 25 ms for a warm local ready handoff. Compare this one observation with 25 ms and the 500 ms ceiling separately. Cold work on a pre-warmed call remains part of ingress-to-publication.</li>
+<li><strong>Store isolation.</strong> Use calibrated actual statement counters from registered runtime Store connections. Distinguish work on the operation's scoped worker from process-wide activity during the same window. Report zero/nonzero for the six Rust route decisions, the physical cut, and command-ready-to-publication separately. Zero inside the selector alone cannot establish that the full ready handoff is independent of SQL.</li>
+<li><strong>Adoption decision.</strong> A correct run with the matched reduction supports retaining this bounded optimization for further comparison. A missed continuity, authority, identity, timing or SQL criterion stays visible even if Cargo returns success. Carrier capacity, video, alternate transports, a percentile and the Gate 6 matrix require their own evidence.</li>
+</ol>
+<h2 id="results">Results</h2>
+<p>The one signed live result will be recorded here under its original run identity. The full matrix remains paused pending separate owner approval.</p>
+<p>Local evidence digests for the preflight receipts are <code>c4bb6210eb54c5954c128dea0a9d4b0b7c67d467289c9789a8cffc395b90fb97</code> for the matched Store controls and <code>5792353147a73199e2ed56f986158d51e20f34e5b57b95c3dcb22f121bf2e191</code> for the independent SQL measurement self-check.</p></article></main></body></html>
