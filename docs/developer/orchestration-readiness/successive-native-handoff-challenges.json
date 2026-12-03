@@ -1,0 +1,1772 @@
+{
+  "scope": "COS-05 signed native QUIC/PCMU, two successive handoffs in one Session on the Mac. The first Observer disconnects. Decoder counts identify fresh per-source audio arriving at authorized receivers.",
+  "product_source": "41a7884842fa2b9f4cd41eea022d4ee459dfbf6d",
+  "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+  "package_features": {
+    "connect-orchestration": [],
+    "connect-store": [],
+    "connect-service": [],
+    "connect-client": [],
+    "connect-installation-conformance": [],
+    "connect-server": [
+      "cli",
+      "default"
+    ]
+  },
+  "tests": [
+    "co_r025_legacy_scene_planner_positive_control",
+    "co_r025_native_session_owner_handoff",
+    "co_r026_candidate_revocation_refuses_publication",
+    "pcmu::alaw_transport_markers_reject_the_other_speakers_and_both_silences",
+    "pcmu::captured_marker_rejects_another_frequency_and_silence",
+    "sibling_sessions::co_r025_sibling_session_handoff_progresses_while_candidate_lacks_duplex",
+    "successive::co_r025_successive_signed_handoffs_keep_the_retained_physical_connection",
+    "successive_cancel::cancelled_second_handoff_keeps_its_private_audio_and_original",
+    "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement",
+    "successive_interruption::co_r025_server_death_before_second_handoff_effect",
+    "successive_reserved_stale::co_r025_lost_candidate_after_reservation_settles_only_the_unstarted_intent",
+    "successive_reserved_stale::co_r025_reserved_handoff_waits_for_delayed_candidate_retirement",
+    "successive_stale::co_r025_second_handoff_refuses_previously_ready_disconnected_candidate"
+  ],
+  "macos": "26.6.2",
+  "architecture": "arm64",
+  "qualification_runs": [
+    {
+      "output_sha256": "4a9275f09e44d20e4184a691779bb4414e1a5b77f2674fd6b440662bec4a64f0",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93",
+      "selector": "",
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 92.17,
+      "successive-cancellation-receipt": [
+        {
+          "after_recovery": {
+            "begin_us": 7511431,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                25
+              ],
+              [
+                0,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 342,
+            "end_us": 8013108,
+            "first_source_quantum": 316,
+            "stage": "private_after_signed_recovery"
+          },
+          "cancel_submission_us": 21309,
+          "decision_record": "opr_3fdc6b02-5711-4bae-bfee-65dbe761cf31",
+          "decision_replay_same_record": true,
+          "disposition": "cancelled_before_commit",
+          "first_effects": 1,
+          "first_original": "opr_04103763-c492-42e4-ad7c-bf0e9ba3afd9",
+          "immediate_private": {
+            "begin_us": 6081848,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                20,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 265,
+            "end_us": 6483058,
+            "first_source_quantum": 245,
+            "stage": "private_after_cancel"
+          },
+          "late_duplex": {
+            "begin_us": 6483129,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                25
+              ],
+              [
+                0,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 290,
+            "end_us": 6986014,
+            "first_source_quantum": 265,
+            "stage": "private_after_late_readiness"
+          },
+          "original_effects": 0,
+          "original_replay_same_record": true,
+          "original_state": "cancelled",
+          "private_across_decision": {
+            "begin_us": 5907942,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                28,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 265,
+            "end_us": 6483109,
+            "first_source_quantum": 237,
+            "stage": "private_across_decision"
+          },
+          "published": false,
+          "second_consultation": "opr_2620f2b3-0b2e-4e91-9579-334bbd2fbc6f",
+          "second_original": "opr_8c1447a1-93cd-4643-84cf-348c4e1993ae"
+        }
+      ],
+      "successive-stale-readiness-receipt": [
+        {
+          "after_failed_original": {
+            "begin_us": 6827269,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 303,
+            "end_us": 7328634,
+            "first_source_quantum": 277,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": null,
+          "earlier_duplex": {
+            "begin_us": 5854888,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                24
+              ],
+              [
+                0,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 255,
+            "end_us": 6356614,
+            "first_source_quantum": 230,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_b0c768bc-84a3-4321-b492-9a83985aa946",
+          "phase": "owned-handoff-reserved",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_9bda769a7eb7428fa788cfccf1f585b9",
+          "reservation_history": [
+            {
+              "attempt": 0,
+              "id": "nhe_3d882264-3c87-4573-bb2f-7b86dfa9df45",
+              "state": "cancelled",
+              "submission_generation": 0
+            }
+          ],
+          "second_effects": 1,
+          "second_original": "opr_9ce2e1ea-1619-428f-afd9-8372d57c2204",
+          "second_replay_revision": 2,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            26,
+            26,
+            0
+          ]
+        },
+        {
+          "after_failed_original": {
+            "begin_us": 7030963,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 316,
+            "end_us": 7532190,
+            "first_source_quantum": 291,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": {
+            "candidate_generation": 1,
+            "durable_state": "ready",
+            "handoff_state": "preparing",
+            "original_revision": 1,
+            "routes": {
+              "begin_us": 6430840,
+              "distinct_decoded_by_source_and_receiver": [
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "end_source_quantum_exclusive": 273,
+              "end_us": 6682212,
+              "first_source_quantum": 261,
+              "stage": "awaiting_candidate_retirement"
+            }
+          },
+          "earlier_duplex": {
+            "begin_us": 5760029,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                24
+              ],
+              [
+                0,
+                23,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 253,
+            "end_us": 6261222,
+            "first_source_quantum": 228,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_49fb17d0-0100-420f-bdea-3ed93f2c8af1",
+          "phase": "owned-handoff-reserved",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_490de84e29944c11b59f0d09182ade24",
+          "reservation_history": [
+            {
+              "attempt": 0,
+              "id": "nhe_d5bf47f6-f581-4155-8ca1-efd8214aa466",
+              "state": "cancelled",
+              "submission_generation": 0
+            }
+          ],
+          "second_effects": 1,
+          "second_original": "opr_c04c5799-3f9f-4cbe-803f-88a98f92a4f1",
+          "second_replay_revision": 2,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            25,
+            25,
+            0
+          ]
+        },
+        {
+          "after_failed_original": {
+            "begin_us": 6768326,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 297,
+            "end_us": 7269444,
+            "first_source_quantum": 272,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": null,
+          "earlier_duplex": {
+            "begin_us": 5852605,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                21
+              ],
+              [
+                0,
+                21,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 252,
+            "end_us": 6354229,
+            "first_source_quantum": 230,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_fe1c71e7-cfb9-477b-91b8-7c36e1d31383",
+          "phase": "before-owned-handoff-reservation",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_20a0b4414916458ba588b003264753e0",
+          "reservation_history": [],
+          "second_effects": 0,
+          "second_original": "opr_bad7c1f0-30b3-4b1f-99e9-f3a774299f69",
+          "second_replay_revision": 1,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            25,
+            25,
+            0
+          ]
+        }
+      ],
+      "successive-interruption-receipt": [
+        {
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 71,
+          "first_effect_attempt": 1,
+          "first_original": "opr_03d3b302-bcc2-4d4d-ae3f-424f27378944",
+          "fresh_runtime": true,
+          "initial_post_restart_state": "unknown",
+          "interruption": "physical-cut-before-ledger",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "prekill_routes": {
+            "begin_us": 6023161,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                21,
+                21
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                21,
+                21,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 263,
+            "end_us": 6475759,
+            "first_source_quantum": 241,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recovered_state": "unknown",
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_a083fb31-f37c-4354-a182-ad0244d93348",
+              "id": "nhe_a3b66f56-9ef3-406e-b993-9ff38f4f9c73",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "unknown",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_a083fb31-f37c-4354-a182-ad0244d93348",
+          "signed_status_revisions": [
+            3,
+            3
+          ]
+        },
+        {
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 65,
+          "first_effect_attempt": 1,
+          "first_original": "opr_650ea35d-52a1-427d-ad2e-af78bc4f2a06",
+          "fresh_runtime": true,
+          "initial_post_restart_state": "failed",
+          "interruption": "before-effect",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "prekill_routes": {
+            "begin_us": 5774282,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                23,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 249,
+            "end_us": 6225701,
+            "first_source_quantum": 226,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recovered_state": "failed",
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [],
+          "second_original": "opr_a4ca9b99-0f6f-4f20-8344-8e7dc71703fa",
+          "signed_status_revisions": [
+            1,
+            1
+          ]
+        }
+      ],
+      "successive-session-receipt": [
+        {
+          "before_consultation": {
+            "begin_us": 3385896,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                24,
+                0
+              ],
+              [
+                24,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 136,
+            "end_us": 3886223,
+            "first_source_quantum": 111,
+            "stage": "before_consultation"
+          },
+          "consultation_predecessors": [
+            "opr_be40ff8a-f94a-453f-8829-6bc885f6ec45"
+          ],
+          "first_consultation": "opr_fbad9b64-93c3-456c-923e-a2f103b57d1f",
+          "first_original": "opr_be40ff8a-f94a-453f-8829-6bc885f6ec45",
+          "first_owner": "303f973f-a599-4276-af1d-acaee83e42ee",
+          "first_public": {
+            "begin_us": 1972330,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                25
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                25,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 67,
+            "end_us": 2473246,
+            "first_source_quantum": 42,
+            "stage": "first_public"
+          },
+          "first_runtime_connections": [
+            "conn_dd0ce69e6e2942749a3c70097dd36c8e",
+            "conn_3b11ae3724ac437f875a6a33fc5e4a03",
+            "conn_a87e6046fa2d45be9ace989722ccdce2"
+          ],
+          "incumbent": {
+            "begin_us": 2554760,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                0
+              ],
+              [
+                25,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 96,
+            "end_us": 3055758,
+            "first_source_quantum": 71,
+            "stage": "incumbent"
+          },
+          "incumbent_while_consultation_waits": {
+            "begin_us": 3926967,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                0
+              ],
+              [
+                25,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 163,
+            "end_us": 4428337,
+            "first_source_quantum": 137,
+            "stage": "pending_consultation"
+          },
+          "missing_candidate_audio": 6,
+          "new_public_after_replay": {
+            "begin_us": 6595145,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                25
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 296,
+            "end_us": 7096278,
+            "first_source_quantum": 271,
+            "stage": "new_public_after_replay"
+          },
+          "room": "conv_665bb5ddb0934a289c9aa7e30aaac61a",
+          "second_consultation": "opr_f42f2a85-ec34-46f7-9004-23792f8e929b",
+          "second_original": "opr_b2e18455-ad1d-4129-88ef-0da3ca98efdd",
+          "second_owner": "13a2da46-cc3a-4e1c-a93f-db4ec848fe0a",
+          "second_private_held": {
+            "begin_us": 5365454,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                19,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 230,
+            "end_us": 5766450,
+            "first_source_quantum": 209,
+            "stage": "second_private_held"
+          },
+          "second_runtime_connections": [
+            "conn_3b11ae3724ac437f875a6a33fc5e4a03",
+            "conn_f498877b12bd41d2ae639de2222f3260",
+            "conn_a87e6046fa2d45be9ace989722ccdce2"
+          ],
+          "session": "native-session"
+        }
+      ]
+    },
+    {
+      "output_sha256": "40242e36a9979505a71c8c1c165ac86bc6dde2ff22551f73b26cc49348fe62a6",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93",
+      "selector": "",
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 92.14,
+      "successive-cancellation-receipt": [
+        {
+          "after_recovery": {
+            "begin_us": 7399992,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                25
+              ],
+              [
+                0,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 336,
+            "end_us": 7901457,
+            "first_source_quantum": 310,
+            "stage": "private_after_signed_recovery"
+          },
+          "cancel_submission_us": 25072,
+          "decision_record": "opr_33e90d14-0cb3-4d12-a0ff-9f84d1bd299f",
+          "decision_replay_same_record": true,
+          "disposition": "cancelled_before_commit",
+          "first_effects": 1,
+          "first_original": "opr_b91b94f7-7b2c-4f90-a809-5005a08817bc",
+          "immediate_private": {
+            "begin_us": 5955503,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                19,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 259,
+            "end_us": 6357062,
+            "first_source_quantum": 239,
+            "stage": "private_after_cancel"
+          },
+          "late_duplex": {
+            "begin_us": 6357124,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                24
+              ],
+              [
+                0,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 284,
+            "end_us": 6857679,
+            "first_source_quantum": 259,
+            "stage": "private_after_late_readiness"
+          },
+          "original_effects": 0,
+          "original_replay_same_record": true,
+          "original_state": "cancelled",
+          "private_across_decision": {
+            "begin_us": 5767336,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                29,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 259,
+            "end_us": 6357102,
+            "first_source_quantum": 229,
+            "stage": "private_across_decision"
+          },
+          "published": false,
+          "second_consultation": "opr_8eed1cbe-c76f-459a-b936-65075c60da5a",
+          "second_original": "opr_32ef1d82-21ad-47dc-a6d5-1384d7686301"
+        }
+      ],
+      "successive-stale-readiness-receipt": [
+        {
+          "after_failed_original": {
+            "begin_us": 6765295,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 293,
+            "end_us": 7266786,
+            "first_source_quantum": 268,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": null,
+          "earlier_duplex": {
+            "begin_us": 5869394,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                24
+              ],
+              [
+                0,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 249,
+            "end_us": 6370950,
+            "first_source_quantum": 224,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_254d4ce6-5948-4954-abbd-ae2caa36ff44",
+          "phase": "owned-handoff-reserved",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_719225d7bdf34cd0bdfae358618bebc1",
+          "reservation_history": [
+            {
+              "attempt": 0,
+              "id": "nhe_d117302f-8413-4d48-ba0e-e87857afee1d",
+              "state": "cancelled",
+              "submission_generation": 0
+            }
+          ],
+          "second_effects": 1,
+          "second_original": "opr_69b5f426-a8a8-43b2-a586-4e94b9aac62d",
+          "second_replay_revision": 2,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            25,
+            25,
+            0
+          ]
+        },
+        {
+          "after_failed_original": {
+            "begin_us": 7050954,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 318,
+            "end_us": 7552089,
+            "first_source_quantum": 293,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": {
+            "candidate_generation": 1,
+            "durable_state": "ready",
+            "handoff_state": "preparing",
+            "original_revision": 1,
+            "routes": {
+              "begin_us": 6447426,
+              "distinct_decoded_by_source_and_receiver": [
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "end_source_quantum_exclusive": 275,
+              "end_us": 6698527,
+              "first_source_quantum": 263,
+              "stage": "awaiting_candidate_retirement"
+            }
+          },
+          "earlier_duplex": {
+            "begin_us": 5808781,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                25
+              ],
+              [
+                0,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 256,
+            "end_us": 6309761,
+            "first_source_quantum": 230,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_0cadda02-5190-4349-8380-29a4e09b6969",
+          "phase": "owned-handoff-reserved",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_44828d5411134196a37d81ec20c5b35e",
+          "reservation_history": [
+            {
+              "attempt": 0,
+              "id": "nhe_4cc47cdc-d254-4892-b7b1-7073cb274ee7",
+              "state": "cancelled",
+              "submission_generation": 0
+            }
+          ],
+          "second_effects": 1,
+          "second_original": "opr_61abb922-1dca-4c1d-9696-829e12ac6323",
+          "second_replay_revision": 2,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            25,
+            25,
+            0
+          ]
+        },
+        {
+          "after_failed_original": {
+            "begin_us": 6829940,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 306,
+            "end_us": 7331417,
+            "first_source_quantum": 280,
+            "stage": "continued_private_hold"
+          },
+          "delayed_retirement": null,
+          "earlier_duplex": {
+            "begin_us": 5873896,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                24
+              ],
+              [
+                0,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 259,
+            "end_us": 6375049,
+            "first_source_quantum": 233,
+            "stage": "candidate_ready"
+          },
+          "first_attempt": 1,
+          "first_effects": 1,
+          "first_original": "opr_dc48993a-40cb-4ff2-9cd0-82a2a0eeb716",
+          "phase": "before-owned-handoff-reservation",
+          "physical_attempts": 0,
+          "problem": {
+            "code": "forbidden",
+            "source": "native-handoff"
+          },
+          "ready_then_closed_physical": "conn_a2ba47c41e7b4d86868527eeee974dcf",
+          "reservation_history": [],
+          "second_effects": 0,
+          "second_original": "opr_93c1682c-9e01-48a9-8473-66279100807f",
+          "second_replay_revision": 1,
+          "session": "native-session",
+          "state": "failed",
+          "submitted_after_failure": [
+            26,
+            26,
+            0
+          ]
+        }
+      ],
+      "successive-interruption-receipt": [
+        {
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 71,
+          "first_effect_attempt": 1,
+          "first_original": "opr_b41aa7d6-805f-4037-b4f4-87aecb50cb2e",
+          "fresh_runtime": true,
+          "initial_post_restart_state": "unknown",
+          "interruption": "physical-cut-before-ledger",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "prekill_routes": {
+            "begin_us": 6117514,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                22,
+                22
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                22,
+                22,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 261,
+            "end_us": 6569104,
+            "first_source_quantum": 238,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recovered_state": "unknown",
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [
+            {
+              "attempt": 1,
+              "compensates_effect_id": null,
+              "correlation_key": "opr_d4d1c08e-0001-4151-8a37-aa60905a52db",
+              "id": "nhe_8f7dfc58-3182-4271-9aa8-4d7976a91339",
+              "idempotency": "none",
+              "provider": "native-handoff",
+              "state": "unknown",
+              "submission_generation": 1
+            }
+          ],
+          "second_original": "opr_d4d1c08e-0001-4151-8a37-aa60905a52db",
+          "signed_status_revisions": [
+            3,
+            3
+          ]
+        },
+        {
+          "dead_listener": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "exit_signal": 9,
+          "external_receiver_distinct_precrash_candidate_markers": 66,
+          "first_effect_attempt": 1,
+          "first_original": "opr_f29f7557-3a6e-4720-bd71-abd40df55adb",
+          "fresh_runtime": true,
+          "initial_post_restart_state": "failed",
+          "interruption": "before-effect",
+          "live_listener": {
+            "fresh_markers_decoded": 12,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "prekill_routes": {
+            "begin_us": 5851900,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                22,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 254,
+            "end_us": 6302723,
+            "first_source_quantum": 231,
+            "stage": "immediately_before_server_death"
+          },
+          "prior_owner_reinstalled": false,
+          "recovered_state": "failed",
+          "restarted_listener_old_media": {
+            "fresh_markers_decoded": 0,
+            "local_send_accepted": 12,
+            "local_send_refused": false,
+            "probes_attempted": 12,
+            "receiver_connection_ended": false
+          },
+          "same_id_resubmission_returned_original": true,
+          "same_listener_address": true,
+          "second_effects": [],
+          "second_original": "opr_eb2f1118-2128-46dd-8d2c-e8bda326fa19",
+          "signed_status_revisions": [
+            1,
+            1
+          ]
+        }
+      ],
+      "successive-session-receipt": [
+        {
+          "before_consultation": {
+            "begin_us": 3487002,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                0
+              ],
+              [
+                25,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 136,
+            "end_us": 3989090,
+            "first_source_quantum": 111,
+            "stage": "before_consultation"
+          },
+          "consultation_predecessors": [
+            "opr_19a12d63-a67e-417f-8000-e3b3875f5dce"
+          ],
+          "first_consultation": "opr_dbf30f6f-d020-4199-a6c6-d30761e7df8d",
+          "first_original": "opr_19a12d63-a67e-417f-8000-e3b3875f5dce",
+          "first_owner": "b00a9ad6-17f5-4536-923c-03606b206807",
+          "first_public": {
+            "begin_us": 2077602,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                24,
+                24
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                24,
+                24,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 68,
+            "end_us": 2578014,
+            "first_source_quantum": 43,
+            "stage": "first_public"
+          },
+          "first_runtime_connections": [
+            "conn_4b6257e4337b40219f292a5be3605823",
+            "conn_e559ecce67bd4546b77b7c91babbc756",
+            "conn_a974b7523f6744b997c3f7579bdb88ec"
+          ],
+          "incumbent": {
+            "begin_us": 2659277,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                24,
+                0
+              ],
+              [
+                24,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 97,
+            "end_us": 3161540,
+            "first_source_quantum": 72,
+            "stage": "incumbent"
+          },
+          "incumbent_while_consultation_waits": {
+            "begin_us": 4030163,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                0
+              ],
+              [
+                25,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 163,
+            "end_us": 4530797,
+            "first_source_quantum": 138,
+            "stage": "pending_consultation"
+          },
+          "missing_candidate_audio": 6,
+          "new_public_after_replay": {
+            "begin_us": 6665014,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                25,
+                25
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                25,
+                25,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 294,
+            "end_us": 7167001,
+            "first_source_quantum": 269,
+            "stage": "new_public_after_replay"
+          },
+          "room": "conv_6267dc351d9d48288cafacf4333ea959",
+          "second_consultation": "opr_e8ac6aef-b00d-45c4-b2e8-5d8625dafdc0",
+          "second_original": "opr_9c2bb55b-6978-4a77-bb3c-1399a3ca83e7",
+          "second_owner": "dbc83400-b485-4436-b02b-49924aa26d9c",
+          "second_private_held": {
+            "begin_us": 5497281,
+            "distinct_decoded_by_source_and_receiver": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                19,
+                0
+              ]
+            ],
+            "end_source_quantum_exclusive": 231,
+            "end_us": 5897900,
+            "first_source_quantum": 211,
+            "stage": "second_private_held"
+          },
+          "second_runtime_connections": [
+            "conn_e559ecce67bd4546b77b7c91babbc756",
+            "conn_5b8f26e8c0be4ce8b36af612eec663b1",
+            "conn_a974b7523f6744b997c3f7579bdb88ec"
+          ],
+          "session": "native-session"
+        }
+      ]
+    }
+  ],
+  "focused_signed_runs": [
+    {
+      "selector": "reserved_handoff_waits_for_delayed",
+      "passed": 1,
+      "failed": 0,
+      "filtered": 12,
+      "seconds": 9.86,
+      "output_sha256": "98f8f26f8aa95d6b9ebb5d1ea5f97c50ea96252ab5af78e3df2013943df7b22b",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93"
+    },
+    {
+      "selector": "reserved_handoff_waits_for_delayed",
+      "passed": 1,
+      "failed": 0,
+      "filtered": 12,
+      "seconds": 10.06,
+      "output_sha256": "faf723e1593a4efb1ec40dbdf3b9e9a69a9888b20c3d7ef1abf3dc4aac728899",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93"
+    },
+    {
+      "selector": "reserved_handoff_waits_for_delayed",
+      "passed": 1,
+      "failed": 0,
+      "filtered": 12,
+      "seconds": 10.07,
+      "output_sha256": "f332ffe1d2691f67801b9df973f80035f78c876ed296b15cefa25150df3b6b57",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93"
+    },
+    {
+      "selector": "previously_ready_disconnected_candidate",
+      "passed": 1,
+      "failed": 0,
+      "filtered": 12,
+      "seconds": 9.67,
+      "output_sha256": "053434e732c5e72b0b51fbe60b023593a64c7bc648e4081602bf31ca5ccbadef",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93"
+    },
+    {
+      "selector": "lost_candidate_after_reservation",
+      "passed": 1,
+      "failed": 0,
+      "filtered": 12,
+      "seconds": 9.47,
+      "output_sha256": "4d09ff0b7c1137e6365c56335f2e6b9f3b0ca3f4e7a8cde38eefae8de55e4778",
+      "binary_sha256": "757a0e2402fbece4de18f6a43f92d85170eb4e1f2dd19b517ba3b9e37bd3dd93"
+    }
+  ],
+  "historical_failure": {
+    "output_sha256": "cd9fcf5b11f25112135af5976419fadab81a4b1391d0a74adc0f1f529ab97ede",
+    "binary_sha256": "ea6dbe8f94e2fc0d5e21cdcf8c88b93b8f3f3fcff29ec6ef79f4492b638a4c07",
+    "source_identity": "Normal pre-repair Store on 9b20d2fd with the signed interruption fixture overlay. Its exact binary is identified here.",
+    "observed": "The second handoff was accepted with no effects. After actual server death, the first fresh signed read returned Accepted. Exact signed resubmission and repeated reads failed to settle the original within the eight-second recovery observation."
+  },
+  "first_complete_cohorts": [
+    {
+      "passed": 11,
+      "failed": 0,
+      "output_sha256": "b792fc1f466ef5f5198fe1d9fd806896fbc27358bc83fd01bd591ab6d05b6f72",
+      "binary_sha256": "701e68607fa4a5e1457d6db5e0939cb3b9c6b01049643337d65815ea151c7941"
+    },
+    {
+      "passed": 10,
+      "failed": 1,
+      "output_sha256": "310326f0119bdf31f915c25b591af881e7498363e2a52e4a3ece4f8f96d88aa2",
+      "binary_sha256": "701e68607fa4a5e1457d6db5e0939cb3b9c6b01049643337d65815ea151c7941",
+      "failure": "Second original remained Preparing after the ready candidate disconnected. One intent was durably reserved but no submission began.",
+      "persisted_state": {
+        "original": {
+          "record_id": "opr_d915b84e-9d53-4033-a834-c45e45f0727b",
+          "operation_id": "qualification-handoff-successor",
+          "state": "preparing",
+          "worker_generation": 1,
+          "cancel_requested": 0,
+          "revision": 1
+        },
+        "effect_intents": [
+          {
+            "id": "nhe_0ee9347d-8b79-4946-911d-5eaf0f2c6db8",
+            "provider": "native-handoff",
+            "state": "prepared",
+            "attempt": 0,
+            "submission_generation": 0
+          }
+        ],
+        "native": {
+          "started": 0,
+          "applied": 0
+        }
+      }
+    }
+  ],
+  "pre_drain_fixture_cohorts": [
+    {
+      "source_identity": "52e48fb7",
+      "passed": 13,
+      "output_sha256": "7d63a3bc59fd900383046bce965b69616f94525e9bbc6bdeb42172c8c2c0531d",
+      "binary_sha256": "870e636be84295069b52c7a737e4e398612aef4b4cbe3c72d4147168dc49c32f"
+    },
+    {
+      "source_identity": "52e48fb7",
+      "outcome": "aborted",
+      "failed_case": "successive_reserved_stale::co_r025_reserved_handoff_waits_for_delayed_candidate_retirement",
+      "observed": "The driver waited for graceful QUIC drain while its server-side EOF gate was still held. The test watchdog expired and its cleanup hit a poisoned fixture mutex. The suite aborted before the original could settle. The reproducer now initiates close, observes actual EOF, releases its gates, then requires graceful client drain.",
+      "evidence": {
+        "output_sha256": "69d0bd94a4f6d9aec391f39a549e4c3be393d11485333bd871486b6dedc2670e",
+        "binary_sha256": "870e636be84295069b52c7a737e4e398612aef4b4cbe3c72d4147168dc49c32f"
+      }
+    }
+  ],
+  "reserved_refusal_trace": {
+    "output_sha256": "5b68b412b85b6b73ebb0ba19c1275428af81fc314bf509face5282c0e3f35444",
+    "binary_sha256": "07036d08a2459856d06be33bbd41c41c9a0faf5d21e3af2e52f4468042f17b0b",
+    "observed": "After exact durable reservation, this worker rejected publication as forbidden. SQLite still showed Preparing, an unsent intent and zero physical attempts. The older fixture subsequently exhausted its finite test marker series while the original remained open.",
+    "persisted_state": {
+      "original": {
+        "record_id": "opr_0a83d749-f9d0-4249-9b8d-b39c88a742d1",
+        "state": "preparing",
+        "worker_generation": 1,
+        "revision": 1
+      },
+      "effect_intents": [
+        {
+          "id": "nhe_1d71bc4c-9145-49d2-9609-3fb89656d76d",
+          "state": "prepared",
+          "attempt": 0,
+          "submission_generation": 0
+        }
+      ],
+      "native": {
+        "started": 0,
+        "applied": 0
+      }
+    }
+  },
+  "store_regression": {
+    "profile": "macOS arm64, Store with test-support; control and read-planner coverage",
+    "product_commit_executed": "10d925652f3a2f47b071cb6d4f1a6cf65b40c015",
+    "final_component_binary_sha256": "226c3fe50cd6b564d06f57d7b871dea1aed2b967a02847216daa332bc9047a49",
+    "component_runs": {
+      "before": {
+        "status": "FAILED",
+        "passed": 0,
+        "failed": 1,
+        "seconds": 2.47,
+        "log_sha256": "4350989d109ebc3690aeca824cdd38147e50f1932cee9935c24e940757f4c681"
+      },
+      "repaired": {
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "seconds": 5.49,
+        "log_sha256": "0d941d09b6a11bca1a4d266349df50b5df427ab1aef057110c9c1c90df704455"
+      },
+      "indexed": {
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "seconds": 21.15,
+        "log_sha256": "1ec9e817ee6cca91be28ebca902192db1de4c2894335436f6357f752a4e2d863"
+      },
+      "final": {
+        "status": "ok",
+        "passed": 53,
+        "failed": 0,
+        "seconds": 249.86,
+        "log_sha256": "9bb8a068ffde82b9ce3aedb55088979f6c3eb2e612523f133e1dc56aaa88c479"
+      }
+    },
+    "indexed_lookup": {
+      "rows_in_fixture": 10000,
+      "unreserved": 1,
+      "vm_steps": 43,
+      "fullscan_steps": 0
+    },
+    "explain_query_plan": [
+      "SEARCH o USING INDEX unreserved_session_handoffs (record_id>?)",
+      "SEARCH b USING INDEX sqlite_autoindex_operation_observations_2 (source=? AND source_event_id=?)",
+      "SEARCH n USING INDEX sqlite_autoindex_native_consultation_attempts_1 (operation_record_id=?)"
+    ]
+  },
+  "reserved_store_regression": {
+    "platform": "Mac Studio, macOS arm64",
+    "scope": "COS-05 original/effect custody after a physical candidate retires after Reserve but before Begin",
+    "commit": "f280b8e47d5cf9703b7834ed24adf70544a64d27",
+    "component_binary_sha256": "b2bbf82ad152bcd4430df5dd5a635cb0524c361b33a989c1da80e2742cb8621c",
+    "store_source_sha256": "bae58609b32946948e378d34f5f4a8ce9a8112ac51e9e94bc1f9a7a808d1a314",
+    "component_runs": {
+      "retired-before": {
+        "status": "FAILED",
+        "passed": 1,
+        "failed": 1,
+        "seconds": 5.38,
+        "log_sha256": "6ccd357face865c9bf7cbbe6eec3f5677c34cbaa378040878261aec9c8c6241d"
+      },
+      "retired-after": {
+        "status": "FAILED",
+        "passed": 3,
+        "failed": 1,
+        "seconds": 8.05,
+        "log_sha256": "e05ae1a1e3092c6126fea35834537f6fd96c93c2079ccae4aaa56f5bc9867730"
+      },
+      "retired-fixed": {
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "seconds": 8.2,
+        "log_sha256": "82bd64034ad2f038b42d88f611c50a1ca5a6db5cb81e47435ebb852b1513ce91"
+      },
+      "retired-suite": {
+        "status": "ok",
+        "passed": 57,
+        "failed": 0,
+        "seconds": 171.99,
+        "log_sha256": "1838ee392935a9ee69e1744fc553a8ebc89e0e2fd6d13e98408adf5e037c3e9f"
+      }
+    },
+    "old_failure": "Original remained Preparing when a known-unsent candidate retired. The started negative control passed.",
+    "intermediate_fixture_failure": "Cancellation fixture initially tried to widen its own credential while holding a live writer. The final fixture grants operation.cancel before enrollment; the signed request uses the ordinary operation handler.",
+    "frozen_run_guard_probe": {
+      "source": "private read-only copy of final-run-b state including its WAL",
+      "original": "opr_d915b84e-9d53-4033-a834-c45e45f0727b",
+      "matched": 1,
+      "rejected_mismatched_bindings": [
+        "original",
+        "attempt",
+        "effect",
+        "epoch",
+        "plan_digest",
+        "original_digest",
+        "credential",
+        "worker",
+        "expiry"
+      ],
+      "matched_with_live_candidate": 0,
+      "sqlite_query_plan": [
+        "SCAN CONSTANT ROW",
+        "SCALAR SUBQUERY 1",
+        "SEARCH o USING INDEX sqlite_autoindex_operations_1 (record_id=?)",
+        "SEARCH e USING INDEX sqlite_autoindex_operation_effects_2 (provider=? AND correlation_key=?)",
+        "SEARCH n USING INDEX sqlite_autoindex_native_handoffs_3 (effect_id=?)",
+        "SEARCH l USING INDEX sqlite_autoindex_native_connection_lifetimes_2 (connection_id=?)",
+        "SEARCH p USING INDEX sqlite_autoindex_operation_connections_1 (operation_record_id=? AND connection_id=?)"
+      ]
+    },
+    "excludes": [
+      "full G6-058 matrix",
+      "ARM Linux",
+      "real media (separate SDK qualification)"
+    ]
+  },
+  "service_regression": {
+    "binary_sha256": "e6e7dba463f44c07870618340da64015581ab9b53b51e1a66f5f52c1bec8e636",
+    "source_files": {
+      "crates/connect-service/src/canonical_handoff.rs": "087f8a6243e0a1b4e5c8c7b5fa1f13001aa19e943f181d5d55c8bf67ea213c78",
+      "crates/connect-service/src/canonical_handoff/managed_final.rs": "ba36ec3aaf2cad3a776058dad0568688a6020121a640a433371fdb1acef6efb1",
+      "crates/connect-service/src/canonical_media.rs": "e1d9ed04c310cff99e24f4c8a3e4b978313c7e528c520d474e59da4283f4b57c",
+      "crates/connect-service/src/canonical_media/lifetime.rs": "8933720cf99824631a63883a053c81047d71c0905d281677f857efe25b1e424d",
+      "crates/connect-service/src/canonical_media/credential_refresh.rs": "22bae30bd886ab539bc44a02fe41f94995048afb407e89225cd93ebca234e8d7",
+      "crates/connect-service/src/canonical_media/replacement.rs": "7600ef0b41bb1d65d3409792e726f30b812cd6777e50577bc600ece3b84e1069",
+      "crates/connect-service/src/canonical_native.rs": "25201871b0e34fc04b246788eb6588f49c1e5eee0143d3c6e0ada7a2dac16180",
+      "crates/connect-service/src/orchestration_owner/effects.rs": "45f2c7c86db7840ee1841fdfbf36d0559202a5eef00966a533e90f34fcc59811",
+      "crates/connect-store/src/transitions/native_handoffs/retired_candidate.rs": "bae58609b32946948e378d34f5f4a8ce9a8112ac51e9e94bc1f9a7a808d1a314",
+      "dependencies/source-lock.json": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd"
+    },
+    "trace_sha256": "790b6d46f45e032506e0452e20a84c0243b93d7780ff12399de33b4574880598",
+    "test_support": true,
+    "log_sha256": "7f37798798b487ab5b488021afc1122b4e00673366d67845df1b8508d4c284a2",
+    "passed": 54,
+    "selected": [
+      "canonical_consultation::scheduling_tests::a_wake_never_overrides_a_current_refusal_or_repeats_a_selected_candidate",
+      "canonical_consultation::scheduling_tests::candidate_ready_between_missing_result_and_release_replans_the_same_original",
+      "canonical_consultation::scheduling_tests::duplicate_wakes_coalesce_and_an_exiting_worker_cannot_unlink_its_successor",
+      "canonical_consultation::scheduling_tests::successor_consultation_defers_busy_receipt_lookup_and_refuses_a_missing_original",
+      "canonical_consultation::session_owner::tests::native_observe_enrollment_requires_the_negotiated_mono_pcmu_profile",
+      "canonical_consultation::session_owner::tests::signed_handoff_waits_only_for_its_enrollment_and_fails_closed_on_interruption",
+      "canonical_handoff::tests::native_preflight_never_reissues_prepared_or_possibly_published_work",
+      "canonical_handoff::tests::native_preflight_respects_one_cutoff_and_stops_on_shutdown",
+      "canonical_handoff::tests::native_preflight_retries_busy_reads_and_confirms_original_before_repreparing",
+      "canonical_handoff::tests::pending_store_read_leaves_role_free_and_busy_role_releases_snapshot",
+      "canonical_media::established_native::private_rtp::registry::tests::bounded_capacity_can_reclaim_an_aborted_unpublished_private_group",
+      "canonical_media::established_native::private_rtp::registry::tests::disjoint_registration_and_packet_snapshot_progress_while_another_proposal_stalls",
+      "canonical_media::established_native::private_rtp::registry::tests::one_original_only_accepts_its_one_retained_successor_until_that_cut_finishes",
+      "canonical_media::established_native::private_rtp::registry::tests::overlapping_private_aliases_require_the_exact_predecessor_and_release_only_its_generation",
+      "canonical_media::lifetime::tests::physical_retirement_is_latched_in_both_orders_and_scoped_to_one_transport",
+      "canonical_media::lifetime::tests::replaced_selected_lifetime_refusal_is_retryable_and_next_successor_is_observed",
+      "canonical_media::lifetime::tests::unchanged_selected_lifetime_preserves_definitive_and_binding_refusals",
+      "canonical_media::published::tests::readers_use_complete_published_map_while_writer_prepares_next_state",
+      "canonical_media::published::tests::writer_poison_never_publishes_partial_state_or_serves_old_metadata",
+      "canonical_native::workers::tests::deadline_keeps_original_custody_and_closed_lane_until_join_and_settlement",
+      "canonical_native::workers::tests::interrupted_worker_never_counts_as_successful_retirement",
+      "canonical_native::workers::tests::retention_observer_distinguishes_contended_from_empty_original_registry",
+      "canonical_native::workers::tests::retirement_waits_for_every_original_cleanup_and_preserves_other_lanes",
+      "orchestration_owner::effect_capacity_tests::eight_bulk_reservations_share_two_physical_workers_with_one_per_tenant",
+      "orchestration_owner::effect_capacity_tests::installation_caps_all_effect_classes_at_256_with_space_for_withdrawal",
+      "orchestration_owner::effects::tests::abandoned_native_waiter_keeps_receipt_and_detached_worker_has_its_own_lifetime",
+      "orchestration_owner::effects::tests::abandoned_waiter_can_rejoin_an_original_uncertain_completion",
+      "orchestration_owner::effects::tests::bulk_and_ordinary_saturation_preserve_restrictive_work_and_its_receipts",
+      "orchestration_owner::effects::tests::cancelled_blocking_io_keeps_its_physical_slot_until_the_call_returns",
+      "orchestration_owner::effects::tests::cancelled_blocking_job_waiting_for_a_thread_is_definitely_unsubmitted",
+      "orchestration_owner::effects::tests::evidence_must_reference_an_actual_witness",
+      "orchestration_owner::effects::tests::expired_or_cancelled_before_entry_cannot_call_worker",
+      "orchestration_owner::effects::tests::final_drain_waits_for_blocking_io_and_ignores_completed_receipt_readers",
+      "orchestration_owner::effects::tests::native_applied_and_unknown_keep_charged_slots_until_original_is_recorded",
+      "orchestration_owner::effects::tests::retained_unknown_is_recoverable_without_reserving_or_invoking_again",
+      "orchestration_owner::effects::tests::shutdown_settles_original_workers_and_allows_restriction",
+      "orchestration_owner::effects::tests::stalled_tenant_bulk_queues_cleanup_while_fencing_and_other_tenants_run",
+      "orchestration_owner::effects::tests::worker_panic_after_entry_leaves_a_correlated_unknown",
+      "orchestration_owner::scope_tests::await_snapshot_without_blocking_and_refuse_if_the_same_resource_changed",
+      "orchestration_owner::scope_tests::bulk_queue_and_workers_are_shared_by_installations_in_the_same_process",
+      "orchestration_owner::scope_tests::changed_attempt_cannot_reissue_an_existing_effect_id",
+      "orchestration_owner::scope_tests::drain_wakes_snapshot_and_original_worker_but_preserves_scoped_fence",
+      "orchestration_owner::scope_tests::fresh_admission_and_release_require_original_journal_state",
+      "orchestration_owner::scope_tests::idle_owner_quota_reclaims_across_installations_without_evicting_live_custody",
+      "orchestration_owner::scope_tests::outbox_is_bounded_by_owner_tenant_and_process_before_any_worker_runs",
+      "orchestration_owner::scope_tests::oversize_normalized_command_refused_before_owner_admission",
+      "orchestration_owner::scope_tests::scope_slots_include_original_native_handoffs_and_keep_fence_headroom",
+      "orchestration_owner::scope_tests::session_handoff_custody_is_scoped_by_incarnation_with_shared_tenant_limits",
+      "orchestration_owner::scope_tests::shutdown_after_original_deadline_can_still_fence_and_join",
+      "orchestration_owner::scope_tests::tenant_and_process_owner_limits_preserve_distinct_live_owners",
+      "orchestration_owner::tests::held_publication_cannot_block_a_handoff_in_another_conversation",
+      "orchestration_owner::tests::held_publication_cannot_block_a_second_handoff_in_same_conversation",
+      "orchestration_owner::tests::overlapping_writers_and_replayed_original_do_not_acquire_a_second_lease",
+      "orchestration_owner::tests::stalled_session_owner_does_not_block_handoff_in_sibling_session"
+    ]
+  },
+  "design_obligations": {
+    "CO-R033": "Separate the original, prepared intent and physical attempt.",
+    "CO-R034": "Recover the original under exact signed replay.",
+    "CO-R035": "Before-effect and post-cut, pre-ledger process interruption.",
+    "CO-R041": "Native QUIC PCMU readiness and physical generation.",
+    "CO-R042": "Verify the candidate before authorizing the native cut."
+  },
+  "verification_refinements": [
+    {
+      "output_sha256": "1a73cab92f76aa855de30dab0dd6b12fe62f243553cbbfc45b68c983d56fed87",
+      "binary_sha256": "601cd94c67391233a2d82c430b7dd838d212b60253e97c851e44144eb71e241e",
+      "observed": "The first test tracing subscriber missed a Display-formatted physical candidate ID. The corrected subscriber matched the original and physical ID before the stale-readiness assertion ran. This early harness failure supplies no product evidence."
+    },
+    {
+      "output_sha256": "5a735bc32c9ef7b1e6900569f0f254e34d3a903b967aae7f42fed157ceda493f",
+      "binary_sha256": "ea6dbe8f94e2fc0d5e21cdcf8c88b93b8f3f3fcff29ec6ef79f4492b638a4c07",
+      "observed": "The child originally sampled a canary inserted by the independent surviving client as though it belonged to the child. The supervisor now independently sends and decodes canaries after the child has sealed its route window."
+    }
+  ],
+  "boundaries": [
+    "Each run uses a fresh persistent installation to retain the operation ledger on exclusive restart. The two tested interruption timings are before the handoff has an effect and after receivers decode the physical cut but before the applied observation is durably recorded.",
+    "The pre-death route matrix checks fresh source-identified 8 kHz mono PCMU at the receivers. After each death two signed client endpoints continue in one supervisor outside the server process; the candidate-to-prior-speaker probe exercises their existing QUIC sockets while the server is down and after restarting on the same address.",
+    "No failover or re-establishment of a new media connection was exercised. Video, other transports, the applied-observation-to-terminal-projection crash window, capacity and G6-058 retain separate qualification."
+  ]
+}
