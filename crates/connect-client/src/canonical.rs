@@ -593,6 +593,13 @@ impl CanonicalClient {
     pub fn session_update_wire_bytes_for_test(&self) -> u64 {
         self.verified_session_update_wire_bytes
     }
+    /// Incoming UDP payload bytes Quinn attributed to this physical connection,
+    /// including coalesced packets, QUIC framing, ACKs and retransmissions.
+    /// Excludes UDP/IP/link headers. Includes traffic independent of application reads.
+    #[cfg(feature = "test-support")]
+    pub fn received_quic_udp_bytes_for_test(&self) -> u64 {
+        self.connection.stats().udp_rx.bytes
+    }
     async fn receive_wire(&mut self) -> Result<Envelope> {
         self.receive_wire_transition(None).await
     }
