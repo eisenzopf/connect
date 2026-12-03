@@ -67,8 +67,24 @@ pub(super) fn observe() -> &'static Planners {
             "connect_store::native_handoff_planner",
             tracing::Level::DEBUG,
         ));
-        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(events))
-            .unwrap();
+        // Keep failure-only control diagnostics separate from original-keyed
+        // planner counters and from packet-path tracing.
+        let diagnostics = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_filter(
+                Targets::new()
+                    .with_target(
+                        "connect_service::canonical_consultation",
+                        tracing::Level::DEBUG,
+                    )
+                    .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG),
+            );
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry()
+                .with(events)
+                .with(diagnostics),
+        )
+        .unwrap();
     });
     counts
 }

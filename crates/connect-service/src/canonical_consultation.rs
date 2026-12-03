@@ -391,6 +391,9 @@ impl Runtime {
             match seal {
                 Ok(seal) => Some(seal),
                 Err(error) => {
+                    tracing::debug!(target: "connect_service::canonical_consultation",
+                        original = %record, phase = "store-private-seal", reason = %error.code,
+                        "Started private consultation could not confirm its audience");
                     drop(read);
                     let store = self.media.store.clone();
                     store_call(move || store.native_consultation_uncertain(attempt)).await?;
@@ -427,6 +430,15 @@ impl Runtime {
         let applied = match applied {
             Ok(applied) => applied,
             Err(error) => {
+                // The Core runtime variant can contain free-form context. Report
+                // only its category; the typed participant/media reasons are bounded.
+                let reason: &(dyn std::fmt::Debug + Sync) = match &error {
+                    rvoip_core::orchestrator::participant_control::ParticipantControlError::Core(_) => &"Core",
+                    typed => typed,
+                };
+                tracing::debug!(target: "connect_service::canonical_consultation",
+                    original = %record, phase = "core-private-audience", ?reason,
+                    "Started private consultation could not confirm its audience");
                 drop(invocation);
                 let store = self.media.store.clone();
                 store_call(move || store.native_consultation_uncertain(attempt)).await?;
