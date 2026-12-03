@@ -80,16 +80,17 @@ pub(super) fn observe() -> &'static Planners {
         );
         // Keep failure-only control diagnostics separate from original-keyed
         // planner counters and from packet-path tracing.
+        let mut targets = Targets::new()
+            .with_target("connect_service::canonical_consultation", tracing::Level::DEBUG)
+            .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG);
+        if std::env::var("CONNECT_COS05_TRACE_HANDOFF").as_deref() == Ok("1") {
+            // Scope the additional output to control operations. Their stage,
+            // original and error distinguish preflight retries from physical custody.
+            targets = targets.with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
+        }
         let diagnostics = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_filter(
-                Targets::new()
-                    .with_target(
-                        "connect_service::canonical_consultation",
-                        tracing::Level::DEBUG,
-                    )
-                    .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG),
-            );
+            .with_filter(targets);
         // Native custody ends once per connection. Select only the four lifetime
         // exit events, and print structural fields from those events.
         let native_lifetimes =
@@ -190,6 +191,7 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             return;
         }
         if event.metadata().target() == "connect_service::canonical_handoff" {
+            super::successive_reserved_stale::observed(&fields.record, &fields.phase);
             if fields.phase == "physical-published-pending-ledger" {
                 super::successive_interruption::publication_observed(&fields.record);
             }
@@ -326,6 +328,9 @@ impl<S: Subscriber> Layer<S> for NativeLifetimes {
                 .lock()
                 .unwrap()
                 .insert(connection.clone());
+            super::successive_reserved_stale::observed(
+                connection, super::successive_reserved_stale::PHYSICAL_CLOSED,
+            );
         }
         eprintln!("native-custodian-lifetime {}", serde_json::json!(fields.0));
     }

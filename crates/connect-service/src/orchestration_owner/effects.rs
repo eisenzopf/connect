@@ -482,7 +482,7 @@ impl HandoffPermit {
 
     pub(crate) async fn run<F, Fut, T>(
         self,
-        lease: connect_store::NativeHandoffLease,
+        lease: Arc<connect_store::NativeHandoffLease>,
         original_cutoff: Instant,
         invoke: F,
     ) -> connect_protocol::Result<(T, HandoffReceipt)>
@@ -492,7 +492,7 @@ impl HandoffPermit {
     {
         let original = HandoffReceipt::original(lease.attempt_binding());
         self.run_original(original, async move {
-            invoke(Arc::new(lease), original_cutoff).await
+            invoke(lease, original_cutoff).await
         })
         .await
     }

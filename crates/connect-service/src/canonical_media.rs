@@ -9,6 +9,7 @@ pub(crate) use established_native::NativeQuicCut;
 pub(crate) mod handoff;
 pub(crate) mod ice;
 mod lifetime;
+pub(crate) use lifetime::PhysicalRetirement;
 mod native_snapshots;
 mod packet_metadata;
 mod packets;
@@ -88,6 +89,7 @@ pub(crate) struct Connection {
     snapshots: Published<native_snapshots::Routes>,
     established_quic: Option<established_native::NativeQuicBindings>,
     private_audio_retired: Arc<AtomicBool>,
+    pub(crate) physical_retirement: Arc<PhysicalRetirement>,
     lifetime: Published<Option<connect_store::NativeConnectionLifetimeSnapshot>>,
     negotiated_remote: Published<EndpointMediaCapabilities>,
     activation: Published<Option<Arc<crate::canonical_replacement::Activation>>>,
@@ -310,6 +312,7 @@ pub(crate) fn offer_plan(
     Ok((profile, plan))
 }
 impl Connection {
+
     /// Historical confirmed formats for existing packet IO. Current Store
     /// ceilings and the broker declaration still authorize future choices.
     pub(crate) fn remember_bindings(
@@ -989,6 +992,7 @@ impl Policy {
             enrollment: Default::default(),
             snapshots: Default::default(),
             private_audio_retired: Default::default(),
+            physical_retirement: Default::default(),
             established_quic: established_native::NativeQuicBindings::for_view(read.target(), true),
             lifetime: Default::default(),
             negotiated_remote,

@@ -474,6 +474,13 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_handoff", record,
             phase = "candidate-duplex-confirmed", incoming = %incoming.runtime_connection_id(),
             "Matched decoded and delivered audio for the physical handoff candidate");
+        if session_owner.is_some() {
+            // The initial scoped readers have been released into an immutable
+            // selection. A new current read below follows this observation.
+            tracing::debug!(target: "connect_service::canonical_handoff",
+                record, phase = "before-owned-handoff-reservation",
+                "Prepared the original handoff plan for reservation");
+        }
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
         let credential = || {
@@ -661,6 +668,11 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
+        // Retain the selected physical candidate's completion notice even if
+        // its custodian removes it from the registry before settlement.
+        let candidate = session_owner.as_ref()
+            .map(|_| self.media.entry(&request.admitted).map_err(denied))
+            .transpose()?;
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
@@ -675,8 +687,11 @@ impl Runtime {
             let _pin = pin;
             if let Some(owner) = session_owner {
                 let lease = store.prepare_owned_native_handoff(read, intent, &owner)?;
-                if lease.is_some() {
+                if let Some(reserved) = &lease {
                     pilot_mark("rust_session_owner_reserved");
+                    tracing::debug!(target: "connect_service::canonical_handoff",
+                        record = reserved.record_id(), phase = "owned-handoff-reserved",
+                        "Reserved the original handoff before physical Begin");
                 }
                 return Ok(lease);
             }
@@ -695,9 +710,26 @@ impl Runtime {
             tokio::time::Instant::now() + Duration::from_secs(5),
         )?;
         let pin = permit.worker_pin();
-        let (physical, result_capacity) = permit.run(lease, until, |lease, until| {
-            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin)
-        }).await?;
+        let lease = Arc::new(lease);
+        let candidate_lifetime = candidate.as_ref().map(|entry| entry.physical_retirement.clone());
+        let execution = permit.run(lease.clone(), until, |lease, until| {
+            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin, candidate_lifetime)
+        }).await;
+        let (physical, result_capacity) = match execution {
+            Err(error) => {
+                if let Some(candidate) = candidate {
+                    let id = ConnectionId::from_string(candidate.origin.runtime_connection_id().to_owned());
+                    if !self.stop.is_cancelled()
+                        && error.code != "reconciliation-required"
+                        && (candidate.physical_retirement.peer_ended() || !self.native_connection_live(&id))
+                    {
+                        self.settle_lost_handoff_candidate(lease, &candidate).await?;
+                    }
+                }
+                return Err(error);
+            }
+            Ok(done) => done,
+        };
         *stage = HandoffStage::Settlement;
         let (attempt, outcome, handle, observed_custody, cleanup) = match physical {
             managed_final::Outcome::Uncertain { attempt, error } => {
@@ -768,6 +800,40 @@ impl Runtime {
         }
         Ok(())
     }
+    async fn settle_lost_handoff_candidate(
+        &self,
+        lease: Arc<connect_store::NativeHandoffLease>,
+        candidate: &crate::canonical_media::Connection,
+    ) -> Result<()> {
+        // Subscribe before reading the journal. The exact custodian signals
+        // only after the candidate's retirement commits. An early signal is
+        // retained. No authority reader, physical permit or SQL unit is held.
+        let completion = candidate.physical_retirement.notice();
+        let settle = || retry_metadata(&self.stop, || {
+            let store = self.media.store.clone();
+            let lease = lease.clone();
+            handoff_store_call("settle_retired_candidate", move || {
+                store.refuse_retired_native_handoff_candidate(&lease)
+            })
+        });
+        if settle().await? {
+            return Ok(());
+        }
+        if let Some(completion) = completion {
+            let remaining = lease.expires_at().saturating_sub(chrono::Utc::now().timestamp()).max(0) as u64;
+            tracing::debug!(target: "connect_service::canonical_handoff",
+                record = lease.record_id(), phase = "awaiting-candidate-retirement",
+                "Awaiting the physically lost candidate's durable disposition");
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Ok(()),
+                _ = completion.cancelled() => { settle().await?; }
+                _ = tokio::time::sleep(Duration::from_secs(remaining)) => {}
+            }
+        }
+        Ok(())
+    }
+
     async fn settle_uncertain_handoff(
         &self,
         capacity: crate::orchestration_owner::effects::HandoffReceipt,

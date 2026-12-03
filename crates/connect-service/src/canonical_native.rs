@@ -407,6 +407,9 @@ impl Runtime {
         // No idle original command/reader survives negotiation or durable commit.
         let Some(lease) = lease else { return Ok(()) };
         let id = ConnectionId::from_string(lease.runtime_connection_id().to_owned());
+        // Credential changes preserve this control signal. It owns no media
+        // connection or physical transport.
+        let retirement_notice = self.media.entry(&id).ok().map(|entry| entry.physical_retirement.clone());
         let mut cleanup_cutoff = None;
         if succeeded {
             let mut reconciled_role = None;
@@ -515,6 +518,9 @@ impl Runtime {
             .await;
             match settled {
                 Ok(Ok(())) => {
+                    if let Some(notice) = &retirement_notice {
+                        notice.committed();
+                    }
                     tracing::debug!(
                         stage = "durable-retirement-recorded",
                         connection = %id,
@@ -712,6 +718,7 @@ impl Runtime {
             .media
             .register(origin, a.principal().clone(), &base, &read)
             .map_err(denied)?;
+        entry.physical_retirement.bind(&physical.lifetime);
         let sid = SessionId::from_string(entry.origin.session_id().to_owned());
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id().to_owned());
         let owner = entry

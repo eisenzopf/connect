@@ -18,6 +18,35 @@ fn observe_selected_entry<T, R>(
         _ => Err(busy()),
     }
 }
+/// Control-only facts shared by credential views on one physical connection.
+/// Store facts still decide whether the exact unsubmitted intent can be refused.
+#[derive(Default)]
+pub(crate) struct PhysicalRetirement {
+    physical: std::sync::OnceLock<tokio_util::sync::CancellationToken>,
+    durable: std::sync::OnceLock<Option<tokio_util::sync::CancellationToken>>,
+}
+
+impl PhysicalRetirement {
+    pub(crate) fn bind(&self, lifetime: &tokio_util::sync::CancellationToken) {
+        self.physical.get_or_init(|| lifetime.clone());
+    }
+
+    pub(crate) fn peer_ended(&self) -> bool {
+        self.physical.get().is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    }
+
+    pub(crate) fn notice(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.durable.get_or_init(|| Some(tokio_util::sync::CancellationToken::new())).clone()
+    }
+
+    pub(crate) fn committed(&self) {
+        // A completed retirement with no subscriber allocates no notification.
+        if let Some(waiter) = self.durable.get_or_init(|| None) {
+            waiter.cancel();
+        }
+    }
+}
+
 impl Connection {
     pub(super) fn prepare_lifetime_snapshot(
         &self,
@@ -91,6 +120,32 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn physical_retirement_is_latched_in_both_orders_and_scoped_to_one_transport() {
+        use super::PhysicalRetirement;
+        use std::sync::Arc;
+        use tokio_util::sync::CancellationToken;
+
+        let peer = CancellationToken::new();
+        let original = Arc::new(PhysicalRetirement::default());
+        original.bind(&peer);
+        let refreshed = original.clone();
+        let replacement = PhysicalRetirement::default();
+        replacement.bind(&CancellationToken::new());
+        let waiting = refreshed.notice().expect("registered before commit");
+        assert!(!waiting.is_cancelled());
+        peer.cancel();
+        assert!(refreshed.peer_ended() && !replacement.peer_ended());
+        assert!(!waiting.is_cancelled(), "physical EOF must not assert a durable result");
+        original.committed();
+        assert!(waiting.is_cancelled() && refreshed.notice().unwrap().is_cancelled());
+        assert!(!replacement.notice().unwrap().is_cancelled());
+
+        let early = PhysicalRetirement::default();
+        early.committed();
+        assert!(early.notice().is_none(), "a late subscriber must see the prior commit");
+    }
+
     use super::*;
     use std::{sync::mpsc, thread, time::Duration};
     #[test]

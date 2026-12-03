@@ -659,6 +659,7 @@ impl super::Policy {
             enrollment: Default::default(),
             snapshots: Default::default(),
             private_audio_retired: Default::default(),
+            physical_retirement: Default::default(),
             established_quic: super::established_native::NativeQuicBindings::for_view(
                 metadata.target(),
                 false,

@@ -255,6 +255,7 @@ impl Policy {
             enrollment: Default::default(),
             snapshots: Default::default(),
             private_audio_retired: old.private_audio_retired.clone(),
+            physical_retirement: old.physical_retirement.clone(),
             established_quic: old
                 .established_quic
                 .as_ref()

@@ -56,7 +56,10 @@ These checks occur at control transitions. Admitted packets use installed routes
 A signed cancellation before the second handoff reserves an effect leaves the
 completed consultation in place. Late candidate audio stays within its private
 audience. If an already decoded candidate disconnects before reservation, the
-original fails without a handoff effect.
+original fails without a handoff effect. If the Store already reserved the
+handoff but its physical attempt never started, the original fails and the
+existing intent is marked cancelled at attempt zero. A handoff waiting for
+confirmation of its candidate's retirement holds no media or signaling writer.
 
 An exclusive restart reopens the durable ledger with a new runtime identity.
 For an accepted Rust-owned handoff whose private consultation belonged to the

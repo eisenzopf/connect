@@ -55,6 +55,8 @@ mod successive;
 mod successive_cancel;
 #[path = "orchestration_qualification/successive_interruption.rs"]
 mod successive_interruption;
+#[path = "orchestration_qualification/successive_reserved_stale.rs"]
+mod successive_reserved_stale;
 #[path = "orchestration_qualification/successive_stale.rs"]
 mod successive_stale;
 #[path = "orchestration_qualification/sibling_sessions.rs"]
