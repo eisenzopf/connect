@@ -1,5 +1,6 @@
 //! Kill the actual listener before the second switch, after the physical cut,
 //! or after its durable applied observation and before role projection.
+//! The reconnect case establishes fresh authorized audio on the recovered Session.
 use super::*;
 use connect_protocol::transitions::EffectState;
 use std::{path::PathBuf, sync::OnceLock};
@@ -10,6 +11,10 @@ mod applied;
 mod external_audio;
 #[path = "successive_interruption/model.rs"]
 mod model;
+#[path = "successive_interruption/reconnect.rs"]
+mod reconnect;
+#[path = "successive_interruption/reconnect_original.rs"]
+mod reconnect_original;
 #[path = "successive_interruption/recovery.rs"]
 mod recovery;
 pub(super) use external_audio::ExternalAudio;
@@ -23,9 +28,17 @@ const AFTER_CASE: &str =
     "successive_interruption::co_r025_server_death_after_second_handoff_cut_before_settlement";
 const RECORDED_CASE: &str =
     "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion";
+const RECONNECT_CASE: &str =
+    "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart";
 const RECORDED: &str = "applied-recorded-pending-completion";
 const PENDING: &str = "before-effect";
 const PUBLISHED: &str = "physical-cut-before-ledger";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterRestart {
+    ProbeOldConnections,
+    Reconnect,
+}
 
 pub(super) fn child_directory() -> Option<PathBuf> {
     std::env::var_os(WORKER_DIR).map(PathBuf::from)
@@ -71,7 +84,7 @@ pub(super) fn publication_observed(original: &str, observed_phase: &str) {
     }
 }
 
-async fn run_worker(dir: PathBuf, point: &str) {
+async fn run_worker(dir: PathBuf, point: &str, after_restart: AfterRestart) {
     let f = Fixture::with_native_handoff_profile(true).await;
     let mut h = successive::prepare(&f).await;
     // Persist only in the supervisor's private temporary directory. The
@@ -91,7 +104,7 @@ async fn run_worker(dir: PathBuf, point: &str) {
     assert_eq!(pending.record_id, h.second_original);
     assert_eq!(pending.state, OperationState::Accepted);
     assert!(pending.effects.is_empty());
-    let checkpoint = json!({
+    let mut checkpoint = json!({
         "writer_model":writer_model,"admission_pin":admission_pin,"owner_incarnation":h.successor.incarnation(),
         "server":config,"first_client":h.first.config,"second_client":h.next.config,
         "first_reference":h.first_ref,"second_reference":h.second_ref,
@@ -102,6 +115,10 @@ async fn run_worker(dir: PathBuf, point: &str) {
         "runtime_connections":h.successor.runtime_connection_ids(),
         "precut_projection":(point == RECORDED).then(|| applied::projection(&config.database,&h.next.from,&h.next.to)),
     });
+    if after_restart == AfterRestart::Reconnect {
+        checkpoint["retained_client"] = json!(&h.fixture.retained);
+        checkpoint["retained_pid"] = json!(&h.fixture.retained_pid);
+    }
     write_ready(&dir, "checkpoint", &checkpoint);
     let audio = &mut h.fixture.programme;
     let routes = if point == PUBLISHED || point == RECORDED {
@@ -184,7 +201,7 @@ async fn signed_snapshot(
     snapshot
 }
 
-async fn supervise(point: &str) {
+async fn supervise(point: &str, after_restart: AfterRestart) {
     planner::observe();
     let mut builder = tempfile::Builder::new();
     builder.prefix("cos05-crash-");
@@ -196,12 +213,17 @@ async fn supervise(point: &str) {
     let dir = builder.tempdir().unwrap();
     let root = dir.path();
     let (model_recovery, writer) = model::Recovery::configure(point);
+    if after_restart == AfterRestart::Reconnect {
+        assert_eq!(point, RECORDED);
+        assert!(model_recovery == model::Recovery::SameBuild);
+    }
     let mut child = tokio::process::Command::new(&writer)
         .args([
             "--exact",
             match point {
                 PENDING => BEFORE_CASE,
                 PUBLISHED => AFTER_CASE,
+                RECORDED if after_restart == AfterRestart::Reconnect => RECONNECT_CASE,
                 RECORDED => RECORDED_CASE,
                 _ => panic!("unknown interruption phase {point}"),
             },
@@ -251,8 +273,16 @@ async fn supervise(point: &str) {
     let (restarted, mut receipt) =
         recovery::open(point, model_recovery, &config, &data, &ready).await;
     let after = d.probe(&b, 2, false).await;
-    let publications = model::assert_no_second_switch(&data);
+    if after_restart == AfterRestart::Reconnect {
+        let proof = reconnect_original::exercise(
+            root, &restarted, &config, &data, &ready, &receipt, &d, &b,
+        )
+        .await;
+        receipt["reconnect"] = proof;
+    }
     restarted.shutdown().await.unwrap();
+    // Count after listener and worker shutdown, including any queued replay.
+    let publications = model::assert_no_second_switch(&data);
     let restored = if model_recovery == model::Recovery::Unsupported {
         recovery::check_unfinished(point, &config.database, &data, &ready);
         Some(model::reopen(&writer, root, &d, &b).await)
@@ -272,34 +302,43 @@ async fn supervise(point: &str) {
         .as_object_mut()
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
-    println!("successive-interruption-receipt {receipt}");
+    if after_restart == AfterRestart::Reconnect {
+        println!("native-reconnect-receipt {receipt}");
+    } else {
+        println!("successive-interruption-receipt {receipt}");
+    }
 }
 
-async fn run(point: &str) {
+async fn run(point: &str, after_restart: AfterRestart) {
     if let Some(dir) = child_directory() {
         if std::env::var(WORKER_POINT).unwrap() == model::REOPEN {
             assert_eq!(point, RECORDED);
             model::reopen_worker(&dir).await;
         } else {
             assert_eq!(std::env::var(WORKER_POINT).unwrap(), point);
-            run_worker(dir, point).await;
+            run_worker(dir, point, after_restart).await;
         }
     } else {
-        supervise(point).await;
+        supervise(point, after_restart).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_server_death_before_second_handoff_effect() {
-    run(PENDING).await;
+    run(PENDING, AfterRestart::ProbeOldConnections).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_server_death_after_second_handoff_cut_before_settlement() {
-    run(PUBLISHED).await;
+    run(PUBLISHED, AfterRestart::ProbeOldConnections).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_server_death_after_recorded_second_switch_before_completion() {
-    run(RECORDED).await;
+    run(RECORDED, AfterRestart::ProbeOldConnections).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_fresh_connections_resume_audio_after_recorded_switch_restart() {
+    run(RECORDED, AfterRestart::Reconnect).await;
 }

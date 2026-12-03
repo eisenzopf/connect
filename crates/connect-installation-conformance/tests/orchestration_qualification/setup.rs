@@ -31,8 +31,8 @@ pub(super) const SUCCESSOR: Scene = Scene {
     prefix: "successor-",
 };
 pub(super) struct Consultation {
-    retained: CanonicalClientConfig,
-    retained_pid: String,
+    pub(super) retained: CanonicalClientConfig,
+    pub(super) retained_pid: String,
     candidate_endpoint: String,
     pub conversation: String,
     pub control_config: CanonicalClientConfig,

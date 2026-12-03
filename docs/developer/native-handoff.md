@@ -297,3 +297,17 @@ This compatibility policy starts with pin-aware server binaries. Both qualificat
 binaries contain the admission and recovery checks. A server built before those
 checks has no way to enforce the policy when it opens an installation. Keep an
 installation with pinned originals on pin-aware builds during rollout.
+
+### Reconnecting participants after a recorded switch
+
+After the old listener dies, participants can explicitly reconnect to the same
+Session within its reconnect grace period. Each client opens a new signed
+Connection, negotiates new Streams and subscribes to its chosen sources under
+its current authority. The qualification exercises two send/receive participants
+and a third participant who negotiates receive-only audio from both speakers.
+
+The signed original remains available for status and exact replay throughout
+reconnection. A crash between recording the physical switch and committing
+Session roles leaves it at `unknown` with one confirmed effect. Fresh offers
+have their own operation IDs and acquire media on the new runtime.
+[Mac verification procedure](connect-orchestration-verification-guide.md)
