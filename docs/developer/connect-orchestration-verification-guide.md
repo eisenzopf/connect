@@ -80,11 +80,15 @@ The selected design gives one Rust owner authority over each live Session, keeps
 | [COS-09](connect-orchestration-verification.html#packet-COS-09-runtime-comparison) | Do matched, repeated observations meet the pre-agreed continuity and control criteria? |
 | [COS-10](connect-orchestration-verification.html#packet-COS-10-runtime-rollout) | Can the deployment advance, stop or roll back safely, and which scopes have measured qualification? |
 
-**Before execution.** The coordinator pins the source, dependencies, server/SDK build, statechart, signing profile, artifact identities, exact selectors, cohort schedule, sample size, fault timing and expected assertion IDs. Use the proposed selectors in the proof inventory until real production bindings exist. For example, the prospective held-signaling positive has selector `co_r025_p` under `crates/connect-server/tests/orchestration_qualification.rs`. Once that target and its normal-build server are wired, its planned invocation is:
+**Before execution.** The coordinator pins the source, dependencies, server/SDK build, statechart, signing profile, artifact identities, exact selectors, cohort schedule, sample size, fault timing and expected assertion IDs. The proof inventory retains prospective selectors for scopes awaiting qualification. The ordinary signed Native fixture already exercises two successive handoffs, using the production server and public Rust SDK. After preparing dependencies, run its exact case from the workspace root.
 
 ```sh
-cargo test --offline --locked -p connect-server --test orchestration_qualification co_r025_p -- --exact
+cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification \
+  successive::co_r025_successive_signed_handoffs_keep_the_retained_physical_connection \
+  -- --exact --test-threads=1
 ```
+
+Omit the selector and `--exact` to run the full signed Native fixture serially. The transport matrix has a separate runner.
 
 Confirm the executable lists the exact selector and that one test actually ran. Preserve the normal-build artifact identity for the positive and restored observations. A case requiring mutation can use an isolated derived artifact or a phase-specific fault at a real production boundary. Record its digest, injection, expected assertion and actual failure. An unrelated timeout cannot supply a causal negative.
 

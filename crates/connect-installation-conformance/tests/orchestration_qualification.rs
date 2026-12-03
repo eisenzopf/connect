@@ -47,6 +47,10 @@ use audio::{Audio, Programme};
 mod planner;
 #[path = "orchestration_qualification/setup.rs"]
 mod setup;
+#[path = "orchestration_qualification/handoff.rs"]
+mod handoff;
+#[path = "orchestration_qualification/successive.rs"]
+mod successive;
 #[path = "orchestration_qualification/sibling_sessions.rs"]
 mod sibling_sessions;
 

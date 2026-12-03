@@ -2,6 +2,7 @@
 //! The receipts model adapter observations and make no physical-media claim.
 use super::*;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
+mod successive;
 
 fn start_session(f: &Fixture, session: &str) {
     let send = |actor: usize, action, revision| {
@@ -106,55 +107,118 @@ fn rust_session_owner_only_selected_rtp_ceiling_withdrawals_stop_publication() {
     assert!(reservation.with_cut(|| panic!("withdrawn codec reached publication"), |_: &()|true).is_err());
 }
 
+fn transfer(
+    f: &Fixture,
+    record: &str,
+    chosen: &[Arc<NativeMediaOrigin>],
+    actor: usize,
+) -> (
+    Arc<crate::NativeSessionOwner>,
+    crate::NativeSessionReservation,
+    TransitionCommand,
+) {
+    use connect_protocol::transitions::{OperationState, OutgoingDisposition, RoleScope};
+    let owner = enroll(f, "session", record, chosen);
+    let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
+    let revision = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT topology_revision FROM sessions WHERE id='session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let command = TransitionCommand {
+        operation_id: format!("transfer-after-{record}"),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(legs[0].connection_id().into()),
+        expected_revision: revision,
+        intent: TransitionIntent::Handoff {
+            source_participant: legs[0].participant_id().into(),
+            target_participant: legs[2].participant_id().into(),
+            retained_connid: legs[1].connection_id().into(),
+            candidate_connid: Some(legs[2].connection_id().into()),
+            outgoing: OutgoingDisposition::Observe,
+            role_scope: RoleScope::Session,
+            expected_conversation_revision: None,
+        },
+        payload_extensions: [
+            ("policy_ref".into(), json!(legs[2].offer_record_id())),
+            ("consultation_record_id".into(), json!(record)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    admit_owned_handoff_by(f, &command, actor);
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
+    let origin = f
+        .store
+        .owned_native_handoff_origin(&f.keys[actor], command.clone(), &wait)
+        .unwrap();
+    let plan = super::super::handoff_custody::plan(f, &legs, &origin, OutgoingDisposition::Observe);
+    let read = owner
+        .planning_read(&f.store, &origin, &legs, &wait)
+        .unwrap();
+    let lease = f
+        .store
+        .prepare_owned_native_handoff(read, plan.clone(), &owner)
+        .unwrap()
+        .unwrap();
+    let reservation = lease.session_owner_reservation().unwrap().clone();
+    let (attempt, read) = f
+        .store
+        .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || Ok(()))
+        .unwrap()
+        .unwrap();
+    drop(read);
+    reservation.with_cut(|| (), |_| true).unwrap();
+    let db = f.store.connection().unwrap();
+    let premature = f.store.consultation_predecessor(
+        &db,
+        "session",
+        Some(chosen[1].connection_id()),
+        chosen[2].connection_id(),
+    );
+    assert_eq!(
+        premature.err().unwrap().code,
+        "forbidden",
+        "a physical cut cannot replace a confirmed receipt"
+    );
+    drop(db);
+    let observed = super::super::handoff_custody::observation(&legs, &origin, &plan);
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store.record_native_handoff_applied(&receipt).unwrap();
+    let settled = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
+    assert_eq!(settled.state, OperationState::Completed);
+    (owner, reservation, command)
+}
+
 /// Two completed consultation and handoff originals in one Session, with the
 /// incoming member originating the return transfer. New physical attachments
 /// are modeled by coordinated close and setup, as in the other Store fixtures.
 #[test]
 fn rust_session_owner_successive_consultations_fence_the_preceding_handoff_incarnation() {
-    use connect_protocol::transitions::{OperationState, OutgoingDisposition, RoleScope};
     let (f, _, _, consultation, first_sources) = owner_transfer_fixture();
     super::super::handoff_reads::add_policy(&f, 0);
     // The incoming speaker originates the second consultation and later observes.
     let mut scope = f.store.revalidate(&f.keys[2]).unwrap().scope;
-    scope.operations.extend(["session.consult".into(), "session.observation".into()]);
-    f.change_fixture().execute("UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![&f.keys[2], serde_json::to_string(&scope.operations).unwrap()]).unwrap();
-    let transfer = |record: &str, chosen: &[Arc<NativeMediaOrigin>], actor: usize| {
-        let owner = enroll(&f, "session", record, chosen);
-        let legs = [chosen[0].clone(), chosen[2].clone(), chosen[1].clone()];
-        let revision = f.store.connection().unwrap().query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",[],|r|r.get(0)).unwrap();
-        let command = TransitionCommand {
-            operation_id: format!("transfer-after-{record}"), conversation_id:f.cid.clone(),
-            session_id: "session".into(), connection_id:Some(legs[0].connection_id().into()),
-            expected_revision: revision, intent:TransitionIntent::Handoff {
-                source_participant: legs[0].participant_id().into(), target_participant:legs[2].participant_id().into(),
-                retained_connid:legs[1].connection_id().into(), candidate_connid:Some(legs[2].connection_id().into()),
-                outgoing:OutgoingDisposition::Observe,role_scope: RoleScope::Session, expected_conversation_revision:None,
-            }, payload_extensions:[
-                ("policy_ref".into(),json!(legs[2].offer_record_id())),
-                ("consultation_record_id".into(),json!(record)),
-            ].into_iter().collect(),
-        };
-        admit_owned_handoff_by(&f, &command, actor);
-        let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
-        let origin = f.store.owned_native_handoff_origin(&f.keys[actor],command.clone(),&wait).unwrap();
-        let plan = super::super::handoff_custody::plan(&f,&legs,&origin,OutgoingDisposition::Observe);
-        let read = owner.planning_read(&f.store,&origin,&legs,&wait).unwrap();
-        let lease = f.store.prepare_owned_native_handoff(read,plan.clone(),&owner).unwrap().unwrap();
-        let reservation = lease.session_owner_reservation().unwrap().clone();
-        let (attempt, read) = f.store.try_begin_prepared_native_handoff(&lease,lease.expires_at(),&wait,||Ok(())).unwrap().unwrap();
-        drop(read);
-        reservation.with_cut(|| (),|_|true).unwrap();
-        let observed = super::super::handoff_custody::observation(&legs,&origin,&plan);
-        let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
-        let receipt = attempt.applied(observed,metadata).unwrap();
-        f.store.record_native_handoff_applied(&receipt).unwrap();
-        let settled = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-        assert_eq!(settled.state, OperationState::Completed);
-        (owner, reservation, command)
-    };
-    let (first, old, first_command) = transfer(consultation.record_id(),&first_sources,0);
+    scope
+        .operations
+        .extend(["session.consult".into(), "session.observation".into()]);
+    f.change_fixture()
+        .execute(
+            "UPDATE credentials SET operations=?2 WHERE id=?1",
+            params![
+                &f.keys[2],
+                serde_json::to_string(&scope.operations).unwrap()
+            ],
+        )
+        .unwrap();
+    let (first, old, first_command) = transfer(&f, consultation.record_id(), &first_sources, 0);
     {
         let held = f.controlled_conversation_writer(0);
         let mut db = f.store.connection_with_authority(&held).unwrap();
@@ -163,9 +227,9 @@ fn rust_session_owner_successive_consultations_fence_the_preceding_handoff_incar
         tx.execute("UPDATE connections SET state='retired',revision=revision+1 WHERE session_id='session' AND state IN ('active','ready')",[]).unwrap();
         tx.commit().unwrap();
     }
-    let (second_record, second_sources) = private_scene(&f, "session", "return", [2,1,0]);
-    let (second, _, _) = transfer(&second_record,&second_sources,2);
-    assert_ne!(first.incarnation(),second.incarnation());
+    let (second_record, second_sources) = private_scene(&f, "session", "return", [2, 1, 0]);
+    let (second, _, _) = transfer(&f, &second_record, &second_sources, 2);
+    assert_ne!(first.incarnation(), second.incarnation());
     assert!(first.published() && second.published());
     assert!(old.with_cut(||panic!("previous original republished through its successor"), |_: &()|true).is_err());
     assert_eq!(f.store.native_session_owner_for_command(&f.keys[0], &first_command).err().unwrap().code,

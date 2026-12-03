@@ -4,15 +4,16 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 use tracing::{
-    field::{Field, Visit},
     Event, Subscriber,
+    field::{Field, Visit},
 };
-use tracing_subscriber::{filter::Targets, layer::Context, prelude::*, Layer};
+use tracing_subscriber::{Layer, filter::Targets, layer::Context, prelude::*};
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Counts {
     pub(super) rust_scenes: u64,
     pub(super) missing_candidate_audio: u64,
+    pub(super) predecessors: BTreeSet<String>,
     pub(super) sqlite_scenes: u64,
     prepared_begins: u64,
     legacy_begins: u64,
@@ -70,7 +71,11 @@ pub(super) fn observe() -> &'static Planners {
                     "connect_store::native_handoff_planner",
                     tracing::Level::DEBUG,
                 )
-                .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG),
+                .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG)
+                .with_target(
+                    "connect_service::canonical_consultation",
+                    tracing::Level::DEBUG,
+                ),
         );
         // Keep failure-only control diagnostics separate from original-keyed
         // planner counters and from packet-path tracing.
@@ -124,11 +129,13 @@ struct Fields {
     phase: String,
     code: String,
     detail: String,
+    predecessor: String,
 }
 impl Visit for Fields {
     fn record_str(&mut self, key: &Field, value: &str) {
         match key.name() {
-            "record" => self.record = value.into(),
+            "record" | "original" => self.record = value.into(),
+            "predecessor" => self.predecessor = value.into(),
             "lane" => self.lane = value.into(),
             "phase" => self.phase = value.into(),
             "code" => self.code = value.into(),
@@ -142,7 +149,10 @@ impl Visit for Fields {
         }
     }
     fn record_debug(&mut self, key: &Field, value: &dyn std::fmt::Debug) {
-        if matches!(key.name(), "record" | "phase" | "code" | "detail") {
+        if matches!(
+            key.name(),
+            "record" | "original" | "predecessor" | "phase" | "code" | "detail"
+        ) {
             self.record_str(key, &format!("{value:?}"));
         }
     }
@@ -152,13 +162,27 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
+        if event.metadata().target() == "connect_service::canonical_consultation" {
+            if fields.phase == "plan-after-handoff" {
+                assert!(!fields.record.is_empty() && !fields.predecessor.is_empty());
+                self.0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .entry(fields.record)
+                    .or_default()
+                    .predecessors
+                    .insert(fields.predecessor);
+            }
+            return;
+        }
         if event.metadata().target() == "connect_service::canonical_handoff" {
             if fields.phase == "core-cold-plan"
                 && fields.code == "not-ready"
                 && fields.detail == "Incoming native audio is not ready for handoff"
             {
                 self.0
-                     .0
+                    .0
                     .lock()
                     .unwrap()
                     .entry(fields.record)
@@ -171,7 +195,7 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             !fields.record.is_empty(),
             "planner must record its durable original ID"
         );
-        let mut counts = self.0 .0.lock().unwrap();
+        let mut counts = self.0.0.lock().unwrap();
         let original = counts.entry(fields.record).or_default();
         match fields.lane.as_str() {
             "rust" => original.rust_scenes += 1,

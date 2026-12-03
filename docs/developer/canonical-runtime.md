@@ -41,6 +41,18 @@ existing [HTTP operation recovery interface](../../contracts/openapi-operations.
 retain their existing representations. A participant cannot enable this deployment
 option through an SDK request. Other profiles follow their existing control paths.
 
+A second handoff can reuse the speaker and retained peer installed by the first.
+To start a new private consultation, the Session owner identifies the completed
+handoff. The Store checks its confirmed effect and the identities, generations
+and runtime bindings of both continuing Connections. Core stages the new
+consultation against that handoff’s committed audio handle. Its first route
+continues carrying audio during preparation. The private cut holds the retained
+peer while the new candidate consults with the current speaker. The next public
+cut requires decoded duplex evidence for the new consultation. The original
+operation for each cut remains recoverable. An outgoing Observer can disconnect
+its physical endpoint while its authorization and original remain in scope.
+These checks occur at control transitions. Admitted packets use installed routes.
+
 For the SQLite execution path, a three-connection QUIC audio Session/Observe
 handoff carries scope names from its planning read into reservation. In the
 reservation transaction, the Store rechecks the current scene, plan and writer

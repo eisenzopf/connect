@@ -104,3 +104,21 @@ async fn a_wake_never_overrides_a_current_refusal_or_repeats_a_selected_candidat
         assert_eq!(runtime.consultation_jobs.lock().unwrap().len(), 0);
     }
 }
+
+#[tokio::test]
+async fn successor_consultation_defers_busy_receipt_lookup_and_refuses_a_missing_original() {
+    let (_directory, runtime) = fixture(2);
+    {
+        let _writer = runtime.handoffs.lock().unwrap();
+        let error = runtime
+            .committed_handoff_handle("session", "previous")
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "authority-busy");
+    }
+    let error = runtime
+        .committed_handoff_handle("session", "previous")
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "forbidden");
+}

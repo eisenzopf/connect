@@ -29,6 +29,8 @@ pub use assistant::{
     AssistantProviderUpdateRejected, AssistantProviderUpdateStatus, NativeAssistantContextRead,
 };
 mod consultation;
+mod consultation_successor;
+use consultation_successor::ConsultationPredecessor;
 mod consultation_origin;
 pub use consultation_origin::ConsultationMediaOrigin;
 pub(crate) mod consultation_sip;

@@ -304,9 +304,34 @@ fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
     c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM native_handoffs h JOIN operations o ON o.record_id=h.operation_record_id JOIN operation_effects e ON e.id=h.effect_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
 }
 pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
-    let direct: Option<(String,String,String,bool)> = c.prepare_cached("SELECT operation_record_id,partner_connection_id,audience_json,is_candidate FROM native_private_content_floors WHERE connection_id=?1").map_err(|_| Error::storage())?
-        .query_row([connection], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_| Error::storage())?;
-    if let Some((record, mut partner, audience, candidate)) = direct {
+    let mut direct = c
+        .prepare_cached(
+            "SELECT operation_record_id,partner_connection_id,audience_json,is_candidate
+         FROM native_private_content_floors WHERE connection_id=?1 LIMIT 2",
+        )
+        .map_err(|_| Error::storage())?;
+    let mut matches = direct
+        .query_map([connection], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })
+        .map_err(|_| Error::storage())?;
+    if let Some(floor) = matches.next() {
+        let (record, mut partner, audience, candidate) = floor.map_err(|_| Error::storage())?;
+        // Two private contexts may legitimately share a successor's primary.
+        // An unscoped content read cannot choose either audience by row order.
+        if matches
+            .next()
+            .transpose()
+            .map_err(|_| Error::storage())?
+            .is_some()
+        {
+            return Err(Error::forbidden());
+        }
         if candidate {
             if let Some((selection, primary, runtime)) = established(c, &record)? {
                 partner = resolve(c, &record, &selection, &primary, &runtime)?.primary;

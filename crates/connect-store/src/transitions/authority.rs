@@ -197,19 +197,32 @@ pub(super) fn admission(
             private_participants,
             ..
         } => {
+            let predecessor = store.consultation_predecessor(
+                c,
+                &r.session_id,
+                r.connection_id.as_deref(),
+                r.intent.retained(),
+            )?;
+            let consumed_floor = predecessor.as_ref().map(|prior| prior.parent.as_str());
             // A current physical successor still occupies its original private
             // slot. It cannot evade consultation exclusion through a new ID.
             for id in [r.connection_id.as_deref(), Some(r.intent.retained())]
                 .into_iter()
                 .flatten()
             {
+                // The scoped primary can have both its historical candidate floor
+                // and this consultation's primary floor. Check every direct row
+                // below; unscoped or indirect claims still require a unique floor.
+                if predecessor.is_some() && Some(id) == r.connection_id.as_deref() {
+                    continue;
+                }
                 if let Some(floor) =
                     crate::connection_control::private_consultation::replacement_lineage::floor(
                         c, id,
                     )?
                 {
                     let same:bool=c.query_row("SELECT operation_id=?2 AND owner_id=?3 FROM operations WHERE record_id=?1",params![floor.record,r.operation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-                    if !same {
+                    if !same && consumed_floor != Some(floor.record.as_str()) {
                         return Err(Error::new(
                             "conflict",
                             "An existing private context requires an authorized return or decision",
@@ -226,12 +239,13 @@ pub(super) fn admission(
                 "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
                  JOIN operations o ON o.record_id=f.operation_record_id
                  WHERE NOT(o.operation_id=?3 AND o.owner_id=?4)
-                   AND (f.connection_id IN (?1,?2)
-                     OR (f.is_candidate=0 AND EXISTS(
+                   AND ((f.connection_id IN (?1,?2) AND f.operation_record_id IS NOT ?5)
+                     OR (f.is_candidate=0 AND f.operation_record_id NOT IN (SELECT value FROM json_each(?6)) AND EXISTS(
                        SELECT 1 FROM native_consultation_attempts n
                        WHERE n.operation_record_id=f.operation_record_id
                          AND json_extract(n.selection_json,'$.remote.connection_id') IN (?1,?2)))))",
-                params![r.connection_id.as_deref(),r.intent.retained(),r.operation_id,actor.identity_id],
+                params![r.connection_id.as_deref(),r.intent.retained(),r.operation_id,actor.identity_id,consumed_floor,
+                    predecessor.as_ref().map(|p| p.released_holds.as_str())],
                 |row|row.get(0),
             ).map_err(|_|Error::storage())?;
             if conflict {

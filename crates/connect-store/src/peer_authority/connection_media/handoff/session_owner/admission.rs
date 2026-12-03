@@ -5,7 +5,7 @@ use crate::transitions::authority::{self, Sources};
 use connect_protocol::{membership::ContentKind, transitions::TransitionRequest};
 
 pub(super) struct AdmissionFacts {
-    initiator: String,
+    initiator: connect_protocol::membership::MemberView,
     resource_owner: String,
     topology: u64,
     endpoint_revisions: BTreeMap<String, u64>,
@@ -14,6 +14,15 @@ pub(super) struct AdmissionFacts {
 }
 
 impl AdmissionFacts {
+    pub(super) fn watch_initiator(&self, keys: &mut BTreeSet<Key>) {
+        keys.insert(Key::new("identity", &self.initiator.identity_id, None));
+        keys.insert(Key::new(
+            "participant",
+            &self.initiator.participant_id,
+            None,
+        ));
+    }
+
     pub(super) fn capture(
         store: &Store,
         c: &Connection,
@@ -33,7 +42,7 @@ impl AdmissionFacts {
             crate::audience::source_owner(c, conversation, ContentKind::Session, session)?
                 .ok_or_else(Error::forbidden)?;
         let mut facts = Self {
-            initiator,
+            initiator: crate::audience::member(c, &initiator, conversation, true)?,
             resource_owner,
             topology,
             endpoint_revisions: BTreeMap::new(),
@@ -128,10 +137,7 @@ impl NativeSessionOwner {
             || !frozen
                 .established
                 .contains(self.retained.source.connection_id())
-            || !self
-                .endpoints()
-                .iter()
-                .any(|e| e.actor.identity_id == frozen.initiator)
+            || !actor.permits_recipient(&frozen.initiator.identity_id)
         {
             return Err(Error::forbidden());
         }
@@ -142,7 +148,15 @@ impl NativeSessionOwner {
         if state.revoked || state.published {
             return Err(Error::forbidden());
         }
-        let mut members = BTreeMap::new();
+        // The original Session initiator remains an operation reader even when
+        // its physical attachment has been retired in an earlier handoff.
+        let mut members = BTreeMap::from([(
+            frozen.initiator.participant_id.clone(),
+            (
+                frozen.initiator.identity_id.clone(),
+                frozen.initiator.membership_epoch,
+            ),
+        )]);
         let mut connections = BTreeMap::new();
         for endpoint in self.endpoints() {
             let source = &endpoint.source;

@@ -192,8 +192,16 @@ impl Store {
             if !unclaimed {
                 return Err(conflict());
             }
-            if private_partner(&tx, primary)?.is_some() {
-                return Err(conflict());
+            if let Some(floor) = replacement_lineage::floor(&tx, primary)? {
+                let previous = self.consultation_predecessor(
+                    &tx,
+                    &intent.session_id,
+                    Some(primary),
+                    origin.request().intent.retained(),
+                )?;
+                if !previous.is_some_and(|p| p.parent == floor.record && floor.candidate) {
+                    return Err(conflict());
+                }
             }
             let exists: bool = tx
                 .query_row(

@@ -493,11 +493,15 @@ fn resolve_in(
         {
             // A handoff may replace its own known private audience, never an
             // unrelated active/uncertain consultation or held remote route.
-            let private: Option<String> = c.query_row("SELECT operation_record_id FROM native_private_content_floors WHERE connection_id=?1",[source.connection_id()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            if private
-                .as_ref()
-                .is_some_and(|record| Some(record) != context.consultation_record_id.as_ref())
-            {
+            let foreign: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_private_content_floors
+                 WHERE connection_id=?1 AND operation_record_id IS NOT ?2)",
+                    params![source.connection_id(), context.consultation_record_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::storage())?;
+            if foreign {
                 return Err(Error::forbidden());
             }
             let held_elsewhere: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN native_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![source.connection_id(),context.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;

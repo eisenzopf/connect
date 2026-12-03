@@ -3,6 +3,37 @@ use connect_protocol::provisioning::IdentityKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 impl Store {
+    pub(crate) fn consultation_predecessor(
+        &self,
+        db: &Connection,
+        session: &str,
+        primary: Option<&str>,
+        retained: &str,
+    ) -> Result<Option<ConsultationPredecessor>> {
+        let Some(primary) = primary else {
+            return Ok(None);
+        };
+        let Some(owner) = self.media_authorization.session_owners.get(session)? else {
+            return Ok(None);
+        };
+        if !owner.published()
+            || owner.incoming.source.connection_id() != primary
+            || owner.retained.source.connection_id() != retained
+        {
+            return Ok(None);
+        }
+        let record = {
+            let decision = owner.decisions.lock().map_err(|_| Error::storage())?;
+            decision
+                .original
+                .as_ref()
+                .ok_or_else(Error::forbidden)?
+                .record
+                .clone()
+        };
+        ConsultationPredecessor::settled(self, db, &record, session, primary, retained).map(Some)
+    }
+
     /// Transfer the three admitted endpoints at the first confirmed private consultation.
     /// Registration and capture share the primary writer so concurrent authorization changes
     /// either precede the initial snapshot or notify its new owner before committing.
@@ -149,6 +180,19 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let prior = private.selection["predecessor_handoff_record"]
+            .as_str()
+            .map(|record| {
+                ConsultationPredecessor::settled(
+                    self,
+                    &tx,
+                    record,
+                    session_id,
+                    outgoing_conn,
+                    retained_conn,
+                )
+            })
+            .transpose()?;
         let expected = BTreeSet::from([outgoing_conn, incoming_conn, retained_conn]);
         let mut st = tx
             .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
@@ -205,7 +249,14 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            let (view, required, until) = facts(self, &tx, source)?;
+            let (view, required, until) = if prior
+                .as_ref()
+                .is_some_and(|p| p.outgoing(id) || p.retained(id))
+            {
+                super::super::super::returns::handoff_facts(self, &tx, source)?
+            } else {
+                facts(self, &tx, source)?
+            };
             let actor = subscription_actor(&tx, source)?;
             let has_subscribe = actor.permits("stream.subscribe");
             if !has_subscribe
@@ -215,14 +266,23 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            let private_floor:Option<String>=tx.query_row("SELECT operation_record_id FROM native_private_content_floors WHERE connection_id=?1",[id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            if private_floor
-                .as_deref()
-                .is_some_and(|s| s != consultation_record_id)
-            {
+            let released = prior
+                .as_ref()
+                .filter(|p| p.retained(id))
+                .map(|p| p.released_holds.as_str());
+            let prior_floor = prior
+                .as_ref()
+                .filter(|p| p.outgoing(id))
+                .map(|p| p.parent.as_str());
+            let foreign_floor: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1
+                 AND operation_record_id!=?2 AND operation_record_id IS NOT ?3)",
+                params![id, consultation_record_id, prior_floor], |r| r.get(0),
+            ).map_err(|_| Error::storage())?;
+            if foreign_floor {
                 return Err(Error::forbidden());
             }
-            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN native_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![id,consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN native_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND n.operation_record_id NOT IN (SELECT value FROM json_each(?3)) AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![id,consultation_record_id,released],|r|r.get(0)).map_err(|_|Error::storage())?;
             if held_elsewhere {
                 return Err(Error::forbidden());
             }
@@ -290,6 +350,7 @@ impl Store {
         )?);
         let seal_facts = OwnerSealFacts::capture(self, &tx, sources)?;
         let admission = super::admission::AdmissionFacts::capture(self, &tx, sources, session_id)?;
+        admission.watch_initiator(&mut keys);
         let owner = NativeSessionOwner {
             session: session_id.into(),
             tenant: crate::transitions::authority::tenant(&tx, &outgoing.actor)?,

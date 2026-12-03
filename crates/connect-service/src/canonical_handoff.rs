@@ -227,6 +227,28 @@ where
 }
 
 impl Runtime {
+    /// Look up one physical receipt while the caller holds a scoped planning read.
+    pub(super) fn committed_handoff_handle(
+        &self,
+        session: &str,
+        original: &str,
+    ) -> Result<AudioHandoffHandle> {
+        let handoffs = self.handoffs.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                Error::new("authority-busy", "Handoff receipt metadata is in use")
+            }
+            std::sync::TryLockError::Poisoned(_) => Error::storage(),
+        })?;
+        let saved = handoffs.get(original).ok_or_else(Error::forbidden)?;
+        if saved.session != session
+            || saved.receipt.record_id() != original
+            || saved.handle.audience().operation_id() != original
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(saved.handle.clone())
+    }
+
     pub(crate) fn queue_handoff(
         self: &Arc<Self>,
         credential: String,

@@ -18,6 +18,7 @@ pub struct NativePrivateConsultationSeal {
     pub(super) selection: String,
     pub(super) audience: String,
     members: BTreeSet<String>,
+    predecessor: Option<ConsultationPredecessor>,
     credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
 }
 
@@ -98,6 +99,7 @@ impl NativePrivateConsultationSeal {
             selection: selection.into(),
             audience,
             members,
+            predecessor: read.predecessor().cloned(),
             credential_origins: Default::default(),
         };
         let scene = sealed.current(store, c, owner)?;
@@ -288,14 +290,30 @@ impl NativePrivateConsultationSeal {
         if source.is_some() && !may_subscribe {
             return Err(Error::forbidden());
         }
-        let (target_view, source_view, mut scopes, view_expiry) = views_for_with_runtime(
-            store,
-            c,
-            target,
-            source,
-            ReadPurpose::InstalledPrivateMedia,
-            Some(owner),
-        )?;
+        let (target_view, source_view, mut scopes, view_expiry) =
+            if let Some(prior) = &self.predecessor {
+                // The private seal's Started selection and full physical audience
+                // are already revalidated above. Bind the exact new candidate.
+                prior.views(
+                    store,
+                    c,
+                    &self.record,
+                    &private.candidate,
+                    target,
+                    source,
+                    ReadPurpose::InstalledPrivateMedia,
+                    Some(owner),
+                )?
+            } else {
+                views_for_with_runtime(
+                    store,
+                    c,
+                    target,
+                    source,
+                    ReadPurpose::InstalledPrivateMedia,
+                    Some(owner),
+                )?
+            };
         scopes.extend_from_slice(&private.scopes);
         let mut keys = BTreeSet::from([Key::new("private-consultation", &self.record, None)]);
         attach_keys(c, target, &target_view, &mut keys)?;

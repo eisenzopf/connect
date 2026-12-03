@@ -1,0 +1,350 @@
+use super::*;
+
+/// A completed handoff supplies only its exact speaking and retained Connections.
+/// Keep those physical generations across the next consultation; enroll one new
+/// candidate and retire only the first Observer's endpoint.
+#[test]
+fn rust_session_owner_successor_keeps_live_pair_and_private_content_floors() {
+    successive(false);
+}
+
+#[test]
+fn rust_session_owner_successor_revocation_of_detached_initiator_fences_admission_and_recovery() {
+    successive(true);
+}
+
+fn successive(remove_initiator: bool) {
+    let (f, _, _, first, legs) = owner_transfer_fixture();
+    super::super::handoff_reads::add_policy(&f, 0);
+    for (actor, needed) in [
+        (0, vec!["operation.get"]),
+        (2, vec!["session.consult", "session.observation"]),
+        (
+            3,
+            vec!["stream.subscribe", "session.handoff", "session.consult"],
+        ),
+    ] {
+        let mut scope = f.store.revalidate(&f.keys[actor]).unwrap().scope;
+        scope
+            .operations
+            .extend(needed.into_iter().map(str::to_owned));
+        f.change_fixture()
+            .execute(
+                "UPDATE credentials SET operations=?2 WHERE id=?1",
+                params![
+                    &f.keys[actor],
+                    serde_json::to_string(&scope.operations).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    let _ = f.native_request_for(3, 600, "successor-device-enrollment");
+    let writer = f.controlled_conversation_writer(3);
+    {
+        let db = f.store.connection_with_authority(&writer).unwrap();
+        db.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)", [&f.pids[3]]).unwrap();
+        db.execute(
+            "UPDATE participants SET kind='human' WHERE participant_id=?1",
+            [&f.pids[3]],
+        )
+        .unwrap();
+    }
+    drop(writer);
+    let (a, b, r) = (&legs[0], &legs[1], &legs[2]);
+    let (_, old, command) = transfer(&f, first.record_id(), &legs, 0);
+    let prior_record: String = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT record_id FROM operations WHERE operation_id=?1",
+            [&command.operation_id],
+            |v| v.get(0),
+        )
+        .unwrap();
+    let predecessor = |session: &str, primary: &NativeMediaOrigin, retained: &NativeMediaOrigin| {
+        let db = f.store.connection().unwrap();
+        f.store
+            .consultation_predecessor(
+                &db,
+                session,
+                Some(primary.connection_id()),
+                retained.connection_id(),
+            )
+            .unwrap()
+            .map(|v| v.record)
+    };
+    assert_eq!(
+        predecessor("session", b, r).as_deref(),
+        Some(prior_record.as_str())
+    );
+    assert!(predecessor("session", a, r).is_none());
+    assert!(predecessor("session", r, b).is_none());
+    assert!(predecessor("different-session", b, r).is_none());
+    let writer = f.controlled_conversation_writer(0);
+    f.store
+        .connection_with_authority(&writer)
+        .unwrap()
+        .execute(
+            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            [a.connection_id()],
+        )
+        .unwrap();
+    drop(writer);
+    let revision = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT topology_revision FROM sessions WHERE id='session'",
+            [],
+            |v| v.get(0),
+        )
+        .unwrap();
+    let next = TransitionCommand {
+        operation_id: "successive-private".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(b.connection_id().into()),
+        expected_revision: revision,
+        intent: TransitionIntent::Consult {
+            retained_connid: r.connection_id().into(),
+            private_participants: vec![f.pids[2].clone(), f.pids[3].clone()],
+            hold_treatment: HoldTreatment::Silence,
+        },
+        payload_extensions: Default::default(),
+    };
+    f.store
+        .admit_transition_command(&f.keys[2], next.clone())
+        .unwrap();
+    let origin = f
+        .store
+        .native_consultation_origin(&f.keys[2], next.clone())
+        .unwrap();
+    let d = candidate_for_actor(&f, &origin, true, "successor-consultant", 3);
+    let read = f
+        .store
+        .try_native_consultation_read(&origin, r, &[b.clone(), d.clone()])
+        .unwrap();
+    assert_eq!(
+        read.predecessor_handoff_record(),
+        Some(prior_record.as_str())
+    );
+    assert!(read
+        .media(b.connection_id(), Some(d.connection_id()))
+        .is_some());
+    assert!(read
+        .media(d.connection_id(), Some(b.connection_id()))
+        .is_some());
+    assert!(read
+        .media(r.connection_id(), Some(d.connection_id()))
+        .is_none());
+    assert!(read
+        .media(a.connection_id(), Some(d.connection_id()))
+        .is_none());
+    let revision = |leg: &NativeMediaOrigin| -> u64 {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT readiness_json->>'$.stream_revision' FROM connections WHERE id=?1",
+                [leg.connection_id()],
+                |v| v.get(0),
+            )
+            .unwrap()
+    };
+    let (primary, retained, candidate) = (
+        b.runtime_connection_id(),
+        r.runtime_connection_id(),
+        d.runtime_connection_id(),
+    );
+    let plan = json!({"operation_id":origin.record_id(),"audience_revision":0,"private_connections":[primary,candidate],
+        "receivers":{primary:[candidate],candidate:[primary],retained:[]},"activate_muted":candidate,
+        "expected_receiver_revisions":{primary:revision(b),retained:revision(r),candidate:revision(&d)}});
+    let lease = f
+        .store
+        .prepare_native_consultation(read, plan.clone())
+        .unwrap()
+        .unwrap();
+    let db = f.store.connection().unwrap();
+    assert_eq!(
+        crate::connection_control::private_consultation::replacement_lineage::floor(
+            &db,
+            b.connection_id()
+        )
+        .err()
+        .unwrap()
+        .code,
+        "forbidden"
+    );
+    drop(db);
+    let mut rival = next;
+    rival.operation_id = "competing-private".into();
+    assert!(f.store.admit_transition_command(&f.keys[2], rival).is_err());
+    let read = f.store.native_consultation_attempt_read(&lease).unwrap();
+    let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let seal = f
+        .store
+        .seal_native_private_consultation(&attempt, &read)
+        .unwrap();
+    let codecs =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let footprint = crate::EstablishedRtpFootprint {
+        target: codecs.clone(),
+        source: Some(codecs),
+    };
+    let held_sql = f.store.connection().unwrap();
+    for (target, source) in [(b, &d), (&d, b)] {
+        let route = f
+            .store
+            .stage_native_private_audio(target, Some(source), &mut read, &seal, &footprint, |_| {
+                Ok(())
+            })
+            .unwrap();
+        assert!(route.admit().is_ok());
+    }
+    for forbidden in [a, r] {
+        assert!(f
+            .store
+            .stage_native_private_audio(&d, Some(forbidden), &mut read, &seal, &footprint, |_| Ok(
+                ()
+            ))
+            .is_err());
+    }
+    drop(held_sql);
+    drop(read);
+    let revisions = plan["expected_receiver_revisions"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, v)| (id.clone(), json!(v.as_u64().unwrap() + 1)))
+        .collect::<serde_json::Map<_, _>>();
+    let observed = json!({"operation_id":origin.record_id(),"audience_revision":1,"receiver_revisions":revisions,
+        "restored":false,"departed_connections":[],"participant_handoff":null,"participant_replacement":null});
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    f.store
+        .record_native_consultation_applied(&receipt)
+        .unwrap();
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+    if remove_initiator {
+        let owner = enroll(
+            &f,
+            "session",
+            origin.record_id(),
+            &[b.clone(), d.clone(), r.clone()],
+        );
+        assert!(owner.eligible());
+        let recovery = connect_protocol::transitions::OperationAction::Get {
+            operation_id: command.operation_id.clone(),
+        };
+        assert!(f
+            .store
+            .execute_operation_action(&f.keys[0], recovery.clone())
+            .unwrap()
+            .result
+            .is_some());
+        let writer = f.controlled_conversation_writer(0);
+        let db = f.store.connection_with_authority(&writer).unwrap();
+        db.execute(
+            "UPDATE participants SET active=0 WHERE participant_id=?1",
+            [a.participant_id()],
+        )
+        .unwrap();
+        drop(db);
+        drop(writer);
+        assert!(
+            !owner.eligible(),
+            "the detached initiator's removal must invalidate pending authority"
+        );
+        assert_eq!(
+            f.store
+                .execute_operation_action(&f.keys[0], recovery)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        return;
+    }
+    let (new_owner, _, second_command) = transfer(
+        &f,
+        origin.record_id(),
+        &[b.clone(), d.clone(), r.clone()],
+        2,
+    );
+    assert!(new_owner.published());
+    assert!(old
+        .with_cut(|| panic!("superseded original re-published"), |_: &()| true)
+        .is_err());
+    assert_eq!(f.count("native_handoffs"), 2);
+    let db = f.store.connection().unwrap();
+    let initiator_is_original: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operation_members m JOIN operations o ON o.record_id=m.operation_record_id
+          WHERE o.operation_id=?1 AND m.participant_id=?2 AND m.membership_epoch=?3)",
+        params![second_command.operation_id, a.participant_id(), a.membership_epoch()], |r|r.get(0)).unwrap();
+    assert!(
+        initiator_is_original,
+        "the Session initiator retains its authority scope after detaching"
+    );
+    let history = f
+        .store
+        .consultation_predecessor(&db, "session", Some(d.connection_id()), r.connection_id())
+        .unwrap()
+        .unwrap();
+    let released: std::collections::BTreeSet<String> =
+        serde_json::from_str(&history.released_holds).unwrap();
+    assert_eq!(
+        released,
+        [first.record_id().to_owned(), origin.record_id().to_owned()]
+            .into_iter()
+            .collect()
+    );
+    let revision = db
+        .query_row(
+            "SELECT topology_revision FROM sessions WHERE id='session'",
+            [],
+            |v| v.get(0),
+        )
+        .unwrap();
+    drop(db);
+    let third = TransitionCommand {
+        operation_id: "third-private".into(),
+        conversation_id: f.cid.clone(),
+        session_id: "session".into(),
+        connection_id: Some(d.connection_id().into()),
+        expected_revision: revision,
+        intent: TransitionIntent::Consult {
+            retained_connid: r.connection_id().into(),
+            private_participants: vec![f.pids[3].clone(), f.pids[0].clone()],
+            hold_treatment: HoldTreatment::Silence,
+        },
+        payload_extensions: Default::default(),
+    };
+    f.store
+        .admit_transition_command(&f.keys[3], third.clone())
+        .unwrap();
+    let mut rival = third;
+    rival.operation_id = "contend-third".into();
+    assert!(f.store.admit_transition_command(&f.keys[3], rival).is_err());
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM native_private_content_floors WHERE operation_record_id=?1",
+                [first.record_id()],
+                |v| v.get::<_, usize>(0)
+            )
+            .unwrap(),
+        2
+    );
+}

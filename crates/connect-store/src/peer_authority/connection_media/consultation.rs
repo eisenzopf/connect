@@ -36,6 +36,7 @@ pub struct NativeConsultationSelection {
     outside: Vec<Arc<NativeMediaOrigin>>,
     outside_sip: Vec<SipAudienceOrigin>,
     outside_sip_snapshots: Vec<serde_json::Value>,
+    predecessor: Option<ConsultationPredecessor>,
 }
 fn phase_error(name: &str, mut error: Error) -> Error {
     error.message = format!("Consultation {name}: {}", error.message);
@@ -48,7 +49,7 @@ impl NativeConsultationSelection {
         c: &Connection,
         write: bool,
     ) -> Result<Vec<AuthorityScope>> {
-        let mut scopes = selected_views(
+        let (_, mut scopes, _, predecessor) = selected_views(
             store,
             c,
             &self.origin,
@@ -56,8 +57,8 @@ impl NativeConsultationSelection {
             &self.private,
             &self.outside,
             &self.outside_sip,
-        )?
-        .1;
+        )?;
+        self.require_same_predecessor(predecessor.as_ref())?;
         if write {
             let (actor, _) = self.origin.require(store, c)?;
             scopes.extend([
@@ -76,6 +77,9 @@ impl NativeConsultationSelection {
             let mut outside = self.outside.iter().collect::<Vec<_>>();
             outside.sort_by_key(|s| s.connection_id());
             let mut value = serde_json::json!({"remote":self.remote_snapshot,"private":self.private_snapshots,"outside":outside.into_iter().map(|s|describe(s)).collect::<Vec<_>>()});
+            if let Some(prior) = &self.predecessor {
+                value["predecessor_handoff_record"] = serde_json::json!(prior.record);
+            }
             if !self.outside_sip_snapshots.is_empty() {
                 value["outside_sip"] = serde_json::json!(self.outside_sip_snapshots);
             }
@@ -216,13 +220,20 @@ impl NativeConsultationSelection {
         consultation_sip::validate_revisions(c, &sips, plan)?;
         Ok(())
     }
+    fn require_same_predecessor(&self, current: Option<&ConsultationPredecessor>) -> Result<()> {
+        if current.map(|p| &p.record) == self.predecessor.as_ref().map(|p| &p.record) {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        }
+    }
     pub(crate) fn read_with_authority(
         &self,
         store: &Store,
         c: &Connection,
         held: Arc<crate::AuthorityGuardSet>,
     ) -> Result<NativeConsultationRead> {
-        store.native_consultation_scene_read_with_authority(
+        let read = store.native_consultation_scene_read_with_authority(
             c,
             &self.origin,
             &self.remote,
@@ -230,7 +241,9 @@ impl NativeConsultationSelection {
             &self.outside,
             &self.outside_sip,
             held,
-        )
+        )?;
+        self.require_same_predecessor(read.predecessor())?;
+        Ok(read)
     }
     pub(crate) fn read(&self, store: &Store) -> Result<NativeConsultationRead> {
         store.try_native_consultation_scene_read(
@@ -243,6 +256,18 @@ impl NativeConsultationSelection {
     }
 }
 impl NativeConsultationRead {
+    pub(super) fn predecessor(&self) -> Option<&ConsultationPredecessor> {
+        self.selection.predecessor.as_ref()
+    }
+
+    /// Original whose published public pair the new private cut must consume.
+    pub fn predecessor_handoff_record(&self) -> Option<&str> {
+        self.selection
+            .predecessor
+            .as_ref()
+            .map(|prior| prior.record.as_str())
+    }
+
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
         self.selection.private.iter().filter_map(ConsultationMediaOrigin::native)
     }
@@ -339,7 +364,12 @@ fn selected_views(
     private: &[ConsultationMediaOrigin],
     outside: &[Arc<NativeMediaOrigin>],
     outside_sip: &[SipAudienceOrigin],
-) -> Result<(Views, Vec<AuthorityScope>, i64)> {
+) -> Result<(
+    Views,
+    Vec<AuthorityScope>,
+    i64,
+    Option<ConsultationPredecessor>,
+)> {
     let (actor, mut scopes) = origin
         .require(store, c)
         .map_err(|e| phase_error("origin", e))?;
@@ -379,6 +409,28 @@ fn selected_views(
     {
         return Err(Error::forbidden());
     }
+    let predecessor = store.consultation_predecessor(
+        c,
+        &request.session_id,
+        request.connection_id.as_deref(),
+        retained_connid,
+    )?;
+    let new_pair = if let Some(prior) = &predecessor {
+        // Only a renewed, two-member native consultation can consume a published Session/Observe pair.
+        if private.len() != 2
+            || private.iter().any(|endpoint| endpoint.native().is_none())
+            || remote.native().is_none()
+        {
+            return Err(Error::forbidden());
+        }
+        let candidate = private
+            .iter()
+            .find(|s| !prior.outgoing(s.connection_id()))
+            .ok_or_else(Error::forbidden)?;
+        Some((prior, candidate.connection_id()))
+    } else {
+        None
+    };
     let original_remote: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)", params![origin.record,remote.participant_id(),remote.membership_epoch()], |r| r.get(0)).map_err(|_|Error::storage())?;
     if !original_remote {
         return Err(Error::forbidden());
@@ -460,7 +512,24 @@ fn selected_views(
             "native outside view"
         };
         let (target_view, source_view, needed, until) =
-            views(store, c, target, None).map_err(|e| phase_error(role, e))?;
+            match new_pair.filter(|(prior, candidate)| {
+                prior.outgoing(target.connection_id())
+                    || prior.retained(target.connection_id())
+                    || target.connection_id() == *candidate
+            }) {
+                Some((prior, candidate)) => prior.views(
+                    store,
+                    c,
+                    origin.record_id(),
+                    candidate,
+                    target,
+                    None,
+                    ReadPurpose::Media,
+                    None,
+                ),
+                None => views(store, c, target, None),
+            }
+            .map_err(|e| phase_error(role, e))?;
         if !crate::transitions::consultation_source::ready(
             store,
             c,
@@ -503,7 +572,19 @@ fn selected_views(
             .filter_map(ConsultationMediaOrigin::native)
             .filter(|source| source.connection_id() != target.connection_id())
         {
-            let (target_view, source_view, needed, until) = views(store, c, target, Some(source))?;
+            let (target_view, source_view, needed, until) = match new_pair {
+                Some((prior, candidate)) => prior.views(
+                    store,
+                    c,
+                    origin.record_id(),
+                    candidate,
+                    target,
+                    Some(source),
+                    ReadPurpose::Media,
+                    None,
+                ),
+                None => views(store, c, target, Some(source)),
+            }?;
             if !subscription_permission(c, target)? {
                 return Err(Error::forbidden());
             }
@@ -552,7 +633,12 @@ fn selected_views(
     if crate::now() >= expiry {
         return Err(Error::forbidden());
     }
-    Ok((result, AuthorityScope::merged(&scopes)?, expiry))
+    Ok((
+        result,
+        AuthorityScope::merged(&scopes)?,
+        expiry,
+        predecessor,
+    ))
 }
 impl Store {
     /// Resolve the complete selected private set and retained native remote,
@@ -622,7 +708,7 @@ impl Store {
         if private.len() + outside.len() + outside_sip.len() + 1 > self.limits.connections {
             return Err(Error::forbidden());
         }
-        let (current, needed, expiry) =
+        let (current, needed, expiry, predecessor) =
             selected_views(self, &c, origin, remote, private, outside, outside_sip)
                 .map_err(|e| phase_error("current views", e))?;
         if !self.authority_covers(&held, &needed) {
@@ -707,6 +793,7 @@ impl Store {
                 outside: outside.to_vec(),
                 outside_sip: outside_sip.to_vec(),
                 outside_sip_snapshots: consultation_sip::snapshot(self, &c, outside_sip)?,
+                predecessor,
             },
         };
         if !result.current() {

@@ -255,26 +255,31 @@ impl Runtime {
             }
         }
         let sid = SessionId::from_string(origin.request().session_id.clone());
-        let plan = self
-            .core
-            .plan_private_consultation(
-                &sid,
-                PrivateConsultationRequest {
-                    operation_id: origin.record_id().into(),
-                    expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
-                    primary: rvoip_core::ids::ConnectionId::from_string(
-                        primary.runtime_connection_id().to_owned(),
-                    ),
-                    remote: rvoip_core::ids::ConnectionId::from_string(
-                        remote.runtime_connection_id().to_owned(),
-                    ),
-                    consultant: rvoip_core::ids::ConnectionId::from_string(
-                        candidate.runtime_connection_id().to_owned(),
-                    ),
-                    hold_source: None,
-                },
-            )
-            .map_err(denied)?;
+        let request = PrivateConsultationRequest {
+            operation_id: origin.record_id().into(),
+            expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
+            primary: rvoip_core::ids::ConnectionId::from_string(primary.runtime_connection_id()),
+            remote: rvoip_core::ids::ConnectionId::from_string(remote.runtime_connection_id()),
+            consultant: rvoip_core::ids::ConnectionId::from_string(candidate.runtime_connection_id()),
+            hold_source: None,
+        };
+        let plan = if let Some(previous) = read.predecessor_handoff_record() {
+            // Store selected the settled original for this exact active pair. Core
+            // pins its physical generation and checks it again at publication.
+            let handle = self.committed_handoff_handle(sid.as_str(), previous)?;
+            let plan = self
+                .core
+                .plan_private_consultation_replacing_handoff(&sid, request, &handle)
+                .map_err(crate::canonical_runtime::participant_observation_error)?;
+            tracing::debug!(target: "connect_service::canonical_consultation",
+                original = %origin.record_id(), predecessor = %previous,
+                phase = "plan-after-handoff", "Prepared consultation against its published handoff");
+            plan
+        } else {
+            self.core
+                .plan_private_consultation(&sid, request)
+                .map_err(crate::canonical_runtime::participant_observation_error)?
+        };
         Ok(Some((read, plan)))
     }
     async fn apply_consultation(

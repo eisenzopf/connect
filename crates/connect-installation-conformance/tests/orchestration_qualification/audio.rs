@@ -1,5 +1,5 @@
 //! Independent public SDK receivers sample actual PCMU, including while control is held.
-use super::{decode_ulaw, sequence, Duration, Instant, Value};
+use super::{Duration, Instant, Value, decode_ulaw, sequence};
 use connect_client::canonical::{PrivateNativeAudio, PublicNativeAudio};
 use serde_json::json;
 use std::{collections::BTreeSet, future::Future};
@@ -22,6 +22,13 @@ impl Audio {
             Self::Private(peer) => peer.receive_pcmu().await,
         }
     }
+    async fn shutdown(self) {
+        match self {
+            Self::Public(peer) => peer.shutdown().await,
+            Self::Private(peer) => peer.shutdown().await,
+        }
+        .unwrap();
+    }
 }
 
 struct Decoded {
@@ -31,7 +38,7 @@ struct Decoded {
     time: Instant,
 }
 pub(super) struct Programme {
-    peers: [Audio; 3],
+    peers: [Option<Audio>; 3],
     submitted: Vec<[Option<Instant>; 3]>,
     cadence: tokio::time::Interval,
     decoded: Vec<Decoded>,
@@ -54,7 +61,7 @@ impl Programme {
         let mut cadence = tokio::time::interval(Duration::from_millis(20));
         cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Self {
-            peers,
+            peers: peers.map(Some),
             submitted: Vec::new(),
             cadence,
             decoded: Vec::new(),
@@ -64,6 +71,18 @@ impl Programme {
             marker_lane: None,
             outgoing_silent: false,
         }
+    }
+    // The first outgoing Observer ends only its QUIC connection. The retained
+    // caller and first incoming speaker keep their physical clients and RTP
+    // clocks; the latter becomes the primary for the second consultation.
+    pub(super) async fn retire_first_observer(&mut self) {
+        let observer = self.peers[1].take().expect("first outgoing Observer");
+        self.peers.swap(1, 2);
+        self.during(observer.shutdown()).await;
+    }
+
+    pub(super) fn attach_successor(&mut self, endpoint: PrivateNativeAudio) {
+        assert!(self.peers[2].replace(Audio::Private(endpoint)).is_none());
     }
     pub(super) fn withdraw_observer(&mut self) {
         self.observer_revoked = true;
@@ -101,6 +120,12 @@ impl Programme {
             }
         }
     }
+    async fn receive(peer: &mut Option<Audio>) -> connect_client::Result<Vec<u8>> {
+        match peer {
+            Some(audio) => audio.receive().await,
+            None => std::future::pending().await,
+        }
+    }
     pub(super) async fn during<F: Future>(&mut self, control: F) -> F::Output {
         tokio::pin!(control);
         loop {
@@ -110,6 +135,7 @@ impl Programme {
                 _=self.cadence.tick()=>{
                     let mut submitted=[None;3];
                     for (source,peer) in self.peers.iter_mut().enumerate(){
+                        let Some(peer) = peer else { continue };
                         if source != 1 || !(self.observer_revoked || self.outgoing_silent) {
                             let local = self.submitted.len();
                             let wire = self.marker_lane.map_or(local, |lane| local * 2 + lane);
@@ -121,9 +147,9 @@ impl Programme {
                     self.submitted.push(submitted);
                     continue;
                 }
-                bytes=retained.receive()=>(0,bytes),
-                bytes=outgoing.receive(), if !self.observer_closed=>(1,bytes),
-                bytes=candidate.receive()=>(2,bytes),
+                bytes=Self::receive(retained)=>(0,bytes),
+                bytes=Self::receive(outgoing), if !self.observer_closed=>(1,bytes),
+                bytes=Self::receive(candidate)=>(2,bytes),
             };
             let time = Instant::now();
             let data = match data {
@@ -237,12 +263,8 @@ impl Programme {
             "first_fresh_receive_after_us":micros(post.time),"decoded_gap_us":post.time.duration_since(pre.time).as_micros()})
     }
     pub(super) async fn shutdown(self) {
-        for peer in self.peers {
-            match peer {
-                Audio::Public(p) => p.shutdown().await,
-                Audio::Private(p) => p.shutdown().await,
-            }
-            .unwrap();
+        for peer in self.peers.into_iter().flatten() {
+            peer.shutdown().await;
         }
     }
 }

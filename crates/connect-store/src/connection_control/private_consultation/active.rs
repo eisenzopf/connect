@@ -29,6 +29,7 @@ struct Selection {
     private: Vec<PhysicalIncarnation>,
     outside: Vec<Incarnation>,
     outside_sip: Option<Vec<crate::peer_authority::SipSnapshot>>,
+    predecessor_handoff_record: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -211,7 +212,11 @@ fn validate_with_expiry(
         return Err(Error::forbidden());
     }
     // Validate even the unused metadata shape; it never adds authority.
-    let _ = (selection.outside, selection.outside_sip);
+    let _ = (
+        selection.outside,
+        selection.outside_sip,
+        selection.predecessor_handoff_record,
+    );
     let mut scopes = vec![AuthorityScope::conversation(
         &conversation,
         AuthorityMode::Read,

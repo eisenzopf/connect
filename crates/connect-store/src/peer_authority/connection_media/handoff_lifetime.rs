@@ -199,7 +199,21 @@ pub(super) fn validate_physical(
         if slot["public_key_sha256"] != hex::encode(Sha256::digest(&public_key)) {
             return Err(Error::forbidden());
         }
-        let other_floor:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_private_content_floors WHERE connection_id=?1 AND operation_record_id IS NOT ?2)",params![&id,parent],|r|r.get(0)).map_err(|_|Error::storage())?;
+        // Historical candidate provenance stays private. A newly registered
+        // consultation can consume precisely the predecessor named in its
+        // sealed selection, and only for its old public speaker as new primary.
+        let other_floor: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
+             WHERE f.connection_id=?1 AND f.operation_record_id IS NOT ?2 AND NOT EXISTS(
+                 SELECT 1 FROM native_consultation_attempts n
+                 JOIN operations previous ON previous.record_id=n.selection_json->>'predecessor_handoff_record'
+                 WHERE n.operation_record_id=?2 AND n.runtime_epoch=?3 AND n.applied_json IS NOT NULL
+                   AND previous.state='completed' AND previous.session_id=?4
+                   AND previous.intent_json->>'$.payload_extensions.consultation_record_id'=f.operation_record_id
+                   AND previous.result_json->>'$.admitted_connection_ids[0]'=?1
+                   AND ?1=?5 AND f.is_candidate=1))",
+            params![&id, parent, store.runtime_epoch(), request.session_id, request.connection_id], |r| r.get(0),
+        ).map_err(|_| Error::storage())?;
         if other_floor {
             return Err(Error::forbidden());
         }
