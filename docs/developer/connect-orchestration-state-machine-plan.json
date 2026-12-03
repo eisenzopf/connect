@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 64,
+  "revision": 65,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -186,7 +186,8 @@
         "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
         "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
         "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
-        "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json"
+        "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+        "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -480,8 +481,10 @@
     {
       "id": "COS-T06",
       "title": "COS-T06 · Physical publication versus receipts",
-      "status": "specified-not-executed",
-      "evidence": []
+      "status": "component-evidence-recorded",
+      "evidence": [
+        "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json"
+      ]
     },
     {
       "id": "COS-T07",
@@ -492,8 +495,10 @@
     {
       "id": "COS-T08",
       "title": "COS-T08 · End-to-end release and cleanup",
-      "status": "specified-not-executed",
-      "evidence": []
+      "status": "component-evidence-recorded",
+      "evidence": [
+        "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json"
+      ]
     },
     {
       "id": "COS-T09",
@@ -7500,7 +7505,8 @@
           "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
           "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
           "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
-          "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json"
+          "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
+          "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json"
         ],
         "review": null
       },
@@ -9093,7 +9099,7 @@
           "scripts/check-native-handoff-model-recovery.py"
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
-        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts.",
+        "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts. Reconnect three currently authorized participants in the original Session. Decode retained and incoming speakers at the opposite peer and both at the receive-only peer. Challenge the old sockets and replay the original while fresh audio flows.",
         "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them. Verify the ordinary server selected the same live owner and retain a receipt from a build with test-support disabled.",
         "attempts": [
           {
@@ -9263,11 +9269,38 @@
             "output_sha256": "e9fa44a33b0b377be6b20295c1d5b46ad992c11e3d1d3e7cda526e2cda1260f3",
             "evidence_reference": "docs/developer/orchestration-readiness/cross-version-native-handoff-recovery.json",
             "observed": "Version 1 reopened version 2's original. The signed read returned Unknown with unsupported-orchestration-model. The durable original stayed Preparing at its pre-crash revision. A separate signed operation completed. Reopening with version 2 recovered the original and the same Confirmed effect. The original revision was 3 before the kill and 3 on the first recovery reader. The writer published once and the restarted reader published zero times. Pre-crash endpoints decoded 12/12 live markers and 0/12 on their old sockets during the outage and again after restart."
+          },
+          {
+            "id": "COS05-fresh-audio-reconnect-1",
+            "outcome": "pass",
+            "source_identity": "38fcf7080f0f22f7934662394701e74bdbda0b54",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart -- --exact --test-threads=1 --nocapture",
+            "output_sha256": "cff9ab5a894f85d79dc5e09a974fc09541a3a6779b1b605a171e04838895da27",
+            "evidence_reference": "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
+            "observed": "The focused signed Mac check passed in 20.35 seconds. All three participants reconnected in the same Session. Each of four authorized routes decoded 32, 34, 32 distinct PCMU markers before, during and after exact replay, respectively. The previous connections delivered 0/12 new probe markers while fresh audio played. The outgoing participant negotiated receive-only and its send attempt was refused before submission. The original retained revision 4, its admission pin, one Confirmed effect and zero switch publications on the new server."
+          },
+          {
+            "id": "COS05-fresh-audio-reconnect-2",
+            "outcome": "pass",
+            "source_identity": "38fcf7080f0f22f7934662394701e74bdbda0b54",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart -- --exact --test-threads=1 --nocapture",
+            "output_sha256": "acf74aa5bf75f9c459ff54faebbedaab0d9180a9167343c9eae6393156894389",
+            "evidence_reference": "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
+            "observed": "The focused signed Mac check passed in 15.13 seconds. All three participants reconnected in the same Session. Each of four authorized routes decoded 27–28, 30, 25–26 distinct PCMU markers before, during and after exact replay, respectively. The previous connections delivered 0/12 new probe markers while fresh audio played. The outgoing participant negotiated receive-only and its send attempt was refused before submission. The original retained revision 4, its admission pin, one Confirmed effect and zero switch publications on the new server."
+          },
+          {
+            "id": "COS05-fresh-audio-reconnect-3",
+            "outcome": "pass",
+            "source_identity": "38fcf7080f0f22f7934662394701e74bdbda0b54",
+            "command": "cargo test --locked --offline -p connect-installation-conformance --test orchestration_qualification -- --test-threads=1 --nocapture",
+            "output_sha256": "10cc2cf0f45455affc04c422feef40f317ea349ed81b72f91e4d3cbcbbd3b99e",
+            "evidence_reference": "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
+            "observed": "The complete Mac signed fixture passed 15/15 in 119.49 seconds. All three participants reconnected in the same Session. Each of four authorized routes decoded 33, 36, 33 distinct PCMU markers before, during and after exact replay, respectively. The previous connections delivered 0/12 new probe markers while fresh audio played. The outgoing participant negotiated receive-only and its send attempt was refused before submission. The original retained revision 4, its admission pin, one Confirmed effect and zero switch publications on the new server."
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Reconnect the same participants to the restarted Mac listener using current authorization and new Connection and Stream IDs. Measure receiver-decoded PCMU in both directions, probe retired paths and replay the original. Report its confirmed effect, role projection and switch counters.",
+        "next_action": "Review the remaining COS-05 native handoff challenges against their signed physical witnesses and complete the causal counterexamples before promoting the slice. Other transports, video and the full G6-058 matrix retain their separate qualification.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9706,7 +9739,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 is testing signed participant reconnection on the Mac after the second native switch was recorded and the server died before role projection. The check requires decoded audio on new Connections in the original Session and independent verification of the original handoff, its confirmed effect and its physical switch count. The prior cross-version check passed in both directions twice. G6-058 remains paused.",
+  "implementation_status": "The Mac recovered three participants on fresh signed native Connections in the original Session across 3 independent recorded-switch crash checks. The retained and incoming participants exchanged decoded PCMU and the receive-only outgoing participant decoded both. The old path delivered 0/12 fresh probes while the new routes played. The original stayed Unknown at revision 4, with one Confirmed effect and zero additional physical switches. The complete signed native fixture passed 15/15. G6-058 remains paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9747,7 +9780,7 @@
       "scope_by_phase": {
         "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
-        "COS-05 and COS-06": "Native PCMU handoff checks cover cancellation, stale readiness, three server-death boundaries, and exact-model recovery after the recorded switch. Both signed release directions and reopening after refusal are evidenced. The only reviewed predecessor pair has equivalent native handoff rules and shared Store schema 135. Fresh media reconnection and other transport and lifecycle profiles remain open.",
+        "COS-05 and COS-06": "Native PCMU handoff checks cover cancellation, stale readiness, three server-death boundaries, and exact-model recovery after the recorded switch. Both signed release directions and reopening after refusal are evidenced. The only reviewed predecessor pair has equivalent native handoff rules and shared Store schema 135. Fresh signed native PCMU reconnection now covers three participants on the Mac after a recorded switch and unfinished role projection. The outgoing participant explicitly negotiated receive-only. Its durable role remained Participant. Handoff roles after reconciliation, different transport and lifecycle profiles, and video retain separate qualification.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
