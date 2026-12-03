@@ -1,6 +1,6 @@
 //! Independent, read-only witnesses for the committed effect and the still-unprojected roles.
 use super::*;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{params, Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
 fn reader(database: &Path) -> Connection {

@@ -196,7 +196,10 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             if fields.phase == "physical-published-pending-ledger" {
                 self.0.0.lock().unwrap().entry(fields.record.clone()).or_default().physical_publications += 1;
             }
-            if matches!(fields.phase.as_str(), "physical-published-pending-ledger" | "applied-recorded-pending-completion") {
+            if matches!(
+                fields.phase.as_str(),
+                "physical-published-pending-ledger" | "applied-recorded-pending-completion"
+            ) {
                 super::successive_interruption::publication_observed(&fields.record, &fields.phase);
             }
             if fields.phase == "candidate-duplex-confirmed" {

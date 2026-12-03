@@ -122,12 +122,10 @@ async fn run_worker(dir: PathBuf, point: &str) {
             assert!(record.result.is_none());
             assert_eq!(effect.state, EffectState::Confirmed);
             let evidence = applied::custody(&config.database, &checkpoint, &effect.id);
-            assert!(
-                record
-                    .causal_event_ids
-                    .iter()
-                    .any(|id| id == evidence["observation_id"].as_str().unwrap())
-            );
+            assert!(record
+                .causal_event_ids
+                .iter()
+                .any(|id| id == evidence["observation_id"].as_str().unwrap()));
             assert_eq!(
                 applied::projection(&config.database, &h.next.from, &h.next.to),
                 checkpoint["precut_projection"]
