@@ -151,7 +151,26 @@ impl Footprint {
     }
 }
 
-type OwnerTable = SyncMutex<HashMap<(String, String), Arc<ConversationOwner>>>;
+#[derive(Debug, Eq, Hash, PartialEq)]
+enum ControlScope {
+    Conversation(String),
+    Session {
+        conversation: String,
+        session: String,
+        incarnation: String,
+    },
+}
+
+impl ControlScope {
+    fn conversation_id(&self) -> &str {
+        match self {
+            Self::Conversation(id) => id,
+            Self::Session { conversation, .. } => conversation,
+        }
+    }
+}
+
+type OwnerTable = SyncMutex<HashMap<(String, ControlScope), Arc<ConversationOwner>>>;
 #[derive(Debug)]
 pub struct ControlOwners {
     shards: Arc<Vec<OwnerTable>>,
@@ -220,7 +239,15 @@ impl ControlOwners {
         if !valid_id(tenant_id) || !valid_id(id) {
             return Err(OwnerError::InvalidScope);
         }
-        let key = (tenant_id.to_owned(), id.to_owned());
+        self.scoped_owner(tenant_id, ControlScope::Conversation(id.to_owned()))
+    }
+
+    fn scoped_owner(
+        &self,
+        tenant_id: &str,
+        scope: ControlScope,
+    ) -> Result<Arc<ConversationOwner>, OwnerError> {
+        let key = (tenant_id.to_owned(), scope);
         let shard = &self.shards[self.hash.hash_one(&key) as usize % SHARDS];
         let tenant = self.pool.tenant(tenant_id);
         for attempt in 0..2 {
@@ -237,7 +264,7 @@ impl ControlOwners {
                     tenant.owners.clone().try_acquire_owned(),
                 ) {
                     let owner = Arc::new(ConversationOwner::new(
-                        id.to_owned(),
+                        key.1.conversation_id().to_owned(),
                         self.per_conversation,
                         self.effects.clone(),
                         [process_slot, tenant_slot],
@@ -269,9 +296,41 @@ impl ControlOwners {
             return Err(OwnerError::InvalidScope);
         }
         let owner = self.conversation(tenant, conversation)?;
+        owner.handoff_permit(record_id)
+    }
+
+    /// A live Session incarnation has its own decision and effect budget. Tenant
+    /// and process limits remain shared with the Conversation control owners.
+    pub(crate) fn try_reserve_session_handoff(
+        &self,
+        tenant: &str,
+        conversation: &str,
+        session: &str,
+        incarnation: &str,
+        record: &str,
+    ) -> Result<effects::HandoffPermit, OwnerError> {
+        if ![tenant, conversation, session, incarnation, record]
+            .into_iter()
+            .all(valid_id)
+        {
+            return Err(OwnerError::InvalidScope);
+        }
+        let owner = self.scoped_owner(
+            tenant,
+            ControlScope::Session {
+                conversation: conversation.to_owned(),
+                session: session.to_owned(),
+                incarnation: incarnation.to_owned(),
+            },
+        )?;
+        let mut notice = Vec::with_capacity(3);
+        for budget in [&owner.pool.budget, &owner.tenant.budget, &owner.budget] {
+            notice.push(budget.notice()?);
+        }
         owner
             .effect(Effect::CoreCompareAndPublishOriginal, false)?
-            .into_handoff(record_id)
+            .with_scope_permits(notice)
+            .into_handoff(record)
             .ok_or(OwnerError::EffectBindings)
     }
 }
@@ -314,6 +373,12 @@ struct Record {
 }
 
 impl ConversationOwner {
+    fn handoff_permit(&self, record: &str) -> Result<effects::HandoffPermit, OwnerError> {
+        self.effect(Effect::CoreCompareAndPublishOriginal, false)?
+            .into_handoff(record)
+            .ok_or(OwnerError::EffectBindings)
+    }
+
     fn new(
         conversation_id: String,
         limit: usize,

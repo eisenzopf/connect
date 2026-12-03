@@ -202,6 +202,31 @@ async fn independent_handoffs(second_conversation: &str) {
     let second = owners
         .conversation("tenant-1", second_conversation)
         .unwrap();
+    exercise_independent_handoffs(first, second).await;
+}
+
+#[tokio::test]
+async fn stalled_session_owner_does_not_block_handoff_in_sibling_session() {
+    let owners = ControlOwners::new(4, 4, EffectExecutor::new(8, 2, 4));
+    let session_owner = |id: &str| {
+        owners
+            .scoped_owner(
+                "tenant-1",
+                super::ControlScope::Session {
+                    conversation: "conversation-1".into(),
+                    session: id.into(),
+                    incarnation: "live".into(),
+                },
+            )
+            .unwrap()
+    };
+    exercise_independent_handoffs(session_owner("session-a"), session_owner("session-b")).await;
+}
+
+async fn exercise_independent_handoffs(
+    first: Arc<super::ConversationOwner>,
+    second: Arc<super::ConversationOwner>,
+) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let a = first
         .reserve(

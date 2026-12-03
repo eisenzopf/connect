@@ -91,6 +91,41 @@ fn scope_slots_include_original_native_handoffs_and_keep_fence_headroom() {
     assert!(registry.try_reserve_handoff("t", "a", "op").is_ok());
 }
 
+#[test]
+fn session_handoff_custody_is_scoped_by_incarnation_with_shared_tenant_limits() {
+    let registry = ControlOwners::isolated();
+    let reserve = |session, incarnation| {
+        registry.try_reserve_session_handoff("tenant", "conversation", session, incarnation, "op")
+    };
+    let mut held = Vec::new();
+    while let Ok(permit) = reserve("one", "first") {
+        held.push(permit);
+    }
+    assert_eq!(held.len(), 16);
+    assert!(matches!(reserve("one", "first"), Err(OwnerError::Capacity)));
+    held.push(reserve("second-session", "other").unwrap());
+    held.push(reserve("one", "second-incarnation").unwrap());
+    held.push(
+        registry
+            .try_reserve_handoff("tenant", "conversation", "other-op")
+            .unwrap(),
+    );
+    assert!(matches!(reserve("one", ""), Err(OwnerError::InvalidScope)));
+    while let Ok(permit) = reserve("second-session", "other") {
+        held.push(permit);
+    }
+    while let Ok(permit) = reserve("one", "second-incarnation") {
+        held.push(permit);
+    }
+    assert_eq!(held.len(), 33);
+    assert!(matches!(
+        reserve("third", "fresh"),
+        Err(OwnerError::Capacity)
+    ));
+    drop(held);
+    assert!(reserve("one", "first").is_ok());
+}
+
 #[tokio::test]
 async fn await_snapshot_without_blocking_and_refuse_if_the_same_resource_changed() {
     let registry = ControlOwners::isolated();
