@@ -569,7 +569,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let owner = self.require_runtime_owner()?;
-        let seal = crate::NativePrivateConsultationSeal::capture(
+        let prepared = crate::NativePrivateConsultationSeal::capture(
             self,
             &c,
             &owner,
@@ -582,10 +582,7 @@ impl Store {
             read,
         )?;
         c.commit().map_err(|_| Error::storage())?;
-        if !read.current() {
-            return Err(Error::forbidden());
-        }
-        Ok(seal)
+        prepared.bind(read)
     }
 
     pub fn native_consultation_attempt_read(
