@@ -51,7 +51,7 @@ impl Store {
             return Err(Error::new("gone", "Operation result has expired"));
         }
         actor_from_connection(&tx, credential)?;
-        Ok(row.record)
+        Ok(row.historical())
     }
     /// Trusted composition after verified provider/local probes, not user-supplied
     /// attestation or a request body. No provider call or route commit occurs here.
@@ -93,6 +93,7 @@ impl Store {
         let row = rows::by_record(&tx, record)?;
         authorize(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
+        row.require_handoff_model()?;
         if !self.authority_covers(&authority, &admission::scopes(&actor.identity_id, None)?) {
             return Err(Error::forbidden());
         }

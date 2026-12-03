@@ -196,6 +196,9 @@ impl Store {
                 "Operation result expired; ID remains reserved",
             ));
         }
+        if own.is_some() && !row.record.state.terminal() {
+            row.require_handoff_model()?;
+        }
         // The original SIP attempt can be reserved between admission and this transaction.
         // A signed decision must include its exact Record writer before changing that attempt.
         if own.is_some()

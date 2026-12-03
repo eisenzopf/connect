@@ -36,6 +36,8 @@ fn reserve(
            AND digest=?6 AND owner_id=?7 AND tenant_id=?8 AND session_id=?9
            AND command_type='session.handoff' AND worker_generation<9007199254740990
            AND revision<9007199254740990
+           AND EXISTS(SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
+               AND b.source_event_id=?1 AND b.operation_record_id=?1 AND connect_handoff_model_supported(b.digest,b.data_json))
            AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1)",
             params![
                 origin.record,
@@ -61,7 +63,9 @@ fn reserve(
                AND o.worker_runtime=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND o.digest=?4
                AND n.credential_id=?5 AND o.lease_owner=n.attempt_id AND o.lease_expires_at>?6
                AND n.started=0 AND e.state='prepared' AND e.attempt=0 AND n.plan_digest=?7
-               AND n.plan_json=?8 AND n.selection_json=?9 AND o.owner_id=?10 AND o.tenant_id=?11",
+               AND n.plan_json=?8 AND n.selection_json=?9 AND o.owner_id=?10 AND o.tenant_id=?11
+               AND EXISTS(SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
+                   AND b.source_event_id=?1 AND b.operation_record_id=?1 AND connect_handoff_model_supported(b.digest,b.data_json))",
             params![origin.record,store.transition_runtime,origin.runtime,origin.digest,origin.credential,
                     now,hash,encoded,selected,actor.identity_id,origin.tenant()],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),

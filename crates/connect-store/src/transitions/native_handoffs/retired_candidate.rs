@@ -54,6 +54,7 @@ impl Store {
             return Ok(false);
         }
         let row = rows::by_record(&tx, &origin.record)?;
+        row.require_handoff_model()?;
         if row.record.effects.len() != 1 {
             return Err(conflict());
         }

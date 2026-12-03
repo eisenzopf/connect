@@ -174,6 +174,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
+        row.require_handoff_model()?;
         if (row.initial_telephone || row.native_consultation || row.native_provider)
             || (row.native_return || row.native_handoff || row.native_replacement)
         {
@@ -279,6 +280,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
+        row.require_handoff_model()?;
         if !row.ledger
             || (row.initial_telephone || row.native_consultation || row.native_provider)
             || (row.native_return || row.native_handoff || row.native_replacement)

@@ -83,7 +83,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         (0, vec!["operation.get"]),
         (
             2,
-            vec!["session.consult", "session.observation", "operation.cancel"],
+            vec!["session.consult", "session.observation", "operation.cancel", "operation.observe"],
         ),
         (
             3,
@@ -722,4 +722,116 @@ fn reserved_retirement(
         (effect_state, attempts, attempts)
     );
     assert_eq!(owner.published(), point == RetirementPoint::Confirmed);
+}
+
+#[test]
+fn rust_session_owner_unpinned_original_is_read_only_across_boot_status_and_replay() {
+    use connect_protocol::transitions::{
+        OperationAction, OperationState, UNSUPPORTED_ORCHESTRATION_MODEL,
+    };
+
+    let c = successive(Challenge::Restart).unwrap();
+    let path = c.state.path().join("state.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (raw, revision): (String, u64) = db
+        .query_row(
+            "SELECT b.data_json,o.revision FROM operations o JOIN operation_observations b
+         ON b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
+         WHERE b.source='native-session-owner-admission' AND o.record_id=?1",
+            [&c.record],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let pin: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        pin["model_version"],
+        connect_orchestration::compiler::MODEL_VERSION
+    );
+    assert_eq!(
+        pin["model_sha256"],
+        connect_orchestration::compiler::MODEL_HASH
+    );
+    assert_eq!(pin["store_schema_version"], crate::SCHEMA_VERSION);
+    // Reconstruct the actual pre-pin admission format on this disposable, offline
+    // database. A real historical owner retained only the Session incarnation.
+    let (hash, raw) =
+        crate::transitions::digest(&json!({"incarnation":pin["incarnation"]})).unwrap();
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+        false,
+    )
+    .unwrap();
+    assert_eq!(db.execute("UPDATE operation_observations SET digest=?2,data_json=?3
+        WHERE source='native-session-owner-admission' AND source_event_id=?1 AND operation_record_id=?1",
+        params![&c.record,hash,raw]).unwrap(),1);
+    drop(db);
+    for _ in 0..2 {
+        let store = Store::open(&path, Limits::default()).unwrap();
+        assert_eq!(store.recover_transition_work(1).unwrap(), 0);
+        let get = OperationAction::Get {
+            operation_id: c.command.operation_id.clone(),
+        };
+        for original in [
+            store.execute_operation_action(&c.credential, get).unwrap(),
+            store
+                .admit_transition_command(&c.credential, c.command.clone())
+                .unwrap(),
+        ] {
+            assert_eq!(original.record_id, c.record);
+            assert_eq!(original.state, OperationState::Unknown);
+            assert_eq!(original.revision, revision);
+            assert!(original.effects.is_empty() && original.result.is_none());
+            assert_eq!(
+                original.problem.unwrap()["code"],
+                UNSUPPORTED_ORCHESTRATION_MODEL
+            );
+        }
+        assert_eq!(
+            store
+                .execute_operation_action(
+                    &c.credential,
+                    OperationAction::Cancel {
+                        operation_id: "deny-unpinned-cancel".into(),
+                        target_operation_id: c.command.operation_id.clone(),
+                        reason: None
+                    }
+                )
+                .unwrap_err()
+                .code,
+            UNSUPPORTED_ORCHESTRATION_MODEL
+        );
+        assert_eq!(
+            store
+                .native_session_owner_for_command(&c.credential, &c.command)
+                .err()
+                .unwrap()
+                .code,
+            UNSUPPORTED_ORCHESTRATION_MODEL
+        );
+        assert!(
+            store
+                .native_handoff_origin(&c.credential, c.command.clone())
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .record_transition_evidence(
+                    &c.credential,
+                    &c.command.operation_id,
+                    "unpinned-observation",
+                    crate::transitions::EvidenceSource::LocalState,
+                    connect_protocol::transitions::ReconcileOutcome::Failed,
+                    None
+                )
+                .unwrap_err()
+                .code,
+            UNSUPPORTED_ORCHESTRATION_MODEL
+        );
+        assert!(store.connection().unwrap().execute("DELETE FROM operation_observations WHERE source='native-session-owner-admission' AND source_event_id=?1",[&c.record]).is_err());
+        let current:(String,u64,bool,bool) = store.connection().unwrap().query_row(
+            "SELECT state,revision,EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1),
+            EXISTS(SELECT 1 FROM operations WHERE operation_id='deny-unpinned-cancel') FROM operations WHERE record_id=?1",
+            [&c.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(current, ("accepted".into(), revision, false, false));
+    }
 }

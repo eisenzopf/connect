@@ -51,7 +51,7 @@ impl Store {
                 // Identity, intent and consultation epoch are immutable; recheck
                 // mutable custody after acquiring the writer, so reserved or
                 // started effects take their regular recovery path.
-                if admission::untouched_handoff(&row) {
+                if !row.unsupported_handoff_model && admission::untouched_handoff(&row) {
                     admission::require_row(self, &guard, &row)?;
                     tx.execute(
                         "UPDATE operations SET problem_json=?2 WHERE record_id=?1",

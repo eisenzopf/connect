@@ -98,6 +98,7 @@ impl NativeHandoffOrigin {
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("session.handoff")?;
         let row = rows::by_record(c, &self.record)?;
+        row.require_handoff_model()?;
         if row.digest != self.digest || rows::request(&row)? != self.request {
             return Err(Error::forbidden());
         }
@@ -209,6 +210,7 @@ impl Store {
         if rows::request(&row)? != request {
             return Err(conflict());
         }
+        row.require_handoff_model()?;
         if row.record.state != OperationState::Accepted
             || row.record.cancel_requested
             || row.worker.is_some()

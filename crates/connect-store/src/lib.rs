@@ -886,6 +886,7 @@ impl Store {
         let runtime_epoch = runtime_ownership.epoch(path)?;
         let authority_writer_boundary = authority_writer_boundary::State::new(&media_authorization);
         authority_writer_boundary.register(&connection)?;
+        transitions::handoff_model::register(&connection)?;
         let acquire_schema_owner = || match runtime_ownership.permit(path)? {
             Some(owner) => Ok(owner),
             None => InstallationOwnership::for_store(path),
