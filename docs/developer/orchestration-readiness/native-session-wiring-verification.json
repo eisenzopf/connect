@@ -187,7 +187,7 @@
         "default"
       ]
     },
-    "source": "Working checkout during compilation of 6e6670e7 with subsequent test instrumentation. Exact frozen commit rerun pending.",
+    "source": "Working checkout during compilation of 6e6670e7 with subsequent test instrumentation. The later frozen-source results are recorded under final_signed_native_checkpoint.",
     "runner": "Darwin arm64; orchestration_qualification co_r0 --nocapture --test-threads=1",
     "observed": {
       "native-planner-receipt": {
@@ -377,7 +377,7 @@
     "final_test": "connection_control::tests::consultation_audiences::installed_private_audio_keeps_actual_epoch_until_original_scope_changes",
     "final_output_sha256": "b0281c1b8a1c7b977972a8527d556dc2e1c1a79f03228fb98d8cf697cddef51c",
     "final_observed": "With the primary command connection held after sealing the exact Started attempt, both selected publish routes and both selected receive routes staged successfully. The excluded endpoint, unselected codec and expired read were refused. Credential withdrawal fenced the installed route. All 18 tests in the consultation audience cohort passed.",
-    "live_confirmation": "The ordinary signed SQLite comparator, Rust handoff and candidate-revocation cases all passed in two serial Mac runs on 46a88711. See final_signed_native_checkpoint for per-run raw evidence digests and observations."
+    "live_confirmation": "The ordinary signed SQLite comparator, Rust handoff and candidate-revocation cases all passed in the first run, clean repeat and restored run on 46a88711. The per-run evidence appears under final_signed_native_checkpoint."
   },
   "ordinary_store_final_verification": {
     "platform": "Local Mac Studio, macOS arm64, ordinary Store build",
@@ -468,7 +468,7 @@
       "continuing_observer_gap_us": 35519,
       "full_cohort": "Two of three cases passed. The separate candidate revocation case failed during consultation setup."
     },
-    "final_source_status": "A matched fault challenge and restored ordinary run on 46a88711 remain pending."
+    "final_source_status": "The final_signed_native_checkpoint entry contains the verified matched fault and restored ordinary run on 46a88711."
   },
   "proposed_concurrent_control_scenarios": {
     "reviewed_source": "46a88711e3d103243d84e7e977425d390d54f9c1",
@@ -515,9 +515,9 @@
       }
     ],
     "next_rollout_tasks": [
-      "Complete the matched post-publication signaling counter and restored control against the twice-passing ordinary native checkpoint on 46a88711.",
       "Run the two deterministic prepublication schedules on the local Mac and capture record identity, effect count and receiver observations. Change the product only for reproducible failures and verify each repair with a fault and restored control.",
-      "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility."
+      "Exercise disjoint and overlapping Sessions at increasing registry sizes. Measure registration latency and throughput alongside decoded continuity before broadening eligibility.",
+      "Qualify additional adapters, video and selective delivery independently, then verify the 100,000-Session capacity target. The full transport matrix remains paused pending explicit approval."
     ]
   },
   "final_signed_native_checkpoint": {
@@ -644,9 +644,88 @@
           "published": false,
           "rejection": "forbidden"
         }
+      },
+      {
+        "log": "46a88711-restored.log",
+        "output_sha256": "d6bf2fa2e01c1af795d06eb5ff6b91c5b2045a3cd50f64c3d2cf867dccb06709",
+        "passed": 3,
+        "failed": 0,
+        "duration_seconds": 14.34,
+        "sqlite_comparator": {
+          "rust_scene_reads": 0,
+          "sqlite_scene_reads": 11,
+          "sqlite_execution": {
+            "committed_legacy_begins": 0,
+            "committed_legacy_route_selections": 0,
+            "committed_prepared_begins": 1,
+            "committed_projected_route_counts": [
+              6
+            ]
+          }
+        },
+        "rust_owner": {
+          "rust_scene_reads": 4,
+          "sqlite_scene_reads": 0,
+          "sqlite_execution": {
+            "committed_legacy_begins": 0,
+            "committed_legacy_route_selections": 0,
+            "committed_prepared_begins": 0,
+            "committed_projected_route_counts": []
+          },
+          "held_signaling_decoded_by_source_and_receiver": [
+            [
+              0,
+              24,
+              24
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              24,
+              24,
+              0
+            ]
+          ],
+          "continuing_observer_gap_us": 34654
+        },
+        "candidate_revocation": {
+          "published": false,
+          "rejection": "forbidden"
+        }
       }
     ],
     "scope": "Each case exercised one signed native raw-QUIC mono PCMU Session/Observe consultation. The two Observer gaps are measurements from these runs. Video, broader transport profiles, simultaneous Sessions, deployment capacity and the full matrix remain open.",
-    "post_cut_counter": "The matched fault injection and restored clean run on the same product source remain pending."
+    "post_cut_counter": {
+      "status": "Verified on the signed native mono PCMU Session/Observe fixture.",
+      "attempts": [
+        "COS07A-46a88711-signed-clean",
+        "COS07A-46a88711-signaling-counter",
+        "COS07A-46a88711-signed-restored"
+      ],
+      "changed_condition": "Original Rust Session owner weak reference captured by the owned handoff seal. Only after that same owner reports published() does an epoch evaluation try to acquire the real Conversation read guard.",
+      "test": "co_r025_native_session_owner_handoff",
+      "fixture_tree": "6ba5b1f740eaccb09ffee73cb82c641c7934452a",
+      "fixture_sha256": "6f78166481236a4b5b5fe7c5c42cd38765d7ede97ba4682ebdfe795eca4eaf1d",
+      "base_tree": "0a0e7ad755a3315cc9d345199bdb4dc98e2bfb2f",
+      "source_manifest_sha256": "3e45e600f5489ffc8295a630a32be1b30d3b89c3437eba99c275a622f6971b06",
+      "runtime_receipt_sha256": "2709bba9f1891b89821593f9ebec7c77d15c6f16e9fdd146de8d595fa78c8b8a",
+      "input_patch_sha256": "e0f85b06b9dfb5ee8a1c117cd47339b040afa9f0e35ca27380b9a9ef75c65495",
+      "applied_diff_sha256": "5e9dc79b8d9a1631c38342a6dc4c5e55ba9e97c5cddc3a89e0044eba8d2bb922",
+      "changed_paths_and_lines_sha256": "2be72ececac333dbfcaf78776115ee41bf2da7a476f561d278877336318c1586",
+      "counter_binary_sha256": "c2f2d0d5bbf81a2fbec32aa878eefdc3abcb3fb7deec4c39d86be1f085946e1a",
+      "counter_output_sha256": "ece35038bd3b4dc1214c7f59e22dd831227b49af2e05a862cf580f413c6ad0ae",
+      "counter_result": "One targeted signed handoff. The post-publication held Conversation writer produced zero fresh decoded markers on all nine measured source/receiver pairs. The original receiver assertion failed on route 0 to 1.",
+      "counter_exit": 101,
+      "clean_and_restored_binary_sha256": "5b16526b423c866cb83bd54f9e6fd77e527a71fd2c63025eeef4409f7e539baa",
+      "clean_log_sha256": "17dd34386ea792787ac98560aac1354cb0f6070e5887fd34c70059d2215cb251",
+      "restored_log_sha256": "d6bf2fa2e01c1af795d06eb5ff6b91c5b2045a3cd50f64c3d2cf867dccb06709",
+      "review": [
+        "/root/prod_service built the isolated counter and verified the failure at the held signaling writer.",
+        "/root checked the unchanged clean executable and the restored three-case output."
+      ]
+    }
   }
 }
