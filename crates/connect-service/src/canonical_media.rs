@@ -1268,6 +1268,24 @@ impl MediaAuthorityLease for Held {
     }
 }
 impl MediaPolicy for Policy {
+    fn needs_private_start_rtp(
+        &self,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+        held: &(dyn Any + Send + Sync),
+    ) -> ControlResult<bool> {
+        let Some(invocation) = held.downcast_ref::<consultation::AudienceInvocation>() else {
+            return Ok(false);
+        };
+        if !std::ptr::eq(self, Arc::as_ptr(&invocation.policy))
+            || !invocation.plan.same_intent(plan)
+            || !invocation.read.current()
+            || invocation.cancel.is_cancelled()
+        {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(matches!(invocation.read, consultation::AudienceRead::Consult(_, Some(_))))
+    }
+
     fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
         self.needs_restored_rtp(held)
     }

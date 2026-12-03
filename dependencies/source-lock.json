@@ -3914,6 +3914,12 @@
       "path": "patches/rvoip/connect-successor-consultation-after-handoff.patch",
       "sha256": "7f3c3322ecadeb01bb333675e00997017a09552f41168b83a02e19e373c6e578",
       "source": "COS-05 stage a successor consultation on its exact current speaker and retained remote, and consume the predecessor audience only under the held private cut."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-private-audio-publication-witness-scope.patch",
+      "sha256": "daee7dab9d636cb0bd981b0c02ad7ea5c4dbc4c3c5f62ab8a2c18d4b2ac71edb",
+      "source": "Require reciprocal native RTP witnesses only for a host-held private consultation seal, and preserve ordinary audience muting and ticket retirement."
     }
   ]
 }

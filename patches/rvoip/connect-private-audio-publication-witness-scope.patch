@@ -1,0 +1,96 @@
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -401,6 +401,17 @@
+     },
+ }
+ pub trait MediaPolicy: Send + Sync {
++    /// Only an original host-held native consultation seal requires witnessed
++    /// duplex audio. Ordinary silence, mixed, or one-way audience programmes
++    /// keep their own subscription semantics.
++    fn needs_private_start_rtp(
++        &self,
++        _plan: &audience::AudioAudiencePlan,
++        _held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<bool> {
++        Ok(false)
++    }
++
+     /// Off-media staging for an actual initial private or restore audience
+     /// cut. Hosts with no installed private scope keep their original policy.
+     fn stage_private_audio_publication(
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -2965,9 +2965,13 @@
+             && plan.replacement.is_none() && plan.handoff.is_none()
+             && plan.request.activate_muted.is_some()
+             && plan.request.private_connections.len() == 2;
+-        let private_publication = if private_start {
++        let private_publication = if self.policy.needs_private_start_rtp(&plan, held)? {
++            if !private_start {
++                return Err(StreamControlError::Authority);
++            }
+             let selected = self.selected_private_audio(&plan, &targets)?;
+-            self.policy.stage_private_audio_publication(&plan, &selected, held)?
++            Some(self.policy.stage_private_audio_publication(&plan, &selected, held)?
++                .ok_or(StreamControlError::Authority)?)
+         } else if plan.restore.is_some() {
+             if self.policy.needs_private_restore_rtp(held)? {
+                 let (selected, publishers) = self.selected_restored_audio(&plan, &targets)?;
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult.rs
+@@ -88,6 +88,7 @@
+         request: device_replacement::ReplacementVideoRequest,
+     },
+     Audience(AudioAudiencePlan),
++    SealedPrivateAudio(AudioAudiencePlan),
+ }
+ struct Grant {
+     domain: Arc<Domain>,
+@@ -227,6 +228,19 @@
+     }
+ }
+ impl MediaPolicy for Domain {
++    fn needs_private_start_rtp(
++        &self,
++        plan: &AudioAudiencePlan,
++        held: &(dyn std::any::Any + Send + Sync),
++    ) -> ControlResult<bool> {
++        let Some(grant) = held.downcast_ref::<Arc<Grant>>() else { return Ok(false); };
++        match &grant.approval {
++            Approval::SealedPrivateAudio(approved) if approved.same_intent(plan) => Ok(true),
++            Approval::SealedPrivateAudio(_) => Err(StreamControlError::Authority),
++            _ => Ok(false),
++        }
++    }
++
+     fn current_audio_preparation(
+         &self,
+         scope: &MediaScope<'_>,
+@@ -451,7 +465,7 @@
+                     expected: revision,
+                 },
+             ) => connection == scope.connection && operation == actual && expected == revision,
+-            (Approval::Audience(approved), MediaControlIntent::AudioAudience { plan }) => {
++            (Approval::Audience(approved) | Approval::SealedPrivateAudio(approved), MediaControlIntent::AudioAudience { plan }) => {
+                 plan.handoff_request().is_none()
+                     && plan.replacement_request().is_none()
+                     && approved.same_intent(plan)
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/preparation_identity.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_consult/preparation_identity.rs
+@@ -292,6 +292,16 @@
+         })
+         .unwrap();
+     assert!(!plan.is_muted_endpoint_preparation());
++    // A native private grant requires both selected RTP edges. Reusing this
++    // generic mute programme with a seal must refuse before retiring any IO.
++    let private = room.grant(Approval::SealedPrivateAudio(plan.clone())).await;
++    assert!(matches!(
++        room.scene.apply_audio_audience(plan.clone(), deadline(), CancellationToken::new(), &private).await,
++        Err(StreamControlError::Authority)
++    ));
++    assert_eq!(controller.revision(), before);
++    assert!(stamp.is_current());
++    drop(private);
+     room.apply(plan).await.unwrap();
+     assert!(controller.revision() > before);
+     assert!(!stamp.is_current());
