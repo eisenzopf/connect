@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 31,
+  "revision": 32,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -8864,6 +8864,14 @@
             "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
             "command": "cargo test --locked --offline -p connect-store --features test-support --lib (two matched SQL counter tests)",
             "observed": "Two matched comparisons passed on the normal Store methods. Begin fell from 1,690 statements to 432 with reservation at 1,011 in both arms. Route selection fell from 430 to 177 SQL statements, with zero inside the six per-edge decisions. Signed end-to-end verification is pending."
+          },
+          {
+            "id": "COS04-prepared-store-ordinary-regressions",
+            "outcome": "pass",
+            "source_identity": "6e6670e7",
+            "evidence_reference": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
+            "output_sha256": "b884cbb4656eace4050e758027285c73121be063a5d5b80378b172d19edeb0f1",
+            "observed": "47 distinct ordinary Store tests passed in 49 executions. Both matched SQL counter tests also passed separately. These cover the actual prepared Begin and single-snapshot route entry points."
           }
         ],
         "causal_experiments": [],
@@ -9265,7 +9273,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner prioritized production Rust and retained SQLite integration and focused local verification before expansion. The full matrix remains paused.",
-  "implementation_status": "The prepared SQLite Begin and single-snapshot route selection now run in the production Store for eligible three-party native Session/Observe handoffs. Two matched controls measured 1,690 → 432 statements for Begin and 430 → 177 for route selection. All six per-edge decisions used zero SQL. The preceding Store checkpoint passed 36 distinct tests. The signed Rust-owner and SQLite end-to-end comparison is still pending.",
+  "implementation_status": "The ordinary Store passed 47 distinct tests for the Rust owner and SQLite paths. Two separate counter tests measured 1,690 → 432 SQL statements for Begin and 430 → 177 for route selection. A signed Rust handoff using earlier compiled libraries delivered audio while each writer was held. A separate run timed out during consultation setup, before candidate revocation. The current-build signed comparison and causal check are still open.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

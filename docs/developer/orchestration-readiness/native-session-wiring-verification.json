@@ -119,6 +119,59 @@
     "log_sha256": {
       "store-6e6670e7-pilot_begin_sql_compares_equivalent_current_and_prepared_originals.log": "e80373c1d44ab8171f8037cc2a5b9c88311d385310dc2e1aa566df57d40a0ac3",
       "store-6e6670e7-pilot_handoff_projection_matches_original_selected_routes_with_less_sql.log": "b15575054634767b317606221c728175dd958044939a0a54d0a4c2bfe07e1c39"
+    },
+    "store_regressions": {
+      "store_git": "6e6670e7",
+      "ordinary_binary_sha256": "099ddeab0e4a66da1670fb7d5210b21e372177eaf6ce81b5f6252936d97faeab",
+      "counter_binary_sha256": "0ca29e6ed980dd8f13dba88948bb0c5644b607b688f6022b66413ab99d2f2da3",
+      "cohorts": {
+        "owner": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-owner.log",
+          "sha256": "079003ac66555fea45f6a469659ff233268d1d8b701d130bbedb58448c18e6c1",
+          "result": "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1985 filtered out; finished in 11.88s"
+        },
+        "indexes": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-indexes.log",
+          "sha256": "4c357f7b320ca9c928962718c818c327fe18d11a7b34dae4fbd81d903efba7b0",
+          "result": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1995 filtered out; finished in 1.82s"
+        },
+        "handoff-reads": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-handoff-reads.log",
+          "sha256": "aed35c3ed671ca32a1c7b6fabb159f52f4d1073500336dcdc0dffd87c9506891",
+          "result": "test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1984 filtered out; finished in 30.04s"
+        },
+        "established-route": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-established-route.log",
+          "sha256": "ab652fda6aafa844354c7bf2f098c1c90af01538be862b42d1e93db13d5f772d",
+          "result": "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1986 filtered out; finished in 17.39s"
+        },
+        "begin": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-begin.log",
+          "sha256": "09dfea7a38c6287ed9c8b0177233de9a389ee51387fb08a6057806d1c335a5fc",
+          "result": "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1993 filtered out; finished in 19.00s"
+        },
+        "route-decisions": {
+          "exit": 0,
+          "log": ".local/cos-04/store-6e6670e7-route-decisions.log",
+          "sha256": "2032214e6158dad292d812a7e1a78168bfb586b10de7f57ce66c06467a71c996",
+          "result": "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1990 filtered out; finished in 13.73s"
+        },
+        "store-6e6670e7-pilot_begin_sql_compares_equivalent_current_and_prepared_originals": {
+          "log": ".local/cos-04/store-6e6670e7-pilot_begin_sql_compares_equivalent_current_and_prepared_originals.log",
+          "sha256": "e80373c1d44ab8171f8037cc2a5b9c88311d385310dc2e1aa566df57d40a0ac3",
+          "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2004 filtered out; finished in 1.92s"
+        },
+        "store-6e6670e7-pilot_handoff_projection_matches_original_selected_routes_with_less_sql": {
+          "log": ".local/cos-04/store-6e6670e7-pilot_handoff_projection_matches_original_selected_routes_with_less_sql.log",
+          "sha256": "b15575054634767b317606221c728175dd958044939a0a54d0a4c2bfe07e1c39",
+          "result": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2004 filtered out; finished in 1.15s"
+        }
+      }
     }
   }
 }
