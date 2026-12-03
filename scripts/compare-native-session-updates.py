@@ -18,6 +18,7 @@ TEST = (
     "signed_native_session_observe_owner_comparison"
 )
 TAGS = {
+    "setup": "native-handoff-comparison-setup ",
     "control": "native-handoff-pilot-control ",
     "media": "native-handoff-pilot-media ",
     "updates": "native-handoff-pilot-updates ",

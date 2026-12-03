@@ -62,6 +62,8 @@ pub struct CanonicalRuntimeSnapshot {
     pub replacement_preparations: usize,
 }
 pub(crate) struct Runtime {
+    #[cfg(feature = "test-support")]
+    pub(crate) session_update_pilot: std::sync::OnceLock<Arc<crate::session_update_pilot::SessionUpdatePilot>>,
     pub(crate) control_owners: Arc<crate::orchestration_owner::ControlOwners>,
     // Lifecycle custody only; media readers never take this mutex.
     pub(crate) media_authorization_watcher: Mutex<Option<connect_store::MediaAuthorizationWatcher>>,
@@ -350,6 +352,8 @@ impl Runtime {
         store.register_runtime_retirement(&retirement)?;
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         Ok(Arc::new(Self {
+            #[cfg(feature = "test-support")]
+            session_update_pilot: std::sync::OnceLock::new(),
             control_owners,
             media_authorization_watcher: Mutex::new(Some(media_authorization_watcher)),
             native_egress: Mutex::new(Some(native_egress)),

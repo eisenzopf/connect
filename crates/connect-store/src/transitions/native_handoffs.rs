@@ -220,6 +220,12 @@ impl std::fmt::Debug for NativeHandoffApplied {
     }
 }
 impl NativeHandoffApplied {
+    /// Routing metadata of this actual Rust-owner cut, bound to the settled receipt.
+    #[cfg(feature = "test-support")]
+    pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
+        self.session_owner.as_ref()?.owner().published_handoff_members()
+    }
+
     pub fn attempt_binding(&self) -> (&str, &str, &str) {
         (&self.record, &self.attempt, &self.effect)
     }

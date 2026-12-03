@@ -337,6 +337,15 @@ impl Capture {
                 ) {
                     evidence_complete &= post_cut_submissions > 0;
                 }
+                if (source, receiver) == (CA, PA)
+                    && pre_submit > 0
+                    && post_cut_submissions > 0
+                    && before_cut.is_some()
+                    && after_cut.is_some()
+                    && std::env::var_os("CONNECT_NATIVE_SESSION_UPDATE_MODE").is_some()
+                {
+                    connect_store::native_handoff_pilot_for_test::mark("slow_observer_audio_decoded_across_publication");
+                }
                 public_only_before_first_enter += public_only_pre_enter;
                 legs.push(json!({
                     "source": source_name, "receiver": receiver_name,

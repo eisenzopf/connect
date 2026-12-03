@@ -157,6 +157,8 @@ pub struct CanonicalClient {
     step_up: Option<step_up::Challenge>,
     events: VecDeque<Envelope>,
     event_bytes: usize,
+    #[cfg(feature = "test-support")]
+    verified_session_update_wire_bytes: u64,
     server_key_expires_at: chrono::DateTime<chrono::Utc>,
     owned_signaling: Option<owned_signaling::OwnedSignaling>,
     native_datagram_reader: Arc<AtomicBool>,
@@ -282,6 +284,8 @@ impl CanonicalClient {
             step_up: None,
             events: VecDeque::new(),
             event_bytes: 0,
+            #[cfg(feature = "test-support")]
+            verified_session_update_wire_bytes: 0,
             server_key_expires_at: config.server_key_expires_at,
             owned_signaling: None,
             native_datagram_reader: Arc::new(AtomicBool::new(false)),
@@ -582,6 +586,13 @@ impl CanonicalClient {
             self.queue_event(event)?;
         }
     }
+    /// Framed bytes of verified pilot hints read on this raw QUIC control stream.
+    /// Includes the four-byte length and exact received, signed JSON spelling.
+    /// Counts a buffered frame once on IO, independent of application reads.
+    #[cfg(feature = "test-support")]
+    pub fn session_update_wire_bytes_for_test(&self) -> u64 {
+        self.verified_session_update_wire_bytes
+    }
     async fn receive_wire(&mut self) -> Result<Envelope> {
         self.receive_wire_transition(None).await
     }
@@ -624,6 +635,12 @@ impl CanonicalClient {
                 .verify_with_context(value.original(), &self.verification)
                 .await
                 .map_err(|_| ClientError::Authentication)?;
+            #[cfg(feature = "test-support")]
+            if value.kind() == "ack"
+                && value.original()["payload"]["details"]["session_owner_update"].is_object()
+            {
+                self.verified_session_update_wire_bytes += (size + prefix.len()) as u64;
+            }
             Ok(value)
         })
         .await

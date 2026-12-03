@@ -5,6 +5,9 @@ use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
 mod browser_recovery;
 #[path = "pilot_audio.rs"]
 mod pilot_audio;
+#[cfg(feature = "test-support")]
+#[path = "pilot_updates.rs"]
+mod pilot_updates;
 use connect_store::native_handoff_pilot_for_test::{mark, PilotRun};
 
 pub(in crate::canonical_native_connections::consultation) fn backup_handoff_state(
@@ -399,7 +402,7 @@ async fn handoff_case_with_pilot(
             )
             .try_init();
     }
-    let (running, browser_setup) = if let Some(algorithm) = sdk_algorithm {
+    let (running, browser_setup, source_config) = if let Some(algorithm) = sdk_algorithm {
         let f = if let Some(settings) = host {
             Fixture::with_native_mcp_in(algorithm, 16, settings.state_parent()).await
         } else if mcp {
@@ -413,14 +416,10 @@ async fn handoff_case_with_pilot(
         } else {
             (f, None)
         };
-        (
-            codecs::setup_started(f, (), "codec-target-offer", "codec-source-offer")
-                .await
-                .0,
-            setup,
-        )
+        let (running, (), source) = codecs::setup_handoff_with_source(f).await;
+        (running, setup, Some(source))
     } else {
-        (codecs::setup().await, None)
+        (codecs::setup().await, None, None)
     };
     let codecs::Running {
         f,
@@ -509,6 +508,15 @@ async fn handoff_case_with_pilot(
     )
     .await;
     peers.push(candidate);
+    peers[RA].config = source_config;
+    peers[PA].config = Some(f.client.clone());
+    #[cfg(feature = "test-support")]
+    let updates_setup = if pilot.is_some() && std::env::var_os("CONNECT_NATIVE_SESSION_UPDATE_MODE").is_some() {
+        Some(pilot_updates::Setup::enroll(&f, &cid, &mut peers[PA].client).await)
+    } else {
+        None
+    };
+
     if initial_activation {
         // The third Participant has accepted before either public source
         // supplies real flow. It cannot be covered by the other two.
@@ -978,6 +986,12 @@ async fn handoff_case_with_pilot(
             .check_native_handoff_pilot_sql_tracing_for_test()
             .unwrap();
     }
+    #[cfg(feature = "test-support")]
+    let updates = if let Some(setup) = updates_setup {
+        Some(setup.subscribe(&f, &cid, &peers).await)
+    } else {
+        None
+    };
     let (sdk_probe, mcp_probe, record) = if let Some(record) = held_record {
         (None, None, record)
     } else {
@@ -1051,6 +1065,10 @@ async fn handoff_case_with_pilot(
             .await
         }
     };
+    #[cfg(feature = "test-support")]
+    if let Some(updates) = updates {
+        updates.finish(&cid, pilot.expect("instrumented Rust-owner handoff")).await;
+    }
     #[cfg(feature = "test-support")]
     if let Some((owner, original_role)) = comparison_owner {
         assert!(owner.published());

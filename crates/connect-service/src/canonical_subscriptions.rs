@@ -86,6 +86,8 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
+#[cfg(feature = "test-support")]
+mod session_updates;
 const MAX_SUBSCRIPTIONS: usize = 8;
 struct Pending {
     complete: oneshot::Receiver<std::result::Result<(), DispatchError>>,
@@ -108,6 +110,8 @@ pub(crate) struct Subscriptions {
     state: Mutex<State>,
     changed: Notify,
     physical: CancellationToken,
+    #[cfg(feature = "test-support")]
+    session_updates: session_updates::Lane,
 }
 impl Drop for Subscriptions {
     fn drop(&mut self) {
@@ -153,6 +157,8 @@ impl PhysicalHandlerFactory for Factory {
                     state: Mutex::new(State::default()),
                     changed: Notify::new(),
                     physical: physical_lifetime,
+                    #[cfg(feature = "test-support")]
+                    session_updates: session_updates::Lane::new(),
                 })),
             });
         match physical {
@@ -356,6 +362,21 @@ impl Subscriptions {
         &self,
         service: &Arc<Service>,
     ) -> std::result::Result<HandlerDelivery, DispatchError> {
+        #[cfg(feature = "test-support")]
+        {
+            tokio::select! {
+                item = self.session_updates.next() => item,
+                item = self.journal_delivery(service) => item,
+            }
+        }
+        #[cfg(not(feature = "test-support"))]
+        self.journal_delivery(service).await
+    }
+
+    async fn journal_delivery(
+        &self,
+        service: &Arc<Service>,
+    ) -> std::result::Result<HandlerDelivery, DispatchError> {
         loop {
             let wake = service.changed.notified();
             tokio::pin!(wake);
@@ -528,15 +549,30 @@ impl crate::CanonicalHandler {
         let store = self.service.store.clone();
         let held = authority.retained();
         let start = command.clone();
+        #[cfg(feature = "test-support")]
+        let selected = session_updates::selection(request, &command, &self.service)?;
+        #[cfg(feature = "test-support")]
+        let selected_session = selected.as_ref().map(|(session, _)| session.clone());
         let (page, source) = tokio::task::spawn_blocking(move || {
-            store.start_peer_subscription(
-                &credential,
-                &start,
-                held.peer_guard().ok_or_else(Error::forbidden)?,
-            )
+            let proof = held.peer_guard().ok_or_else(Error::forbidden)?;
+            let page = store.start_peer_subscription(&credential, &start, proof)?;
+            #[cfg(feature = "test-support")]
+            if let Some(session) = selected_session {
+                let source = page.1.as_ref().ok_or_else(Error::forbidden)?;
+                store.check_session_update_member(source, &session, proof)?;
+            }
+            Ok::<_, Error>(page)
         })
         .await
         .map_err(|_| Error::storage())??;
+        #[cfg(feature = "test-support")]
+        if let Some((session, pilot)) = selected {
+            let physical = self.subscriptions.as_ref().ok_or_else(Error::forbidden)?;
+            return physical.register_session_updates(
+                self.service.store.clone(), request, origin.ok_or_else(Error::forbidden)?,
+                source.ok_or_else(Error::forbidden)?, session, pilot,
+            );
+        }
         let expires = source.as_ref().map(PeerSubscriptionSource::expires_at);
         let receipt_observations = authorized
             .principal()

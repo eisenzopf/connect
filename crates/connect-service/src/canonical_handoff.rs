@@ -791,6 +791,18 @@ impl Runtime {
             ));
         }
         pilot_mark("durable_receipt");
+        #[cfg(feature = "test-support")]
+        if let (Some(pilot), Some(members), Some(record)) = (
+            self.session_update_pilot.get(), receipt.published_handoff_members(), &complete,
+        ) {
+            if let (Some(cid), Some(sid), Some(revision)) = (
+                record.conversation_id.as_deref(),
+                record.session_id.as_deref(),
+                record.result.as_ref().and_then(|r| r["session_revision"].as_u64()),
+            ) {
+                pilot.committed(cid, sid, revision, members);
+            }
+        }
         let handle = self
             .handoffs
             .lock()

@@ -78,6 +78,8 @@ pub(super) enum Fault {
     PublicAudioSubscription(bool),
     SdkWorker(sdk_worker::Traffic),
     SdkRaw,
+    #[cfg(feature = "test-support")]
+    VerifiedSessionHint,
     SdkAdministration(sdk_administration::Case),
     SdkEvents(sdk_events::Case),
     SdkSnapshot(sdk_snapshots::Case),
@@ -305,6 +307,24 @@ pub(super) async fn controlled(
             server.close(0u32.into(), b"step-up test complete");
             return;
         }
+        #[cfg(feature = "test-support")]
+        if matches!(fault, Fault::VerifiedSessionHint) {
+            for (id, details) in [
+                ("registered",json!({"session_owner_update":{"session_id":"sid","revision":9}})),
+                (request.id(),json!({"reply_complete":true})),
+            ] {
+                let mut frame = envelope("ack", json!({"details":details}));
+                frame["cid"] = json!("conv_one");
+                frame["in_reply_to"] = json!(id);
+                let mut raw = serde_json::to_vec(&signer.sign(&frame).unwrap()).unwrap();
+                // Whitespace is legal JSON and must contribute to the framing count.
+                raw.extend_from_slice(b"         ");
+                writer.write_all(&(raw.len() as u32).to_be_bytes()).await.unwrap();
+                writer.write_all(&raw).await.unwrap();
+            }
+            connection.closed().await;
+            return;
+        }
         let count = match fault {
             Fault::ReplyCount | Fault::InboxCount => 129,
             Fault::ReplyBytes | Fault::InboxBytes => 3,
@@ -431,6 +451,8 @@ pub(super) async fn controlled(
         step_up: None,
         events: VecDeque::new(),
         event_bytes: 0,
+        #[cfg(feature = "test-support")]
+        verified_session_update_wire_bytes: 0,
         server_key_expires_at: chrono::Utc::now() + chrono::Duration::minutes(1),
         owned_signaling: None,
         native_datagram_reader: Arc::new(AtomicBool::new(false)),
@@ -621,4 +643,20 @@ fn original_command_values_preserve_extensions_without_bypassing_validation_or_a
         CommandScope::default()
     )
     .is_err());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn verified_session_update_counter_measures_received_framing_once() {
+    let (mut client, server, _) = controlled(Fault::VerifiedSessionHint).await;
+    assert_eq!(client.session_update_wire_bytes_for_test(), 0);
+    let batch = client.request(query(), scope()).await.unwrap();
+    assert_eq!(batch.frames.len(), 1);
+    let already_counted = client.session_update_wire_bytes_for_test();
+    let hint = client.receive().await.unwrap();
+    assert_eq!(hint.scope(Scope::Reply), Some("registered"));
+    assert_eq!(already_counted, (serde_json::to_vec(&hint).unwrap().len() + 4 + 9) as u64);
+    assert_eq!(client.session_update_wire_bytes_for_test(), already_counted);
+    drop(client);
+    server.await.unwrap();
 }

@@ -73,6 +73,8 @@ pub(crate) mod orchestration_owner;
 mod canonical_session_decisions;
 mod canonical_sessions;
 mod canonical_subscriptions;
+#[cfg(feature = "test-support")]
+pub mod session_update_pilot;
 mod canonical_transitions;
 mod peer_authority;
 pub use peer_authority::StorePeerAuthority;

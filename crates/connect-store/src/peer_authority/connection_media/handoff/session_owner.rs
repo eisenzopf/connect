@@ -348,6 +348,15 @@ impl NativeSessionOwner {
         self.published.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// The private-pair → public-pair cut changes the former speaker and
+    /// incoming speaker roles/routes, and the retained endpoint's route peers.
+    /// Other accepted Session members keep their original local view.
+    pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
+        self.published().then(|| self.endpoints().map(|endpoint| (
+            endpoint.source.participant_id(), endpoint.source.membership_epoch(),
+        )))
+    }
+
     /// The original speaker role transfers to the incoming participant in the
     /// same committed state that selects the four permitted directed routes.
     pub fn presence_role(&self, connection: &str) -> Option<&str> {

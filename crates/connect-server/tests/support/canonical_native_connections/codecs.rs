@@ -148,6 +148,15 @@ pub(super) async fn setup_started<T>(
 ) -> (Running, T) {
     setup_started_capabilities(f, host, target_operation, source_operation, capabilities()).await
 }
+/// Retain the authenticated sender configuration when a test opens a second
+/// control-only connection for the same signed Participant.
+pub(super) async fn setup_handoff_with_source(f: Fixture) -> (Running, (), CanonicalClientConfig) {
+    setup_started_session_profile_with_source(
+        f, (), "codec-target-offer", "codec-source-offer", capabilities(), None,
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    )
+    .await
+}
 pub(super) async fn setup_started_capabilities<T>(
     f: Fixture,
     host: T,

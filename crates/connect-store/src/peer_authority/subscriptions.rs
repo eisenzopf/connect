@@ -22,6 +22,85 @@ impl PeerSubscriptionSource {
         self.source_expiry
     }
 }
+#[cfg(feature = "test-support")]
+impl PeerSubscriptionSource {
+    /// The initial signed subscription captured this exact Conversation member.
+    pub fn pilot_membership(&self) -> Option<(&str, u64)> {
+        let PeerCommand::Subscription(command) = &self.request.command else {
+            return None;
+        };
+        command.actor_epoch.as_ref().map(|(id, epoch)| (id.as_str(), *epoch))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Store {
+    /// Check the narrower Session interest under the existing signed subscription
+    /// guard. A fresh post-queue guard must repeat this check at delivery.
+    pub fn check_session_update_member(
+        &self,
+        source: &PeerSubscriptionSource,
+        session: &str,
+        proof: &PeerAuthorityGuard,
+    ) -> Result<()> {
+        let request = &source.request;
+        let PeerCommand::Subscription(bound) = &request.command else {
+            return Err(Error::forbidden());
+        };
+        let PeerCommand::Subscription(actual) = &proof.request.command else {
+            return Err(Error::forbidden());
+        };
+        if !proof.current() || crate::now() >= source.expires_at.min(source.source_expiry)
+            || !Arc::ptr_eq(&self.require_runtime_owner()?, &source.owner)
+            || !Arc::ptr_eq(&source.owner, &proof._owner)
+            || proof.request.credentials != request.credentials
+            || proof.request.key_id != request.key_id
+            || proof.request.device != request.device
+            || proof.request.algorithm != request.algorithm
+            || !actual.live || actual.conversation_id != bound.conversation_id
+            || !self.authority_covers(&proof._scopes, &[
+                AuthorityScope::conversation(&bound.conversation_id, AuthorityMode::Read)?,
+            ])
+        {
+            return Err(Error::forbidden());
+        }
+        proof.metadata.actor.require("session_get")?;
+        let (id, epoch) = source.pilot_membership().ok_or_else(Error::forbidden)?;
+        let c = self.connection()?;
+        crate::audience::require_original(
+            &c, &proof.metadata.actor, &bound.conversation_id,
+            connect_protocol::membership::ContentKind::Session, session,
+        )?;
+        let present: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_participants sp
+             JOIN sessions s ON s.id=sp.session_id AND s.conversation_id=sp.conversation_id
+             JOIN participants p ON p.conversation_id=sp.conversation_id AND p.participant_id=sp.participant_id AND p.membership_epoch=sp.membership_epoch
+             JOIN conversations room ON room.id=sp.conversation_id
+             WHERE sp.session_id=?1 AND sp.conversation_id=?2 AND sp.participant_id=?3
+               AND sp.membership_epoch=?4 AND p.identity_id=?5 AND p.active=1
+               AND sp.state='present' AND s.state IN ('accepted','ready','active') AND room.closed=0)",
+            rusqlite::params![session, bound.conversation_id, id, epoch, proof.metadata.actor.identity_id],
+            |row| row.get(0),
+        ).map_err(|_| Error::storage())?;
+        if !present {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    pub fn session_update_authority(
+        &self,
+        source: &PeerSubscriptionSource,
+        session: &str,
+        wait: &AuthorityWait,
+    ) -> Result<PeerAuthorityGuard> {
+        let mut proof = self.admit_peer_authority(&source.request, wait)?;
+        proof.limit_expiry(source.expires_at.min(source.source_expiry))?;
+        self.check_session_update_member(source, session, &proof)?;
+        Ok(proof)
+    }
+}
+
 impl std::fmt::Debug for PeerSubscriptionSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PeerSubscriptionSource(redacted)")
