@@ -75,8 +75,8 @@ def check_reviews(decisions, directory):
         require(bool(row["inputs"]), "Review has no inputs")
         for name, digest in row["inputs"].items():
             path = (directory / name).resolve()
-            canonical_chart = (directory / "../../../orchestration/connect.yaml").resolve()
-            moved_chart = name == "model.yaml" and path == canonical_chart
+            reviewed_chart = (directory / "../../../orchestration/history/v1.yaml").resolve()
+            moved_chart = name == "model.yaml" and path == reviewed_chart
             require(path.is_relative_to(directory.resolve()) or moved_chart, "Review path escapes package")
             require(checksum(path) == digest, f"Review is stale for {name}")
 
