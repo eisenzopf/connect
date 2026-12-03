@@ -342,6 +342,17 @@ membership, alongside continued audio in both directions between the other
 peers. The original handoff and its one confirmed effect remain independently
 observable.
 
+In five independent Mac native PCMU runs, each of two subscribers decoded all
+32 outgoing markers immediately before demotion. Neither decoded any of the
+32 new markers on the active connection or any of the 32 after reconnect in
+any run. The Observer continued decoding both speakers, and the speakers
+continued decoding one another. During the active post-acknowledgment window,
+the longest run of missing incoming source markers was five toward the Observer
+and one between the other peers (20 ms per marker). These counts describe
+decoded source audio at the SDK endpoints. The serial native regression passed
+all 17 cases.
+[Verified Observer publication fix](orchestration-readiness/observer-publication-fence.json)
+
 Earlier Mac runs caught post-acknowledgment publication on the active
 connection, with the latest new marker arriving 86 ms after acknowledgment.
 [Earlier signed evidence](orchestration-readiness/committed-observer-publishing.json) ·
