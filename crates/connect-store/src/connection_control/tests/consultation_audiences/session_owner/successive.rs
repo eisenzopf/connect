@@ -83,7 +83,12 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         (0, vec!["operation.get"]),
         (
             2,
-            vec!["session.consult", "session.observation", "operation.cancel", "operation.observe"],
+            vec![
+                "session.consult",
+                "session.observation",
+                "operation.cancel",
+                "operation.observe",
+            ],
         ),
         (
             3,
@@ -808,11 +813,9 @@ fn rust_session_owner_unpinned_original_is_read_only_across_boot_status_and_repl
                 .code,
             UNSUPPORTED_ORCHESTRATION_MODEL
         );
-        assert!(
-            store
-                .native_handoff_origin(&c.credential, c.command.clone())
-                .is_err()
-        );
+        assert!(store
+            .native_handoff_origin(&c.credential, c.command.clone())
+            .is_err());
         assert_eq!(
             store
                 .record_transition_evidence(
