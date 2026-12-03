@@ -292,3 +292,8 @@ to a currently authorized caller. The unfinished original, its revision and its
 applied observation remain available for a compatible server. This also applies
 to Rust-owned originals whose older admission observation lacks a model pin.
 Retry using the same logical operation ID.
+
+This compatibility policy starts with pin-aware server binaries. Both qualification
+binaries contain the admission and recovery checks. A server built before those
+checks has no way to enforce the policy when it opens an installation. Keep an
+installation with pinned originals on pin-aware builds during rollout.
