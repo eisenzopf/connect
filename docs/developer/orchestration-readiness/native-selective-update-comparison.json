@@ -219,5 +219,32 @@
         "fresh_sdk_recovered": 1
       }
     }
+  ],
+  "local_supporting_controls": [
+    {
+      "tests": [
+        "canonical::tests::verified_session_update_counter_measures_received_framing_once"
+      ],
+      "source_log_sha256": "1f662fd799c4c641d55031312266ec64771c46fad6305cf4929eb64a342b40de"
+    },
+    {
+      "tests": [
+        "canonical_subscriptions::session_updates::tests::owner_hint_has_only_the_session_revision_and_exact_subscription_correlation"
+      ],
+      "source_log_sha256": "66231c8ebce5a87e6f84dd04a2badea72654508531efed1536e5cfed55979173"
+    },
+    {
+      "tests": [
+        "session_update_pilot::tests::signed_owner_pilot_bounds_idle_readers_and_queue_without_delaying_healthy_peer",
+        "session_update_pilot::tests::signed_owner_pilot_indexes_only_changed_members_and_preserves_scope_epoch_and_replay"
+      ],
+      "source_log_sha256": "fb52baaeb28ad3a84f8a8c174f03be42148861f8760301c07e6530a9619946a4"
+    },
+    {
+      "tests": [
+        "peer_authority::tests::session_control::signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_after_key_revocation"
+      ],
+      "source_log_sha256": "72cf2c6585dc4105b384ca1405d52a06d55496b9d07ad33eed0da2214cfd1e2b"
+    }
   ]
 }

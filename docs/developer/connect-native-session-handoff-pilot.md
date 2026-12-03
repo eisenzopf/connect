@@ -198,6 +198,8 @@ The selective run changed SDK-to-switch time by **-0.384 ms**, terminal time by 
 
 The six healthy readers drained before the Observer resumed. A fresh signed Observer snapshot then recovered its committed role and topology revision. Each arm recovered its original signed operation and executed the media switch once. Each audio trace contains identified incoming markers on both sides of publication while the Observer reader was paused. Both traces recorded zero audience violations and zero duplicate markers.
 
+Five local regression tests also passed. They cover scoped recipient selection and replay, a full queue beside a healthy reader, revocation before delivery, the scope and contents of a revision hint, and exact counting of signed frames through buffering. The paired JSON lists each test and its captured log digest.
+
 The first two setup attempts stopped before SDK submission because the fixture used underscores in new identity aliases. Connect requires lowercase letters, digits or hyphens. The reported pair used valid aliases, completed on the same code revision and ran serially.
 
 Use selective notifications for interests defined by a participant’s own role and routes. A subscriber tracking the entire Session topology has a different interest and needs its revision changes. The broad comparator is an explicit pilot mode. One ordered pair establishes the fan-out and byte difference for this handoff. It provides two timing observations. Repeat in alternating order before drawing conclusions about latency, and exercise slow or congested transport and multiple Sessions before estimating deployment capacity.
