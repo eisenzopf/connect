@@ -6,6 +6,8 @@ use std::future::Future;
 
 #[path = "reconnect/media.rs"]
 mod media;
+#[path = "reconnect/observer.rs"]
+pub(super) mod observer;
 
 struct Peer {
     client: Client,
@@ -37,7 +39,33 @@ async fn open(
     db: &Connection,
     runtime: &str,
 ) -> Peer {
-    let id = format!("fresh-{old_id}");
+    let peer = try_open(
+        config,
+        room,
+        participant,
+        old_id,
+        direction,
+        db,
+        runtime,
+        "fresh",
+    )
+    .await
+    .unwrap_or_else(|e| panic!("open reconnect {old_id}: {e:?} {:?}", e.problem));
+    assert_eq!(peer.evidence["negotiated_direction"], json!(direction));
+    peer
+}
+
+async fn try_open(
+    config: CanonicalClientConfig,
+    room: &str,
+    participant: &str,
+    old_id: &str,
+    direction: Direction,
+    db: &Connection,
+    runtime: &str,
+    prefix: &str,
+) -> sdk::Result<Peer> {
+    let id = format!("{prefix}-{old_id}");
     let voice = format!("{id}-voice");
     let offer = format!("offer-{id}");
     let client = Client::connect(config.clone(), "tnt_default".parse().unwrap())
@@ -57,16 +85,18 @@ async fn open(
             }),
             mutation(offer.clone()),
         )
-        .await
-        .unwrap_or_else(|e| {
-            panic!(
-                "signed reconnect offer {id}: {e:?} {:?}",
-                e.problem.as_ref().map(|p| &p.reason)
-            )
-        })
-        .wait(options())
-        .await
-        .unwrap_or_else(|e| panic!("reconnect offer result {id}: {e:?}"));
+        .await;
+    let receipt = match receipt {
+        Ok(operation) => operation.wait(options()).await,
+        Err(error) => Err(error),
+    };
+    let receipt = match receipt {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            client.close(options()).await.unwrap();
+            return Err(error);
+        }
+    };
     let connection = receipt.value;
     let record = receipt.snapshot.record_id.unwrap();
     let selected = connection
@@ -77,7 +107,6 @@ async fn open(
         panic!("expected one negotiated PCMU stream")
     };
     assert_eq!(binding.id.as_str(), voice);
-    assert_eq!(binding.direction, direction);
     assert_eq!(binding.codec["name"], "pcmu");
     assert_eq!(binding.codec["params"]["payload_type"], 0);
     assert!(binding.stream_local_id.is_some());
@@ -119,15 +148,20 @@ async fn open(
         "offer_operation":offer, "offer_record":record.as_str(), "generation":connection_view.generation,
         "requested_direction":direction, "negotiated_direction":binding.direction, "current_session_role":role, "current_presence":presence, "codec":binding.codec, "stream_local_id":binding.stream_local_id
     });
-    Peer {
+    Ok(Peer {
         client,
         connection,
         stream,
         evidence,
-    }
+    })
 }
 
 async fn subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> Value {
+    try_subscribe(peer, sources, operation)
+        .await
+        .unwrap_or_else(|e| panic!("signed reconnect subscription: {e:?} {:?}", e.problem))
+}
+async fn try_subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> sdk::Result<Value> {
     let selector = |p: &Peer| StreamSelector::Stream(p.stream.id().clone());
     let selectors = NonEmpty {
         first: selector(sources[0]),
@@ -143,15 +177,15 @@ async fn subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> Value {
     let result = peer
         .connection
         .subscribe(selectors, revision, mutation(id.clone()))
-        .await
-        .unwrap_or_else(|e| panic!("signed reconnect subscription {id}: {e:?}"))
+        .await?
         .wait(options())
-        .await
-        .unwrap_or_else(|e| panic!("reconnect subscription result {id}: {e:?}"));
+        .await?;
     assert_eq!(result.value.connection.id(), peer.connection.id());
     assert_eq!(result.value.connection_generation, 1);
-    json!({"operation":id,"record":result.snapshot.record_id.unwrap().as_str(),"receiver":peer.connection.id().as_str(),
-           "subscribed_streams":sources.iter().map(|p|p.stream.id().as_str()).collect::<Vec<_>>(),"stream_revision":result.value.stream_revision.get()})
+    Ok(
+        json!({"operation":id,"record":result.snapshot.record_id.unwrap().as_str(),"receiver":peer.connection.id().as_str(),
+           "subscribed_streams":sources.iter().map(|p|p.stream.id().as_str()).collect::<Vec<_>>(),"stream_revision":result.value.stream_revision.get()}),
+    )
 }
 
 pub(super) async fn fresh_audio(

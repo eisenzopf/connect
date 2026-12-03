@@ -32,6 +32,8 @@ const RECONNECT_CASE: &str =
     "successive_interruption::co_r025_fresh_connections_resume_audio_after_recorded_switch_restart";
 const SENDRECV_CASE: &str =
     "successive_interruption::co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown";
+const OBSERVER_CASE: &str =
+    "successive_interruption::co_r025_committed_outgoing_observer_on_active_and_fresh_connections";
 const RECORDED: &str = "applied-recorded-pending-completion";
 const PENDING: &str = "before-effect";
 const PUBLISHED: &str = "physical-cut-before-ledger";
@@ -40,6 +42,7 @@ const PUBLISHED: &str = "physical-cut-before-ledger";
 enum AfterRestart {
     ProbeOldConnections,
     Reconnect(sdk::Direction),
+    CommittedObserver,
 }
 
 pub(super) fn child_directory() -> Option<PathBuf> {
@@ -117,7 +120,7 @@ async fn run_worker(dir: PathBuf, point: &str, after_restart: AfterRestart) {
         "runtime_connections":h.successor.runtime_connection_ids(),
         "precut_projection":(point == RECORDED).then(|| applied::projection(&config.database,&h.next.from,&h.next.to)),
     });
-    if let AfterRestart::Reconnect(_) = after_restart {
+    if after_restart != AfterRestart::ProbeOldConnections {
         checkpoint["retained_client"] = json!(&h.fixture.retained);
         checkpoint["retained_pid"] = json!(&h.fixture.retained_pid);
     }
@@ -215,7 +218,7 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
     let dir = builder.tempdir().unwrap();
     let root = dir.path();
     let (model_recovery, writer) = model::Recovery::configure(point);
-    if let AfterRestart::Reconnect(_) = after_restart {
+    if after_restart != AfterRestart::ProbeOldConnections {
         assert_eq!(point, RECORDED);
         assert!(model_recovery == model::Recovery::SameBuild);
     }
@@ -231,6 +234,7 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
                 RECORDED if after_restart == AfterRestart::Reconnect(sdk::Direction::Sendrecv) => {
                     SENDRECV_CASE
                 }
+                RECORDED if after_restart == AfterRestart::CommittedObserver => OBSERVER_CASE,
                 RECORDED => RECORDED_CASE,
                 _ => panic!("unknown interruption phase {point}"),
             },
@@ -287,6 +291,12 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
         .await;
         receipt["reconnect"] = proof;
     }
+    if after_restart == AfterRestart::CommittedObserver {
+        receipt["committed_observer"] = reconnect_original::committed_observer(
+            root, &restarted, &config, &data, &ready, &receipt,
+        )
+        .await;
+    }
     restarted.shutdown().await.unwrap();
     // Count after listener and worker shutdown, including any queued replay.
     let publications = model::assert_no_second_switch(&data);
@@ -310,6 +320,10 @@ async fn supervise(point: &str, after_restart: AfterRestart) {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     match after_restart {
+        AfterRestart::CommittedObserver => {
+            println!("native-committed-observer-receipt {receipt}");
+            reconnect::observer::assert_policy(&receipt["committed_observer"]);
+        }
         AfterRestart::ProbeOldConnections => println!("successive-interruption-receipt {receipt}"),
         AfterRestart::Reconnect(sdk::Direction::Recvonly) => {
             println!("native-reconnect-receipt {receipt}")
@@ -358,4 +372,9 @@ async fn co_r025_fresh_connections_resume_audio_after_recorded_switch_restart() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn co_r025_outgoing_sendrecv_reconnect_while_handoff_unknown() {
     run(RECORDED, AfterRestart::Reconnect(sdk::Direction::Sendrecv)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r025_committed_outgoing_observer_on_active_and_fresh_connections() {
+    run(RECORDED, AfterRestart::CommittedObserver).await;
 }

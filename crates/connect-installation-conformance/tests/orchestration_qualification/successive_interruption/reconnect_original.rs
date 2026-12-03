@@ -7,6 +7,7 @@ async fn inspect(
     data: &Value,
     ready: &Value,
     recovered: &Value,
+    outgoing_membership: &Value,
 ) -> Value {
     let client: CanonicalClientConfig =
         serde_json::from_value(data["second_client"].clone()).unwrap();
@@ -66,7 +67,7 @@ async fn inspect(
     );
     let prior = &data["precut_projection"];
     assert_eq!(roles["incoming"], prior["incoming"]);
-    assert_eq!(roles["outgoing"], prior["outgoing"]);
+    assert_eq!(&roles["outgoing"], outgoing_membership);
     assert_eq!(roles["completed_handoff_events"], 0);
     let publications = model::assert_no_second_switch(data);
     json!({"logical_operation_id":original.operation_id,"record_id":record,"state":original.state,
@@ -99,7 +100,15 @@ pub(super) async fn exercise(
         input.expected_topology_revision.get(),
         data["input_revision"].as_u64().unwrap()
     );
-    let before = inspect(server, config, data, ready, recovered).await;
+    let before = inspect(
+        server,
+        config,
+        data,
+        ready,
+        recovered,
+        &data["precut_projection"]["outgoing"],
+    )
+    .await;
     // This crash captured the old group's physical demotion, while the durable
     // Session role used by ordinary fresh offers still belongs to a Participant.
     if outgoing_direction == sdk::Direction::Sendrecv {
@@ -116,7 +125,15 @@ pub(super) async fn exercise(
     let verify = async {
         let old = sender.probe(receiver, 3, false).await;
         assert_eq!(command.submit(input).await, data["second_reference"]);
-        let replayed = inspect(server, config, data, ready, recovered).await;
+        let replayed = inspect(
+            server,
+            config,
+            data,
+            ready,
+            recovered,
+            &data["precut_projection"]["outgoing"],
+        )
+        .await;
         assert_eq!(
             before, replayed,
             "signed replay changed the original while fresh audio was connected"
@@ -125,8 +142,49 @@ pub(super) async fn exercise(
     };
     let (media, while_connected) =
         reconnect::fresh_audio(root, server, data, outgoing_direction, verify).await;
-    let after = inspect(server, config, data, ready, recovered).await;
+    let after = inspect(
+        server,
+        config,
+        data,
+        ready,
+        recovered,
+        &data["precut_projection"]["outgoing"],
+    )
+    .await;
     assert_eq!(before, after, "fresh media changed the original");
     json!({"media":media, "original_before_reconnect":before, "while_connected":while_connected,
         "original_after_media":after})
+}
+
+pub(super) async fn committed_observer(
+    root: &Path,
+    server: &RunningCanonicalServer,
+    config: &CanonicalServerConfig,
+    data: &Value,
+    ready: &Value,
+    recovered: &Value,
+) -> Value {
+    let client: CanonicalClientConfig =
+        serde_json::from_value(data["second_client"].clone()).unwrap();
+    let command = recovery::original_command(data, &client);
+    let input = command.input().await;
+    assert_eq!(
+        input.expected_topology_revision.get(),
+        data["input_revision"].as_u64().unwrap()
+    );
+    let membership = &data["precut_projection"]["outgoing"];
+    assert_eq!(membership["role"], "participant");
+    let before = inspect(server, config, data, ready, recovered, membership).await;
+    let mut proof = reconnect::observer::exercise(root, server, config, data).await;
+    let committed = json!({"role":"observer","epoch":membership["epoch"]});
+    assert_eq!(command.submit(input).await, data["second_reference"]);
+    let after = inspect(server, config, data, ready, recovered, &committed).await;
+    // Only the independent Session update may change the observed current role.
+    // Replay must preserve every fact belonging to H2, including its one switch attempt.
+    let mut expected = before.clone();
+    expected["outgoing_membership"] = committed;
+    assert_eq!(after, expected);
+    proof["original_before"] = before;
+    proof["original_after_exact_replay"] = after;
+    proof
 }
