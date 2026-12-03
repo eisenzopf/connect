@@ -101,7 +101,7 @@ impl Service {
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationRecord> {
         #[cfg(feature = "test-support")]
-        if crate::canonical_handoff::handoff_trial(&command).is_some() {
+        if crate::canonical_handoff::session_observe(&command) {
             connect_store::native_handoff_pilot_for_test::mark("signed_ingress");
         }
         let store = self.store.clone();
