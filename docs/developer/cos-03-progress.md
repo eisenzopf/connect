@@ -1,6 +1,6 @@
 # COS-03 · Scoped control ownership and asynchronous effects
 
-**December 2, 2026 · COS-03 is in progress.** A stalled publication allowed a second, disjoint handoff to complete in the same Conversation. The control-reader change cleared the initial and refreshed scene SQL refusals. The next native run completed both Session cases, then Conversation/Observe reached `Unknown` after Store had begun the original attempt. The final writer and deadline fixes are under verification.
+**December 2, 2026 · COS-03 is component-ready.** Independent review accepted scoped ownership and bounded asynchronous effects on `3121332f`. All 64 Store checks, 37 Service checks and four native audio scenarios passed locally.
 
 [Review the proposed Rust runtime for 100,000 Sessions](connect-session-runtime-proposal.md) · [Open the local HTML version](connect-session-runtime-proposal.html). The proposal includes measured query work, latency targets, and the persistence boundary.
 
@@ -17,9 +17,9 @@
 
 | Entry | Result | What ran |
 | --- | --- | --- |
-| Native audio handoffs | On `4203f30e`, 2 completed, 1 reached Unknown, and 1 did not start. The preceding `3f5c06eb` completed all 4 in 129.77 s with repeated scene contention. | One local server fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. Each verifies the original single effect, receiver roles and decoded audio in both directions and after planning-grant expiry. |
-| Store controls | 59 of 59 passed on the control-reader revision `4203f30e` in 98.26 s. | Scope isolation, native custody, fresh and expired status, preflight refusal and recovery. The held-primary cases exercised original identification, context, principal, both scene reads and the prepared lease. They also exhausted the observer pool, cancelled the wait and revoked the original credential. |
-| Connect Service | 36 of 36 passed on `4203f30e` in 1.34 s. | Two installed Services, same- and different-Conversation handoffs, Session role availability, capacity, cancellation, preflight retry and original receipt custody. |
+| Native audio handoffs | 4 of 4 scenarios passed on `3121332f` in 118.81 s (one Rust test). On `4203f30e`, 2 completed, 1 reached Unknown, and 1 did not start. | One local server fixture runs Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. Each verifies the original single effect, receiver roles and decoded audio in both directions and after planning-grant expiry. |
+| Store controls | 64 of 64 passed on `3121332f` in 105.92 s, with zero ignored. | Scope isolation, native custody, fresh and expired status, preflight refusal and recovery. The held-primary cases exercised original identification, context, principal, both scene reads and the prepared lease. They also exhausted the observer pool, cancelled the wait and revoked the original credential. |
+| Connect Service | 37 of 37 passed on `3121332f` in 1.35 s, with zero ignored. | Two installed Services, same- and different-Conversation handoffs, Session role availability, capacity, cancellation, preflight retry and original receipt custody. |
 | File APIs | 4 of 4 passed on `4203f30e`. | Two Gate 4 authorization, resume and deletion cases, a Gate 6 single-use attachment link, and a signed UCTP/2 named Task with upload, replay and byte read. |
 
 ## How a handoff uses the database
@@ -44,6 +44,10 @@ Eight local Store handoffs on `4203f30e` used eight fresh databases. Each scope 
 | Prepare through completion | 3,880 / 3,968 / 3,968 / 4,056 | 31 / 36.5 / 36.5 / 42 | 8 BEGIN, 8 COMMIT |
 
 Prepare and Begin accounted for an average of 1,025.5 and 1,097 top-level reads respectively. The initial and refreshed scene reads averaged 457.5 each. The prepared capture and the pre-Begin capture averaged 623.5 each. SQLite additionally reported averages of 399.5 nested read statements and 40 nested writes. Counts include read-only common table expressions. Each fixture's counts matched its independent repetition. The full application may do other work around these calls. Measuring time from handoff request to decoded media requires the live path. [Mac Studio counts and method](../../../cos-02-reducer/.local/cos-03/sql-statement-census/summary.json) · [Statement counters by stage](../../../cos-02-reducer/.local/cos-03/sql-statement-census/verified.log)
+
+### Live handoff SQL census
+
+An instrumented native fixture paired the Store scene and lease code from `4203f30e` with the later Service clock correction. One Session/Observe handoff completed and issued 6,696 `SELECT` statements, 43 additional `WITH` statements and 33 writes in the traced Store callbacks. Session/Leave reached its recording-hook timeout after 8,414 `SELECT` statements, 46 `WITH` statements and nine writes. The two Conversation cases did not start. Independent status polling and background work were outside the counters. These two intervals describe an earlier mixed-source build and have different endpoints. [Sanitized SQL census and measurement scope](orchestration-readiness/session-runtime-live-sql-census.json)
 
 ## Held handoff proof
 
@@ -89,8 +93,23 @@ The control-reader repair in `4203f30e` uses query-only SQL observers for initia
 
 On `4203f30e`, Conversation/Observe advanced through planning and Store Begin. The journal recorded one effect, attempt 1 and submission generation 1. Reacquiring the writer for that exact attempt remained busy. The Store cutoff expired before the next Core compare-and-publish. The runtime still owned the unpublished cut, reported no Core failure, confirmed cleanup and recorded `Unknown` against the same IDs. The fixture stopped there. A diagnostic repeat on the same binary, with SQL timing enabled, passed all four cases in 121.35 s. The difference between the two observations makes the final writer sensitive to timing.
 
-The last recorded wait still had 1,052 ms on its monotonic deadline. The handoff code rounded both the wall clock and the remaining duration to whole seconds before adding them. A counter-test reproduced a one-second loss in the stored deadline. Adding the remaining time first and rounding the projected deadline once passed the same test, retained the original lease ceiling and preserved an already elapsed cutoff. The Store writer and route sealing checks are being verified separately. [Mac Studio handoff log](../../../cos-02-reducer/.local/cos-03/control-reader-native.log)
+The last recorded wait still had 1,052 ms on its monotonic deadline. The handoff code rounded both the wall clock and the remaining duration to whole seconds before adding them. A counter-test reproduced a one-second loss in the stored deadline. Adding the remaining time first and rounding the projected deadline once passed the same test, retained the original lease ceiling and preserved an already elapsed cutoff. The final candidate passed the Store writer and route sealing checks and the four native scenarios below. [Mac Studio handoff log](../../../cos-02-reducer/.local/cos-03/control-reader-native.log)
+
+## Scoped writer candidate
+
+On `3121332f`, ordinary handoff status uses a committed reader while its original effect is prepared or submitting and its lease remains current. The direct Store, HTTP-asserted and signed inputs returned the same effect and attempt while the primary Store mutex and an independent SQLite writer were both held. At lease expiry the stale reader received `authority-busy`. Fresh authority recovered the unsubmitted original as Failed or the started original as Unknown, with the same effect ID and attempt count.
+
+The first combined Store cohort passed 63 of 64. The failing control exceeded its existing 100 ms budget while the Started writer repeatedly reconstructed the current scene under the same authority. Reusing that scene within its validated snapshot passed the same control and all 64 in the cohort. The checks also cover immediate refusal under exclusive ephemeral SQL and sealing while incumbent media remains eligible. [Service suite](../../../cos-02-reducer/.local/cos-03/started-writer-candidate-service.log) · [Store cohort](../../../cos-02-reducer/.local/cos-03/started-scene-writer/integrated-consolidated.log) · [Status counterexample](../../../cos-02-reducer/.local/cos-03/postprepare-get-proof/baseline.log) · [Status and recovery controls](../../../cos-02-reducer/.local/cos-03/postprepare-get-proof/focused.log)
+
+The final Service run passed 37 focused tests. In one normal server run, Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave each completed the original handoff and delivered independently decoded native audio. After the planning reader expired, the expected receivers got 100 and 100, 81, 100 and 100, and 100 frames respectively from 100 sent per scenario. Session/Leave therefore passed its audio-flow threshold with 19 fewer frames received in this observation. The full run took 118.81 seconds. [Native handoff log](../../../cos-02-reducer/.local/cos-03/started-writer-candidate-native.log)
+
 
 ## Qualification scope
 
 These are local COS-03 component and integration checks. Signed event migration, complete SDK producer coverage, COS-T09 resource-pressure qualification, carrier throughput and the full Gate 6 matrix retain their own work packets and acceptance criteria.
+
+## Component review
+
+The reviewer verified that an unrelated handoff finished with the first publication and waiter held. Reintroducing lock retention made the second operation time out. Separate challenges exposed incorrect scope aliasing, premature capacity release and loss of an uncertain original. This concurrency proof used a controlled Service backend. All four signed native audio scenarios then verified actual role changes and decoded two-way audio on the final source. The coordinator independently verified the three final log digests.
+
+COS-03 covers the locally exercised scoped owner and executor. Deployment-scale pressure, the proposed Rust Session layout, broader adapter and video coverage, and full matrix qualification remain open. [Review the proposed Session runtime and operation walkthroughs](connect-session-runtime-proposal.html#statechart-review-and-worked-operations)

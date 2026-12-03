@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 20,
-  "status": "cos-03-in-progress",
+  "revision": 22,
+  "status": "cos-03-component-ready",
   "updated_at": "2026-12-02",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "b1121f8da8aa5c29fe70ec76237b4d04ec9c352946211f86fe58ee8413773fdc",
+  "html_sha256": "ceedadc3d11926ead513f5755b2030abf5d3a15b6fcfa44e0b618567cacac901",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -49,9 +49,9 @@
   },
   "progress": {
     "tasks": 10,
-    "implemented": 1,
+    "implemented": 2,
     "verified": 0,
-    "component_ready": 1
+    "component_ready": 2
   },
   "tasks": [
     {
@@ -114,7 +114,7 @@
       "owner": "/root/ephemeral_store",
       "reviewer": "/root/integration_audit",
       "title": "COS-03 · Install scoped control owners and asynchronous effect custody",
-      "status": "in-progress",
+      "status": "component-ready",
       "depends_on": [
         "COS-02"
       ],
@@ -131,7 +131,7 @@
       "evidence": [
         "docs/developer/cos-03-progress.md"
       ],
-      "review_status": "pending-implementation",
+      "review_status": "accepted-for-component-scope",
       "vision_requirements": [
         "Reserve immutable file generation and bounded bulk effect capacity; hashing/publication and storage work cannot monopolize decision/media workers"
       ]
@@ -7309,7 +7309,7 @@
       },
       {
         "task_id": "COS-03",
-        "stage": "challenge",
+        "stage": "review",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "depends_on": [
@@ -7335,8 +7335,24 @@
           "CO-R046",
           "CO-R057"
         ],
-        "milestone_evidence": [],
-        "review": null
+        "milestone_evidence": [
+          "docs/developer/cos-03-progress.md"
+        ],
+        "review": {
+          "decision": "accepted for scoped control owner and asynchronous effect component",
+          "reviewers": [
+            "/root/effects (independent final work-packet review and raw proof checks)",
+            "/root/proof (normal-entry observation and evidence review)",
+            "/root (source, causal challenges and independent log digests)"
+          ],
+          "reference": "docs/developer/cos-03-progress.md"
+        },
+        "execution_team": {
+          "scoped_ownership": "/root/scoped_owner",
+          "effect_custody": "/root/effects",
+          "independent_evidence": "/root/proof",
+          "coordinator": "/root"
+        }
       },
       {
         "task_id": "COS-04",
@@ -8039,7 +8055,7 @@
           "RA-F03",
           "RA-F07"
         ],
-        "stage": "challenge",
+        "stage": "review",
         "owner": "/root/ephemeral_store",
         "reviewer": "/root/integration_audit",
         "source_baseline": "4b3d6c51a14312d26dc0a6c22ec30a98039a51bf",
@@ -8565,6 +8581,54 @@
             "evidence_reference": "docs/developer/cos-03-progress.md#measured-store-statement-counts",
             "observed": "Store original lookup through completion averaged 5,255.5 top-level reads, 36.5 DML, 18 BEGIN and 18 COMMIT per handoff. Prepare through completion averaged 3,968 reads. Each scope and outgoing-role combination reproduced twice. Physical media, status polling, dispatch and setup are outside the count. Prepared statements are counted per execution and SQLite nested callbacks are separate. Summary SHA-256 f4690b1d4ef9c473ee3ceaac9c5a6281afd39439c9cc4897951f772033a5c08b.",
             "output_sha256": "bd4a643cfcee4b47fa3b5be21478dcce7e97cc619002888f98d9b29d69d9e114"
+          },
+          {
+            "id": "COS03-typed-handoff-status-red",
+            "outcome": "intended-failure",
+            "source_identity": "isolated Store fixture against 4203f30e897dce0af4b32fe0323f0427d69c6d38",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "With an unrelated SQLite writer and an unexpired prepared handoff, direct and signed operation.get both returned storage-unavailable. No physical cut was requested.",
+            "output_sha256": "024a8f3c2ac2e17e4e4851fb6da849b1008390bf718bf74d5858c451240ffa9b"
+          },
+          {
+            "id": "COS03-current-get-and-crossed-lease",
+            "outcome": "pass",
+            "source_identity": "isolated preintegration candidate for committed Store Get on 3121332f13099e20d60530764a5ace5fcc761593",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "Two local controls passed. Direct, HTTP-asserted and signed Get returned the original Prepared and Submitting effects while another writer and the primary mutex were held. At lease expiry a stale signed reader could not mutate. A fresh writer settled the original as Failed or Unknown according to whether submission had begun.",
+            "output_sha256": "8bd454422893326ba8216cd5c8680910cabdf6d360bf9099f198d5cc8874b7ef"
+          },
+          {
+            "id": "COS03-started-writer-initial-cohort",
+            "outcome": "unexpected-failure",
+            "source_identity": "working candidate before single-scene consolidation in 3121332f13099e20d60530764a5ace5fcc761593",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "63/64 Store controls passed. The original Started writer exceeded its 100 ms deadline while recomputing one authorized handoff scene under the same acquired scope.",
+            "output_sha256": "b878a224df1b70306dedc564702fc05187261fb2c266dba2d0e5ca3595600288"
+          },
+          {
+            "id": "COS03-started-writer-integrated-store",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal Cargo-linked macOS arm64 Store",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "64 passed, zero failed or ignored, in 105.92 s. Reusing one scene under the acquired scope cleared the 100 ms failure. The cohort also verified the original cut deadline, sealed route, status through occupied SQL and revocation/expiry.",
+            "output_sha256": "562fecd42db1e18913d1205a43917fa5b2b7810d179698c9870f6a814aed8122"
+          },
+          {
+            "id": "COS03-started-writer-integrated-service",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal macOS arm64 Cargo-linked Connect Service",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "37 local Service tests passed in 1.35 seconds, zero failures or ignored cases. Covered scoped handoffs in the same and different Conversations, quota across Services, original completion custody, preflight retry, Session projection availability and deadline rounding.",
+            "output_sha256": "b16e529246c1730c46c903f389802995cbdfbcb9b8f84bbf908d6235b840c8c9"
+          },
+          {
+            "id": "COS03-started-writer-integrated-native",
+            "outcome": "pass",
+            "source_identity": "product 3121332f13099e20d60530764a5ace5fcc761593, normal Cargo-linked macOS arm64 connect-server with test-support",
+            "evidence_reference": "docs/developer/cos-03-progress.md#scoped-writer-candidate",
+            "observed": "One local server test passed in 118.81 seconds. All four sequential native audio handoffs completed: Session/Observe, Session/Leave, Conversation/Observe and Conversation/Leave. After the original planning reader expired the expected receivers counted [100,100], [81], [100,100], and [100] audio frames from 100 sent per scenario. The fixture verified the original single effect and roles. One run, native audio only.",
+            "output_sha256": "6aa77772e0ab42d9cdc33412b42c04ccd5e6614dd013aa2999a7439d252ba399"
           }
         ],
         "causal_experiments": [
@@ -8659,8 +8723,16 @@
             "change": "Project wall time and remaining duration separately to whole seconds, retaining the same monotonic deadline and lease ceiling."
           }
         ],
-        "review": null,
-        "next_action": "Verify the final same-original writer, RTP sealing under SQL contention and corrected epoch projection locally. Then check all four native cases, including decoded audio and original receipt. Keep COS-T09 and the matrix separately qualified."
+        "review": {
+          "decision": "accepted for scoped control owner and asynchronous effect component",
+          "reviewers": [
+            "/root/effects (independent final work-packet review and raw proof checks)",
+            "/root/proof (normal-entry observation and evidence review)",
+            "/root (source, causal challenges and independent log digests)"
+          ],
+          "reference": "docs/developer/cos-03-progress.md"
+        },
+        "next_action": "Review the traced Rust Session runtime proposal before changing live authority or starting the next implementation slice. Deployment-wide COS-T09, adapter/video integration and the full matrix retain their own qualification and authorization."
       }
     ],
     "work_packet_fields": [
@@ -8708,5 +8780,5 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "COS-03 scoped control ownership, asynchronous effects and focused local verification. The full matrix requires separate owner approval.",
-  "implementation_status": "COS-03 in progress. Latest 4203f30e Store 59/59, Service 36/36 and public file API 4/4 passed. Native run cleared scene-read SQL contention, completed two Session cases and reached Unknown on the started Conversation/Observe attempt before publication. Repair and verification of the final writer and cutoff are in progress."
+  "implementation_status": "COS-03 component verified locally on 3121332f. Independent review accepted scoped ownership and bounded effects. All 64 Store checks, 37 Service checks and four native audio scenarios passed. The Rust runtime redesign is proposed for review."
 }
