@@ -31,6 +31,7 @@ struct RestartCase {
     state: tempfile::TempDir,
     epoch: String,
     credential: String,
+    first_owner_credential: String,
     command: TransitionCommand,
     record: String,
 }
@@ -434,6 +435,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         return Some(RestartCase {
             epoch: f.store.runtime_epoch().to_owned(),
             credential: f.keys[2].clone(),
+            first_owner_credential: f.keys[0].clone(),
             command: second,
             record: record.unwrap(),
             state: f._dir,
@@ -776,6 +778,30 @@ fn rust_session_owner_unpinned_original_is_read_only_across_boot_status_and_repl
         let get = OperationAction::Get {
             operation_id: c.command.operation_id.clone(),
         };
+        // H1's owner has a live credential and operation.get, but H2 belongs to a
+        // different signer. Its unsupported model must not disclose its existence.
+        assert!(store
+            .revalidate(&c.first_owner_credential)
+            .unwrap()
+            .scope
+            .operations
+            .iter()
+            .any(|op| op == "operation.get"));
+        let denied = store
+            .execute_operation_action(&c.first_owner_credential, get.clone())
+            .unwrap_err();
+        let absent = store
+            .execute_operation_action(
+                &c.first_owner_credential,
+                OperationAction::Get {
+                    operation_id: "absent-cross-model-original".into(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(denied.code, "forbidden");
+        assert_eq!(denied.code, absent.code);
+        assert_eq!(denied.to_string(), absent.to_string());
+        assert!(!denied.to_string().contains(UNSUPPORTED_ORCHESTRATION_MODEL));
         for original in [
             store.execute_operation_action(&c.credential, get).unwrap(),
             store
