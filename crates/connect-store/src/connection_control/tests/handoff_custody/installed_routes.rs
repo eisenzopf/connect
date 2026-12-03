@@ -383,3 +383,156 @@ fn busy_route_sealing_releases_writer_and_reuses_exact_started_handoff() {
     assert_eq!(record.effects[0].attempt, 1);
     assert_eq!(record.effects[0].state, EffectState::Submitting);
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn pilot_handoff_projection_matches_original_selected_routes_with_less_sql() {
+    use crate::native_handoff_pilot_for_test::{scope, PilotRun};
+    let _exclusive = crate::native_handoff_pilot_for_test::exclusive_unit_test();
+    let pilot = PilotRun::start();
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    f.store
+        .check_native_handoff_pilot_sql_tracing_for_test()
+        .unwrap();
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let read = f.store.native_handoff_attempt_read(&lease).unwrap();
+    let (attempt, cut) = f.store.begin_native_handoff(lease, read).unwrap();
+    let admission = attempt.admission();
+    let selected = || {
+        [
+            (1, None),
+            (2, None),
+            (1, Some(2)),
+            (2, Some(1)),
+            (0, Some(1)),
+            (0, Some(2)),
+        ]
+        .into_iter()
+        .map(|(target, source)| request(&sources, target, source))
+        .collect()
+    };
+
+    // One Started attempt, Writer, physical origin set, immutable DB state and
+    // route list. Hold the primary SQL connection throughout both selections.
+    // Building either set of permits cannot publish through Core.
+    let primary = f.store.connection().unwrap();
+    pilot.reset_after_calibration();
+    let baseline = scope("baseline_selected", || {
+        f.store
+            .stage_native_handoff_rtp_cut(&admission, &cut, selected())
+    })
+    .unwrap();
+    let candidate = scope("candidate_selected", || {
+        f.store
+            .stage_native_handoff_rtp_cut_pilot(&admission, &cut, selected())
+    })
+    .unwrap();
+
+    assert_eq!(candidate.len(), 6);
+    assert_eq!(candidate.len(), baseline.len());
+    for (proposed, original) in candidate.iter().zip(&baseline) {
+        let left = proposed.facts();
+        let right = original.facts();
+        assert_eq!(
+            left.target().runtime_connection_id,
+            right.target().runtime_connection_id
+        );
+        assert_eq!(left.target().presence_role, right.target().presence_role);
+        assert_eq!(left.target().offer, right.target().offer);
+        assert_eq!(
+            left.source()
+                .map(|s| (&s.runtime_connection_id, &s.presence_role)),
+            right
+                .source()
+                .map(|s| (&s.runtime_connection_id, &s.presence_role))
+        );
+        assert_eq!(left.expires_at(), right.expires_at());
+        assert_eq!(left.permits_subscriptions(), right.permits_subscriptions());
+    }
+    let report = pilot.report();
+    let baseline_sql = &report.scopes["baseline_selected"].sql;
+    let candidate_sql = &report.scopes["candidate_selected"].sql;
+    let decisions = &report.scopes["pilot_selected_route_decision"];
+    assert_eq!(decisions.calls, 6);
+    assert_eq!(decisions.sql.top_level(), 0);
+    assert_eq!(baseline_sql.dml, 0);
+    assert_eq!(candidate_sql.dml, 0);
+    assert!(candidate_sql.select > 0);
+    assert!(candidate_sql.select < baseline_sql.select);
+    assert!(candidate_sql.top_level() < baseline_sql.top_level());
+    eprintln!(
+        "Matched Session/Observe original route projection: physical_origins=3 edges=6 baseline_select={} candidate_select={} baseline_total={} candidate_total={} pure_edge_sql={}",
+        baseline_sql.select, candidate_sql.select, baseline_sql.top_level(), candidate_sql.top_level(), decisions.sql.top_level()
+    );
+    drop(primary);
+    drop(baseline);
+    let routes: Vec<_> = candidate.into_iter().map(|p| p.into_binding(())).collect();
+    drop(cut);
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    for (i, route) in routes.iter().enumerate() {
+        assert_eq!(
+            route.admit().is_ok(),
+            matches!(i, 0 | 4),
+            "revocation must invalidate exactly routes depending on endpoint 2"
+        );
+    }
+}
+
+#[test]
+fn pilot_handoff_projection_denies_unselected_senders_formats_and_foreign_original() {
+    #[cfg(feature = "test-support")]
+    let _exclusive = crate::native_handoff_pilot_for_test::exclusive_unit_test();
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let read = f.store.native_handoff_attempt_read(&lease).unwrap();
+    let (attempt, mut cut) = f.store.begin_native_handoff(lease, read).unwrap();
+    let admission = attempt.admission();
+    let mut wrong_format = request(&sources, 1, Some(2));
+    wrong_format.footprint.target =
+        BTreeSet::from([EstablishedRtpFormat::new("audio", "unnegotiated").unwrap()]);
+    for denied in [
+        vec![request(&sources, 0, None)],
+        vec![request(&sources, 1, Some(0))],
+        vec![wrong_format],
+        vec![request(&sources, 0, Some(1)), request(&sources, 0, Some(1))],
+    ] {
+        assert_eq!(
+            f.store
+                .stage_native_handoff_rtp_cut_pilot(&admission, &cut, denied)
+                .err()
+                .unwrap()
+                .code,
+            "forbidden"
+        );
+    }
+    let (other, foreign_sources, foreign_origin) = fixture(OutgoingDisposition::Observe);
+    let other_lease = prepare(
+        &other,
+        &foreign_sources,
+        &foreign_origin,
+        OutgoingDisposition::Observe,
+    );
+    let foreign = begin(&other, other_lease);
+    assert!(f
+        .store
+        .stage_native_handoff_rtp_cut_pilot(
+            &foreign.admission(),
+            &cut,
+            vec![request(&sources, 1, None)]
+        )
+        .is_err());
+    // Use the real contraction used on the publication clock. Even though
+    // the original writer is still held, an expired cut can never issue permits.
+    assert!(cut.limit(crate::now()).is_err());
+    assert_eq!(
+        f.store
+            .stage_native_handoff_rtp_cut_pilot(&admission, &cut, vec![request(&sources, 1, None)])
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
+}

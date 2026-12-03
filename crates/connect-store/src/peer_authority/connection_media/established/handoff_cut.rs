@@ -132,6 +132,16 @@ impl HandoffSeal {
         i64,
         handoff_lifetime::Current,
     )> {
+        self.require_origin_owner(origin, owner)?;
+        let settled = self.settled_for_original(store, c)?;
+        self.physical_in_original(store, c, origin, settled)
+    }
+
+    fn require_origin_owner(
+        &self,
+        origin: &NativeMediaOrigin,
+        owner: &Arc<InstallationOwnership>,
+    ) -> Result<()> {
         if !self
             .owner
             .upgrade()
@@ -139,7 +149,10 @@ impl HandoffSeal {
         {
             return Err(Error::forbidden());
         }
-        check_original_runtime(origin, owner)?;
+        check_original_runtime(origin, owner)
+    }
+
+    fn settled_for_original(&self, store: &Store, c: &Connection) -> Result<bool> {
         let settled: Option<bool> = c
             .query_row(
                 "SELECT o.result_json IS NOT NULL FROM native_handoffs n
@@ -165,6 +178,21 @@ impl HandoffSeal {
             )
             .optional()
             .map_err(|_| Error::storage())?;
+        settled.ok_or_else(Error::forbidden)
+    }
+
+    fn physical_in_original(
+        &self,
+        store: &Store,
+        c: &Connection,
+        origin: &NativeMediaOrigin,
+        settled: bool,
+    ) -> Result<(
+        PeerConnectionProjection,
+        Vec<AuthorityScope>,
+        i64,
+        handoff_lifetime::Current,
+    )> {
         let life = handoff_lifetime::validate_physical(
             store,
             c,
@@ -174,7 +202,7 @@ impl HandoffSeal {
             &self.plan,
             &self.selection,
             &self.plan["handoff"]["incoming_role"],
-            settled.ok_or_else(Error::forbidden)?,
+            settled,
             true,
         )?;
         let (view, mut scopes, expiry) = returns::handoff_facts(store, c, origin)?;
@@ -250,6 +278,9 @@ impl HandoffSeal {
     }
 }
 
+mod route_projection;
+use route_projection::HandoffRouteProjection;
+
 impl Store {
     /// The held original Started scene authorizes staging only. Service must
     /// keep every result invisible until this original Core handoff publishes.
@@ -258,6 +289,29 @@ impl Store {
         attempt: &crate::NativeHandoffAdmission,
         read: &crate::NativeHandoffRead,
         requests: Vec<NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
+        self.stage_handoff_routes(attempt, read, requests, false)
+    }
+
+    /// Local pilot for a Session-scoped observer transfer. Use the same Started
+    /// Writer and original route admission while projecting each selected peer
+    /// once in a single committed snapshot.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stage_native_handoff_rtp_cut_pilot(
+        &self,
+        attempt: &crate::NativeHandoffAdmission,
+        read: &crate::NativeHandoffRead,
+        requests: Vec<NativeEstablishedRouteRequest>,
+    ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
+        self.stage_handoff_routes(attempt, read, requests, true)
+    }
+
+    fn stage_handoff_routes(
+        &self,
+        attempt: &crate::NativeHandoffAdmission,
+        read: &crate::NativeHandoffRead,
+        requests: Vec<NativeEstablishedRouteRequest>,
+        use_projection: bool,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         if !read.current()
             || read.context().operation_record_id != attempt.record_id()
@@ -270,6 +324,13 @@ impl Store {
         let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
         let c = reader.transaction().map_err(|_| Error::storage())?;
         let handoff = Arc::new(attempt.installed_seal(self, &c)?);
+        let projection = if use_projection {
+            Some(HandoffRouteProjection::capture(
+                self, &c, &handoff, &requests,
+            )?)
+        } else {
+            None
+        };
         let mut seen = BTreeSet::new();
         let permits = requests
             .into_iter()
@@ -291,7 +352,20 @@ impl Store {
                 {
                     return Err(Error::forbidden());
                 }
-                let facts = handoff.checked_route(self, &c, target, source, &held.owner)?;
+                let facts = match &projection {
+                    Some(projection) => {
+                        let decide = || projection.checked_route(target, source, &held.owner);
+                        #[cfg(feature = "test-support")]
+                        let result = crate::native_handoff_pilot_for_test::scope(
+                            "pilot_selected_route_decision",
+                            decide,
+                        );
+                        #[cfg(not(feature = "test-support"))]
+                        let result = decide();
+                        result?
+                    }
+                    None => handoff.checked_route(self, &c, target, source, &held.owner)?,
+                };
                 if !self.authority_covers(held.interval(), &facts.scopes)
                     || facts.target.runtime_connection_id != held.target().runtime_connection_id
                     || facts.source.as_ref().map(|v| &v.runtime_connection_id)

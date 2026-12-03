@@ -162,6 +162,9 @@ pub(super) fn apply_recovery(
     workers::invalidate(c, &row.record.record_id)
 }
 pub struct NativeHandoffLease {
+    // Original-bound scope names only. They grant no authority and hold no
+    // readers. The final Writer must cover the fresh, complete Session scene.
+    pilot_writer_scopes: Option<Arc<[crate::AuthorityScope]>>,
     selection: NativeHandoffSelection,
     attempt: String,
     effect: String,
@@ -220,8 +223,13 @@ impl NativeHandoffApplied {
     }
 }
 impl NativeHandoffLease {
+    pub fn has_prepared_writer_scopes(&self) -> bool {
+        self.pilot_writer_scopes.is_some()
+    }
+
     fn preparation_copy(&self) -> Self {
         Self {
+            pilot_writer_scopes: self.pilot_writer_scopes.clone(),
             selection: self.selection.clone(),
             attempt: self.attempt.clone(),
             effect: self.effect.clone(),
@@ -246,6 +254,11 @@ impl NativeHandoffLease {
     }
 }
 impl NativeHandoffAdmission {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_prepared_writer_scopes(&self) -> bool {
+        self.lease.has_prepared_writer_scopes()
+    }
+
     pub(crate) fn require_unpublished(&self, store: &Store, c: &Connection) -> Result<()> {
         let lease = &self.lease;
         let row = bound(c, store, lease)?;
@@ -296,15 +309,7 @@ impl NativeHandoffAttempt {
         let lease = &self.lease;
         NativeHandoffAdmission {
             original_until: self.original_until,
-            lease: Arc::new(NativeHandoffLease {
-                selection: lease.selection.clone(),
-                attempt: lease.attempt.clone(),
-                effect: lease.effect.clone(),
-                plan: lease.plan.clone(),
-                selection_json: lease.selection_json.clone(),
-                hash: lease.hash.clone(),
-                expires_at: lease.expires_at,
-            }),
+            lease: Arc::new(lease.preparation_copy()),
         }
     }
 
@@ -631,6 +636,29 @@ impl Store {
         read: NativeHandoffRead,
         plan: serde_json::Value,
     ) -> Result<Option<NativeHandoffLease>> {
+        self.prepare_native_handoff_in(read, plan, false)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn prepare_native_handoff_pilot(
+        &self,
+        read: NativeHandoffRead,
+        plan: serde_json::Value,
+    ) -> Result<Option<NativeHandoffLease>> {
+        if read.context().role_scope != RoleScope::Session
+            || read.context().outgoing != OutgoingDisposition::Observe
+        {
+            return Err(Error::forbidden());
+        }
+        self.prepare_native_handoff_in(read, plan, true)
+    }
+
+    fn prepare_native_handoff_in(
+        &self,
+        read: NativeHandoffRead,
+        plan: serde_json::Value,
+        retain_writer_scopes: bool,
+    ) -> Result<Option<NativeHandoffLease>> {
         let selection = read.into_selection()?;
         {
             let c = self.connection()?;
@@ -652,16 +680,18 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
+        let scopes = selection.scopes(self, &tx, true)?;
+        if !self.authority_covers(&held, &scopes) {
             return Err(Error::forbidden());
         }
+        let pilot_writer_scopes = retain_writer_scopes.then(|| Arc::from(scopes));
         let origin = &selection.origin;
         let row = rows::by_record(&tx, &origin.record)?;
         if let Some((attempt,effect,old_plan,old_selection,old_hash,started,runtime,credential,expires))=tx.query_row("SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",[&origin.record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?))).optional().map_err(|_|Error::storage())? {
             if old_plan!=encoded || old_selection!=selected || old_hash!=hash || credential!=origin.credential{return Err(conflict());}
             if runtime!=self.runtime_epoch() || started || row.record.state!=OperationState::Preparing || expires<=crate::now(){return Ok(None);}
             tx.commit().map_err(|_|Error::storage())?;
-            return Ok(Some(NativeHandoffLease{selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
+            return Ok(Some(NativeHandoffLease{pilot_writer_scopes,selection,attempt,effect,plan:encoded,selection_json:selected,hash,expires_at:expires}));
         }
         if row.record.state != OperationState::Accepted
             || !row.record.effects.is_empty()
@@ -681,6 +711,7 @@ impl Store {
         touch(&tx, &origin.record, self)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(Some(NativeHandoffLease {
+            pilot_writer_scopes,
             selection,
             attempt,
             effect,
@@ -763,6 +794,29 @@ impl Store {
         wait.check()?;
         self.begin_native_handoff_in(lease.preparation_copy(), read, Some(&wait), issue_begin)
     }
+    /// The original preparation supplies only an acquisition hint. Commit
+    /// revalidates the current signed request, scene and exact purpose under
+    /// the newly acquired Writer before issuing the unique durable attempt.
+    pub fn try_begin_prepared_native_handoff_pilot(
+        &self,
+        lease: &NativeHandoffLease,
+        original_until: i64,
+        wait: &crate::AuthorityWait,
+        issue_begin: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
+        let until = original_until.min(lease.expires_at());
+        if until <= crate::now() || lease.pilot_writer_scopes.is_none() {
+            return Err(Error::forbidden());
+        }
+        wait.check()?;
+        self.begin_selected_native_handoff(
+            lease.preparation_copy(),
+            lease.selection.clone(),
+            until,
+            Some(wait),
+            issue_begin,
+        )
+    }
     fn begin_native_handoff_in(
         &self,
         lease: NativeHandoffLease,
@@ -782,6 +836,17 @@ impl Store {
         // started/submitting closes ordinary packet authority until attribution.
         // Drop EVERY old planning reader before acquiring the actual cut Writer.
         let selection = read.into_selection()?;
+        self.begin_selected_native_handoff(lease, selection, cutoff, control_wait, issue_begin)
+    }
+
+    fn begin_selected_native_handoff(
+        &self,
+        lease: NativeHandoffLease,
+        selection: NativeHandoffSelection,
+        cutoff: i64,
+        control_wait: Option<&crate::AuthorityWait>,
+        issue_begin: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         let remaining = std::time::Duration::from_secs((cutoff - crate::now()).max(0) as u64);
         let default_wait =
             crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).bounded(remaining);
@@ -790,9 +855,16 @@ impl Store {
             // planning read was already consumed; no Writer exists while SQL
             // readiness waits. Actual authority acquisition itself is try-only.
             let c = self.try_connection_with_wait(wait)?;
-            let scopes = selection.scopes(self, &c, true)?;
+            let fresh;
+            let scopes = match lease.pilot_writer_scopes.as_deref() {
+                Some(prepared) => prepared,
+                None => {
+                    fresh = selection.scopes(self, &c, true)?;
+                    &fresh
+                }
+            };
             wait.check()?;
-            let held = match self.try_acquire_authority(&scopes) {
+            let held = match self.try_acquire_authority(scopes) {
                 Ok(held) => held,
                 Err(error) if error.code == "authority-busy" => return Ok(None),
                 Err(error) => return Err(error),
@@ -824,14 +896,15 @@ impl Store {
             Err(_) => return Err(Error::storage()),
         };
         let row = bound(&tx, self, &lease)?;
-        if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
-            return Err(Error::forbidden());
-        }
-        lease.selection.validate_plan(self, &tx, &lease.plan()?)?;
-        // Derive the exact fresh purpose view before its own pending boundary
-        // becomes visible. The same Writer pins it through the bounded Core cut;
-        // no adapter preparation or transport negotiation runs in that cut.
-        let mut read = self.native_handoff_read_with_authority(&tx, selection, held.clone())?;
+        let mut read = if lease.pilot_writer_scopes.is_some() {
+            self.fresh_handoff_cut_view(&tx, selection, held, None, &lease.plan()?)?
+        } else {
+            if !self.authority_covers(&held, &selection.scopes(self, &tx, true)?) {
+                return Err(Error::forbidden());
+            }
+            lease.selection.validate_plan(self, &tx, &lease.plan()?)?;
+            self.native_handoff_read_with_authority(&tx, selection, held)?
+        };
         read.limit(cutoff)?;
         if row.record.state != OperationState::Preparing {
             return Err(conflict());

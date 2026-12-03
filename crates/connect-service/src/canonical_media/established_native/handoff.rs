@@ -95,6 +95,13 @@ impl SelectedHandoffRoutes {
         attempt: &connect_store::NativeHandoffAdmission,
         read: &connect_store::NativeHandoffRead,
     ) -> connect_protocol::Result<SealedHandoffRoutes> {
+        #[cfg(feature = "test-support")]
+        let permits = if attempt.has_prepared_writer_scopes() {
+            store.stage_native_handoff_rtp_cut_pilot(attempt, read, self.requests)?
+        } else {
+            store.stage_native_handoff_rtp_cut(attempt, read, self.requests)?
+        };
+        #[cfg(not(feature = "test-support"))]
         let permits = store.stage_native_handoff_rtp_cut(attempt, read, self.requests)?;
         if self.grouped.len() != permits.len() {
             return Err(connect_protocol::Error::storage());

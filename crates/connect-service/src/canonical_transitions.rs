@@ -100,6 +100,10 @@ impl Service {
         command: TransitionCommand,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationRecord> {
+        #[cfg(feature = "test-support")]
+        if crate::canonical_handoff::pilot_command(&command) {
+            connect_store::native_handoff_pilot_for_test::mark("signed_ingress");
+        }
         let store = self.store.clone();
         let initialize_accepted = self.canonical_runtime.get().is_some_and(|r| {
             r.consultation_initializer.get().is_some()

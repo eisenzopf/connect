@@ -644,7 +644,20 @@ impl Store {
         attempt: &crate::NativeHandoffAdmission,
         plan: &serde_json::Value,
     ) -> Result<NativeHandoffRead> {
-        let scene = resolve_in(self, tx, &selection, Some(attempt))?;
+        self.fresh_handoff_cut_view(tx, selection, held, Some(attempt), plan)
+    }
+
+    /// Derive authority coverage, the validated plan and the usable route
+    /// projection from one scene in the same transaction under a real Writer.
+    pub(crate) fn fresh_handoff_cut_view(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        selection: NativeHandoffSelection,
+        held: Arc<crate::AuthorityGuardSet>,
+        attempt: Option<&crate::NativeHandoffAdmission>,
+        plan: &serde_json::Value,
+    ) -> Result<NativeHandoffRead> {
+        let scene = resolve_in(self, tx, &selection, attempt)?;
         let (context, views, scopes, _) = &scene;
         let required = selection.authority_scopes(self, tx, scopes.clone(), true)?;
         if !self.authority_covers(&held, &required) {

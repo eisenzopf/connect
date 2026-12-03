@@ -25,6 +25,41 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+#[cfg(feature = "test-support")]
+pub(crate) fn pilot_command(command: &TransitionCommand) -> bool {
+    use connect_protocol::transitions::{RoleScope, TransitionIntent};
+    matches!(
+        &command.intent,
+        TransitionIntent::Handoff {
+            role_scope: RoleScope::Session,
+            outgoing: OutgoingDisposition::Observe,
+            ..
+        }
+    ) && std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+}
+
+fn pilot_mark(_name: &'static str) {
+    #[cfg(feature = "test-support")]
+    connect_store::native_handoff_pilot_for_test::mark(_name);
+}
+
+fn pilot_scope<T>(_name: &'static str, body: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "test-support")]
+    {
+        connect_store::native_handoff_pilot_for_test::scope(_name, body)
+    }
+    #[cfg(not(feature = "test-support"))]
+    body()
+}
+
+async fn handoff_store_call<T: Send + 'static>(
+    stage: &'static str,
+    body: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    store_call(move || pilot_scope(stage, body)).await
+}
+
 pub(crate) struct AppliedHandoff {
     result_capacity: crate::orchestration_owner::effects::HandoffReceipt,
     receipt: Arc<connect_store::NativeHandoffApplied>,
@@ -221,7 +256,7 @@ impl Runtime {
                 let key = credential.clone();
                 let operation_id = command.operation_id.clone();
                 let record = record.clone();
-                store_call(move || {
+                handoff_store_call("preflight_recovery", move || {
                     let actual = store.execute_operation_action(&key, OperationAction::Get { operation_id })?;
                     Ok(actual.record_id == record && actual.state == OperationState::Accepted
                         && actual.effects.is_empty() && !actual.cancel_requested)
@@ -243,7 +278,7 @@ impl Runtime {
                         let credential = credential.clone();
                         let command = command.clone();
                         let code = error.code.clone();
-                        store_call(move || {
+                        handoff_store_call("preflight_refusal", move || {
                             store.fail_native_handoff_preflight(&credential, command, &code)
                         })
                     })
@@ -386,6 +421,10 @@ impl Runtime {
             }
             .map_err(plan_error),
         )?;
+        // Successful Core planning has matched real duplex evidence to the
+        // signed original and physical generation. A pre-warmed peer can
+        // already have that evidence when its command first reaches ingress.
+        pilot_mark("command_ready");
         // Re-read the same original selection after grant-free Core planning.
         // A changed role, preparation mode, actor or operation invalidates this plan.
         let principal = canonical_principal(&preflight_read(
@@ -444,7 +483,7 @@ impl Runtime {
             let wait = wait.clone();
             let c = command.clone();
             let record = record.clone();
-            store_call(move || {
+            handoff_store_call("origin_context", move || {
                 let origin = preflight_read(
                     &record,
                     "original-identity",
@@ -505,7 +544,7 @@ impl Runtime {
                 "plan-and-role",
                 snapshot_after_read(
                     &role_projection,
-                    store_call(move || {
+                    handoff_store_call("plan_scene", move || {
                         let _pin = pin;
                         runtime.read_handoff_plan(
                             &origin,
@@ -552,8 +591,14 @@ impl Runtime {
         }
         if tokio::time::Instant::now() >= until { return Err(preflight_timeout()); }
         let pin = permit.worker_pin();
-        let Some(lease) = store_call(move || {
+        #[cfg(feature = "test-support")]
+        let pilot = pilot_command(&command);
+        let Some(lease) = handoff_store_call("reserve_original", move || {
             let _pin = pin;
+            #[cfg(feature = "test-support")]
+            if pilot {
+                return store.prepare_native_handoff_pilot(read, intent);
+            }
             store.prepare_native_handoff(read, intent)
         }).await?
         else {
@@ -637,12 +682,22 @@ impl Runtime {
         capacity: crate::orchestration_owner::effects::HandoffReceipt,
         attempt: Arc<connect_store::NativeHandoffAttempt>,
     ) -> Result<()> {
-        capacity.settle(attempt.attempt_binding(), retry_metadata(&self.stop, || {
-            let store = self.media.store.clone();
-            let attempt = attempt.clone();
-            store_call(move || store.record_native_handoff_uncertain(&attempt))
-        })).await?;
-        Err(Error::new("reconciliation-required", "Native handoff attempt is uncertain"))
+        capacity
+            .settle(
+                attempt.attempt_binding(),
+                retry_metadata(&self.stop, || {
+                    let store = self.media.store.clone();
+                    let attempt = attempt.clone();
+                    handoff_store_call("settle_uncertain", move || {
+                        store.record_native_handoff_uncertain(&attempt)
+                    })
+                }),
+            )
+            .await?;
+        Err(Error::new(
+            "reconciliation-required",
+            "Native handoff attempt is uncertain",
+        ))
     }
 
     async fn settle_handoff(
@@ -657,13 +712,17 @@ impl Runtime {
         retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();
-            store_call(move || store.record_native_handoff_applied(&r))
+            handoff_store_call("settle_applied", move || {
+                store.record_native_handoff_applied(&r)
+            })
         })
         .await?;
         let complete = retry_metadata(&self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();
-            store_call(move || store.complete_native_handoff(&r))
+            handoff_store_call("settle_completed", move || {
+                store.complete_native_handoff(&r)
+            })
         })
         .await?;
         if complete.is_none() {
@@ -672,6 +731,7 @@ impl Runtime {
                 "Known handoff awaits current role projection",
             ));
         }
+        pilot_mark("durable_receipt");
         let handle = self
             .handoffs
             .lock()

@@ -9,7 +9,7 @@ publish = false
 
 [features]
 memory-diagnostics = ["test-support"]
-test-support = []
+test-support = ["rusqlite/trace"]
 
 [dependencies]
 arc-swap.workspace = true

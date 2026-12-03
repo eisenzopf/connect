@@ -29,6 +29,22 @@ enum Owner<T> {
     Node(super::super::sdk_controls::NodeMovementProbe),
 }
 pub(super) struct HandoffProbe(Owner<sdk::HandoffResult>);
+impl HandoffProbe {
+    pub(super) async fn wait_for_pilot_completion(&self) -> String {
+        let Owner::Internal { operation, .. } = &self.0 else {
+            panic!("the pilot requires the public native Rust SDK");
+        };
+        operation
+            .wait(options())
+            .await
+            .unwrap()
+            .snapshot
+            .record_id
+            .unwrap()
+            .as_str()
+            .to_owned()
+    }
+}
 pub(super) struct ReplacementProbe {
     owner: Owner<sdk::MoveResult>,
     pub baseline: (usize, usize, usize),
@@ -38,6 +54,7 @@ pub(super) async fn handoff(
     command: &TransitionCommand,
     token: &str,
     group: &Group,
+    mut pilot_event: impl FnMut(&'static str),
 ) -> HandoffProbe {
     let config = super::super::sdk_controls::controller_config(f, token, 911);
     if super::super::sdk_controls::NodeMovementProbe::enabled() {
@@ -103,10 +120,12 @@ pub(super) async fn handoff(
         Some(json!(group.record))
     );
     opts.extensions = Some(ext);
+    pilot_event("sdk_submit");
     let operation = session(&client, command)
         .handoff(input, opts)
         .await
         .unwrap();
+    pilot_event("sdk_reply");
     HandoffProbe(Owner::Internal {
         client,
         operation,
@@ -156,7 +175,9 @@ pub(super) async fn handoff_completed(
             return;
         }
     };
-    let value = operation.wait(options()).await.unwrap().value;
+    let completion = operation.wait(options()).await.unwrap();
+    let original_record = completion.snapshot.record_id.expect("handoff receipt ID");
+    let value = completion.value;
     assert_eq!(
         value.topology.topology_revision.get(),
         recorded["session_revision"].as_u64().unwrap()
@@ -199,15 +220,17 @@ pub(super) async fn handoff_completed(
             fresh.operation_kinds().session_handoff,
         )
         .unwrap();
+    let recovered = restored.wait(options()).await.unwrap();
     assert_eq!(
-        restored
-            .wait(options())
-            .await
-            .unwrap()
-            .value
-            .topology
-            .topology_revision
-            .get(),
+        recovered.snapshot.key.operation_id.as_str(),
+        command.operation_id
+    );
+    assert_eq!(
+        recovered.snapshot.record_id.as_ref(),
+        Some(&original_record)
+    );
+    assert_eq!(
+        recovered.value.topology.topology_revision.get(),
         value.topology.topology_revision.get()
     );
     fresh.close(options()).await.unwrap();

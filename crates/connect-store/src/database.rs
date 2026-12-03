@@ -49,6 +49,8 @@ impl Database {
             ),
         }
         .map_err(|_| Error::storage())?;
+        #[cfg(feature = "test-support")]
+        let connection = crate::native_handoff_pilot_for_test::attach(connection, read_only)?;
         if self.is_memory() {
             connection
                 .execute_batch("PRAGMA temp_store=MEMORY")

@@ -3,7 +3,7 @@ use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram,
 
 // Independent G.711 decoder: do not count upstream packet parsing alone as
 // decoded output. Both signs of the injected square wave must survive mixing.
-fn decode_ulaw(byte: u8) -> i32 {
+pub(crate) fn decode_ulaw(byte: u8) -> i32 {
     let value = !byte;
     let magnitude = (((value & 15) as i32 * 8 + 132) << ((value >> 4) & 7)) - 132;
     if value & 128 != 0 {

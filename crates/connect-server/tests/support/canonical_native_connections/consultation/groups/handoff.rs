@@ -3,6 +3,9 @@ use super::*;
 use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
 #[path = "browser_recovery.rs"]
 mod browser_recovery;
+#[path = "pilot_audio.rs"]
+mod pilot_audio;
+use connect_store::native_handoff_pilot_for_test::{mark, PilotRun};
 
 pub(in crate::canonical_native_connections::consultation) fn backup_handoff_state(
     source: &rusqlite::Connection,
@@ -241,6 +244,101 @@ async fn handoff_case_with_control(
     host: Option<&crate::canonical_agent_rehearsal::Settings>,
     transport_recovery: bool,
     browser_kind: Option<&'static str>,
+) {
+    handoff_case_with_pilot(
+        disposition,
+        role_scope,
+        initial_activation,
+        sdk_algorithm,
+        mcp,
+        host,
+        transport_recovery,
+        browser_kind,
+        None,
+    )
+    .await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+#[ignore = "single local signed native Session runtime pilot"]
+async fn signed_native_session_observe_runtime_pilot() {
+    assert_eq!(
+        std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_PILOT").as_deref(),
+        Ok("1")
+    );
+    assert!(!crate::external_sdk_consumer::enabled());
+    assert!(!super::super::sdk_controls::NodeMovementProbe::enabled());
+    use futures_util::FutureExt;
+    let pilot = PilotRun::start();
+    let outcome = std::panic::AssertUnwindSafe(handoff_case_with_pilot(
+        OutgoingDisposition::Observe,
+        RoleScope::Session,
+        false,
+        Some("EdDSA"),
+        false,
+        None,
+        false,
+        None,
+        Some(&pilot),
+    ))
+    .catch_unwind()
+    .await;
+    let report = pilot.report();
+    eprintln!(
+        "native-handoff-pilot-control {}",
+        serde_json::to_string(&report).unwrap()
+    );
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(
+        report.calibrated,
+        "SQL statement trace must pass its positive control"
+    );
+    for name in ["pilot_selected_route_decision", "physical_cut"] {
+        let scope = report
+            .scopes
+            .get(name)
+            .expect("pilot selection and physical cut must execute");
+        assert!(
+            scope.calls > 0 && scope.unwound == 0,
+            "{name} did not execute normally"
+        );
+        assert_eq!(scope.sql.statements, 0, "{name} executed SQL");
+    }
+    assert!(
+        report
+            .marks
+            .get("command_ready")
+            .is_some_and(|mark| mark.hits > 0),
+        "the original needs a current readiness witness; retries may reobserve it"
+    );
+    for witness in [
+        "sdk_submit",
+        "sdk_reply",
+        "sdk_terminal",
+        "physical_published",
+        "fresh_sdk_recovered",
+    ] {
+        assert_eq!(
+            report.marks.get(witness).map(|mark| mark.hits),
+            Some(1),
+            "missing or repeated witness {witness}"
+        );
+    }
+}
+
+async fn handoff_case_with_pilot(
+    disposition: OutgoingDisposition,
+    role_scope: RoleScope,
+    initial_activation: bool,
+    sdk_algorithm: Option<&'static str>,
+    mcp: bool,
+    host: Option<&crate::canonical_agent_rehearsal::Settings>,
+    transport_recovery: bool,
+    browser_kind: Option<&'static str>,
+    pilot: Option<&PilotRun>,
 ) {
     assert!(!transport_recovery || (mcp && host.is_none()));
     assert!(
@@ -803,6 +901,12 @@ async fn handoff_case_with_control(
         };
     #[cfg(not(feature = "test-support"))]
     let held_record: Option<OperationRecord> = None;
+    if pilot.is_some() {
+        f.server
+            .store
+            .check_native_handoff_pilot_sql_tracing_for_test()
+            .unwrap();
+    }
     let (sdk_probe, mcp_probe, record) = if let Some(record) = held_record {
         (None, None, record)
     } else {
@@ -817,20 +921,48 @@ async fn handoff_case_with_control(
                 None
             };
             let sdk_probe = if sdk_algorithm.is_some() && !mcp {
-                Some(super::sdk_movements::handoff(&f, &command, &key.token, &group).await)
+                let record_event = |event| {
+                    if let Some(pilot) = pilot {
+                        if event == "sdk_submit" {
+                            pilot.reset_after_calibration();
+                        }
+                        mark(event);
+                    }
+                };
+                Some(
+                    super::sdk_movements::handoff(&f, &command, &key.token, &group, record_event)
+                        .await,
+                )
             } else if !mcp {
                 controller.transition(command.clone()).await.unwrap();
                 None
             } else {
                 None
             };
-            let record = wait_state(&f, &key.id, &command.operation_id, true).await;
+            let record = if pilot.is_some() {
+                let signed_record = sdk_probe
+                    .as_ref()
+                    .unwrap()
+                    .wait_for_pilot_completion()
+                    .await;
+                mark("sdk_terminal");
+                // A single independent observer checks the durable witness after
+                // the real signed SDK wait. It never drives pilot completion.
+                let record = status(&f, &key.id, &command.operation_id).await;
+                assert_eq!(record.record_id, signed_record);
+                assert_eq!(record.state, OperationState::Completed);
+                record
+            } else {
+                wait_state(&f, &key.id, &command.operation_id, true).await
+            };
             (sdk_probe, mcp_probe, record)
         };
         if initial_activation {
             // This separate contract intentionally proves historical observed flow
             // without sending another packet before public activation.
             control.await
+        } else if let Some(pilot) = pilot {
+            pilot_audio::observe(pilot, &mut peers, control).await
         } else {
             with_live_media(
                 &mut peers,
@@ -875,6 +1007,9 @@ async fn handoff_case_with_control(
             record.result.as_ref().unwrap(),
         )
         .await;
+        if pilot.is_some() {
+            mark("fresh_sdk_recovered");
+        }
     }
     if let Some(flow_count) = initial_flow_count {
         let db = rusqlite::Connection::open(&f.config.database).unwrap();

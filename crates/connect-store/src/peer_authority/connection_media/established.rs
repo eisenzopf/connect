@@ -233,6 +233,27 @@ fn attach_keys(
     view: &PeerConnectionProjection,
     keys: &mut BTreeSet<Key>,
 ) -> Result<()> {
+    attach_origin_keys(c, origin, view, keys)?;
+    attach_recipient_key(origin, &subscription_actor(c, origin)?, keys);
+    Ok(())
+}
+
+fn attach_recipient_key(
+    origin: &NativeMediaOrigin,
+    actor: &crate::Actor,
+    keys: &mut BTreeSet<Key>,
+) {
+    if !actor.permits_recipient("*") {
+        keys.insert(Key::new("session-audience", origin.session_id(), None));
+    }
+}
+
+fn attach_origin_keys(
+    c: &Connection,
+    origin: &NativeMediaOrigin,
+    view: &PeerConnectionProjection,
+    keys: &mut BTreeSet<Key>,
+) -> Result<()> {
     for (relation, id) in [
         ("identity", view.session.actor.identity_id.as_str()),
         ("signing-key", origin.binding.key_id.as_str()),
@@ -284,9 +305,6 @@ fn attach_keys(
             keys.insert(Key::new("enrollment", &enrollment, None));
             keys.insert(Key::new("offer", &record, None));
         }
-    }
-    if !subscription_actor(c, origin)?.permits_recipient("*") {
-        keys.insert(Key::new("session-audience", origin.session_id(), None));
     }
     Ok(())
 }

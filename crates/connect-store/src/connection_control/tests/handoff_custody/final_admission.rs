@@ -155,3 +155,135 @@ fn handoff_begin_marks_only_first_dml_and_preserves_original_unknown() {
     assert_eq!(recorded.effects[0].attempt, 1);
     assert!(store.try_native_handoff_read(&origin, &sources).is_err());
 }
+
+#[test]
+fn pilot_begin_revalidates_one_scene_and_preserves_the_original_attempt() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let intent = plan(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    let lease = f
+        .store
+        .prepare_native_handoff_pilot(read, intent)
+        .unwrap()
+        .unwrap();
+    let until = (crate::now() + 5).min(lease.expires_at());
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
+    let issued = std::cell::Cell::new(0);
+    let (begin, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
+        f.store
+            .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || {
+                issued.set(issued.get() + 1);
+                Ok(())
+            })
+    });
+    let (attempt, current) = begin.unwrap().unwrap();
+    assert!(current.current());
+    assert_eq!(resolutions, 1);
+    assert_eq!(issued.get(), 1);
+    assert_eq!(attempt.attempt_binding(), lease.attempt_binding());
+    assert!(current.expires_at() <= until);
+    drop(current);
+    f.store.native_handoff_uncertain(attempt).unwrap();
+    let record = status(&f, &origin);
+    assert_eq!(record.state, OperationState::Unknown);
+    assert_eq!(record.effects.len(), 1);
+    assert_eq!(record.effects[0].attempt, 1);
+    assert!(f
+        .store
+        .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || {
+            panic!("an uncertain original cannot dispatch again")
+        })
+        .is_err());
+}
+
+#[test]
+fn pilot_prepared_scope_names_cannot_authorize_a_revoked_candidate() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let intent = plan(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+    let lease = f
+        .store
+        .prepare_native_handoff_pilot(read, intent)
+        .unwrap()
+        .unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
+    assert!(f
+        .store
+        .try_begin_prepared_native_handoff_pilot(&lease, lease.expires_at(), &wait, || {
+            panic!("a stale preparation must never reach the first effect write")
+        })
+        .is_err());
+    assert_eq!(before, Store::inspect_snapshot(f.store.path()).unwrap());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
+    use crate::native_handoff_pilot_for_test::{exclusive_unit_test, scope, PilotRun};
+    let _exclusive = exclusive_unit_test();
+    let run = PilotRun::start();
+    let setups = [false, true].map(|candidate| {
+        let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+        let intent = plan(&f, &sources, &origin, OutgoingDisposition::Observe);
+        (candidate, f, sources, origin, intent)
+    });
+    setups[0]
+        .1
+        .store
+        .check_native_handoff_pilot_sql_tracing_for_test()
+        .unwrap();
+    run.reset_after_calibration();
+    for (candidate, f, sources, origin, intent) in setups {
+        let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
+        let lease = if candidate {
+            scope("candidate_prepare", || {
+                f.store.prepare_native_handoff_pilot(read, intent)
+            })
+        } else {
+            scope("current_prepare", || {
+                f.store.prepare_native_handoff(read, intent)
+            })
+        }
+        .unwrap()
+        .unwrap();
+        let until = (crate::now() + 5).min(lease.expires_at());
+        let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
+        let (attempt, view) = if candidate {
+            scope("candidate_begin", || {
+                f.store
+                    .try_begin_prepared_native_handoff_pilot(&lease, until, &wait, || Ok(()))
+            })
+        } else {
+            scope("current_begin", || {
+                let read = f.store.native_handoff_attempt_read_until(&lease, until)?;
+                f.store.try_begin_native_handoff_with_dispatch(
+                    &lease,
+                    read,
+                    until,
+                    &wait,
+                    || Ok(()),
+                )
+            })
+        }
+        .unwrap()
+        .unwrap();
+        assert_eq!(attempt.attempt_binding(), lease.attempt_binding());
+        assert!(view.current());
+        drop(view);
+        f.store.native_handoff_uncertain(attempt).unwrap();
+        assert_eq!(status(&f, &origin).effects[0].attempt, 1);
+    }
+    let report = run.report();
+    let statements = |phase| report.scopes.get(phase).unwrap().sql.top_level();
+    assert_eq!(
+        statements("current_prepare"),
+        statements("candidate_prepare")
+    );
+    assert!(statements("candidate_begin") < statements("current_begin"));
+    eprintln!("Matched original reservation and Begin: prepare_current={} prepare_candidate={} begin_current={} begin_candidate={}",
+        statements("current_prepare"), statements("candidate_prepare"),
+        statements("current_begin"), statements("candidate_begin"));
+}

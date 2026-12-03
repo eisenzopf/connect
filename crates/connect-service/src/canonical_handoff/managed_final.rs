@@ -235,7 +235,7 @@ impl Runtime {
         )?;
         let cancel = self.stop.child_token();
         // Same original plan and lease survive every effect-free planning retry.
-        let facts = loop {
+        let (facts, proof_expires_at) = loop {
             let result: Result<_> = async {
                 if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
                     return Err(Error::forbidden());
@@ -244,7 +244,7 @@ impl Runtime {
                 let lease = lease.clone();
                 let (read, roles) = snapshot_after_read(
                     &role_projection,
-                    store_call({
+                    handoff_store_call("capture_physical_facts", {
                         let worker_pin = worker_pin.clone();
                         move || {
                             let _pin = worker_pin;
@@ -286,9 +286,10 @@ impl Runtime {
                             plan_error(e)
                         }
                     });
+                let proof_expires_at = i.read.expires_at();
                 drop(i);
                 drop(roles);
-                facts
+                facts.map(|facts| (facts, proof_expires_at))
             }
             .await;
             match result {
@@ -299,11 +300,18 @@ impl Runtime {
                 Err(error) => return Err(error),
             }
         };
+        let pilot = lease.has_prepared_writer_scopes();
+        let until_epoch = if pilot {
+            until_epoch.min(proof_expires_at)
+        } else {
+            until_epoch
+        };
         let cut = self
             .core
             .prepare_staged_managed_cut(facts)
             .await
             .map_err(plan_error)?;
+        pilot_mark("adapter_prepared");
         let mut turn_resources: Option<FinalTurnResources> = None;
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
         let mut prepared = Some(cut);
@@ -391,7 +399,7 @@ impl Runtime {
                     let admission = original.admission();
                     let store = self.media.store.clone();
                     let pin = worker_pin.clone();
-                    store_call(move || {
+                    handoff_store_call("started_scene_and_seal", move || {
                         let _pin = pin;
                         let read =
                             store.try_native_handoff_started_scene_write(&admission, &wait)?;
@@ -400,15 +408,21 @@ impl Runtime {
                     })
                     .await?
                 } else {
-                    phase = "pre-begin-scene-read";
-                    let store = self.media.store.clone();
-                    let source_lease = lease.clone();
-                    let pin = worker_pin.clone();
-                    let read = store_call(move || {
-                        let _pin = pin;
-                        store.native_handoff_attempt_read_until(&source_lease, until_epoch)
-                    })
-                    .await?;
+                    let read = if pilot {
+                        None
+                    } else {
+                        phase = "pre-begin-scene-read";
+                        let store = self.media.store.clone();
+                        let source_lease = lease.clone();
+                        let pin = worker_pin.clone();
+                        Some(
+                            handoff_store_call("pre_begin_scene", move || {
+                                let _pin = pin;
+                                store.native_handoff_attempt_read_until(&source_lease, until_epoch)
+                            })
+                            .await?,
+                        )
+                    };
                     let store = self.media.store.clone();
                     let lease = lease.clone();
                     phase = "begin-scene-writer";
@@ -419,23 +433,31 @@ impl Runtime {
                     let dispatch = post.begin_dispatch();
                     let begin_cancel = cancel.clone();
                     let pin = worker_pin.clone();
-                    let result = store_call(move || {
+                    let result = handoff_store_call("begin_and_seal", move || {
                         let _pin = pin;
-                        let began = store.try_begin_native_handoff_with_dispatch(
-                            &lease,
-                            read,
-                            until_epoch,
-                            &wait,
-                            || {
-                                if begin_cancel.is_cancelled()
-                                    || tokio::time::Instant::now() >= until
-                                {
-                                    return Err(Error::forbidden());
-                                }
-                                dispatch.issue()
-                            },
-                        )?;
+                        let issue = || {
+                            if begin_cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                                return Err(Error::forbidden());
+                            }
+                            dispatch.issue()
+                        };
+                        let began = match read {
+                            Some(read) => store.try_begin_native_handoff_with_dispatch(
+                                &lease,
+                                read,
+                                until_epoch,
+                                &wait,
+                                issue,
+                            )?,
+                            None => store.try_begin_prepared_native_handoff_pilot(
+                                &lease,
+                                until_epoch,
+                                &wait,
+                                issue,
+                            )?,
+                        };
                         Ok(began.map(|(original, read)| {
+                            pilot_mark("durable_begin");
                             // Preserve a successful Begin even if sealing reports contention.
                             let sealed = routes.seal(&store, &original.admission(), &read);
                             (original, read, sealed)
@@ -528,27 +550,32 @@ impl Runtime {
                 phase = "final-role-grant";
                 let authority = i.current(&scope).map_err(plan_error)?;
                 phase = "core-managed-cut";
-                let result = match self.core.try_commit_prepared_managed_cut(
-                    prepared.take().expect("one linear handoff cut"),
-                    FinalControlGrant::Handoff {
-                        authority: &authority,
-                        attempt: ManagedAttemptBinding {
-                            record: binding.0,
-                            attempt_id: binding.1,
-                            effect_id: binding.2,
+                pilot_mark("physical_enter");
+                let physical = pilot_scope("physical_cut", || {
+                    self.core.try_commit_prepared_managed_cut(
+                        prepared.take().expect("one linear handoff cut"),
+                        FinalControlGrant::Handoff {
+                            authority: &authority,
+                            attempt: ManagedAttemptBinding {
+                                record: binding.0,
+                                attempt_id: binding.1,
+                                effect_id: binding.2,
+                            },
+                            held: &i,
+                            current: &current,
+                            cancellation: &cancel,
+                            deadline: until,
                         },
-                        held: &i,
-                        current: &current,
-                        cancellation: &cancel,
-                        deadline: until,
-                    },
-                ) {
+                    )
+                });
+                let result = match physical {
                     ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
                     ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                         outcome,
                         handle,
                         post: obligation,
                     }) => {
+                        pilot_mark("physical_published");
                         post.install(obligation);
                         let observed = post.observe(ObservedCut::Handoff {
                             outcome: outcome.clone(),

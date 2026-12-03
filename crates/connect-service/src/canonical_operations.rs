@@ -101,7 +101,14 @@ impl Service {
                 .map(|authority| authority.peer_guard().ok_or_else(Error::forbidden))
                 .transpose()?;
             if matches!(&claim.action, OperationAction::Get { .. }) {
-                let snapshot = store.observe_operation_get(&credential, &claim, peer)?;
+                let observe = || store.observe_operation_get(&credential, &claim, peer);
+                #[cfg(feature = "test-support")]
+                let snapshot = connect_store::native_handoff_pilot_for_test::scope(
+                    "signed_status_get",
+                    observe,
+                )?;
+                #[cfg(not(feature = "test-support"))]
+                let snapshot = observe()?;
                 return Ok(OperationObservation {
                     record: snapshot.operation,
                     intent: snapshot.intent,

@@ -1,0 +1,502 @@
+//! Measurements for one exclusive local pilot process. Start before constructing its Store.
+//! The SQLite trace records executed statement kinds only. Expanded SQL and values never leave
+//! the callback. Administrative backup/repair databases and the fixture's external inspection
+//! connections are outside the runtime Store observation.
+use crate::Store;
+use arc_swap::ArcSwapOption;
+use connect_protocol::{Error, Result};
+use rusqlite::Connection;
+use serde::Serialize;
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Instant,
+};
+
+static ACTIVE: ArcSwapOption<Run> = ArcSwapOption::const_empty();
+static REGISTRATION: Mutex<()> = Mutex::new(());
+
+/// The standalone live process runs one test. In a full parallel Store unit suite,
+/// serialize the tests that deliberately register a process-wide probe.
+#[cfg(test)]
+pub(crate) fn exclusive_unit_test() -> std::sync::MutexGuard<'static, ()> {
+    static EXCLUSIVE: Mutex<()> = Mutex::new(());
+    EXCLUSIVE.lock().unwrap_or_else(|err| err.into_inner())
+}
+thread_local! {
+    // Each synchronous Store closure gets its own exclusive count. Nested calls
+    // temporarily replace this slot. No thread-local guard may cross an await.
+    static LOCAL: Cell<Option<SqlCounts>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Select,
+    With,
+    Dml,
+    Transaction,
+    Pragma,
+    Other,
+    Nested,
+}
+
+impl Kind {
+    fn from_sql(sql: &str) -> Self {
+        let text = sql.trim_start();
+        // sqlite3_trace emits trigger subprograms with a double-hyphen prefix.
+        if text.starts_with("--") {
+            return Self::Nested;
+        }
+        let end = text.bytes().take_while(u8::is_ascii_alphabetic).count();
+        match &text[..end] {
+            word if word.eq_ignore_ascii_case("SELECT") => Self::Select,
+            word if word.eq_ignore_ascii_case("WITH") => Self::With,
+            word if ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+                .iter()
+                .any(|k| word.eq_ignore_ascii_case(k)) =>
+            {
+                Self::Dml
+            }
+            word if ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+                .iter()
+                .any(|k| word.eq_ignore_ascii_case(k)) =>
+            {
+                Self::Transaction
+            }
+            word if word.eq_ignore_ascii_case("PRAGMA") => Self::Pragma,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SqlCounts {
+    /// Single atomic counter across all registered runtime connections and tasks.
+    /// Use this delta for a strict process-wide zero, including trigger work.
+    pub statements: u64,
+    pub select: u64,
+    pub with_cte: u64,
+    pub dml: u64,
+    pub transaction: u64,
+    pub pragma: u64,
+    pub other: u64,
+    pub nested: u64,
+}
+
+impl SqlCounts {
+    pub fn top_level(self) -> u64 {
+        self.select + self.with_cte + self.dml + self.transaction + self.pragma + self.other
+    }
+
+    fn count(&mut self, kind: Kind) {
+        self.statements += 1;
+        *match kind {
+            Kind::Select => &mut self.select,
+            Kind::With => &mut self.with_cte,
+            Kind::Dml => &mut self.dml,
+            Kind::Transaction => &mut self.transaction,
+            Kind::Pragma => &mut self.pragma,
+            Kind::Other => &mut self.other,
+            Kind::Nested => &mut self.nested,
+        } += 1;
+    }
+
+    fn combine(self, other: Self, f: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            statements: f(self.statements, other.statements),
+            select: f(self.select, other.select),
+            with_cte: f(self.with_cte, other.with_cte),
+            dml: f(self.dml, other.dml),
+            transaction: f(self.transaction, other.transaction),
+            pragma: f(self.pragma, other.pragma),
+            other: f(self.other, other.other),
+            nested: f(self.nested, other.nested),
+        }
+    }
+
+    pub fn since(self, previous: Self) -> Self {
+        self.combine(previous, u64::saturating_sub)
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    total: AtomicU64,
+    kinds: [AtomicU64; 7],
+}
+
+impl Counters {
+    fn count(&self, kind: Kind) {
+        self.total.fetch_add(1, Ordering::SeqCst);
+        self.kinds[kind as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> SqlCounts {
+        // Each diagnostic category is sampled separately. The total has one
+        // linearization point even with simultaneous callbacks on multiple workers.
+        let statements = self.total.load(Ordering::SeqCst);
+        let [select, with_cte, dml, transaction, pragma, other, nested] =
+            self.kinds.each_ref().map(|v| v.load(Ordering::Relaxed));
+        SqlCounts {
+            statements,
+            select,
+            with_cte,
+            dml,
+            transaction,
+            pragma,
+            other,
+            nested,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ScopeCount {
+    pub calls: u64,
+    pub unwound: u64,
+    pub elapsed_us: u64,
+    pub sql: SqlCounts,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Mark {
+    pub elapsed_us: u64,
+    pub sql: SqlCounts,
+    pub hits: u64,
+    #[serde(skip)]
+    instant: Instant,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub calibrated: bool,
+    pub traced_writers: u64,
+    pub traced_readers: u64,
+    pub connection_read_canaries: u64,
+    pub calibration_writer_sql: SqlCounts,
+    pub calibration_reader_sql: SqlCounts,
+    pub sql: SqlCounts,
+    pub unscoped: SqlCounts,
+    pub marks: BTreeMap<&'static str, Mark>,
+    pub scopes: BTreeMap<&'static str, ScopeCount>,
+}
+
+struct Window {
+    epoch: Instant,
+    base: SqlCounts,
+    unscoped_base: SqlCounts,
+    marks: BTreeMap<&'static str, Mark>,
+    scopes: BTreeMap<&'static str, ScopeCount>,
+    calibration: Option<(SqlCounts, SqlCounts)>,
+}
+
+struct Run {
+    window: Mutex<Window>,
+    sql: Counters,
+    unscoped: Counters,
+    readers: AtomicU64,
+    writers: AtomicU64,
+    read_canaries: AtomicU64,
+    measuring: AtomicBool,
+}
+
+pub struct PilotRun(Arc<Run>);
+
+impl PilotRun {
+    pub fn start() -> Self {
+        let _guard = REGISTRATION.lock().expect("pilot registration");
+        assert!(
+            ACTIVE.load().is_none(),
+            "only one pilot may own the current process"
+        );
+        let run = Arc::new(Run {
+            window: Mutex::new(Window {
+                epoch: Instant::now(),
+                base: Default::default(),
+                unscoped_base: Default::default(),
+                marks: BTreeMap::new(),
+                scopes: BTreeMap::new(),
+                calibration: None,
+            }),
+            sql: Default::default(),
+            unscoped: Default::default(),
+            readers: Default::default(),
+            writers: Default::default(),
+            read_canaries: Default::default(),
+            measuring: Default::default(),
+        });
+        ACTIVE.store(Some(run.clone()));
+        Self(run)
+    }
+
+    /// Fixture setup and positive controls are excluded from the measurement, never from the calibration record.
+    pub fn reset_after_calibration(&self) {
+        let mut w = self.0.window.lock().expect("pilot window");
+        assert!(w.calibration.is_some(), "SQL calibration is required");
+        assert!(
+            !self.0.measuring.swap(true, Ordering::AcqRel),
+            "one measured handoff per pilot"
+        );
+        w.epoch = Instant::now();
+        w.base = self.0.sql.read();
+        w.unscoped_base = self.0.unscoped.read();
+        w.marks.clear();
+        w.scopes.clear();
+    }
+
+    pub fn start_instant(&self) -> Instant {
+        self.0.window.lock().expect("pilot window").epoch
+    }
+
+    pub fn mark_instant(&self, name: &'static str) -> Option<Instant> {
+        self.0
+            .window
+            .lock()
+            .expect("pilot window")
+            .marks
+            .get(name)
+            .map(|m| m.instant)
+    }
+
+    pub fn report(&self) -> Report {
+        let w = self.0.window.lock().expect("pilot window");
+        let (calibration_writer_sql, calibration_reader_sql) = w.calibration.unwrap_or_default();
+        Report {
+            calibrated: w.calibration.is_some(),
+            traced_writers: self.0.writers.load(Ordering::Relaxed),
+            traced_readers: self.0.readers.load(Ordering::Relaxed),
+            connection_read_canaries: self.0.read_canaries.load(Ordering::Relaxed),
+            calibration_writer_sql,
+            calibration_reader_sql,
+            sql: self.0.sql.read().since(w.base),
+            unscoped: self.0.unscoped.read().since(w.unscoped_base),
+            marks: w.marks.clone(),
+            scopes: w.scopes.clone(),
+        }
+    }
+}
+
+impl Drop for PilotRun {
+    fn drop(&mut self) {
+        let _guard = REGISTRATION.lock().expect("pilot registration");
+        ACTIVE.store(None);
+    }
+}
+
+pub fn snapshot() -> SqlCounts {
+    let active = ACTIVE.load();
+    active.as_ref().map_or_else(SqlCounts::default, |run| {
+        let w = run.window.lock().expect("pilot window");
+        run.sql.read().since(w.base)
+    })
+}
+
+/// Preserve the first observation across retries and count later observations separately.
+pub fn mark(name: &'static str) {
+    let active = ACTIVE.load();
+    let Some(run) = active.as_ref() else { return };
+    let instant = Instant::now();
+    let sql = run.sql.read();
+    let mut w = run.window.lock().expect("pilot window");
+    let elapsed_us =
+        u64::try_from(instant.saturating_duration_since(w.epoch).as_micros()).unwrap_or(u64::MAX);
+    let counts = sql.since(w.base);
+    let m = w.marks.entry(name).or_insert(Mark {
+        elapsed_us,
+        sql: counts,
+        hits: 0,
+        instant,
+    });
+    if instant < m.instant {
+        m.instant = instant;
+        m.elapsed_us = elapsed_us;
+        m.sql = counts;
+    }
+    m.hits += 1;
+}
+
+struct LocalCount(Option<SqlCounts>);
+impl Drop for LocalCount {
+    fn drop(&mut self) {
+        LOCAL.set(self.0);
+    }
+}
+
+fn measured<T>(body: impl FnOnce() -> T) -> (T, SqlCounts) {
+    let saved = LocalCount(LOCAL.replace(Some(SqlCounts::default())));
+    let result = body();
+    let sql = LOCAL.get().expect("pilot local counter");
+    drop(saved);
+    (result, sql)
+}
+
+/// Attribute synchronous SQL exclusively to its innermost scope. For async work
+/// put this inside each executing synchronous callback or blocking worker.
+pub fn scope<T>(name: &'static str, body: impl FnOnce() -> T) -> T {
+    let active = ACTIVE.load_full();
+    let Some(run) = active else { return body() };
+    // Record calls even if the code under observation panics. An early exit cannot
+    // leave the report with a fabricated successful zero or leak the TLS scope.
+    let _count = NamedScope {
+        run,
+        name,
+        start: Instant::now(),
+        previous: LOCAL.replace(Some(SqlCounts::default())),
+    };
+    body()
+}
+
+struct NamedScope {
+    run: Arc<Run>,
+    name: &'static str,
+    start: Instant,
+    previous: Option<SqlCounts>,
+}
+
+impl Drop for NamedScope {
+    fn drop(&mut self) {
+        let elapsed_us = u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let sql = LOCAL.replace(self.previous).expect("pilot scope");
+        let mut w = self.run.window.lock().expect("pilot window");
+        if self.start < w.epoch {
+            // A preflight callback spanning reset cannot be cleanly attributed to a
+            // named interval. Its actual statements remain in the process-wide total.
+            return;
+        }
+        let count = w.scopes.entry(self.name).or_default();
+        count.calls += 1;
+        count.unwound += u64::from(std::thread::panicking());
+        count.elapsed_us = count.elapsed_us.saturating_add(elapsed_us);
+        count.sql = count.sql.combine(sql, u64::saturating_add);
+    }
+}
+
+fn observe(sql: &str) {
+    let active = ACTIVE.load();
+    let Some(run) = active.as_ref() else { return };
+    let kind = Kind::from_sql(sql);
+    run.sql.count(kind);
+    if let Some(mut count) = LOCAL.get() {
+        count.count(kind);
+        LOCAL.set(Some(count));
+    } else {
+        run.unscoped.count(kind);
+    }
+}
+
+pub(crate) fn attach(mut connection: Connection, reader: bool) -> Result<Connection> {
+    let active = ACTIVE.load();
+    let Some(run) = active.as_ref() else {
+        return Ok(connection);
+    };
+    connection.trace(Some(observe));
+    if reader { &run.readers } else { &run.writers }.fetch_add(1, Ordering::Relaxed);
+    // Prove EACH original runtime handle actually invokes its installed hook. Never
+    // manufacture database work for a connection opened during the measured move.
+    if !run.measuring.load(Ordering::Acquire) {
+        let (value, observed) =
+            measured(|| connection.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)));
+        if value.map_err(|_| Error::storage())? != 1 || observed.select != 1 {
+            return Err(Error::storage());
+        }
+        run.read_canaries.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(connection)
+}
+
+impl Store {
+    /// Exercise the actual Store writer (one TEMP-only insert) and a pooled committed reader.
+    pub fn check_native_handoff_pilot_sql_tracing_for_test(&self) -> Result<()> {
+        let active = ACTIVE.load();
+        let run = active.as_ref().ok_or_else(Error::storage)?;
+        if run.measuring.load(Ordering::Acquire) {
+            return Err(Error::storage());
+        }
+        let mut writer = self.connection()?;
+        let (result, writer_sql) = measured(|| -> rusqlite::Result<()> {
+            let mut tx = writer.savepoint()?;
+            tx.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?;
+            tx.execute_batch("CREATE TEMP TABLE native_handoff_pilot_canary(n INTEGER); INSERT INTO native_handoff_pilot_canary VALUES(1)")?;
+            tx.rollback()?;
+            tx.commit()
+        });
+        result.map_err(|_| Error::storage())?;
+        drop(writer);
+        let reader = self.snapshot_reader.take(None)?;
+        let (result, reader_sql) =
+            measured(|| reader.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)));
+        if result.map_err(|_| Error::storage())? != 1
+            || writer_sql.select != 1
+            || writer_sql.dml != 1
+            || writer_sql.transaction < 2
+            || reader_sql.select != 1
+            || reader_sql.statements != 1
+        {
+            return Err(Error::storage());
+        }
+        let mut window = run.window.lock().expect("pilot window");
+        window.calibration = Some((writer_sql, reader_sql));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_trace_counts_real_reader_writer_and_a_separate_worker() {
+        let _exclusive = exclusive_unit_test();
+        let pilot = PilotRun::start();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("pilot.sqlite3"), Default::default()).unwrap();
+        store
+            .check_native_handoff_pilot_sql_tracing_for_test()
+            .unwrap();
+        pilot.reset_after_calibration();
+        mark("begin");
+        let before = snapshot();
+        std::thread::scope(|threads| {
+            threads
+                .spawn(|| {
+                    scope("blocking_worker", || {
+                        let reader = store.snapshot_reader.take(None).unwrap();
+                        reader
+                            .query_row("SELECT 7", [], |row| row.get::<_, i32>(0))
+                            .unwrap()
+                    })
+                })
+                .join()
+                .unwrap();
+        });
+        let outside = snapshot();
+        assert!(outside.since(before).select >= 1);
+        scope("no_sql_here", || mark("published"));
+        mark("published");
+        let mut closed = false;
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scope("error_path", || {
+                closed = true;
+                panic!("test unwinding")
+            })
+        }));
+        assert!(panicked.is_err() && closed);
+        let report = pilot.report();
+        assert!(report.calibrated);
+        assert!(report.traced_readers > 1 && report.traced_writers >= 1);
+        assert!(report.connection_read_canaries > 1);
+        assert_eq!(report.calibration_writer_sql.dml, 1);
+        assert_eq!(report.calibration_reader_sql.select, 1);
+        assert_eq!(report.scopes["blocking_worker"].sql.select, 1);
+        assert_eq!(report.scopes["no_sql_here"].sql.statements, 0);
+        assert_eq!(report.scopes["no_sql_here"].calls, 1);
+        assert_eq!(report.scopes["error_path"].unwound, 1);
+        assert_eq!(report.marks["published"].hits, 2);
+        assert!(pilot.mark_instant("published").unwrap() >= pilot.mark_instant("begin").unwrap());
+    }
+}
