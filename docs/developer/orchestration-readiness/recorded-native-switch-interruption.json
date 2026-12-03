@@ -1,0 +1,626 @@
+{
+  "scope": "COS-05 • second native Session/Observe handoff on the Mac Studio, signed Rust SDK, mono PCMU over QUIC. The process owning the listener was killed at SIGKILL. Two independent client endpoints survived.",
+  "exact_selector": "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+  "platform": {
+    "system": "Darwin",
+    "macos": "26.6.2",
+    "architecture": "arm64"
+  },
+  "build": {
+    "source": "7030e167f89308c1062aaf055b2a5a343edc95f9",
+    "package_features": {
+      "connect-orchestration": [],
+      "connect-store": [],
+      "connect-service": [],
+      "connect-client": [],
+      "connect-installation-conformance": [],
+      "connect-server": [
+        "cli",
+        "default"
+      ]
+    },
+    "cargo_trace_sha256": "86f53aa958561b500bfe428c5ec5d246c989e6380c91e27d20e7388c249471c5",
+    "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+    "chart_format": "connect-orchestration-design/1",
+    "compiled_chart_sha256": "6ccfac48bd929a8c810cadf98443a71e79aa1aceb20b552c6935b816a5e0e2ff",
+    "reopened_store_schema": 135
+  },
+  "observation_points": [
+    "Original child reported the committed, checksummed native observation before entering complete_native_handoff.",
+    "An independent SQLite reader verified the original was still Preparing, the same single effect was Confirmed, and role projection had no H2 completion event. The projection query positively identified the completed first handoff.",
+    "A fresh reader repeated those checks after process death and before server startup.",
+    "A fresh signed SDK restored the original. The recovered journal preserved the same attempt, confirmed effect, observation ID, public fact digest and applied bytes; exact resubmission retained the recovered revision.",
+    "A per-original publication counter observed one physical switch in the killed process and zero in the restarted process through the replay and old-socket probe."
+  ],
+  "bounds": [
+    "Both server processes used the same native qualification build, compiled chart and Store schema. The native handoff journal stores the plan digest; an original-bound orchestration model digest and migration across chart versions are separate obligations.",
+    "These probes describe audio received on the existing connections. Reconnecting to a replacement server, video, other transports and the G6-058 matrix have separate qualification."
+  ],
+  "signed_runs": [
+    {
+      "label": "target",
+      "source": "7030e167f89308c1062aaf055b2a5a343edc95f9",
+      "selector": "co_r025_server_death_after_recorded_second_switch_before_completion",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 13,
+      "seconds": 10.97,
+      "stdout_sha256": "7704829fb20e24abc0550613e4266dd1a19c8d16cfe1d6a700774fb1b5a1f9ac",
+      "binary_sha256": "8936e159fd9434ea238351f005bb92380d2b55245461213c190b15f6af03973d",
+      "observations": {
+        "dead_listener": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "exit_signal": 9,
+        "external_receiver_distinct_precrash_candidate_markers": 68,
+        "first_effect_attempt": 1,
+        "first_original": "opr_80ad2282-8912-4a60-a4f9-b2cf32d7d1dc",
+        "fresh_runtime": true,
+        "initial_post_restart_state": "unknown",
+        "interruption": "applied-recorded-pending-completion",
+        "live_listener": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "postrestart_publications": 0,
+        "precut_projection": {
+          "completed_handoff_events": 0,
+          "first_completed_handoff_events": 1,
+          "incoming": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "outgoing": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "topology_revision": 8
+        },
+        "prekill_original_state": "preparing",
+        "prekill_publications": 1,
+        "prekill_revision": 3,
+        "prekill_routes": {
+          "begin_us": 5970870,
+          "distinct_decoded_by_source_and_receiver": [
+            [
+              0,
+              21,
+              21
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              21,
+              21,
+              0
+            ]
+          ],
+          "end_source_quantum_exclusive": 256,
+          "end_us": 6421892,
+          "first_source_quantum": 234,
+          "stage": "immediately_before_server_death"
+        },
+        "prior_owner_reinstalled": false,
+        "recorded_observation": {
+          "attempt_id": "nha_c41f5baf-4d1e-47f3-9769-690e5da6a212",
+          "effect_id": "nhe_0ed99505-adea-4e1c-ad17-8e8fc7673ef5",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_459dd68e-5af6-4c2d-b2df-0d81c7330d63",
+            "target_participant": "part_79e6c878-1eff-4cb3-b9d7-8b37242345f6"
+          },
+          "observation_count": 1,
+          "observation_digest": "0ebe07685d4221ec6d9dfed387f47653479af299697aa732eb1865914fe1f15d",
+          "observation_id": "nho_8e774703-fecf-4932-a2d3-5866458ab19f",
+          "physical_receipt_sha256": "5ca519bb92258518ff3acf0cb39a6b512690d8c0996f44de27269fb55875e257",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        },
+        "recovered_state": "unknown",
+        "restarted_listener_old_media": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "same_id_resubmission_returned_original": true,
+        "same_listener_address": true,
+        "second_effects": [
+          {
+            "attempt": 1,
+            "compensates_effect_id": null,
+            "correlation_key": "opr_bf880989-1f2a-4edb-9183-727699723b3a",
+            "id": "nhe_0ed99505-adea-4e1c-ad17-8e8fc7673ef5",
+            "idempotency": "none",
+            "provider": "native-handoff",
+            "state": "confirmed",
+            "submission_generation": 1
+          }
+        ],
+        "second_original": "opr_bf880989-1f2a-4edb-9183-727699723b3a",
+        "signed_status_revisions": [
+          4,
+          4
+        ]
+      },
+      "replay_worker": {
+        "operation": "opr_bf880989-1f2a-4edb-9183-727699723b3a",
+        "code": "reconciliation-required",
+        "detail": "The original Session owner is no longer installed"
+      }
+    },
+    {
+      "label": "suite-a",
+      "source": "7030e167f89308c1062aaf055b2a5a343edc95f9",
+      "selector": "all 14 cases",
+      "passed": 14,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 105.17,
+      "stdout_sha256": "b33a87f890f1c056987ac744fc486bdb8c6ab27931c845f4fad54824464f23c9",
+      "binary_sha256": "8936e159fd9434ea238351f005bb92380d2b55245461213c190b15f6af03973d",
+      "observations": {
+        "dead_listener": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "exit_signal": 9,
+        "external_receiver_distinct_precrash_candidate_markers": 70,
+        "first_effect_attempt": 1,
+        "first_original": "opr_85978e08-afda-47f7-b408-1651ae906e35",
+        "fresh_runtime": true,
+        "initial_post_restart_state": "unknown",
+        "interruption": "applied-recorded-pending-completion",
+        "live_listener": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "postrestart_publications": 0,
+        "precut_projection": {
+          "completed_handoff_events": 0,
+          "first_completed_handoff_events": 1,
+          "incoming": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "outgoing": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "topology_revision": 8
+        },
+        "prekill_original_state": "preparing",
+        "prekill_publications": 1,
+        "prekill_revision": 3,
+        "prekill_routes": {
+          "begin_us": 6924798,
+          "distinct_decoded_by_source_and_receiver": [
+            [
+              0,
+              21,
+              21
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              21,
+              21,
+              0
+            ]
+          ],
+          "end_source_quantum_exclusive": 258,
+          "end_us": 7376359,
+          "first_source_quantum": 236,
+          "stage": "immediately_before_server_death"
+        },
+        "prior_owner_reinstalled": false,
+        "recorded_observation": {
+          "attempt_id": "nha_2e98ea0f-682a-481a-8017-2fca6a43736f",
+          "effect_id": "nhe_fdb4ec0f-5b48-4c57-a28e-5ac156b3b018",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_a14cb4d9-5429-4f3b-8706-eb97e4deaead",
+            "target_participant": "part_519efea3-f473-43fc-a49d-ecc1614f4d43"
+          },
+          "observation_count": 1,
+          "observation_digest": "95a412dafbf9cf879e53585f68fd681cdd7623362c4e404a6c9e97e20f8a6d16",
+          "observation_id": "nho_3f8210f2-4ce1-478f-8cac-bd8780938c6a",
+          "physical_receipt_sha256": "88ee2669791c14b22cfd67787ae6765820c70c31a4cf29f54d817301ad0daf04",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        },
+        "recovered_state": "unknown",
+        "restarted_listener_old_media": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "same_id_resubmission_returned_original": true,
+        "same_listener_address": true,
+        "second_effects": [
+          {
+            "attempt": 1,
+            "compensates_effect_id": null,
+            "correlation_key": "opr_4af26cfd-fd92-48c2-8287-a8eed6f91774",
+            "id": "nhe_fdb4ec0f-5b48-4c57-a28e-5ac156b3b018",
+            "idempotency": "none",
+            "provider": "native-handoff",
+            "state": "confirmed",
+            "submission_generation": 1
+          }
+        ],
+        "second_original": "opr_4af26cfd-fd92-48c2-8287-a8eed6f91774",
+        "signed_status_revisions": [
+          4,
+          4
+        ]
+      },
+      "adjacent_crash_controls": [
+        {
+          "interruption": "physical-cut-before-ledger",
+          "original_state": "unknown",
+          "effects": [
+            [
+              "unknown",
+              1
+            ]
+          ],
+          "prior_publications": 1,
+          "postrestart_publications": 0
+        },
+        {
+          "interruption": "before-effect",
+          "original_state": "failed",
+          "effects": [],
+          "prior_publications": 0,
+          "postrestart_publications": 0
+        }
+      ]
+    },
+    {
+      "label": "suite-b",
+      "source": "7030e167f89308c1062aaf055b2a5a343edc95f9",
+      "selector": "all 14 cases",
+      "passed": 14,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 152.31,
+      "stdout_sha256": "e9ae046d913c6e97cd151e85730a0bb612d180cf3d5c0fa7d55d49e062cd744d",
+      "binary_sha256": "8936e159fd9434ea238351f005bb92380d2b55245461213c190b15f6af03973d",
+      "observations": {
+        "dead_listener": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "exit_signal": 9,
+        "external_receiver_distinct_precrash_candidate_markers": 166,
+        "first_effect_attempt": 1,
+        "first_original": "opr_b7da7db8-8026-4693-87af-d85a42f2dc48",
+        "fresh_runtime": true,
+        "initial_post_restart_state": "unknown",
+        "interruption": "applied-recorded-pending-completion",
+        "live_listener": {
+          "fresh_markers_decoded": 12,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "postrestart_publications": 0,
+        "precut_projection": {
+          "completed_handoff_events": 0,
+          "first_completed_handoff_events": 1,
+          "incoming": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "outgoing": {
+            "epoch": 1,
+            "role": "participant"
+          },
+          "topology_revision": 8
+        },
+        "prekill_original_state": "preparing",
+        "prekill_publications": 1,
+        "prekill_revision": 3,
+        "prekill_routes": {
+          "begin_us": 10882121,
+          "distinct_decoded_by_source_and_receiver": [
+            [
+              0,
+              22,
+              22
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              22,
+              22,
+              0
+            ]
+          ],
+          "end_source_quantum_exclusive": 447,
+          "end_us": 11333130,
+          "first_source_quantum": 423,
+          "stage": "immediately_before_server_death"
+        },
+        "prior_owner_reinstalled": false,
+        "recorded_observation": {
+          "attempt_id": "nha_79262617-8cc3-45ab-810c-7cd1faaeda2b",
+          "effect_id": "nhe_fe15b64d-acec-4d08-bf6c-7665e12adef0",
+          "fact": {
+            "audience_revision": 6,
+            "incoming_epoch": 1,
+            "incoming_role": "participant",
+            "native_handoff_applied": true,
+            "operation_id": "qualification-handoff-successor",
+            "outgoing_epoch": 1,
+            "outgoing_role": "observer",
+            "participant_revision": 8,
+            "source_participant": "part_9bb599d5-d035-463a-b4f3-fdf81b0c119b",
+            "target_participant": "part_715f9314-528f-45b5-9ca5-408f6df02b5a"
+          },
+          "observation_count": 1,
+          "observation_digest": "f3fad78b1b8f7557191791f6ce45ab4a9068fff6b3094556c1071a7d594f9cd9",
+          "observation_id": "nho_83b8b0cf-be32-4d5d-b7c5-f4c7da329b2d",
+          "physical_receipt_sha256": "6d60d4423cdb8131c172e36de0d1dfe42e15f4cfae4aadef9a2a57b7b88f39c7",
+          "source": "native-handoff",
+          "store_schema_version": 135
+        },
+        "recovered_state": "unknown",
+        "restarted_listener_old_media": {
+          "fresh_markers_decoded": 0,
+          "local_send_accepted": 12,
+          "local_send_refused": false,
+          "probes_attempted": 12,
+          "receiver_connection_ended": false
+        },
+        "same_id_resubmission_returned_original": true,
+        "same_listener_address": true,
+        "second_effects": [
+          {
+            "attempt": 1,
+            "compensates_effect_id": null,
+            "correlation_key": "opr_6c825368-e43b-4199-9b6f-0f9d39af9528",
+            "id": "nhe_fe15b64d-acec-4d08-bf6c-7665e12adef0",
+            "idempotency": "none",
+            "provider": "native-handoff",
+            "state": "confirmed",
+            "submission_generation": 1
+          }
+        ],
+        "second_original": "opr_6c825368-e43b-4199-9b6f-0f9d39af9528",
+        "signed_status_revisions": [
+          4,
+          4
+        ]
+      },
+      "adjacent_crash_controls": [
+        {
+          "interruption": "physical-cut-before-ledger",
+          "original_state": "unknown",
+          "effects": [
+            [
+              "unknown",
+              1
+            ]
+          ],
+          "prior_publications": 1,
+          "postrestart_publications": 0
+        },
+        {
+          "interruption": "before-effect",
+          "original_state": "failed",
+          "effects": [],
+          "prior_publications": 0,
+          "postrestart_publications": 0
+        }
+      ]
+    }
+  ],
+  "store_controls": {
+    "platform": "Mac Studio macOS 26.6.2 arm64",
+    "product_base": "1a26c38dd4f8538e106052d81105027e9e2e2c5a",
+    "store_tree": "b6645b6f3199bbb708c1c683688556ff2aa138d1",
+    "scope": "Component Store native handoff custody, role projection, restart and authority. Signed native audio and restart are verified by separate end-to-end qualification.",
+    "features": [
+      "test-support"
+    ],
+    "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+    "cargo_offline": true,
+    "cargo_locked": true,
+    "cargo_trace_sha256": "5fa3fbf03ab74e87a6b250960934e57d97ee22c4cd2c124d271409a93d3aa7c0",
+    "executable_sha256": "b2bbf82ad152bcd4430df5dd5a635cb0524c361b33a989c1da80e2742cb8621c",
+    "output_sha256": "e4a83ce651c39ef4170a2c2038e6e1099f79ca319a02471f3968f64725b5417e",
+    "selectors": [
+      "connection_control::tests::handoff_custody::handoff_custody_restart_never_borrows_predecessor_native_attempts",
+      "connection_control::tests::handoff_custody::handoff_custody_unknown_submission_remains_reserved_without_another_attempt",
+      "connection_control::tests::handoff_custody::handoff_custody_sql_keeps_attempt_source_plan_and_applied_history_immutable",
+      "connection_control::tests::handoff_custody::handoff_custody_captures_an_attributed_outcome_after_cancel_or_revocation_without_role_or_io_claim",
+      "connection_control::tests::handoff_custody::handoff_custody_rejects_unattributed_role_epochs_and_media_results",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_commits_scope_and_disposition_once_without_changing_other_sessions",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_rolls_back_roles_result_and_events_on_capacity_failure",
+      "connection_control::tests::handoff_roles::handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs",
+      "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_reserved_stale_candidate_preserves_a_confirmed_original",
+      "connection_control::tests::consultation_audiences::session_owner::successive::rust_session_owner_successor_revocation_of_detached_initiator_fences_admission_and_recovery"
+    ],
+    "passed": 10,
+    "failed": 0,
+    "ignored": 0,
+    "elapsed_seconds": 74.73,
+    "key_assertions": {
+      "handoff_custody_restart_never_borrows_predecessor_native_attempts": "Compare pre-Begin, started-without-outcome and captured-before-projection on exclusive reopen. The captured case retains one original native attempt, a Confirmed effect and its causal applied observation, and refuses reuse of the predecessor’s handle.",
+      "handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs": "Refusing stale projection preserves Session roles and adds no events.",
+      "handoff_captured_projection_commits_scope_and_disposition_once_without_changing_other_sessions": "A matching live runtime can finish the projection once; exact replay preserves independent Session roles.",
+      "handoff_custody_unknown_submission_remains_reserved_without_another_attempt": "An uncertain start cannot allocate a second attempt."
+    }
+  },
+  "formatted_fixture_repeat": {
+    "source": "7a293a1bfe78bbfbc6b1b42ef765b1728bf89753",
+    "case": "successive_interruption::co_r025_server_death_after_recorded_second_switch_before_completion",
+    "passed": 1,
+    "failed": 0,
+    "seconds": 10.7,
+    "binary_sha256": "6db028fb5073b3145ddf49ba36bdb8bfa03e24e3dc504bddb05b5a3133d99498",
+    "output_sha256": "d6d671f6085235c3e92e0c7dc590847700d51eee8e4a564f72faf361bf79beef",
+    "observations": {
+      "dead_listener": {
+        "fresh_markers_decoded": 0,
+        "local_send_accepted": 12,
+        "local_send_refused": false,
+        "probes_attempted": 12,
+        "receiver_connection_ended": false
+      },
+      "exit_signal": 9,
+      "external_receiver_distinct_precrash_candidate_markers": 60,
+      "first_effect_attempt": 1,
+      "first_original": "opr_955b3947-b5b2-43ed-a01e-c51e979efaf6",
+      "fresh_runtime": true,
+      "initial_post_restart_state": "unknown",
+      "interruption": "applied-recorded-pending-completion",
+      "live_listener": {
+        "fresh_markers_decoded": 12,
+        "local_send_accepted": 12,
+        "local_send_refused": false,
+        "probes_attempted": 12,
+        "receiver_connection_ended": false
+      },
+      "postrestart_publications": 0,
+      "precut_projection": {
+        "completed_handoff_events": 0,
+        "first_completed_handoff_events": 1,
+        "incoming": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "outgoing": {
+          "epoch": 1,
+          "role": "participant"
+        },
+        "topology_revision": 8
+      },
+      "prekill_original_state": "preparing",
+      "prekill_publications": 1,
+      "prekill_revision": 3,
+      "prekill_routes": {
+        "begin_us": 5686136,
+        "distinct_decoded_by_source_and_receiver": [
+          [
+            0,
+            22,
+            22
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            22,
+            22,
+            0
+          ]
+        ],
+        "end_source_quantum_exclusive": 249,
+        "end_us": 6138082,
+        "first_source_quantum": 227,
+        "stage": "immediately_before_server_death"
+      },
+      "prior_owner_reinstalled": false,
+      "recorded_observation": {
+        "attempt_id": "nha_95c53433-77d8-4018-b493-e5aef8f95d85",
+        "effect_id": "nhe_1e02f689-077b-45c8-8fed-60b18d24a817",
+        "fact": {
+          "audience_revision": 6,
+          "incoming_epoch": 1,
+          "incoming_role": "participant",
+          "native_handoff_applied": true,
+          "operation_id": "qualification-handoff-successor",
+          "outgoing_epoch": 1,
+          "outgoing_role": "observer",
+          "participant_revision": 8,
+          "source_participant": "part_264bf542-2e9f-499a-81a8-814d3d6cd686",
+          "target_participant": "part_fe5f63bf-eeed-4cae-b333-dfd52f9ca9f3"
+        },
+        "observation_count": 1,
+        "observation_digest": "6eb68fa7c70ffec68c1a365afd30d0e039b5da0f77d44b1dcdc610f5630a2869",
+        "observation_id": "nho_a73eb4e1-3e0a-40ce-bb82-1b5967d05a0f",
+        "physical_receipt_sha256": "df128287ff37ec18b5e1115bbf124054f26ba208a2209c7584b86c65dcf3ccd3",
+        "source": "native-handoff",
+        "store_schema_version": 135
+      },
+      "recovered_state": "unknown",
+      "restarted_listener_old_media": {
+        "fresh_markers_decoded": 0,
+        "local_send_accepted": 12,
+        "local_send_refused": false,
+        "probes_attempted": 12,
+        "receiver_connection_ended": false
+      },
+      "same_id_resubmission_returned_original": true,
+      "same_listener_address": true,
+      "second_effects": [
+        {
+          "attempt": 1,
+          "compensates_effect_id": null,
+          "correlation_key": "opr_2146a8e8-befb-4975-9390-373c22a52765",
+          "id": "nhe_1e02f689-077b-45c8-8fed-60b18d24a817",
+          "idempotency": "none",
+          "provider": "native-handoff",
+          "state": "confirmed",
+          "submission_generation": 1
+        }
+      ],
+      "second_original": "opr_2146a8e8-befb-4975-9390-373c22a52765",
+      "signed_status_revisions": [
+        4,
+        4
+      ]
+    }
+  }
+}

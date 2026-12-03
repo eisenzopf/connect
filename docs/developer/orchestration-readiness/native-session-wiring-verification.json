@@ -1467,6 +1467,7 @@
     "dependency_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
     "ordinary_binary_sha256": "a5b7f792bfde0112f2025fca30378ca436ded2cdf6c594c011dcb47ce37978cc",
     "check": "Each complete signed cohort included two native handoffs in the same Session, retaining the physical caller and recovering the original operation for each cut.",
-    "challenge_evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json"
+    "challenge_evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
+    "recorded_switch_interruption_reference": "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json"
   }
 }
