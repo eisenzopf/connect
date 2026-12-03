@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 47,
+  "revision": 48,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -165,7 +165,7 @@
       "owner": "/root/integration_audit",
       "reviewer": "/root/mac_fixture_readiness",
       "title": "COS-05 · Prove one complete Native handoff through the new owner",
-      "status": "proposed-not-started",
+      "status": "in-progress",
       "depends_on": [
         "COS-02",
         "COS-03",
@@ -7442,7 +7442,7 @@
       },
       {
         "task_id": "COS-05",
-        "stage": "not-started",
+        "stage": "challenge",
         "owner": "/root/integration_audit",
         "reviewer": "/root/mac_fixture_readiness",
         "depends_on": [
@@ -9498,7 +9498,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "The previous main build rejected the second native consultation twice. With the initial fix, both live peers decoded 24 fresh markers during its 500 ms preparation window. When its private audience was reserved, the server retired the continuing speaker. The Store reproduced that failure in its lifetime watcher. At 638cf343 the same check passes: the authorized speaker stays physically connected, the foreign connection is refused, and the published private routes retain their own grants. All 197 Core private-media checks pass. Final signed end-to-end and component regressions are running locally. The G6-058 matrix is paused.",
+  "implementation_status": "The latest signed Mac run on 638cf343 cleared the lifetime failure. Only the deliberately disconnected Observer closed. The second private consultation applied, decoded audio, completed and recorded one confirmed effect. The second public handoff still could not start because its new Rust owner was missing. The server renews the private routes after completion; that path checked a public route for permission to renew the private pair. A focused reproduction and repair are in progress. Current component runs passed 71 Store, 53 Service and 197 Core cases. Full G6-058 is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
