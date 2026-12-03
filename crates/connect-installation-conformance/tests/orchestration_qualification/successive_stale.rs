@@ -66,7 +66,7 @@ pub(super) async fn verify(phase: &'static str, delay_retirement: bool) {
     // same physical candidate end before resuming the administrative worker.
     let close = delay_retirement.then(|| Barrier::arm(candidate, PHYSICAL_CLOSED));
     let decision = delay_retirement.then(|| Barrier::arm(&h.second_original, AWAITING_RETIREMENT));
-    audio.disconnect_successor().await;
+    let closed_candidate = audio.close_successor();
     audio
         .during(tokio::time::timeout(Duration::from_secs(4), async {
             while !planner::observed_physical_close(candidate) {
@@ -153,6 +153,9 @@ pub(super) async fn verify(phase: &'static str, delay_retirement: bool) {
         audio.during(wait_retired()).await;
         barrier.release();
     }
+    // Both administrative gates have now been released. QUIC's graceful
+    // drain must succeed, but it is independent of the observed physical EOF.
+    audio.during(closed_candidate.shutdown()).await;
     let status = audio
         .during(tokio::time::timeout(Duration::from_secs(10), async {
             loop {
