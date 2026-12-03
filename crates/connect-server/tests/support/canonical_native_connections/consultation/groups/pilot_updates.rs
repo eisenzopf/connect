@@ -10,7 +10,7 @@ use tokio::sync::watch;
 
 const SID: &str = "native-session";
 const ACTIVE: [&str; 3] = ["retained", "outgoing_observer", "incoming"];
-const UNRELATED: [&str; 4] = ["unrelated_1", "unrelated_2", "unrelated_3", "unrelated_4"];
+const UNRELATED: [&str; 4] = ["unrelated-1", "unrelated-2", "unrelated-3", "unrelated-4"];
 
 pub(super) struct Setup {
     mode: SessionUpdateMode,
