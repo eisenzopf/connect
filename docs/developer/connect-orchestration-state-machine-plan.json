@@ -1,10 +1,10 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 49,
+  "revision": 50,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
-  "html_sha256": "db7171dc73d2f5e5b5bc46972cafd8302ae0935e2c928cc89f1844a5bc7305a2",
+  "html_sha256": "249b8f1725a4d40a96063fbe2d75fca15891adfa199423185efcd34c8a8ef70c",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
   "source_lock_sha256": "d6755a480af9c1247fbfa34864daf2a7682d07034f1822206e21eafa8c95cbde",
   "coordinator": "/root",
@@ -182,7 +182,9 @@
       "failure_ids": [
         "RA-F03"
       ],
-      "evidence": [],
+      "evidence": [
+        "docs/developer/orchestration-readiness/successive-native-handoff-verification.json"
+      ],
       "review_status": "pending-implementation"
     },
     {
@@ -7466,7 +7468,9 @@
           "CO-R047",
           "CO-R024"
         ],
-        "milestone_evidence": [],
+        "milestone_evidence": [
+          "docs/developer/orchestration-readiness/successive-native-handoff-verification.json"
+        ],
         "review": null
       },
       {
@@ -9056,10 +9060,59 @@
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
         "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion.",
         "dependency_review": "Consume verified ownership fences and the minimum COS-07A readiness primitive. SQLite remains responsible for quota, durable operation/effect and journal recovery where the storage profile requires them. Verify the ordinary server selected the same live owner and retain a receipt from a build with test-support disabled.",
-        "attempts": [],
+        "attempts": [
+          {
+            "id": "COS05-historical-custody-failure",
+            "outcome": "intended-failure",
+            "source_identity": "frozen Store binary sha256:ec3425e819d1846e5ba2760fdfd0cf80a62bff4699a208f0e91b77657dae56a2",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "b99a8333e210426b879d2ed2a57f03e06d4caeeab54c37bdf8abf36c645700b7",
+            "observed": "The retained physical speaker was denied its lifetime observation as soon as the next consultation was prepared."
+          },
+          {
+            "id": "COS05-baseline-second-consultation-1",
+            "outcome": "intended-failure",
+            "source_identity": "26b67df1559985f2ef04b7434d0a3e35bb749ae3",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "1cbc86016b9fa58b86c8cb88ad01c3dca7183cb9bb8ebadf3416be0308f578d8",
+            "observed": "First consultation and handoff completed and the retained peer still decoded audio. The old product refused the next signed consultation before it recorded an original operation."
+          },
+          {
+            "id": "COS05-baseline-second-consultation-2",
+            "outcome": "intended-failure",
+            "source_identity": "26b67df1559985f2ef04b7434d0a3e35bb749ae3",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "8527752ffd4575a39ea77cd3875b56ef72337c4af2858e2d36cf516e4c41f60c",
+            "observed": "First consultation and handoff completed and the retained peer still decoded audio. The old product refused the next signed consultation before it recorded an original operation."
+          },
+          {
+            "id": "COS05-second-consultation-reached-before-renewal",
+            "outcome": "unexpected-failure",
+            "source_identity": "638cf343da1de3b7831412c2b76c58223f311ad3",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "53b4e09a9a8ce9b24e60262d3909b5c6ce3ba3e192759f822ec17aed3a31d461",
+            "observed": "The ordinary server completed and decoded the second consultation. Promoting its private routes failed before the next Rust Session owner enrolled."
+          },
+          {
+            "id": "COS05-successive-signed-1",
+            "outcome": "pass",
+            "source_identity": "8452b101169c199f4f3f321228b55ef44f74c2f5",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "fa42d85be8148aca48b994a5e23fbab5959e1090dd4d3a55788e867f5e149cd3",
+            "observed": "Seven signed Native and decoder fixture cases passed in 31.14 seconds. Two same-Session handoffs completed on distinct originals and owner incarnations, retaining the caller’s physical connection. Withholding duplex held the second cut without an effect. Replaying the first original left the newest public route selected."
+          },
+          {
+            "id": "COS05-successive-signed-2",
+            "outcome": "pass",
+            "source_identity": "8452b101169c199f4f3f321228b55ef44f74c2f5",
+            "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+            "output_sha256": "4c8941ec89d9971797ba9486cf0274cf5a921929eee8a7141d93e971129f8afa",
+            "observed": "Seven signed Native and decoder fixture cases passed in 31.77 seconds. Two same-Session handoffs completed on distinct originals and owner incarnations, retaining the caller’s physical connection. Withholding duplex held the second cut without an effect. Replaying the first original left the newest public route selected."
+          }
+        ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Prove two successive handoffs within one Session. Establish a fresh consultation with a registered next candidate. Explicitly release or transfer the old private authority before allowing the second cut. Recover both originals and verify uninterrupted incumbent media, exact revocation and distinct witness identities.",
+        "next_action": "Exercise cancellation, stale readiness and process interruption around the second physical cut. Recover the signed original through the public SDK and check for exactly one effect and no unauthorized recipient.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -9498,7 +9551,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "On Mac, an old-binary counter-test reproduced the failure to renew the second confirmed consultation. On 8452b101, renewal uses the selected private audience. Three focused Store checks passed, including traffic on four admitted routes while the database was held. All 71 Store and 53 Service regressions passed. The preceding signed run completed and decoded the second private consultation; confirmation of its subsequent public handoff on the repaired server is pending. Full G6-058 is paused.",
+  "implementation_status": "COS-05 now verifies two signed native handoffs in one Session on 8452b101. Both complete Mac runs passed all seven cases. The original retained peer stayed connected, the next consultation preserved its private audience, and withholding candidate duplex prevented a premature cut. Both handoffs recovered their original operation with one confirmed effect apiece. The scoped configuration is opt-in. Crash recovery, other media profiles and carrier scale remain open. The full G6-058 matrix is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
@@ -9529,7 +9582,7 @@
       "before": "Broader adapter migration, selective notifications and rollout.",
       "source": "46a88711e3d103243d84e7e977425d390d54f9c1",
       "evidence": "docs/developer/orchestration-readiness/native-session-wiring-verification.json",
-      "remaining": "COS-04 and COS-07A remain in progress. One native two-Session schedule is verified. Sequential same-Session handoffs, video, broader rollout, 100,000-Session capacity and the full matrix remain open.",
+      "remaining": "COS-04 and COS-07A remain in progress. Two successive native handoffs now have a signed Mac checkpoint. Retaining all past Observers, crash recovery at publication, video, broader rollout, 100,000-Session capacity and the full matrix remain open.",
       "main_merge": "759f8460357bd368df679615336860aff3ecfe60"
     },
     "integration_progress": {
@@ -9539,12 +9592,12 @@
       "scope_by_phase": {
         "COS-01 through COS-03": "Contract review, the 16 reducer scenarios and scoped owner/effect components have distinct checkpoints.",
         "COS-04 and COS-07A": "Scoped authority, ordinary handoff, retained SQLite and native PCMU media have evidence. Other authority writers, transports and video retain separate obligations.",
-        "COS-05 and COS-06": "Qualify sequential handoffs, original replay and crash recovery. Migrate replacement, consultation and return across the supported lifecycle.",
+        "COS-05 and COS-06": "Two successive native QUIC/PCMU Session/Observe handoffs and exact original replay have local signed evidence. Crash recovery, other scopes and full replacement, consultation and return lifecycle migration remain open.",
         "COS-07 and COS-07B": "Adapter parity, video receiver frontiers, media repair and bounded retirement remain open.",
         "COS-08": "Complete normal server, SDK and fixture wiring. Membership, Session and connection lifecycle now batch storage writes. Production selective subscriber hints and byte accounting remain separate work.",
         "COS-09 and COS-10": "Balanced performance comparisons, rollout/default policy, multi-node behavior and the 100,000-Session target remain open."
       },
-      "as_of_main": "9bb17f0e0ec46bd4e375bc35994dccbeafd3d76e",
+      "as_of_main": "8452b101169c199f4f3f321228b55ef44f74c2f5",
       "formal_coverage": "CO-R025, CO-R026, CO-R042 and CO-R053 now name actual signed native entry points. Their broader requirements retain specified status. Video, the full set of rights changes, both publication orders and replay counterexamples each need the positive and causal cases named by the ledger and independent acceptance."
     }
   }

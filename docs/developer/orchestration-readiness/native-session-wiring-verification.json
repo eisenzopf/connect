@@ -1459,5 +1459,13 @@
       ],
       "output_sha256": "1bdcdabb87134770bd39f8835c198803d1a1632186ae64fe4c1e43372e600287"
     }
+  },
+  "successive_signed_native_handoffs": {
+    "evidence_reference": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+    "scope": "Two signed native QUIC Session/Observe handoffs in one Session on macOS arm64, with an explicitly disconnected first Observer. The retained peer and the promoted speaker keep their physical connections. The candidate for the next consultation is new. Mono PCMU, 8 kHz.",
+    "source": "8452b101169c199f4f3f321228b55ef44f74c2f5",
+    "dependency_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+    "ordinary_binary_sha256": "a5b7f792bfde0112f2025fca30378ca436ded2cdf6c594c011dcb47ce37978cc",
+    "check": "Each complete signed cohort included two native handoffs in the same Session, retaining the physical caller and recovering the original operation for each cut."
   }
 }
