@@ -3,6 +3,29 @@
 use crate::*;
 use std::sync::{MutexGuard, TryLockError};
 pub(crate) struct SnapshotReader(Vec<Mutex<Connection>>);
+/// The handoff owns a real scene Writer. Even an exclusive SQLite writer
+/// must make these queries return promptly so that authority can be released.
+pub(crate) struct CutSnapshot<'a>(MutexGuard<'a, Connection>);
+impl std::ops::Deref for CutSnapshot<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for CutSnapshot<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.0
+    }
+}
+impl Drop for CutSnapshot<'_> {
+    fn drop(&mut self) {
+        // The checkout still exclusively owns this reader. Restore its normal
+        // policy before returning it to other control observers.
+        let _ = self.0.busy_timeout(crate::authority_fences::DEFAULT_WAIT);
+    }
+}
+
 impl SnapshotReader {
     pub(crate) fn open(database: &Database) -> Result<Self> {
         Self::open_readers(database, 4)
@@ -48,6 +71,17 @@ impl SnapshotReader {
                 }
             }
         }
+    }
+
+    pub(crate) fn take_for_handoff_cut(
+        &self,
+        wait: Option<&AuthorityWait>,
+    ) -> Result<CutSnapshot<'_>> {
+        let reader = self.take(wait)?;
+        reader
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(|_| Error::storage())?;
+        Ok(CutSnapshot(reader))
     }
 
     #[cfg(feature = "test-support")]

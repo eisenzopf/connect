@@ -55,6 +55,24 @@ pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
         && row.record.expires_at.is_some_and(|expiry| expiry > crate::now())
 }
 
+pub(super) fn read_only_handoff_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
+    if fresh_handoff_status(row) {
+        return Ok(true);
+    }
+    let live_attempt = row.native_handoff
+        && row.ledger
+        && row.record.command_type == "session.handoff"
+        && row.record.state == OperationState::Preparing
+        && !row.tombstoned
+        && !row.record.cancel_requested
+        && row.worker.is_some()
+        && row.runtime.as_deref() == Some(&store.transition_runtime)
+        && matches!(row.record.effects.as_slice(), [effect]
+            if effect.provider == "native-handoff"
+            && matches!(effect.state, EffectState::Prepared | EffectState::Submitting));
+    Ok(live_attempt && super::native_handoffs::recovery_started(c, row, store)?.is_none())
+}
+
 pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     let mut result = vec![AuthorityScope::identity(&row.owner, AuthorityMode::Read)?];
     if let Some(cid) = &row.record.conversation_id {
@@ -109,6 +127,13 @@ pub(super) fn native_recovery_scopes(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<Vec<AuthorityScope>>> {
+    if row.native_handoff {
+        return if super::native_handoffs::recovery_started(c, row, store)?.is_some() {
+            Ok(Some(mutation_row_scopes(row)?))
+        } else {
+            Ok(None)
+        };
+    }
     let due = if row.native {
         super::native_offers::recovery_disposition(c, row, store)?.is_some()
     } else if row.native_stream {
@@ -253,11 +278,16 @@ impl Store {
         mutation: bool,
     ) -> Result<(Arc<AuthorityGuardSet>, bool)> {
         let read_only_handoff = std::cell::Cell::new(false);
+        let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let authority = self.stable_authority_with(
             held,
-            &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &wait,
             || {
-                let c = self.connection()?;
+                let c = if !mutation && required == ["operation.get"] {
+                    OperationSql::get_metadata(self, credential, operation, &wait)?
+                } else {
+                    OperationSql::Command(self.connection()?)
+                };
                 let actor = actor_from_connection(&c, credential)?;
                 for scope in required {
                     actor.require(scope)?;
@@ -268,7 +298,7 @@ impl Store {
                 authority::read(&c, &actor, &row)?;
                 read_only_handoff.set(false);
                 if !mutation && required == ["operation.get"] {
-                    if fresh_handoff_status(&row) {
+                    if read_only_handoff_status(&c, &row, self)? {
                         read_only_handoff.set(true);
                         return owner_and_conversation_readers(&row);
                     }

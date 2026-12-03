@@ -85,7 +85,17 @@ impl NativeHandoffSelection {
         write: bool,
         attempt: Option<&crate::NativeHandoffAdmission>,
     ) -> Result<Vec<AuthorityScope>> {
-        let (_, _, mut scopes, _) = resolve_in(store, c, self, attempt)?;
+        let (_, _, scopes, _) = resolve_in(store, c, self, attempt)?;
+        self.authority_scopes(store, c, scopes, write)
+    }
+
+    fn authority_scopes(
+        &self,
+        store: &Store,
+        c: &Connection,
+        mut scopes: Vec<AuthorityScope>,
+        write: bool,
+    ) -> Result<Vec<AuthorityScope>> {
         if write {
             let actor = self.origin.require(store, c)?;
             scopes.push(AuthorityScope::identity(
@@ -106,25 +116,18 @@ impl NativeHandoffSelection {
         c: &Connection,
         plan: &serde_json::Value,
     ) -> Result<()> {
-        self.validate_plan_in(store, c, plan, None)
+        let (ctx, views, _, _) = resolve(store, c, self)?;
+        self.validate_resolved_plan(store, c, plan, &ctx, &views)
     }
-    pub(crate) fn validate_plan_for_attempt(
+
+    fn validate_resolved_plan(
         &self,
         store: &Store,
         c: &Connection,
         plan: &serde_json::Value,
-        attempt: &crate::NativeHandoffAdmission,
+        ctx: &NativeHandoffContext,
+        views: &Views,
     ) -> Result<()> {
-        self.validate_plan_in(store, c, plan, Some(attempt))
-    }
-    fn validate_plan_in(
-        &self,
-        store: &Store,
-        c: &Connection,
-        plan: &serde_json::Value,
-        attempt: Option<&crate::NativeHandoffAdmission>,
-    ) -> Result<()> {
-        let (ctx, views, _, _) = resolve_in(store, c, self, attempt)?;
         let h = &plan["handoff"];
         let keys = [
             "operation_id",
@@ -186,7 +189,7 @@ impl NativeHandoffSelection {
             || h["incoming_role"] != *source_role
             || source_role == "observer"
             || h["disposition"]
-                != serde_json::to_value(ctx.outgoing).map_err(|_| Error::storage())?
+                != serde_json::to_value(&ctx.outgoing).map_err(|_| Error::storage())?
         {
             return Err(Error::forbidden());
         }
@@ -323,19 +326,37 @@ type Views = BTreeMap<
         bool,
     ),
 >;
+type Scene = (NativeHandoffContext, Views, Vec<AuthorityScope>, i64);
+
 fn resolve(
     store: &Store,
     c: &Connection,
     selection: &NativeHandoffSelection,
-) -> Result<(NativeHandoffContext, Views, Vec<AuthorityScope>, i64)> {
+) -> Result<Scene> {
     resolve_in(store, c, selection, None)
 }
+#[cfg(test)]
+thread_local! {
+    static SCENE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+impl NativeHandoffSelection {
+    pub(crate) fn count_resolutions<T>(read: impl FnOnce() -> T) -> (T, usize) {
+        let before = SCENE_RESOLUTIONS.get();
+        let value = read();
+        (value, SCENE_RESOLUTIONS.get() - before)
+    }
+}
+
 fn resolve_in(
     store: &Store,
     c: &Connection,
     selection: &NativeHandoffSelection,
     attempt: Option<&crate::NativeHandoffAdmission>,
-) -> Result<(NativeHandoffContext, Views, Vec<AuthorityScope>, i64)> {
+) -> Result<Scene> {
+    #[cfg(test)]
+    SCENE_RESOLUTIONS.set(SCENE_RESOLUTIONS.get() + 1);
     if let Some(attempt) = attempt {
         if attempt.record_id() != selection.origin.record_id() {
             return Err(Error::forbidden());
@@ -609,25 +630,37 @@ impl Store {
         selection: NativeHandoffSelection,
         held: Arc<crate::AuthorityGuardSet>,
     ) -> Result<NativeHandoffRead> {
-        self.native_handoff_read_with_authority_in(c, selection, held, None)
+        let scene = resolve(self, c, &selection)?;
+        self.native_handoff_read_from_scene(c, selection, held, scene)
     }
+
+    /// One post-admission transaction supplies both the complete purpose
+    /// Writer check and the route projection. A scene never crosses snapshots.
     pub(crate) fn native_handoff_read_for_attempt(
         &self,
-        c: &Connection,
+        tx: &rusqlite::Transaction<'_>,
         selection: NativeHandoffSelection,
         held: Arc<crate::AuthorityGuardSet>,
         attempt: &crate::NativeHandoffAdmission,
+        plan: &serde_json::Value,
     ) -> Result<NativeHandoffRead> {
-        self.native_handoff_read_with_authority_in(c, selection, held, Some(attempt))
+        let scene = resolve_in(self, tx, &selection, Some(attempt))?;
+        let (context, views, scopes, _) = &scene;
+        let required = selection.authority_scopes(self, tx, scopes.clone(), true)?;
+        if !self.authority_covers(&held, &required) {
+            return Err(Error::forbidden());
+        }
+        selection.validate_resolved_plan(self, tx, plan, context, views)?;
+        self.native_handoff_read_from_scene(tx, selection, held, scene)
     }
-    fn native_handoff_read_with_authority_in(
+
+    fn native_handoff_read_from_scene(
         &self,
         c: &Connection,
         selection: NativeHandoffSelection,
         held: Arc<crate::AuthorityGuardSet>,
-        attempt: Option<&crate::NativeHandoffAdmission>,
+        (context, views, current, expires_at): Scene,
     ) -> Result<NativeHandoffRead> {
-        let (context, views, current, expires_at) = resolve_in(self, c, &selection, attempt)?;
         if !self.authority_covers(&held, &current) || crate::now() >= expires_at {
             return Err(Error::forbidden());
         }

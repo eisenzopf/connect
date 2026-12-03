@@ -965,11 +965,19 @@ impl Store {
             ) => Some("operation.get"),
             _ => None,
         };
+        let read_sql = || {
+            if let (Some("operation.get"), PeerCommand::Operation(crate::PeerOperationClaim {
+                action: OperationAction::Get { operation_id }, ..
+            }), Some(credential)) = (bounded_read, &request.command, request.credentials.last()) {
+                return crate::transitions::OperationSql::get_metadata(self, credential, operation_id, wait);
+            }
+            self.try_connection_with_wait(wait).map(crate::transitions::OperationSql::Command)
+        };
         loop {
             wait.check()?;
             let guard = if let Some(command) = bounded_read {
-                let scopes = observe_peer_read_admission(command, "initial-primary-sql", || {
-                    let c = self.try_connection_with_wait(wait)?;
+                let scopes = observe_peer_read_admission(command, "initial-metadata-sql", || {
+                    let c = read_sql()?;
                     current(&c).map(|(_, _, scopes, _)| scopes)
                 })?;
                 observe_peer_read_admission(command, "file-authority", || {
@@ -981,10 +989,8 @@ impl Store {
                 })?
             };
             let mut c = match bounded_read {
-                Some(command) => observe_peer_read_admission(command, "final-primary-sql", || {
-                    self.try_connection_with_wait(wait)
-                })?,
-                None => self.connection()?,
+                Some(command) => observe_peer_read_admission(command, "final-metadata-sql", read_sql)?,
+                None => crate::transitions::OperationSql::Command(self.connection()?),
             };
             let tx = c.transaction().map_err(|_| Error::storage())?;
             self.require_runtime_owner()?;

@@ -204,6 +204,42 @@ mod tests {
     }
 
     #[test]
+    fn handoff_cut_control_snapshot_does_not_wait_on_exclusive_ephemeral_sql() {
+        let database = Database::memory();
+        let writer = database.writer().unwrap();
+        writer
+            .execute_batch("CREATE TABLE locations(id INTEGER)")
+            .unwrap();
+        let readers = crate::events::SnapshotReader::open(&database).unwrap();
+        let reader = readers.take_for_handoff_cut(None).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let started = std::time::Instant::now();
+        let err = reader
+            .query_row("SELECT count(*) FROM locations", [], |r| r.get::<_, u64>(0))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        writer.execute_batch("ROLLBACK").unwrap();
+        eprintln!("held exclusive ephemeral writer, snapshot busy latency={elapsed:?} error={err}");
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "a cut writer must release on SQL contention"
+        );
+        drop(reader);
+        let next = readers.take(None).unwrap();
+        let busy_ms: u64 = next
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            busy_ms,
+            crate::authority_fences::DEFAULT_WAIT.as_millis() as u64
+        );
+    }
+
+    #[test]
     fn ephemeral_authority_directory_retires_after_the_last_guard() {
         let root = tempfile::tempdir().unwrap();
         let database = root.path().join("memory.sqlite3");

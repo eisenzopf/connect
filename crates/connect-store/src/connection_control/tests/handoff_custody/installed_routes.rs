@@ -313,8 +313,39 @@ fn settled_handoff_adopts_only_its_applied_same_device_credential() {
 }
 
 #[test]
+fn first_started_writer_seals_public_routes_while_command_sql_is_occupied() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let read = f.store.native_handoff_attempt_read(&lease).unwrap();
+    let (attempt, cut) = f.store.begin_native_handoff(lease, read).unwrap();
+    let sql = f.store.connection().unwrap();
+    let result = f.store.stage_native_handoff_rtp_cut(
+        &attempt.admission(),
+        &cut,
+        vec![request(&sources, 1, Some(2))],
+    );
+    eprintln!(
+        "original Started Writer, held primary, route seal error={:?}",
+        result.as_ref().err()
+    );
+    let permit = result.unwrap().pop().unwrap();
+    assert_eq!(
+        permit.facts().target().runtime_connection_id,
+        sources[1].runtime_connection_id()
+    );
+    assert!(cut.current());
+    drop(sql);
+    drop(cut);
+    let row = status(&f, &origin);
+    assert_eq!(row.effects.len(), 1);
+    assert_eq!(row.effects[0].id, attempt.attempt_binding().2);
+    assert_eq!(row.effects[0].state, EffectState::Submitting);
+}
+
+#[test]
 fn busy_route_sealing_releases_writer_and_reuses_exact_started_handoff() {
-    use std::{sync::mpsc, time::Duration};
+    use std::time::Duration;
     let (f, sources, origin) = fixture(OutgoingDisposition::Leave);
     let _watch = f.store.start_media_authorization_watcher().unwrap();
     let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Leave);
@@ -322,25 +353,14 @@ fn busy_route_sealing_releases_writer_and_reuses_exact_started_handoff() {
     let (original, cut) = f.store.begin_native_handoff(lease, read).unwrap();
     let admission = original.admission();
     let store = &f.store;
-    std::thread::scope(|scope| {
-        let (locked, ready) = mpsc::channel();
-        let (release, done) = mpsc::channel();
-        scope.spawn(move || {
-            let sql = store.connection().unwrap();
-            locked.send(()).unwrap();
-            let _ = done.recv_timeout(Duration::from_secs(3));
-            drop(sql);
-        });
-        ready.recv().unwrap();
-        let refusal = store.stage_native_handoff_rtp_cut(
-            &admission,
-            &cut,
-            vec![request(&sources, 1, Some(2))],
-        );
-        drop(cut);
-        let _ = release.send(());
-        assert_eq!(refusal.err().unwrap().code, "authority-busy");
-    });
+    let readers = (0..4)
+        .map(|_| store.snapshot_reader.take(None).unwrap())
+        .collect::<Vec<_>>();
+    let refusal =
+        store.stage_native_handoff_rtp_cut(&admission, &cut, vec![request(&sources, 1, Some(2))]);
+    assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    drop(cut);
+    drop(readers);
 
     let wait = crate::AuthorityWait::new(Duration::from_secs(2));
     let same = store

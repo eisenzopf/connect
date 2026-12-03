@@ -265,10 +265,13 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let c = self.try_connection()?;
+        // The exact cut Writer is already held. Use one committed control
+        // snapshot for the original and every staged route. Do not wait here.
+        let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
+        let c = reader.transaction().map_err(|_| Error::storage())?;
         let handoff = Arc::new(attempt.installed_seal(self, &c)?);
         let mut seen = BTreeSet::new();
-        requests
+        let permits = requests
             .into_iter()
             .map(|request| {
                 let target = request.target.as_ref();
@@ -319,6 +322,11 @@ impl Store {
                     may_subscribe: facts.may_subscribe,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        c.commit().map_err(|_| Error::storage())?;
+        if !read.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(permits)
     }
 }

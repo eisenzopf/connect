@@ -159,15 +159,31 @@ fn temporary(error: &Error) -> bool {
     )
 }
 
+// Store persists whole seconds. Project the instant first, then conservatively
+// round it once and keep the original lease ceiling.
+fn handoff_cutoff_epoch(
+    wall_now: chrono::DateTime<chrono::Utc>,
+    remaining: Duration,
+    lease_expires_at: i64,
+) -> Result<i64> {
+    let remaining = chrono::Duration::from_std(remaining).map_err(|_| Error::forbidden())?;
+    let cutoff = wall_now.checked_add_signed(remaining).ok_or_else(Error::forbidden)?;
+    Ok(cutoff.timestamp().min(lease_expires_at))
+}
+
 struct CutTiming {
     entered: tokio::time::Instant,
     deadline: tokio::time::Instant,
     sql_deadline_epoch_s: i64,
+    first_wait_after_begin: Option<&'static str>,
     last_wait: Option<(&'static str, &'static str, u64)>,
 }
 
 impl CutTiming {
-    fn note_wait(&mut self, phase: &'static str, reason: &'static str) {
+    fn note_wait(&mut self, phase: &'static str, reason: &'static str, started: bool) {
+        if started {
+            self.first_wait_after_begin.get_or_insert(phase);
+        }
         let remaining_ms = self
             .deadline
             .saturating_duration_since(tokio::time::Instant::now())
@@ -194,6 +210,7 @@ impl CutTiming {
             record, attempt = attempt_id, effect, phase, code = %error.code, detail = %error.message,
             final_turn_elapsed_ms = self.entered.elapsed().as_millis() as u64,
             sql_deadline_epoch_s = self.sql_deadline_epoch_s,
+            first_wait_after_begin = ?self.first_wait_after_begin,
             ?wait_phase, ?wait_reason, ?wait_remaining_ms, ?core_failure, cleanup_confirmed,
             "Original native handoff returned without a published cut"
         );
@@ -211,12 +228,11 @@ impl Runtime {
         worker_pin: crate::orchestration_owner::effects::HandoffWorkerPin,
     ) -> Result<Outcome> {
         let role_projection = self.role_scopes.session(sid.as_str())?;
-        let until_epoch = lease.expires_at().min(
-            chrono::Utc::now().timestamp()
-                + until
-                    .saturating_duration_since(tokio::time::Instant::now())
-                    .as_secs() as i64,
-        );
+        let until_epoch = handoff_cutoff_epoch(
+            chrono::Utc::now(),
+            until.saturating_duration_since(tokio::time::Instant::now()),
+            lease.expires_at(),
+        )?;
         let cancel = self.stop.child_token();
         // Same original plan and lease survive every effect-free planning retry.
         let facts = loop {
@@ -297,6 +313,7 @@ impl Runtime {
             entered: tokio::time::Instant::now(),
             deadline: until,
             sql_deadline_epoch_s: until_epoch,
+            first_wait_after_begin: None,
             last_wait: None,
         };
         loop {
@@ -592,11 +609,11 @@ impl Runtime {
                         StreamControlError::Backpressure => "backpressure",
                         _ => "unexpected-unpublished-reason",
                     };
-                    timing.note_wait(phase, reason);
+                    timing.note_wait(phase, reason, attempt.is_some());
                     prepared = Some(same.into_prepared());
                     after_unpublished = true;
                 }
-                Ok(Turn::BeforeEntryBusy) => timing.note_wait(phase, "authority-busy"),
+                Ok(Turn::BeforeEntryBusy) => timing.note_wait(phase, "authority-busy", attempt.is_some()),
                 Ok(Turn::Published {
                     outcome,
                     handle,
@@ -646,7 +663,7 @@ impl Runtime {
                         } else {
                             "storage-unavailable"
                         };
-                        timing.note_wait(phase, code);
+                        timing.note_wait(phase, code, attempt.is_some());
                     }
                     if !begin_unknown
                         && temporary(&error)
@@ -685,5 +702,22 @@ impl Runtime {
                 return Ok(Outcome::Uncertain { attempt, error });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_handoff_clock_projection_keeps_crossed_second_and_original_lease_ceiling() {
+        let wall = chrono::DateTime::from_timestamp(100, 800_000_000).unwrap();
+        let remaining = Duration::from_millis(4_999);
+        assert_eq!(handoff_cutoff_epoch(wall, remaining, 130).unwrap(), 105);
+        let later = chrono::DateTime::from_timestamp(101, 900_000_000).unwrap();
+        assert_eq!(handoff_cutoff_epoch(later, Duration::from_millis(3_899), 130).unwrap(), 105);
+        assert_eq!(handoff_cutoff_epoch(wall, remaining, 103).unwrap(), 103);
+        assert_eq!(handoff_cutoff_epoch(wall, Duration::ZERO, 130).unwrap(), 100);
+        assert_eq!(handoff_cutoff_epoch(wall, Duration::from_millis(100), 130).unwrap(), 100);
     }
 }

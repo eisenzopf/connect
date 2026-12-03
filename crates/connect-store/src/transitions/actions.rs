@@ -15,7 +15,8 @@ impl Store {
             None,
             None,
         )?;
-        let c = self.connection()?;
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        let c = self.claim_metadata(credential, &claim, &wait)?;
         let actor = actor_from_connection(&c, credential)?;
         let sources = peer::operation_source_scopes(&c, &actor, &claim, true)?;
         if !self.authority_covers(&authority, &sources) {
@@ -23,19 +24,29 @@ impl Store {
         }
         Ok(result)
     }
+    fn claim_metadata<'a>(
+        &'a self,
+        credential: &str,
+        claim: &crate::PeerOperationClaim,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationSql<'a>> {
+        if let OperationAction::Get { operation_id } = &claim.action {
+            OperationSql::get_metadata(self, credential, operation_id, wait)
+        } else {
+            Ok(OperationSql::Command(self.connection()?))
+        }
+    }
     fn operation_claim_authority(
         &self,
         credential: &str,
         claim: &crate::PeerOperationClaim,
     ) -> Result<std::sync::Arc<crate::AuthorityGuardSet>> {
-        self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                let actor = actor_from_connection(&c, credential)?;
-                peer::peer_operation_scopes(self, &c, &actor, claim)
-            },
-        )
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        self.stable_authority(&wait, || {
+            let c = self.claim_metadata(credential, claim, &wait)?;
+            let actor = actor_from_connection(&c, credential)?;
+            peer::peer_operation_scopes(self, &c, &actor, claim)
+        })
     }
 
     /// Current canonical Get and its optional replacement projection share
@@ -144,8 +155,13 @@ impl Store {
         }
         let (authority, read_only_handoff) =
             self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
-        let mut c = self.connection()?;
-        c.bind_available_mutation_authority(self, &authority)?;
+        let mut c = if read_only_handoff {
+            OperationSql::snapshot(self, None)?
+        } else {
+            let command = self.connection()?;
+            command.bind_available_mutation_authority(self, &authority)?;
+            OperationSql::Command(command)
+        };
         let behavior = if read_only_handoff {
             TransactionBehavior::Deferred
         } else {
@@ -165,7 +181,7 @@ impl Store {
         authority::read(&tx, &actor, &row)?;
         if read_only_handoff {
             // Recheck in the SQL snapshot. A stale reader cannot switch to recovery or upgrade.
-            if !admission::fresh_handoff_status(&row) {
+            if !admission::read_only_handoff_status(&tx, &row, self)? {
                 return Err(admission::native_recovery_busy());
             }
             if !self.authority_covers(&authority, &admission::status_scopes(&row)?) {
@@ -204,7 +220,15 @@ impl Store {
                     "Current authority is busy; retry the same logical operation",
                 ));
             }
-            if !read_only_handoff {
+            if row.native_handoff && !read_only_handoff {
+                if let Some(started) = native_handoffs::recovery_started(&tx, &row, self)? {
+                    if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
+                        return Err(admission::native_recovery_busy());
+                    }
+                    native_handoffs::apply_recovery(&tx, &row, self, started)?;
+                    row = rows::by_record(&tx, &row.record.record_id)?;
+                }
+            } else if !read_only_handoff {
                 workers::recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
                 row = rows::by_record(&tx, &row.record.record_id)?;
             }

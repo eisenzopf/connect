@@ -76,13 +76,18 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
                 "foreign opaque handle cannot adopt this Store's authority"
             );
             let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(100));
-            let read = f
-                .store
-                .try_native_handoff_started_scene_write(&attempt.admission(), &wait);
+            let (read, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
+                f.store
+                    .try_native_handoff_started_scene_write(&attempt.admission(), &wait)
+            });
             if denial != "none" {
                 assert!(read.is_err(), "{denial}");
             } else {
                 let read = read.unwrap();
+                assert_eq!(
+                    resolutions, 2,
+                    "derive once and validate once under the original Writer"
+                );
                 assert!(read.current() && read.expires_at() <= original_until);
                 drop(read);
             }

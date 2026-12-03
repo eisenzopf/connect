@@ -120,9 +120,15 @@ fn validate_observation(
     Ok(())
 }
 
-pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
+/// The one disposition used both to choose a read-only Get and to recover its
+/// original receipt. A prepared effect is known unsent; a started effect is uncertain.
+pub(super) fn recovery_started(
+    c: &Connection,
+    row: &rows::Saved,
+    store: &Store,
+) -> Result<Option<bool>> {
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
-        return Ok(false);
+        return Ok(None);
     }
     let (started, runtime): (bool, String) = c
         .query_row(
@@ -131,24 +137,29 @@ pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> R
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| Error::storage())?;
-    if row.record.expires_at.is_none_or(|t| t <= crate::now())
+    let now = crate::now();
+    let due = row.record.expires_at.is_none_or(|t| t <= now)
         || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
-        || (row.worker.is_some() && row.lease_until.is_none_or(|t| t <= crate::now()))
-    {
-        c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
-        c.execute(
-            "UPDATE operations SET state=?2 WHERE record_id=?1",
-            params![
-                row.record.record_id,
-                if started { "unknown" } else { "failed" }
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-        touch(c, &row.record.record_id, store)?;
-        workers::invalidate(c, &row.record.record_id)?;
-        return Ok(true);
-    }
-    Ok(false)
+        || (row.worker.is_some() && row.lease_until.is_none_or(|t| t <= now));
+    Ok(due.then_some(started))
+}
+pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
+    let Some(started) = recovery_started(c, row, store)? else { return Ok(false) };
+    apply_recovery(c, row, store, started)?;
+    Ok(true)
+}
+
+pub(super) fn apply_recovery(
+    c: &Connection, row: &rows::Saved, store: &Store, started: bool,
+) -> Result<()> {
+    c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
+    c.execute(
+        "UPDATE operations SET state=?2 WHERE record_id=?1",
+        params![row.record.record_id, if started { "unknown" } else { "failed" }],
+    )
+    .map_err(|_| Error::storage())?;
+    touch(c, &row.record.record_id, store)?;
+    workers::invalidate(c, &row.record.record_id)
 }
 pub struct NativeHandoffLease {
     selection: NativeHandoffSelection,
@@ -874,26 +885,27 @@ impl Store {
         let wait = wait.bounded(std::time::Duration::from_secs(
             (until - crate::now()).max(0) as u64,
         ));
-        // No prior grant exists while this owned SQL admission can wait.
-        let c = self.try_connection_with_wait(&wait)?;
-        attempt.require_unpublished(self, &c)?;
-        let scopes = lease.selection.scopes_for_attempt(self, &c, attempt)?;
+        // Reserve control metadata capacity before acquiring any scene Writer.
+        // Never queue a Writer behind a live reader or retain a SQL transaction
+        // across admission. A genuine conflicting grant still returns Busy.
+        let mut reader = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
+        let scopes = {
+            let tx = reader.transaction().map_err(|_| Error::storage())?;
+            let scopes = lease.selection.scopes_for_attempt(self, &tx, attempt)?;
+            tx.commit().map_err(|_| Error::storage())?;
+            scopes
+        };
         wait.check()?;
         let held = self.try_acquire_authority(&scopes)?;
-        // Every operation after the actual Writer exists is immediate; Busy
-        // returns only after local aliases drop. Service owns any later wait.
-        attempt.require_unpublished(self, &c)?;
-        if !self.authority_covers(
-            &held,
-            &lease.selection.scopes_for_attempt(self, &c, attempt)?,
-        ) {
-            return Err(Error::forbidden());
-        }
-        lease
-            .selection
-            .validate_plan_for_attempt(self, &c, &lease.plan()?, attempt)?;
-        let mut read =
-            self.native_handoff_read_for_attempt(&c, lease.selection.clone(), held, attempt)?;
+        let tx = reader.transaction().map_err(|_| Error::storage())?;
+        let mut read = self.native_handoff_read_for_attempt(
+            &tx,
+            lease.selection.clone(),
+            held,
+            attempt,
+            &lease.plan()?,
+        )?;
+        tx.commit().map_err(|_| Error::storage())?;
         read.limit(until)?;
         wait.check()?;
         Ok(read)

@@ -247,32 +247,47 @@ fn cold_handoff_scene_and_refreshed_selection_survive_occupied_command_sql() {
     let expected = before.context().clone();
     let selection = before.into_selection().unwrap();
     let (claim, peer) = peer_get(&f, origin.request());
+    let read_twice = || {
+        let wait = AuthorityWait::new(Duration::from_secs(5));
+        let (initial, initial_calls) = crate::NativeHandoffSelection::count_resolutions(|| {
+            f.store
+                .native_handoff_planning_read(&origin, &sources, &wait)
+        });
+        let (fresh, fresh_calls) = crate::NativeHandoffSelection::count_resolutions(|| {
+            selection.planning_read(&f.store, &wait)
+        });
+        assert!(initial.is_ok_and(|r| r.current() && r.context() == &expected));
+        assert!(fresh.is_ok_and(|r| r.current() && r.context() == &expected));
+        assert_eq!(
+            (initial_calls, fresh_calls),
+            (2, 2),
+            "one derivation and one revalidation each"
+        );
+    };
     let primary = f.store.connection().unwrap();
-    let wait = AuthorityWait::new(Duration::from_secs(5));
-    let initial = f
-        .store
-        .native_handoff_planning_read(&origin, &sources, &wait);
-    let fresh = selection.planning_read(&f.store, &wait);
-    eprintln!(
-        "under held command SQL, initial error={:?}, refreshed error={:?}",
-        initial.as_ref().err(),
-        fresh.as_ref().err()
-    );
-    assert!(initial
-        .as_ref()
-        .is_ok_and(|r| r.current() && r.context() == &expected));
-    assert!(fresh
-        .as_ref()
-        .is_ok_and(|r| r.current() && r.context() == &expected));
-    drop((initial, fresh));
+    read_twice();
     drop(primary);
-    assert!(f
-        .store
-        .observe_operation_get(&f.keys[0], &claim, Some(&peer))
-        .unwrap()
-        .operation
-        .effects
-        .is_empty());
+
+    // Keep the same signed Read live across repeated real status responses.
+    std::thread::scope(|scope| {
+        let (ready, started) = std::sync::mpsc::channel();
+        let store = &f.store;
+        let credential = &f.keys[0];
+        scope.spawn(move || {
+            for n in 0..16 {
+                let row = store
+                    .observe_operation_get(credential, &claim, Some(&peer))
+                    .unwrap()
+                    .operation;
+                assert!(row.effects.is_empty());
+                if n == 0 {
+                    ready.send(()).unwrap();
+                }
+            }
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        read_twice();
+    });
 }
 
 #[test]
@@ -331,3 +346,94 @@ fn cold_pre_begin_scene_rechecks_exact_prepared_lease_while_primary_sql_is_occup
         .native_handoff_attempt_read_until(&lease, until)
         .is_err());
 }
+
+#[test]
+fn started_scene_writer_reuses_original_under_held_command_sql_but_excludes_status_reader() {
+    let (f, sources, origin) = fixture(OutgoingDisposition::Observe);
+    let _watch = f.store.start_media_authorization_watcher().unwrap();
+    let incumbent = f
+        .store
+        .try_install_native_established_media(&sources[1], Some(&sources[0]), |_| Ok(()))
+        .expect("the existing route is active before handoff");
+    let lease = prepare(&f, &sources, &origin, OutgoingDisposition::Observe);
+    let attempt = begin(&f, lease);
+    let (claim, peer) = peer_get(&f, origin.request());
+    let pending = f
+        .store
+        .observe_operation_get(&f.keys[0], &claim, Some(&peer))
+        .unwrap()
+        .operation;
+    assert_eq!(pending.effects[0].state, EffectState::Submitting);
+    let budget = || AuthorityWait::new(Duration::from_millis(150));
+    let admission = attempt.admission();
+    assert!(
+        incumbent.admit().is_ok(),
+        "a Get on the original cannot close the incumbent route"
+    );
+    let denied = f
+        .store
+        .try_native_handoff_started_scene_write(&admission, &budget());
+    assert_eq!(denied.err().unwrap().code, "authority-busy");
+    assert!(
+        incumbent.admit().is_ok(),
+        "refused authority cannot withdraw an incumbent route"
+    );
+    drop(peer);
+    let readers = (0..4)
+        .map(|_| f.store.snapshot_reader.take(None).unwrap())
+        .collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        let (entry, started) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        let store = &f.store;
+        let admitted = &admission;
+        scope.spawn(move || {
+            let limit = AuthorityWait::new(Duration::from_millis(100));
+            entry.send(()).unwrap();
+            done.send(
+                store
+                    .try_native_handoff_started_scene_write(admitted, &limit)
+                    .err(),
+            )
+            .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        loop {
+            assert!(
+                incumbent.admit().is_ok(),
+                "waiting for a control reader cannot interrupt established media"
+            );
+            match result.recv_timeout(Duration::from_millis(2)) {
+                Ok(error) => {
+                    assert_eq!(error.unwrap().code, "authority-busy");
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => panic!("started writer worker disappeared: {error}"),
+            }
+        }
+    });
+    drop(readers);
+    let sql = f.store.connection().unwrap();
+    let same = f
+        .store
+        .try_native_handoff_started_scene_write(&admission, &budget());
+    eprintln!(
+        "unrelated primary SQL held, same original Started Writer error={:?}",
+        same.as_ref().err()
+    );
+    let writer = same.unwrap();
+    assert!(writer.current());
+    assert_eq!(
+        writer.context().operation_record_id,
+        attempt.attempt_binding().0
+    );
+    drop(writer);
+    drop(sql);
+    let row = status(&f, &origin);
+    assert_eq!(row.effects[0].state, EffectState::Submitting);
+    assert_eq!(row.effects[0].id, attempt.attempt_binding().2);
+    assert_eq!(row.effects[0].attempt, 1);
+}
+
+mod post_prepare;
