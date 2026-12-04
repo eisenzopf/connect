@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 75,
+  "revision": 76,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9109,7 +9109,8 @@
           "orchestration/native-handoff-recovery.json",
           "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption",
           "scripts/check-native-handoff-model-recovery.py",
-          "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json"
+          "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+          "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json"
         ],
         "oracle": "Retain permitted old playback until candidate-specific evidence arrives. At the switch select one publisher. Report SDK-to-publication and SDK-to-terminal separately; reconcile the same mutation/effect after replay and restart. Classify custody accurately when the physical result cannot be established.",
         "test_plan": "Use the pilot signed_native_session_observe_owner_comparison for fixture lineage. Bind normal-entry co_r040_p/n, co_r041_p/n, co_r046_p/n and co_r047_p/n and the listed original/recovery cases. Cut the process before physical submission, after an uncertain cut and before durable completion. Run both chart versions against the same native handoff boundary. Verify the admission bytes, durable original, confirmed switch observation, physical switch count and currently authorized status after the compatible and incompatible restarts. Reconnect three currently authorized participants in the original Session. Decode retained and incoming speakers at the opposite peer and both at the receive-only peer. Challenge the old sockets and replay the original while fresh audio flows. Request send/receive on the outgoing participant’s fresh Connection while the recorded handoff remains Unknown. Verify decoded outgoing-source audio at the retained caller while the incoming participant omits that subscription, then add the subscription and verify both receivers during original recovery and replay. Commit a signed Session role change for the outgoing participant while its original handoff is Unknown. Compare independently decoded audio on its already-active connection and a fresh send/receive connection. Use phase-specific source markers, ongoing duplex controls and signed replays of the original. Follow a signed refusal at a stale topology revision with a current Observer change. Check each post-acknowledgment source band for delivery, and report the longest consecutive missing control markers, including the edges of the measurement window.",
@@ -9624,11 +9625,47 @@
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
             "observed": "74 Store tests passed, including the exact retired telephone lifetime and 14 mismatched return records.",
             "command": "cargo test --locked --offline -p connect-store --lib connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit:: -- --test-threads=1"
+          },
+          {
+            "id": "COS05-web-rtc-readiness-components",
+            "outcome": "pass",
+            "command": "node --test --test-concurrency=1 sdk/tests/browser_webrtc_readiness.test.mjs sdk/tests/browser_webrtc_public_video_readiness.test.mjs sdk/tests/browser_webrtc_public_video_bridge.test.mjs sdk/tests/browser_native_readiness.test.mjs sdk/tests/browser_native_readiness_diagnostics.test.mjs",
+            "source_identity": "9b9ed79c29fdb779d624a24affc5188ffd33d169",
+            "output_sha256": "bb1035917e7380a75580d1757c551d4b62510a648b02ce74968c87d0f70a0c54",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "75 SDK readiness, cancellation and recovery checks passed on the Mac. The live Firefox release proof remains a separate check."
+          },
+          {
+            "id": "COS05-release-sdk-fences",
+            "outcome": "pass",
+            "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+            "command": "node --test --test-concurrency=1 sdk/tests/browser_receiver_video_release.test.mjs sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs sdk/tests/browser_client_public_video_ready.test.mjs",
+            "output_sha256": "98d660214e2939e75b2b3e49850b28b1c83ee720e209f654c0097b3d62a49dab",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "51 passed; zero failures or skips. Verified SDK signature and render ownership with controlled WebRTC. A new signed client with the same identity refused the previous writer. An idle queue retained a changed floor, changed Session and unseen original. An identical previously accepted release added no idle event."
+          },
+          {
+            "id": "COS05-release-sdk-envelope",
+            "outcome": "pass",
+            "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+            "command": "node --test (signed WebSocket signature and replay controls)",
+            "output_sha256": "0c2ef9f116312adf9a675a244c2f0bae6d21eb44e1dbadfdbacd267e555ebd6b",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "2 passed; zero failures or skips. The envelope replay and signature fences remained active."
+          },
+          {
+            "id": "COS05-release-queue-units",
+            "outcome": "pass",
+            "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+            "command": "rustc --test (exact service source module linked to pinned Cargo dependencies)",
+            "output_sha256": "f19cb917cd6c3147e147e544c11594b60361414f7182f8bf954c82f3119a578b",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "All four Rust module checks passed for retained capacity, precise retry scheduling and cancellation."
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Review the remaining COS-05 original-operation and physical publication proofs against CO-R040, CO-R041, CO-R046 and CO-R047. The separate crash interval before the Session has committed a role remains governed by the last durable membership. G6-058 stays paused.",
+        "next_action": "Challenge the signed WebRTC release on the Mac while holding the terminal SQLite write. Drop the first physical release notice. Measure identified video and audio before unblocking persistence, correlate fresh delivery to the original switch and check stale or retired receivers. Independently audit CO-R040, CO-R041 and CO-R047. The negotiated receiver-to-server publication receipt has its own loss case.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -10067,7 +10104,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. The SIP-to-native return passed on the Mac in three Observer trials and two speaker trials. Before the switch, the incumbent phone and the prepared native device both heard the selected retained speaker. The candidate's microphone stayed private. After the switch the Observer could listen, the speaker could publish, and replay returned the original result without redialing. Source-marked audio exposed an independent Store error in the earlier run. Retirement advanced the SIP connection row from 2 to 3 before the Store recorded the generation-3 native successor. Schema 136 recognizes the generation-2 SIP lifetime and the matching confirmed switch. The final traced speaker return recorded its activation in two Store calls, including one transient authority retry and zero storage failures. All 74 focused Store tests passed.",
+  "implementation_status": "COS-05 has a bounded retry for the original signed WebRTC release. With controlled media, all 51 release and receiver SDK checks and 75 independent readiness checks passed on the Mac. The original SDK reproduced an idle-queue duplicate. The fixed SDK refused a retired physical writer on a fresh signed client and preserved unseen events. Four Rust delivery queue checks passed. The live Firefox proof still needs to show actual A/V under a held terminal write after the first notice is lost. The negotiated browser-to-server receipt remains open. G6-058 is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

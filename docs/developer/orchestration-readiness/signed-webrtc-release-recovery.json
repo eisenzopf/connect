@@ -1,0 +1,116 @@
+{
+  "scope": "COS-05 focused Mac checks and remaining original-operation proof obligations. The full G6-058 matrix is paused.",
+  "platform": "macOS arm64",
+  "source_base": "9b9ed79c29fdb779d624a24affc5188ffd33d169",
+  "decision": "docs/decisions/018-orchestration-handoff-and-file-contracts.md",
+  "model": {
+    "path": "docs/developer/orchestration-readiness/planned-proofs.json",
+    "sha256": "d92857535a0b552196f6eda66ecd2c19221e6033e9ab3cee2d4dfe9db81d72e9"
+  },
+  "qualification": [
+    {
+      "requirement": "CO-R040",
+      "recorded": "During a held writer, the old and retained peers each decoded three new VP8 frames and 5,760 PCM samples. A previous build stopped sending old video during preparation. The earlier failure report did not identify which media track timed out.",
+      "receipts": [
+        {
+          "path": "docs/evidence/gate-6/g6-058-mp05-firefox-public-handoff.json",
+          "sha256": "fefb290c6a7937c60073b2aeab35c2af6be029e26a8e11268d3b12d35ba26e00"
+        },
+        {
+          "path": "docs/developer/orchestration-readiness/successive-native-handoff-verification.json",
+          "sha256": "d3ccff652c012ad3b3ee24f8a6751b58b70b3e7d42c8a07c34005b4a26c0c587"
+        }
+      ],
+      "remaining": "Run the premature-retirement counterexample against the same per-receiver audio and video measurements, restore normal ownership and correlate both tracks with the switch."
+    },
+    {
+      "requirement": "CO-R041",
+      "recorded": "The signed native check refuses a previously ready candidate that disconnected. SDK tests independently exercise missing audio, missing video and mismatched readiness.",
+      "receipts": [
+        {
+          "path": "docs/developer/orchestration-readiness/successive-native-handoff-challenges.json",
+          "sha256": "2175a87874d31dfd5bf2a2b2ebd3ff2c89b27b1be6f0dc6999e5c0dbc6899580"
+        }
+      ],
+      "remaining": "At the signed media endpoint, delay audio and keyframe separately, submit the previous nonce, generation or stream, then restore both tracks. Measure the original receiver up to the one valid switch. Verify that the SIP adapter reports the evidence available at its boundary."
+    },
+    {
+      "requirement": "CO-R046",
+      "recorded": "The existing signed WebRTC profile carries the installed release in a server-to-browser connection.ready. The approved negotiated profile specifies a separate handoff.received reply from the browser.",
+      "remaining": "Independently drop the negotiated return receipt and verify fresh retransmission of the same publication, expiry, authorization and one physical cut. Qualify tenant and process limits as well as the physical peer limit."
+    },
+    {
+      "requirement": "CO-R047",
+      "recorded": "Signed native restart cases recovered the original recorded switch, with zero new switches on the restarted server. Native and SIP tests exercised projection failure and target retirement. The Chromium pre-publication abort re-established eligible incumbent A/V and joined the original owners.",
+      "receipts": [
+        {
+          "path": "docs/developer/orchestration-readiness/recorded-native-switch-interruption.json",
+          "sha256": "7502a9728fbaf6e63e7d4397647d9864576205c1ac3208753fb0e37c3071681d"
+        },
+        {
+          "path": "docs/evidence/gate-6/replacement-current-sql-isolation.json",
+          "sha256": "1e446e58edfeea960438f87159e5b0859b01dc14593d4acd64d1a9f3416f728e"
+        },
+        {
+          "path": "docs/evidence/gate-6/g6-058-mp04-established-sip-publication.json",
+          "sha256": "f7c76ebca7498f60d16002a2e9fa7e496d6753d25715a054ab710c43b3fc0d1a"
+        },
+        {
+          "path": "docs/evidence/gate-6/g6-058-media-isolation-focused.json",
+          "sha256": "9063a5dcfb1485abe92c0f4228388b6290a1c3d8b99ea2b5be5d8ba7a5dbbb35"
+        },
+        {
+          "path": "docs/evidence/gate-6/media-plane-isolation-mp03.json",
+          "sha256": "902308cafcc592ff8eae2e40f9e7c858a6b941f7c23daa6f11b5810e14b3cb18"
+        }
+      ],
+      "remaining": "Inject terminal-write failure after actual WebRTC publication, retire the exact target and verify the original effect disposition, retained-peer media, zero reacquisitions and all retired workers joined."
+    }
+  ],
+  "prerequisites": {
+    "COS-04": "Independent qualification of the Session ownership fences is open.",
+    "COS-07A": "Independent qualification of the media readiness and continuity primitive is open."
+  },
+  "local_runs": [
+    {
+      "label": "Independent media-readiness controls",
+      "command": "node --test --test-concurrency=1 sdk/tests/browser_webrtc_readiness.test.mjs sdk/tests/browser_webrtc_public_video_readiness.test.mjs sdk/tests/browser_webrtc_public_video_bridge.test.mjs sdk/tests/browser_native_readiness.test.mjs sdk/tests/browser_native_readiness_diagnostics.test.mjs",
+      "result": "75 passed, 0 failed or skipped",
+      "scope": "SDK controls using simulated media inputs. Cases include absent audio or video, wrong track, receiver, SSRC, generation or challenge.",
+      "output_sha256": "bb1035917e7380a75580d1757c551d4b62510a648b02ce74968c87d0f70a0c54"
+    },
+    {
+      "label": "Installed release queue tests",
+      "command": "rustc --test (exact service source module linked to pinned Cargo dependencies)",
+      "result": "4 passed, 0 failed or skipped",
+      "scope": "Reservation capacity, retained slot after dequeue, cancellation, and scheduling within fixed original deadlines.",
+      "source_sha256": "1b2946f7983aed977c658868e1c706e1dccdac7fc2384dd913bcf5468f83067e",
+      "output_sha256": "f19cb917cd6c3147e147e544c11594b60361414f7182f8bf954c82f3119a578b",
+      "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+    },
+    {
+      "label": "Idle SDK inbox counterexample on the previous runtime",
+      "command": "node --test --test-name-pattern=\"idle\" sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs",
+      "scope": "Previous SDK from 9b9ed79c with the new test. After the selected receiver retired, the SDK queued a redundant fresh notice.",
+      "result": "intended failure",
+      "output_sha256": "aaff954d505270fdd3b839b545c1a335e18958dfd5a0f44c62af8f41834f6dec"
+    },
+    {
+      "label": "Accepted release, idle retry and physical writer retirement",
+      "command": "node --test --test-concurrency=1 sdk/tests/browser_receiver_video_release.test.mjs sdk/tests/browser_webrtc_public_video_lifecycle.test.mjs sdk/tests/browser_client_public_video_ready.test.mjs",
+      "result": "51 passed; zero failures or skips",
+      "scope": "Verified SDK signature and render ownership with controlled WebRTC. A new signed client with the same identity refused the previous writer. An idle queue retained a changed floor, changed Session and unseen original. An identical previously accepted release added no idle event.",
+      "output_sha256": "98d660214e2939e75b2b3e49850b28b1c83ee720e209f654c0097b3d62a49dab",
+      "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+    },
+    {
+      "label": "Signed WebSocket replay and authentication",
+      "command": "node --test (signed WebSocket signature and replay controls)",
+      "result": "2 passed; zero failures or skips",
+      "scope": "The envelope replay and signature fences remained active.",
+      "output_sha256": "0c2ef9f116312adf9a675a244c2f0bae6d21eb44e1dbadfdbacd267e555ebd6b",
+      "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+    }
+  ],
+  "candidate": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+}
