@@ -124,6 +124,14 @@ native connection advances the lineage generation and remains independent of
 the old SIP credential. Replaying either movement preserves its original receipt
 without another telephone call.
 
+During a signed return from SIP to native, the phone keeps its current audio
+permissions while the replacement prepares. The new device may privately
+receive audio the phone already subscribes to when both the original audience
+and the candidate's receive permission allow that source. The candidate's
+microphone can exercise its decoder path during preparation. Its audio can
+reach other participants only after a successful switch and only if its
+committed role permits publishing. An Observer keeps listening across the
+switch. [Device replacement design](connect-voip3-uctp-design.html#VC-D03)
 
 Session role changes apply to every current physical native and telephone source
 of the same logical participant. Observer suppresses publication while permitted

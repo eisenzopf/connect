@@ -128,16 +128,7 @@ pub(super) async fn run(
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // While the new device has no actual input, the established phone keeps
-    // both real directions; an answered native offer is not movement readiness.
     assert_eq!(payload, 0);
-    old_duplex(phone, &mut peers[0], &mut client, native_handle, observer).await;
-    let waiting = status(f, key, &command.operation_id).await;
-    assert_eq!(
-        waiting.state,
-        OperationState::Preparing,
-        "telephone return after resource start: {waiting:?}"
-    );
     let participant = peers[1].participant.clone();
     let candidate_index = peers.len();
     peers.push(Peer {
@@ -151,13 +142,23 @@ pub(super) async fn run(
         sequence: 1,
         live: true,
     });
-    let _frozen_decoded_ready = decoded_readiness::confirm(
-        &mut peers[candidate_index],
-        decoded_preparation,
-        None,
-        controller,
-        &command,
-        &prepared,
+    let (established, private) = peers.split_at_mut(candidate_index);
+    let retained = &mut established[0];
+    let private = &mut private[0];
+    old_duplex(phone, retained, private, observer).await;
+    let waiting = status(f, key, &command.operation_id).await;
+    assert_eq!(
+        waiting.state,
+        OperationState::Preparing,
+        "telephone return before signed decoder readiness: {waiting:?}"
+    );
+    let _frozen_decoded_ready = decoded_readiness::while_retained_audio(
+        &retained.client,
+        retained.handle,
+        &mut retained.sequence,
+        retained.clock,
+        original_cutoff,
+        decoded_readiness::confirm(private, decoded_preparation, None, controller, &command, &prepared),
     )
     .await;
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -256,54 +257,88 @@ pub(super) async fn run(
     );
 }
 
-// Distinct, orthogonal current markers identify both directions even when the
-// established phone's earlier authorized 500 Hz tail remains in a playout queue.
-// The phone sends 1 kHz, the retained native peer sends 2 kHz, and the unready
-// candidate must receive only its private silence. Neither endpoint may hear
-// its own current marker. This also distinguishes an actual echo from a tail.
-async fn old_duplex(
-    phone: &PeerSip,
-    native: &mut Peer,
-    candidate: &mut CanonicalClient,
-    private_handle: u16,
-    observer: bool,
-) {
-    use rvoip_uctp::substrate::{
-        pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload,
-    };
-    fn amplitude(bytes: &[u8], width: usize) -> i64 {
-        let samples = bytes
-            .iter()
-            .map(|b| {
-                let u = !*b;
-                let value = (((i32::from(u & 15) << 3) + 132) << ((u >> 4) & 7)) - 132;
-                if u & 128 != 0 {
-                    -value
-                } else {
-                    value
-                }
-            })
-            .collect::<Vec<_>>();
-        (0..width * 2)
-            .map(|phase| {
-                samples
-                    .iter()
-                    .enumerate()
-                    .map(|(i, x)| {
-                        i64::from(*x)
-                            * if (i + phase) % (width * 2) < width {
-                                1
-                            } else {
-                                -1
-                            }
-                    })
-                    .sum::<i64>()
-                    .abs()
-                    / samples.len().max(1) as i64
-            })
-            .max()
-            .unwrap()
+// At 8 kHz these square waves are orthogonal, including at different phases.
+// Distinguish a source in a mix independently of the public and private RTP SSRCs.
+const RETAINED_PERIOD: usize = 4;
+const PHONE_PERIOD: usize = 8;
+const CANDIDATE_PERIOD: usize = 32;
+
+fn marker_amplitude(samples: &[i32], period: usize) -> i64 {
+    (0..period)
+        .map(|phase| {
+            samples
+                .iter()
+                .enumerate()
+                .map(|(i, sample)| {
+                    i64::from(*sample) * if (i + phase) % period < period / 2 { 1 } else { -1 }
+                })
+                .sum::<i64>()
+                .abs()
+                / samples.len() as i64
+        })
+        .max()
+        .unwrap()
+}
+
+fn return_markers(payload: &[u8]) -> [i64; 3] {
+    use super::super::super::super::super::cleanup::pcmu_marker::decode_ulaw;
+    assert_eq!(payload.len(), 160, "expected negotiated 20 ms of PCMU");
+    let pcm = payload.iter().copied().map(decode_ulaw).collect::<Vec<_>>();
+    [RETAINED_PERIOD, PHONE_PERIOD, CANDIDATE_PERIOD].map(|period| marker_amplitude(&pcm, period))
+}
+
+#[test]
+fn private_return_markers_separate_selection_and_unpublished_sources() {
+    for mask in 0..8 {
+        // Valid mu-law codes at approximately 0, 8, 16 and 24k amplitude.
+        // Offset each source independently before mixing in the PCM domain.
+        let payload = std::array::from_fn::<_, 160, _>(|i| {
+            let level: i32 = [RETAINED_PERIOD, PHONE_PERIOD, CANDIDATE_PERIOD]
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(index, period)| if (i + index * 3) % period < period / 2 { 1 } else { -1 })
+                .sum();
+            let code = [0xff, 0xa0, 0x90, 0x88][level.unsigned_abs() as usize];
+            if level < 0 { code & 0x7f } else { code }
+        });
+        for (index, amplitude) in return_markers(&payload).into_iter().enumerate() {
+            if mask & (1 << index) != 0 {
+                assert!(amplitude > 4000, "missed mixed source {index} in {mask}");
+            } else {
+                assert!(amplitude < 1000, "invented source {index} in {mask}");
+            }
+        }
     }
+}
+
+fn send_native_marker(peer: &mut Peer, period: usize, ssrc: u32) {
+    use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
+    peer.sequence = peer.sequence.wrapping_add(1);
+    let packet = pack_rtp_datagram(&RtpDatagram {
+        flags: 0,
+        stream_local_id: peer.handle,
+        seq: peer.sequence,
+        rtp: RtpMediaPayload {
+            payload: (0..160)
+                .map(|i| if i % period < period / 2 { 0x80 } else { 0x00 })
+                .collect::<Vec<_>>()
+                .into(),
+            payload_type: 0,
+            sequence_number: peer.sequence as u16,
+            timestamp: (peer.clock.elapsed().as_micros() * 8 / 1000) as u32,
+            ssrc,
+        },
+    })
+    .unwrap();
+    peer.client.send_native_media_datagram(&packet).unwrap();
+}
+
+// The private receiver inherits precisely the old phone's selected programme.
+// Its input cannot publish before the signed decoder proof and physical cut.
+async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, observer: bool) {
+    use rvoip_uctp::substrate::unpack_rtp_datagram;
+    use std::collections::BTreeSet;
     enum Event {
         Tick,
         Native(Vec<u8>),
@@ -315,115 +350,78 @@ async fn old_duplex(
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut buffer = [0; 4096];
-    let mut heard = [0usize; 2];
+    let mut phone_at_native = BTreeSet::new();
+    let mut retained_at_phone = BTreeSet::new();
+    let mut retained_at_candidate = BTreeSet::new();
     while tokio::time::Instant::now() < until {
         let event = tokio::select! {
             _=tick.tick()=>Event::Tick,
             packet=native.client.receive_native_media_datagram()=>Event::Native(packet.unwrap()),
-            packet=candidate.receive_native_media_datagram()=>Event::Private(packet.unwrap()),
+            packet=candidate.client.receive_native_media_datagram()=>Event::Private(packet.unwrap()),
             packet=phone.media.recv_from(&mut buffer)=>{let(n,_)=packet.unwrap();Event::Phone(buffer[..n].to_vec())},
         };
         match event {
             Event::Tick if tokio::time::Instant::now() < send_until => {
-                native.sequence += 1;
-                let packet = pack_rtp_datagram(&RtpDatagram {
-                    flags: 0,
-                    stream_local_id: native.handle,
-                    seq: native.sequence,
-                    rtp: RtpMediaPayload {
-                        payload: (0..160)
-                            .map(|i| if i % 4 < 2 { 0x80 } else { 0x00 })
-                            .collect::<Vec<_>>()
-                            .into(),
-                        payload_type: 0,
-                        sequence_number: native.sequence as u16,
-                        timestamp: (native.clock.elapsed().as_micros() * 8 / 1000) as u32,
-                        ssrc: 0x47368000,
-                    },
-                })
-                .unwrap();
-                native.client.send_native_media_datagram(&packet).unwrap();
-                let seq = phone
-                    .rtp_sequence
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut packet = vec![0x80, 0];
-                packet.extend_from_slice(&seq.to_be_bytes());
-                packet.extend_from_slice(
-                    &((phone.rtp_clock.elapsed().as_micros() * 8 / 1000) as u32).to_be_bytes(),
-                );
-                packet.extend_from_slice(&0x19374621u32.to_be_bytes());
-                packet.extend((0..160).map(|i| if i % 8 < 4 { 0x80 } else { 0x00 }));
-                let remote = phone.media_target.lock().unwrap().unwrap();
-                phone.media.send_to(&packet, remote).await.unwrap();
+                send_native_marker(native, RETAINED_PERIOD, 0x4736_8000);
+                send_native_marker(candidate, CANDIDATE_PERIOD, 0x4736_8002);
+                phone.send_rtp_marker(0, PHONE_PERIOD).await;
             }
             Event::Native(packet) => {
                 let packet = unpack_rtp_datagram(&packet).unwrap();
                 assert_eq!(packet.stream_local_id, native.handle);
-                assert!(
-                    amplitude(&packet.rtp.payload, 2) < 1000,
-                    "retained native heard its own current 2 kHz marker"
-                );
-                let phone_marker = amplitude(&packet.rtp.payload, 4);
+                assert_eq!(packet.rtp.payload_type, 0);
+                let [retained, phone, private] = return_markers(&packet.rtp.payload);
+                assert!(retained < 1000, "retained native heard its own marker: {retained}");
+                assert!(private < 1000, "retained native heard the private candidate: {private}");
                 if observer {
-                    assert!(
-                        phone_marker < 1000,
-                        "Observer telephone published its current marker"
-                    );
-                } else if phone_marker > 4000 {
-                    heard[0] += 1;
+                    assert!(phone < 1000, "Observer telephone published its marker: {phone}");
+                } else if phone > 4000 {
+                    phone_at_native.insert(packet.rtp.sequence_number);
                 }
             }
             Event::Phone(packet) => {
-                if packet.len() < 12 || packet[0] >> 6 != 2 || (200..=211).contains(&packet[1]) {
-                    continue;
-                }
-                assert_eq!(packet[1] & 127, 0);
-                let mut header = 12 + usize::from(packet[0] & 15) * 4;
-                if packet[0] & 16 != 0 {
-                    header += 4 + 4 * usize::from(u16::from_be_bytes([
-                        packet[header + 2],
-                        packet[header + 3],
-                    ]));
-                }
-                let end = if packet[0] & 32 != 0 {
-                    packet.len() - usize::from(*packet.last().unwrap())
-                } else {
-                    packet.len()
-                };
-                assert!(header <= end);
-                let payload = &packet[header..end];
-                assert!(
-                    amplitude(payload, 4) < 1000,
-                    "phone heard its own current 1 kHz marker"
-                );
-                if amplitude(payload, 2) > 4000 {
-                    heard[1] += 1;
+                let Some(payload) = sip_rtp_payload(&packet, 0) else { continue };
+                let [retained, phone, private] = return_markers(payload);
+                assert!(phone < 1000, "phone heard its own marker: {phone}");
+                assert!(private < 1000, "phone heard the private candidate: {private}");
+                if retained > 4000 {
+                    retained_at_phone.insert(u16::from_be_bytes([packet[2], packet[3]]));
                 }
             }
             Event::Private(packet) => {
                 let packet = unpack_rtp_datagram(&packet).unwrap();
-                assert_eq!(packet.stream_local_id, private_handle);
+                assert_eq!(packet.stream_local_id, candidate.handle);
+                assert_eq!(packet.rtp.payload_type, 0);
+                let [retained, phone, private] = return_markers(&packet.rtp.payload);
+                assert!(phone < 1000, "private candidate heard the old phone: {phone}");
+                assert!(private < 1000, "private candidate heard its own marker: {private}");
                 assert!(
-                    packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
-                    "established call audio leaked into private candidate"
+                    retained > 1000 || packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
+                    "unidentified audio in private candidate: retained={retained}, phone={phone}, private={private}"
                 );
+                if retained > 4000 {
+                    retained_at_candidate.insert(packet.rtp.sequence_number);
+                }
             }
             _ => {}
         }
-        if (observer || heard[0] >= 16)
-            && heard[1] >= 16
+        if (observer || phone_at_native.len() >= 16)
+            && retained_at_phone.len() >= 16
+            && retained_at_candidate.len() >= 16
             && tokio::time::Instant::now() < send_until
         {
             send_until = tokio::time::Instant::now();
             until = send_until + Duration::from_millis(400);
         }
     }
-    assert!(
-        (observer || heard[0] > 10) && heard[1] > 10,
-        "old telephone/native duplex lost before new native readiness: {heard:?}"
-    );
+    let phone_at_native = phone_at_native.len();
+    let retained_at_phone = retained_at_phone.len();
+    let retained_at_candidate = retained_at_candidate.len();
     eprintln!(
-        "distinct telephone/native old duplex: phone_1khz_to_native={} native_2khz_to_phone={}, own markers absent and private candidate silent observer={observer}",
-        heard[0], heard[1]
+        "telephone return before Ready: observer={observer} phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} retained_to_candidate={retained_at_candidate} candidate_to_established=0 phone_to_candidate=0"
+    );
+    assert!(
+        (observer || phone_at_native >= 16) && retained_at_phone >= 16 && retained_at_candidate >= 16,
+        "missing selected audio before native readiness: phone_to_native={phone_at_native} retained_to_phone={retained_at_phone} retained_to_candidate={retained_at_candidate}"
     );
 }
