@@ -1,3 +1,4 @@
+import { publicationProfile, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
 import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
@@ -54,6 +55,8 @@ export interface BrowserClientOptions {
     /** Explicit physical control transport; WebTransport is the default. No mutation is retried on transport loss. */
     transport?: "webtransport" | "websocket";
     url: string;
+    /** Require the negotiated, signed publication receipt profile on this physical peer. */
+    publicationReceipts?: boolean;
     credential: string;
     identityId: string;
     device: { id: string; kind: string; platform: string };
@@ -296,6 +299,7 @@ export class BrowserClient {
             url.hash ||
             url.port === "0" ||
             /\s/.test(options.url) ||
+            (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
             !identifier(options.identityId) ||
             !identifier(options.device.id) ||
             !options.device.kind ||
@@ -355,12 +359,16 @@ export class BrowserClient {
                     .pump()
                     .catch((error: unknown) => physical.close(error)),
             );
+            const receiptCapabilities: JsonObject = options.publicationReceipts === true
+                ? { capabilities: { handoff_profiles: [publicationProfile] } }
+                : {};
             const hello = await client.exchange(
                 envelope("auth.hello", {
                     device: {
                         ...options.device,
                         sdk_version: "connect-typescript/2",
                     },
+                    ...receiptCapabilities,
                     auth_methods: ["bearer"],
                     application_profiles: ["connect/2"],
                 }),
@@ -385,10 +393,12 @@ export class BrowserClient {
                     "authentication",
                     "Server did not offer connect/2 bearer authentication",
                 );
+            if (options.publicationReceipts && !selectedPublicationProfile(capabilities))
+                throw new ConnectError("authentication", "Peer did not negotiate required handoff publication receipts");
             const frames = await client.exchange(
                 envelope(
                     "auth.response",
-                    { method: "bearer", credential: options.credential },
+                    { method: "bearer", credential: options.credential, ...receiptCapabilities },
                     { in_reply_to: challenge.id },
                 ),
                 true,
@@ -402,6 +412,9 @@ export class BrowserClient {
             if (
                 auth.type !== "auth.session" ||
                 auth.payload.application_profile !== "connect/2" ||
+                (options.publicationReceipts === true
+                    ? !selectedPublicationProfile(auth.payload.capabilities)
+                    : jsonObject(auth.payload.capabilities) && auth.payload.capabilities.handoff_profiles !== undefined) ||
                 auth.payload.identity_id !== options.identityId ||
                 typeof auth.payload.session_token !== "string" ||
                 typeof auth.payload.expires_at !== "string" ||
@@ -417,6 +430,9 @@ export class BrowserClient {
             client?.close(error);
             throw new BrowserClientOpenError(phase, error);
         }
+    }
+    get negotiatedPublicationReceipts(): boolean {
+        return this.auth !== undefined && this.options.publicationReceipts === true;
     }
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport(): "webtransport" | "websocket" {
@@ -542,6 +558,20 @@ export class BrowserClient {
                         "Server replay or replay window exhausted",
                     );
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+                if (frame.type === "handoff.published") {
+                    // A receipt belongs to one authenticated target and has its
+                    // own retry budget. Media and ordinary control do not wait
+                    // for receipt signing or an outbound write.
+                    const owner = this.negotiatedPublicationReceipts ? receiptFor(this, frame.operation_id) : undefined;
+                    const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
+                    if (owner && valid() && this.queuedWrites < 16) {
+                        try { validateBrowserCanonical(frame); }
+                        catch { continue; }
+                        const response = owner.accept(frame);
+                        if (response) void this.write(response, true, valid).catch(() => {});
+                    }
+                    continue;
+                }
                 this.expireAbandonedReplies(now);
                 const abandoned = typeof frame.in_reply_to === "string"
                     ? this.abandonedReplies.get(frame.in_reply_to) : undefined;
@@ -669,7 +699,9 @@ export class BrowserClient {
                   (marker.profile === "connect-replacement-ready-v1" &&
                       !jsonObject(marker.readiness)) ||
                   (marker.profile === "connect-replacement-public-video-ready-v1" &&
-                      (this.controlTransport!=="websocket" || !publicVideoReadyOffer(payload,scope))) ||
+                      (this.controlTransport!=="websocket" || !publicVideoReadyOffer(payload,scope) ||
+                       this.negotiatedPublicationReceipts !== (payload.handoff_receipt_track !== undefined))) ||
+                  (payload.handoff_receipt_track !== undefined && marker.profile !== "connect-replacement-public-video-ready-v1") ||
                   (marker.profile === "connect-replacement-public-video-bridge-ready-v1" &&
                       (this.controlTransport!=="websocket" || !publicVideoReadyOffer(payload,scope,true))) ||
                   (options.terminalType !== undefined &&
@@ -773,6 +805,8 @@ export class BrowserClient {
             validateCanonical?: boolean;
         } = {},
     ): { id: string; response: Promise<Envelope[]> } {
+        if (type === "handoff.received")
+            throw new ConnectError("invalid-request", "Only the original receiver can confirm a publication notice");
         const frame = envelope(type, payload, scope);
         const response = this.exchange(
             frame,
@@ -795,6 +829,8 @@ export class BrowserClient {
         options: RequestOptions = {},
     ): Promise<string> {
         this.check();
+        if (type === "handoff.received")
+            throw new ConnectError("invalid-request", "Only the original receiver can confirm a publication notice");
         const until = performance.now() + this.timeout(options.timeoutMs);
         if (options.signal?.aborted)
             throw new ConnectError(

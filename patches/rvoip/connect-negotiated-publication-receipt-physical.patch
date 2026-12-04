@@ -1,0 +1,561 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_data.rs b/crates/uctp/rvoip-uctp/src/staged_data.rs
+index 32b2693..26f72d0 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_data.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_data.rs
+@@ -102,6 +102,7 @@ struct DataHandler {
+ }
+ #[async_trait]
+ impl AuthenticatedHandler for DataHandler {
++    fn supports_publication_receipts(&self) -> bool { self.app.supports_publication_receipts() }
+     async fn admit_peer(
+         &self,
+         credential: &rvoip_auth_core::bearer::ValidatedBearer,
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+index 108bc36..181a1f4 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
+@@ -91,7 +91,8 @@ pub use credential_refresh::VerifiedCredentialRefresh;
+ mod receiver_video_release;
+ #[cfg(test)]
+ pub(in crate::v2) use receiver_video_release::tests::fixture as receiver_video_release_fixture;
+-pub use receiver_video_release::{ReceiverVideoDelivery, ReceiverVideoReleaseOrigin};
++pub(in crate::v2) use receiver_video_release::ReceiptAttempt;
++pub use receiver_video_release::{PublicationReceipt, ReceiverVideoDelivery, ReceiverVideoReleaseOrigin};
+ 
+ /// Keeps current authority in force until the handler returns. The installed
+ /// policy must put its owned read/delivery guard here, including credential
+@@ -485,6 +486,7 @@ impl fmt::Debug for HandlerReplies {
+ 
+ #[async_trait]
+ pub trait AuthenticatedHandler: Send + Sync {
++    fn supports_publication_receipts(&self) -> bool { false }
+     /// Additional connection-specific admission under the verified credential,
+     /// Device, signed envelope and owned current lease. Runs before auth.accept
+     /// and before installing any refresh/step-up successor. The default adds no
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
+index 786cec7..c823b35 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
+@@ -1,17 +1,28 @@
+ //! The original signed B Ready request seals one exact physical delivery origin.
+ //! Its current installed route lease is supplied separately at publication.
+ use super::*;
++mod publication_receipt;
++pub(in crate::v2) use publication_receipt::ReceiptAttempt;
++pub use publication_receipt::PublicationReceipt;
+ use crate::v2::native_journal_delivery::{Admission, PendingJournal};
+ 
+ /// One authenticated publication delivery, with no generic command or
+ /// journal admission. Only the physical peer's reserved writer consumes it.
+ pub struct ReceiverVideoDelivery {
++    publication_slot: Option<Arc<dyn Send + Sync>>,
+     origin: Arc<ReceiverVideoReleaseOrigin>,
+     frame: Envelope,
+     installed: AuthorityLease,
+ }
+ 
+ impl ReceiverVideoDelivery {
++    /// Each alias retains the upstream pre-cut outbox reservation until the last still-valid reply
++    /// can be consumed. This prevents a later cohort from entering an already full alias table.
++    pub fn retaining_publication_slot(mut self, slot: Arc<dyn Send + Sync>) -> Self {
++        self.publication_slot = Some(slot);
++        self
++    }
++
+     pub(in crate::v2) fn into_parts(
+         self,
+     ) -> (
+@@ -21,6 +32,7 @@ impl ReceiverVideoDelivery {
+         Instant,
+     ) {
+         let Self {
++            publication_slot: _,
+             origin,
+             frame,
+             installed,
+@@ -46,6 +58,7 @@ use rvoip_core::stream_lifecycle::{Medium, ReadyMediaBinding, StreamDirection};
+ use serde_json::{json, Value};
+ 
+ pub struct ReceiverVideoReleaseOrigin {
++    receipt: std::sync::OnceLock<Arc<PublicationReceipt>>,
+     origin: RequestOrigin,
+     conversation: Identifier,
+     session: Identifier,
+@@ -115,6 +128,7 @@ impl AuthorizedEnvelope {
+         .map_err(|_| DispatchError::Closed)?;
+         let deadline = publication_deadline(now, self.origin.deadline, requested, active)?;
+         Ok(Arc::new(ReceiverVideoReleaseOrigin {
++            receipt: Default::default(),
+             origin: RequestOrigin {
+                 incarnation: self.origin.incarnation,
+                 lifetime: self.origin.lifetime.child_token(),
+@@ -230,6 +244,7 @@ impl ReceiverVideoReleaseOrigin {
+             }
+         }))?;
+         Ok(ReceiverVideoDelivery {
++            publication_slot: None,
+             origin: self.clone(),
+             frame,
+             installed,
+@@ -257,6 +272,7 @@ pub(in crate::v2) mod tests {
+         let id = |value: &str| Identifier::try_from(value.to_owned()).unwrap();
+         let writer = "000000000000000000000000000000a1";
+         let origin = ReceiverVideoReleaseOrigin {
++            receipt: Default::default(),
+             origin: RequestOrigin {
+                 incarnation: uuid::Uuid::new_v4(),
+                 lifetime: CancellationToken::new(),
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+new file mode 100644
+index 0000000..e712d63
+--- /dev/null
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release/publication_receipt.rs
+@@ -0,0 +1,219 @@
++//! Signed receipt custody for a single installed publication, independent of media selection.
++use super::*;
++use rvoip_auth_core::sig9421::PrincipalVerificationKey;
++use std::sync::{
++    atomic::{AtomicBool, AtomicUsize, Ordering},
++    OnceLock,
++};
++
++const PROFILE: &str = "connect/publication-receipt/1";
++pub struct PublicationReceipt {
++    key: PrincipalVerificationKey,
++    principal: AuthenticatedPrincipal,
++    tracks: String,
++    identity: OnceLock<Value>,
++    acknowledged: OnceLock<(String, String)>,
++    attempts: AtomicUsize,
++}
++
++impl ReceiverVideoReleaseOrigin {
++    /// The application freezes the real target's signed track proof and current signing key
++    /// under the same verified B-ready admission, before positive readiness can drive the switch.
++    pub fn bind_publication_receipt(
++        &self,
++        request: &AuthorizedEnvelope,
++        key: PrincipalVerificationKey,
++        track_set_sha256: String,
++    ) -> Result<(), DispatchError> {
++        if !self.current()
++            || request.origin.incarnation != self.incarnation()
++            || request.envelope.scope(Scope::Connection) != Some(self.connection.as_str())
++            || request.envelope.scope(Scope::Operation) != Some(self.operation.as_str())
++            || track_set_sha256.len() != 64
++            || !track_set_sha256
++                .bytes()
++                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
++        {
++            return Err(DispatchError::Authority);
++        }
++        self.receipt
++            .set(Arc::new(PublicationReceipt {
++                key,
++                principal: request.principal.clone(),
++                tracks: track_set_sha256,
++                identity: OnceLock::new(),
++                acknowledged: OnceLock::new(),
++                attempts: AtomicUsize::new(0),
++            }))
++            .map_err(|_| DispatchError::Authority)
++    }
++    pub fn record_publication_effect(&self, effect: &str) -> Result<(), DispatchError> {
++        let Some(receipt) = self.receipt.get() else {
++            return Ok(());
++        };
++        let effect = Identifier::try_from(effect.to_owned())?;
++        let identity = json!({"profile":PROFILE,"operation_id":self.operation,"effect_id":effect,
++            "publication_id":self.cut,"notice_id":format!("notice_{}",uuid::Uuid::new_v4().simple()),
++            "target_connection_id":self.connection,"target_generation":self.target_generation,
++            "owner_incarnation":self.writer,"track_set_sha256":receipt.tracks});
++        receipt
++            .identity
++            .set(identity)
++            .map_err(|_| DispatchError::Authority)
++    }
++    pub fn receipt(&self) -> Option<&PublicationReceipt> {
++        self.receipt.get().map(Arc::as_ref)
++    }
++}
++impl PublicationReceipt {
++    pub fn acknowledged(&self) -> bool {
++        self.acknowledged.get().is_some()
++    }
++    pub fn snapshot(&self) -> Value {
++        let ack = self.acknowledged.get();
++        json!({"acknowledged":ack.is_some(),"attempts":self.attempts.load(Ordering::Acquire),
++            "notice":self.identity.get(),"reply_to":ack.map(|p|&p.0),"receipt_id":ack.map(|p|&p.1)})
++    }
++}
++pub(in crate::v2) struct ReceiptAttempt {
++    _slot: Arc<dyn Send + Sync>,
++    origin: Arc<ReceiverVideoReleaseOrigin>,
++    custody: Arc<PublicationReceipt>,
++    installed: AuthorityLease,
++    frame: Envelope,
++    sent: AtomicBool,
++    pub(in crate::v2) verifying: AtomicBool,
++}
++impl ReceiverVideoDelivery {
++    pub(in crate::v2) fn publication_attempt(
++        &self,
++    ) -> Result<Option<Arc<ReceiptAttempt>>, DispatchError> {
++        let Some(custody) = self.origin.receipt.get() else {
++            return Ok(None);
++        };
++        if custody.acknowledged() {
++            return Ok(None);
++        }
++        let mut fields = custody
++            .identity
++            .get()
++            .ok_or(DispatchError::Authority)?
++            .clone();
++        let end = self
++            .origin
++            .deadline()
++            .min(self.installed.deadline().unwrap_or(self.origin.deadline()));
++        let millis = end
++            .saturating_duration_since(Instant::now())
++            .as_millis()
++            .min(5000) as u64;
++        if millis == 0 {
++            return Ok(None);
++        }
++        fields["remaining_ms"] = json!(millis);
++        let frame = Envelope::from_value(json!({"v":2,"type":"handoff.published",
++            "id":format!("published_{}",uuid::Uuid::new_v4().simple()),"ts":chrono::Utc::now(),
++            "cid":self.origin.conversation,"sid":self.origin.session,"connid":self.origin.connection,
++            "operation_id":self.origin.operation,"payload":fields}))?;
++        Ok(Some(Arc::new(ReceiptAttempt {
++            _slot: self
++                .publication_slot
++                .clone()
++                .ok_or(DispatchError::Capacity)?,
++            origin: self.origin.clone(),
++            custody: custody.clone(),
++            installed: self.installed.retained(),
++            frame,
++            sent: AtomicBool::new(false),
++            verifying: AtomicBool::new(false),
++        })))
++    }
++}
++impl ReceiptAttempt {
++    pub(in crate::v2) fn frame(&self) -> &Envelope {
++        &self.frame
++    }
++    pub(in crate::v2) fn deadline(&self) -> Instant {
++        self.origin
++            .deadline()
++            .min(self.installed.deadline().unwrap_or(self.origin.deadline()))
++    }
++    pub(in crate::v2) fn viable(&self) -> bool {
++        self.origin.current() && self.installed.current()
++    }
++    pub(in crate::v2) fn incarnation(&self) -> uuid::Uuid {
++        self.origin.incarnation()
++    }
++    pub(in crate::v2) fn can_write(&self) -> bool {
++        self.viable() && (self.sent.load(Ordering::Acquire) || !self.custody.acknowledged())
++    }
++    pub(in crate::v2) fn mark_sent(&self) {
++        if !self.sent.swap(true, Ordering::AcqRel) {
++            self.custody.attempts.fetch_add(1, Ordering::AcqRel);
++        }
++    }
++    pub(in crate::v2) fn journal(self: &Arc<Self>) -> PendingJournal {
++        PendingJournal {
++            admission: Admission::Publication(self.clone()),
++            payload: self.frame.original()["payload"].clone(),
++            frame: self.frame.clone(),
++            completion: None,
++            cancel: self.origin.cancellation(),
++        }
++    }
++    pub(in crate::v2) fn lease(&self) -> AuthorityLease {
++        self.installed.retained()
++    }
++    pub(in crate::v2) async fn accept(
++        &self,
++        reply: &Envelope,
++        verifier: &Sig9421Verifier,
++        replay: &ReplayFence,
++    ) -> Result<(), DispatchError> {
++        if !self.viable()
++            || !self.sent.load(Ordering::Acquire)
++            || reply.kind() != "handoff.received"
++            || reply.scope(Scope::Reply) != Some(self.frame.id())
++            || [
++                Scope::Conversation,
++                Scope::Session,
++                Scope::Connection,
++                Scope::Operation,
++            ]
++            .into_iter()
++            .any(|s| reply.scope(s) != self.frame.scope(s))
++        {
++            return Err(DispatchError::Authority);
++        }
++        let value = &reply.original()["payload"];
++        let identity = self
++            .custody
++            .identity
++            .get()
++            .ok_or(DispatchError::Authority)?;
++        if value["status"] != "received"
++            || identity
++                .as_object()
++                .ok_or(DispatchError::ReplyMismatch)?
++                .iter()
++                .any(|(k, v)| value.get(k) != Some(v))
++        {
++            return Err(DispatchError::ReplyMismatch);
++        }
++        replay.preflight(reply.id())?;
++        verifier
++            .verify_with_current_key(reply.original(), &self.custody.principal, &self.custody.key)
++            .await?;
++        replay.consume(reply.id())?;
++        if !self.viable() {
++            return Err(DispatchError::Authority);
++        }
++        // The only effect of this signed response is to acknowledge notification custody.
++        // Neither publication nor draining is reachable from this path.
++        let _ = self
++            .custody
++            .acknowledged
++            .set((self.frame.id().to_owned(), reply.id().to_owned()));
++        Ok(())
++    }
++}
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+index 064cb28..b185209 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer.rs
+@@ -258,6 +258,7 @@ impl CurrentAuthority for BoundAuthority {
+ }
+ 
+ struct Challenge {
++    publication_receipts: bool,
+     id: String,
+     device: Device,
+     methods: Vec<String>,
+@@ -302,6 +303,7 @@ impl fmt::Debug for PeerOutput {
+ }
+ 
+ pub struct CanonicalPeer {
++    publication_receipts: bool,
+     peer_owner: Option<rvoip_core::peer_admission::PeerAdmissionOwner>,
+     config: Arc<PeerConfig>,
+     state: State,
+@@ -337,6 +339,7 @@ impl CanonicalPeer {
+             return Err(DispatchError::Capacity);
+         }
+         Ok(Self {
++            publication_receipts: false,
+             peer_owner: None,
+             config,
+             state: State::Hello,
+@@ -519,8 +522,16 @@ impl CanonicalPeer {
+                 if methods.is_empty() {
+                     return Err(DispatchError::UnsupportedMethod);
+                 }
+-                let challenge = self.reply("auth.challenge", json!({"nonce":fresh_token(),"accepted_methods":methods,"server_capabilities":{"application_profiles":[APPLICATION_PROFILE],"envelope_versions":[2],"signing_algorithms":rvoip_auth_core::sig9421::SUPPORTED_SIGNATURE_ALGORITHMS,"signature_required":true,"identity_assurance_required":"identified","max_reply_envelopes":MAX_HANDLER_REPLIES,"max_reply_bytes":MAX_HANDLER_REPLY_BYTES,"peer_replay_capacity":self.replay.usage().1,"preauth_replay_capacity":self.preauth.usage().1,"default_scopes":{"session":super::scope_policy::SESSION,"data":super::scope_policy::DATA,"subscribe":super::scope_policy::SUBSCRIBE}}}), Some(&envelope))?;
++                let offered = hello.capabilities.as_ref().and_then(|c| c["handoff_profiles"].as_array())
++                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/publication-receipt/1"));
++                let publication_receipts = offered && handler.supports_publication_receipts();
++                let mut payload = json!({"nonce":fresh_token(),"accepted_methods":methods,"server_capabilities":{"application_profiles":[APPLICATION_PROFILE],"envelope_versions":[2],"signing_algorithms":rvoip_auth_core::sig9421::SUPPORTED_SIGNATURE_ALGORITHMS,"signature_required":true,"identity_assurance_required":"identified","max_reply_envelopes":MAX_HANDLER_REPLIES,"max_reply_bytes":MAX_HANDLER_REPLY_BYTES,"peer_replay_capacity":self.replay.usage().1,"preauth_replay_capacity":self.preauth.usage().1,"default_scopes":{"session":super::scope_policy::SESSION,"data":super::scope_policy::DATA,"subscribe":super::scope_policy::SUBSCRIBE}}});
++                if publication_receipts {
++                    payload["server_capabilities"]["handoff_profiles"] = json!(["connect/publication-receipt/1"]);
++                }
++                let challenge = self.reply("auth.challenge", payload, Some(&envelope))?;
+                 self.state = State::Challenge(Challenge {
++                    publication_receipts,
+                     id: challenge.id().into(),
+                     device: hello.device.clone(),
+                     methods,
+@@ -538,6 +549,10 @@ impl CanonicalPeer {
+                 if !challenge.methods.contains(&response.method) {
+                     return Err(DispatchError::UnsupportedMethod);
+                 }
++                let publication_receipts = envelope.original()["payload"].get("capabilities").is_some();
++                if publication_receipts != challenge.publication_receipts {
++                    return Err(DispatchError::Authentication);
++                }
+                 let device = challenge.device.clone();
+                 let credential = Arc::new(
+                     self.config
+@@ -567,6 +582,7 @@ impl CanonicalPeer {
+                     return Err(DispatchError::Authority);
+                 }
+                 let binding = self.binding(credential, device, identity, 1, &lease)?;
++                self.publication_receipts = publication_receipts;
+                 let session = self.session(&binding, &envelope)?;
+                 self.commit_binding(binding)?;
+                 Ok(output(vec![session], Some(lease)))
+@@ -913,7 +929,11 @@ impl CanonicalPeer {
+         self.replay.consume(envelope.id())
+     }
+     fn session(&self, binding: &Binding, request: &Envelope) -> Result<Envelope, DispatchError> {
+-        self.reply("auth.session", json!({"identity_id":binding.identity,"session_token":binding.token,"expires_at":effective_expiry(&binding.credential.principal)?,"assurance":binding.credential.principal.assurance.kind(),"application_profile":APPLICATION_PROFILE,"reachability":binding.route.as_ref().map(|route|vec![route.hint()]).unwrap_or_default()}), Some(request))
++        let mut payload = json!({"identity_id":binding.identity,"session_token":binding.token,"expires_at":effective_expiry(&binding.credential.principal)?,"assurance":binding.credential.principal.assurance.kind(),"application_profile":APPLICATION_PROFILE,"reachability":binding.route.as_ref().map(|route|vec![route.hint()]).unwrap_or_default()});
++        if self.publication_receipts {
++            payload["capabilities"] = json!({"handoff_profiles":["connect/publication-receipt/1"]});
++        }
++        self.reply("auth.session", payload, Some(request))
+     }
+     fn signed(&self, value: Value) -> Result<Envelope, DispatchError> {
+         let envelope = Envelope::from_value(value)?;
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+index 306777b..7ec8377 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -420,6 +420,7 @@ impl PendingCall {
+ }
+ 
+ struct WriteJob {
++    receipt_notice: Option<(Envelope,crate::v2::native_journal_delivery::PendingJournal)>,
+     output: PeerOutput,
+     deadline: Instant,
+     lifetime: CancellationToken,
+@@ -486,6 +487,10 @@ async fn writes_with_publication<W: Sink<Bytes, Error = DispatchError> + Send +
+                 job.deadline,
+             )
+             .await?;
++            if let Some((notice, pending))=job.receipt_notice.take(){
++                crate::v2::native_journal_delivery::write(&mut writer,&notice,pending,&job.lifetime,
++                    job.authority.as_ref(),&stop,job.deadline).await?;
++            }
+             continue;
+         }
+         if let Some(capability) = job.capability.take() {
+@@ -859,6 +864,7 @@ fn job(
+         .and_then(AuthorityLease::deadline)
+         .map_or(deadline, |end| end.min(deadline));
+     WriteJob {
++        receipt_notice: None,
+         output,
+         deadline,
+         lifetime: lifetime.clone(),
+@@ -1013,6 +1019,9 @@ where
+     let slots = Arc::new(Semaphore::new(capacity));
+     let mut state = Some(peer);
+     let mut active: Option<Work<'_>> = None;
++    let peer_replay = state.as_ref().expect("physical owner").replay.clone();
++    let mut receipt_aliases = HashMap::<String,Arc<crate::v2::auth_dispatch::ReceiptAttempt>>::new();
++    let mut receipt_checks = FuturesUnordered::<BoxFuture<'_,(Envelope,Result<(),DispatchError>)>>::new();
+     let mut pending = HashMap::<String, Arc<PendingCall>>::new();
+     let mut verifying = FuturesUnordered::<Verification<'_>>::new();
+     let mut queued = VecDeque::<Bytes>::new();
+@@ -1077,6 +1086,8 @@ where
+                 }
+             }
+         }
++        receipt_aliases.retain(|_, a| a.viable() && view.incarnation==Some(a.incarnation()));
++        let receipt_deadline=receipt_aliases.values().map(|a|a.deadline()).min();
+         let next_call = pending
+             .values()
+             .map(|p| p.deadline)
+@@ -1091,12 +1102,21 @@ where
+               result=&mut release,if view.authenticated=>{
+                 let (slot,publication)=result?;
+                 release=Box::pin(receiver_video_write_slot(&release_tx, handler));
++                let receipt=publication.publication_attempt()?;
+                 let (origin, frame, pending, end)=publication.into_parts();
+                 if !origin.current() || view.incarnation!=Some(origin.incarnation()) {continue;}
+                 let frame=signed(&config,frame.original().clone())?;
+                 let mut send=job(output(vec![frame],None),end.min(view.deadline),&physical,view.authority.clone(),None);
+                 send.cancel=Some(origin.cancellation());
+                 send.journal=Some(pending);
++                // Production holds one of sixteen pre-cut slots in every outstanding alias
++                // and can issue six aliases per original. An out-of-contract host may never
++                // interrupt the established physical peer or the independent RTP release.
++                if let Some(attempt)=receipt.filter(|_|receipt_aliases.len()<96) {
++                    let notice=signed(&config,attempt.frame().original().clone())?;
++                    send.receipt_notice=Some((notice,attempt.journal()));
++                    receipt_aliases.insert(attempt.frame().id().to_owned(),attempt);
++                }
+                 slot.send(send);
+               }
+               result=&mut delivery,if view.authenticated && !defer_delivery=>{
+@@ -1184,9 +1204,34 @@ where
+           active=Some(async move{let result=owner.outbound_output(retained.request.as_ref().expect("retained outbound")).await;let request=retained.request.take();(owner,result,slot,deadline,None,request)}.boxed());
+         }
+         _=outbound_completions.next(),if !outbound_completions.is_empty()=>{},
++              _=async { if let Some(end)=receipt_deadline {tokio::time::sleep_until(end).await} else { std::future::pending().await } }=>{}
++              Some((response, result))=receipt_checks.next(),if !receipt_checks.is_empty()=>{
++                  if let Err(error)=result { let reply=problem(&config,error,Some(&response))?;
++                      let _=write_tx.try_send(job(reply,view.deadline,&physical,view.authority.clone(),None)); }
++              }
+               frame=reader.next()=>{
+                let Some(frame)=frame else{break Ok(());};let frame=frame?;if frame.len()>super::super::MAX_ENVELOPE_BYTES{break Err(DispatchError::Wire(super::super::WireError::TooLarge));}
+                let parsed=Envelope::parse(&frame);
++               if let Ok(envelope)=&parsed {
++                   if envelope.kind()=="handoff.received" {
++                       let alias=envelope.scope(Scope::Reply).and_then(|id|receipt_aliases.get(id));
++                       if let Some(alias)=alias.filter(|a|view.incarnation==Some(a.incarnation()) && a.viable()){
++                           if receipt_checks.len()<16 && !alias.verifying.swap(true,Ordering::AcqRel){
++                               let alias=alias.clone();let verifier=config.verifier.clone();
++                               let replay=peer_replay.clone();let envelope=envelope.clone();
++                               receipt_checks.push(async move{
++                                   let result=tokio::time::timeout_at(alias.deadline(),alias.accept(&envelope,&verifier,&replay))
++                                       .await.unwrap_or(Err(DispatchError::Closed));
++                                   alias.verifying.store(false,Ordering::Release);(envelope,result)
++                               }.boxed());
++                           }
++                       }else{
++                           let output=problem(&config,DispatchError::ReplyMismatch,Some(envelope))?;
++                           let _=write_tx.try_send(job(output,view.deadline,&physical,view.authority.clone(),None));
++                       }
++                       continue;
++                   }
++               }
+                if let Ok(envelope)=&parsed{if let Some(id)=envelope.scope(Scope::Reply){if let Some(call)=pending.get(id){if !call.verifying.swap(true,Ordering::AcqRel){let id=id.to_owned();let call=call.clone();let envelope=envelope.clone();verifying.push(async move{let result=tokio::select!{biased;_=call.cancel.cancelled()=>Err(DispatchError::Closed),_=tokio::time::sleep_until(call.deadline)=>Err(DispatchError::Closed),result=call.accept(&envelope)=>result};(id,call,envelope,result)}.boxed());}continue;}}}
+                if queued.len()>=capacity{let output=problem(&config,DispatchError::Capacity,parsed.as_ref().ok())?;write_tx.try_send(job(output,view.deadline.min(Instant::now()+MAX_DISPATCH_WAIT),&physical,view.authority.clone(),None)).map_err(|_|DispatchError::Capacity)?;}else{queued.push_back(frame);}
+               }
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
+index 61ccdae..b8e3cdd 100644
+--- a/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_journal_delivery.rs
+@@ -16,6 +16,7 @@ pub trait NativeJournalWritePolicy: Send + Sync {
+     ) -> Result<AuthorityLease, DispatchError>;
+ }
+ pub(in crate::v2) enum Admission {
++    Publication(Arc<super::auth_dispatch::ReceiptAttempt>),
+     Journal {
+         origin: Arc<NativeRequestOrigin>,
+         policy: Arc<dyn NativeJournalWritePolicy>,
+@@ -28,6 +29,7 @@ pub(in crate::v2) enum Admission {
+ impl Admission {
+     fn current(&self) -> bool {
+         match self {
++            Self::Publication(attempt) => attempt.can_write(),
+             Self::Journal { origin, .. } => origin.current() && origin.ready(),
+             Self::ReceiverVideo { origin, installed } => origin.current() && installed.current(),
+         }
+@@ -35,6 +37,7 @@ impl Admission {
+ 
+     fn kind(&self) -> &'static str {
+         match self {
++            Self::Publication(_) => "handoff.published",
+             Self::Journal { .. } => "operation.updated",
+             Self::ReceiverVideo { .. } => "connection.ready",
+         }
+@@ -42,6 +45,7 @@ impl Admission {
+ 
+     async fn acquire(&self, payload: &serde_json::Value) -> Result<AuthorityLease, DispatchError> {
+         match self {
++            Self::Publication(attempt) => Ok(attempt.lease()),
+             Self::Journal { origin, policy } => policy.acquire(origin, payload).await,
+             Self::ReceiverVideo { installed, .. } => Ok(installed.retained()),
+         }
+@@ -147,6 +151,7 @@ pub(in crate::v2) async fn write<
+                     // From start_send onward its disposition may be unknown.
+                     submission_started = true;
+                     sink.as_mut().start_send(bytes.take().expect("one frame"))?;
++                    if let Admission::Publication(attempt) = &pending.admission { attempt.mark_sent(); }
+                 }
+                 if !ready() || !custody.lease.current() {
+                     return Poll::Ready(Err(DispatchError::Authority));

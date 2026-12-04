@@ -147,6 +147,7 @@ export class BrowserTransportClient {
     endpoints;
     resolveEnrollment;
     allowFallback;
+    publicationReceipts;
     timeoutMs;
     attemptTimeoutMs;
     preferred;
@@ -161,6 +162,7 @@ export class BrowserTransportClient {
         if (!identifier(options.identityId) ||
             !identifier(options.deviceId) ||
             typeof options.resolveEnrollment !== "function" ||
+            (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
             (options.preferredTransport !== undefined &&
                 !paths.includes(options.preferredTransport)) ||
             (options.allowFallback !== undefined &&
@@ -168,6 +170,7 @@ export class BrowserTransportClient {
             throw new ConnectError("invalid-request", "Explicit enrolled actor/device and transport policy required");
         this.identityId = options.identityId;
         this.deviceId = options.deviceId;
+        this.publicationReceipts = options.publicationReceipts === true;
         this.preferred = options.preferredTransport ?? "webtransport";
         this.allowFallback = options.allowFallback ?? true;
         this.endpoints = Object.freeze({
@@ -279,6 +282,7 @@ export class BrowserTransportClient {
                 try {
                     const physical = await BrowserClient.open({
                         ...captured,
+                        publicationReceipts: this.publicationReceipts,
                         url,
                         transport: path === "webtransport"
                             ? "webtransport"

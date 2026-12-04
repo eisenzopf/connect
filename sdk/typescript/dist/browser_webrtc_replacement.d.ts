@@ -41,6 +41,7 @@ export declare class BrowserWebRtcReplacement {
     private selected?;
     private readyOffer?;
     private publicReadyOffer?;
+    private receiptTrack?;
     private bridgeReadyOffer?;
     private bridgeOptIn?;
     private readonly originalObservations;
@@ -81,6 +82,8 @@ export declare class BrowserWebRtcReplacement {
     reservedPrivateReady(evidence: WebRtcDecodedReadiness, options: RequestOptions, original?: JsonObject): Promise<void>;
     reservedBridgeReady(marker: WebRtcBridgeReadyMarker, options: RequestOptions, original?: JsonObject): Promise<void>;
     reservedReceiverWitness(value: JsonObject, final: boolean): unknown;
+    get requiresPublicationReceipt(): boolean;
+    prepareReceipt(marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack, until: number, current: () => boolean): Promise<() => void>;
     /** Frozen B marker uses the original signed offer continuation, never a new
      * business operation, challenge, private readiness or media observation. */
     reservedPublicReady(marker: WebRtcPublicVideoReadyMarker, options: RequestOptions, original?: JsonObject): Promise<void>;

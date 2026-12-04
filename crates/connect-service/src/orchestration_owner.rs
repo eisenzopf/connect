@@ -293,6 +293,19 @@ impl ControlOwners {
         owner.handoff_permit(record_id)
     }
 
+    /// Reserve the shared outbox limits before a negotiated physical publication can commit.
+    pub(crate) fn publication_notice_slots(
+        &self, tenant: &str, conversation: &str,
+    ) -> Result<impl Send + Sync + 'static, OwnerError> {
+        let owner = self.conversation(tenant, conversation)?;
+        let slots = [
+            owner.pool.budget.notice()?,
+            owner.tenant.budget.notice()?,
+            owner.budget.notice()?,
+        ];
+        Ok((slots, owner))
+    }
+
     /// A live Session incarnation has its own decision and effect budget. Tenant
     /// and process limits remain shared with the Conversation control owners.
     pub(crate) fn try_reserve_session_handoff(

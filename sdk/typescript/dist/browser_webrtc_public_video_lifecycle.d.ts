@@ -55,6 +55,7 @@ export declare class BrowserWebRtcPublicVideoLifecycle {
     private publicationPhase?;
     private publishedRelease?;
     private stopPublications?;
+    private stopReceipts?;
     private resolvePublication;
     private rejectPublication;
     private readonly publication;

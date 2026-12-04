@@ -1,5 +1,6 @@
 import { bridgeClosed, bridgeCanonical, parseWebRtcBridgeOptIn } from "./browser_webrtc_public_video_bridge.js";
 import { rememberAcceptedVideoRelease } from "./browser_client.js";
+import { receiptTrackDigest, reserveReceipt } from "./browser_handoff_receipts.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { replacementFrame, replacementReceipt, replacementRoot, } from "./browser_replacement.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
@@ -46,6 +47,7 @@ export class BrowserWebRtcReplacement {
     selected;
     readyOffer;
     publicReadyOffer;
+    receiptTrack;
     bridgeReadyOffer;
     bridgeOptIn;
     originalObservations = new WeakSet();
@@ -327,6 +329,30 @@ export class BrowserWebRtcReplacement {
         const raw = final ? value.receiver_video_release : value.receiver_video_post_cut;
         return raw;
     }
+    get requiresPublicationReceipt() { return this.client.negotiatedPublicationReceipts; }
+    async prepareReceipt(marker, receiverTrack, until, current) {
+        const { root, challenge } = this.reservedContext();
+        if (!this.requiresPublicationReceipt || this.publicReadyOffer || this.receiptTrack || !current())
+            throw protocol("Receiver publication custody requires the original live decoder");
+        const { binding, source_cut_id } = marker.public_video_readiness;
+        const receiverId = receiverTrack.id.replace(/^\{([a-fA-F0-9-]+)\}$/, "$1");
+        const codecBinding = `${binding.codec}.${binding.payload_type}.${binding.mid}`;
+        if (!identifier(receiverId) || !identifier(codecBinding) || !identifier(source_cut_id) ||
+            !identifier(binding.physical_writer_incarnation) || receiverTrack.kind !== "video")
+            throw protocol("Unusable public receiver publication identity");
+        const track = Object.freeze({ stream_id: binding.stream_id, stream_generation: binding.stream_generation,
+            stream_revision: challenge.stream_revision, physical_receiver_incarnation: receiverId,
+            codec_binding_id: codecBinding, medium: "video" });
+        const digest = await receiptTrackDigest([track]);
+        if (!current() || this.client.closed || performance.now() >= until)
+            throw protocol("Receiver retired while preparing its receipt");
+        const stop = reserveReceipt(this.client, { conversationId: root.conversationId, sessionId: root.sessionId,
+            targetConnectionId: root.targetConnectionId, operationId: root.operationId, publicationId: source_cut_id,
+            targetGeneration: challenge.target_generation, ownerIncarnation: binding.physical_writer_incarnation,
+            trackSetDigest: digest }, until, () => !!this.publicReadyOffer && !this.refused && !this.client.closed && current());
+        this.receiptTrack = track;
+        return stop;
+    }
     /** Frozen B marker uses the original signed offer continuation, never a new
      * business operation, challenge, private readiness or media observation. */
     async reservedPublicReady(marker, options, original) {
@@ -344,8 +370,13 @@ export class BrowserWebRtcReplacement {
                 throw protocol("Original public video readiness already attempted");
             this.checkReservedStatus(original, "cut-bound-post-f");
         }
-        else
+        else {
+            if (this.requiresPublicationReceipt && !this.receiptTrack)
+                throw protocol("Negotiated public receipt requires the prepared track");
             this.publicReadyOffer = { ...copy(this.original), replacement_preparation: value };
+            if (this.receiptTrack)
+                this.publicReadyOffer.handoff_receipt_track = this.receiptTrack;
+        }
         const frames = await this.client.requestReplacementContinuation("connection.offer", copy(this.publicReadyOffer), { ...this.originalScope }, options);
         this.observe(replacementFrame(this.root, frames, this.root.targetConnectionId));
     }

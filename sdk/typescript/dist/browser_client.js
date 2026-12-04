@@ -1,3 +1,4 @@
+import { publicationProfile, selectedPublicationProfile, receiptFor } from "./browser_handoff_receipts.js";
 import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
@@ -233,6 +234,7 @@ export class BrowserClient {
             url.hash ||
             url.port === "0" ||
             /\s/.test(options.url) ||
+            (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
             !identifier(options.identityId) ||
             !identifier(options.device.id) ||
             !options.device.kind ||
@@ -272,11 +274,15 @@ export class BrowserClient {
             physical.tasks.track(physical
                 .pump()
                 .catch((error) => physical.close(error)));
+            const receiptCapabilities = options.publicationReceipts === true
+                ? { capabilities: { handoff_profiles: [publicationProfile] } }
+                : {};
             const hello = await client.exchange(envelope("auth.hello", {
                 device: {
                     ...options.device,
                     sdk_version: "connect-typescript/2",
                 },
+                ...receiptCapabilities,
                 auth_methods: ["bearer"],
                 application_profiles: ["connect/2"],
             }), false, (f) => f.type === "auth.challenge" || f.type === "error", {
@@ -292,13 +298,18 @@ export class BrowserClient {
                 !Array.isArray(capabilities.application_profiles) ||
                 !capabilities.application_profiles.includes("connect/2"))
                 throw new ConnectError("authentication", "Server did not offer connect/2 bearer authentication");
-            const frames = await client.exchange(envelope("auth.response", { method: "bearer", credential: options.credential }, { in_reply_to: challenge.id }), true, (f) => f.type === "auth.session" || f.type === "error", {
+            if (options.publicationReceipts && !selectedPublicationProfile(capabilities))
+                throw new ConnectError("authentication", "Peer did not negotiate required handoff publication receipts");
+            const frames = await client.exchange(envelope("auth.response", { method: "bearer", credential: options.credential, ...receiptCapabilities }, { in_reply_to: challenge.id }), true, (f) => f.type === "auth.session" || f.type === "error", {
                 timeoutMs: Math.max(1, until - performance.now()),
                 signal: options.signal,
             });
             const auth = frames.at(-1);
             if (auth.type !== "auth.session" ||
                 auth.payload.application_profile !== "connect/2" ||
+                (options.publicationReceipts === true
+                    ? !selectedPublicationProfile(auth.payload.capabilities)
+                    : jsonObject(auth.payload.capabilities) && auth.payload.capabilities.handoff_profiles !== undefined) ||
                 auth.payload.identity_id !== options.identityId ||
                 typeof auth.payload.session_token !== "string" ||
                 typeof auth.payload.expires_at !== "string" ||
@@ -311,6 +322,9 @@ export class BrowserClient {
             client?.close(error);
             throw new BrowserClientOpenError(phase, error);
         }
+    }
+    get negotiatedPublicationReceipts() {
+        return this.auth !== undefined && this.options.publicationReceipts === true;
     }
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport() {
@@ -416,6 +430,25 @@ export class BrowserClient {
                 if (this.seen.has(frame.id) || this.seen.size >= 4096)
                     throw new ConnectError("protocol", "Server replay or replay window exhausted");
                 this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+                if (frame.type === "handoff.published") {
+                    // A receipt belongs to one authenticated target and has its
+                    // own retry budget. Media and ordinary control do not wait
+                    // for receipt signing or an outbound write.
+                    const owner = this.negotiatedPublicationReceipts ? receiptFor(this, frame.operation_id) : undefined;
+                    const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
+                    if (owner && valid() && this.queuedWrites < 16) {
+                        try {
+                            validateBrowserCanonical(frame);
+                        }
+                        catch {
+                            continue;
+                        }
+                        const response = owner.accept(frame);
+                        if (response)
+                            void this.write(response, true, valid).catch(() => { });
+                    }
+                    continue;
+                }
                 this.expireAbandonedReplies(now);
                 const abandoned = typeof frame.in_reply_to === "string"
                     ? this.abandonedReplies.get(frame.in_reply_to) : undefined;
@@ -521,7 +554,9 @@ export class BrowserClient {
                     (marker.profile === "connect-replacement-ready-v1" &&
                         !jsonObject(marker.readiness)) ||
                     (marker.profile === "connect-replacement-public-video-ready-v1" &&
-                        (this.controlTransport !== "websocket" || !publicVideoReadyOffer(payload, scope))) ||
+                        (this.controlTransport !== "websocket" || !publicVideoReadyOffer(payload, scope) ||
+                            this.negotiatedPublicationReceipts !== (payload.handoff_receipt_track !== undefined))) ||
+                    (payload.handoff_receipt_track !== undefined && marker.profile !== "connect-replacement-public-video-ready-v1") ||
                     (marker.profile === "connect-replacement-public-video-bridge-ready-v1" &&
                         (this.controlTransport !== "websocket" || !publicVideoReadyOffer(payload, scope, true))) ||
                     (options.terminalType !== undefined &&
@@ -591,6 +626,8 @@ export class BrowserClient {
     }
     /** Fresh request ID binds the server's native media parameter exchange. */
     begin(type, payload, scope = {}, options = {}) {
+        if (type === "handoff.received")
+            throw new ConnectError("invalid-request", "Only the original receiver can confirm a publication notice");
         const frame = envelope(type, payload, scope);
         const response = this.exchange(frame, true, (f) => f.type === "ack" ||
             f.type === "error" ||
@@ -600,6 +637,8 @@ export class BrowserClient {
     /** Signed one-way protocol response, such as confirming server media parameters. */
     async send(type, payload, scope, options = {}) {
         this.check();
+        if (type === "handoff.received")
+            throw new ConnectError("invalid-request", "Only the original receiver can confirm a publication notice");
         const until = performance.now() + this.timeout(options.timeoutMs);
         if (options.signal?.aborted)
             throw new ConnectError("cancelled", "Browser response cancelled before submission");

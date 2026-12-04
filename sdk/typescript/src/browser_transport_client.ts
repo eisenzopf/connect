@@ -19,7 +19,7 @@ export type BrowserFallbackReason =
     | "preferred-transport-failed";
 export type BrowserEnrollment = Omit<
     BrowserClientOptions,
-    "transport" | "url" | "timeoutMs" | "signal"
+    "transport" | "publicationReceipts" | "url" | "timeoutMs" | "signal"
 >;
 export interface BrowserTransportClientOptions {
     identityId: string;
@@ -27,6 +27,8 @@ export interface BrowserTransportClientOptions {
     endpoints: Partial<Record<BrowserTransportPath, string>>;
     preferredTransport?: BrowserTransportPath;
     allowFallback?: boolean;
+    /** Require authenticated receipt recovery on the selected physical connection. */
+    publicationReceipts?: boolean;
     /** Resolve current enrollment separately for each usable physical contact.
      * A credential approved for WT cannot authorize a WSS fallback. Persist
      * original enrollment intent; resolution must never invent a replacement
@@ -271,6 +273,7 @@ export class BrowserTransportClient {
     private readonly endpoints: Partial<Record<BrowserTransportPath, string>>;
     private readonly resolveEnrollment: BrowserTransportClientOptions["resolveEnrollment"];
     private readonly allowFallback: boolean;
+    private readonly publicationReceipts: boolean;
     private readonly timeoutMs: number;
     private readonly attemptTimeoutMs: number;
     private preferred: BrowserTransportPath;
@@ -286,6 +289,7 @@ export class BrowserTransportClient {
             !identifier(options.identityId) ||
             !identifier(options.deviceId) ||
             typeof options.resolveEnrollment !== "function" ||
+            (options.publicationReceipts !== undefined && typeof options.publicationReceipts !== "boolean") ||
             (options.preferredTransport !== undefined &&
                 !paths.includes(options.preferredTransport)) ||
             (options.allowFallback !== undefined &&
@@ -297,6 +301,7 @@ export class BrowserTransportClient {
             );
         this.identityId = options.identityId;
         this.deviceId = options.deviceId;
+        this.publicationReceipts = options.publicationReceipts === true;
         this.preferred = options.preferredTransport ?? "webtransport";
         this.allowFallback = options.allowFallback ?? true;
         this.endpoints = Object.freeze({
@@ -472,6 +477,7 @@ export class BrowserTransportClient {
                     const physical = await BrowserClient.open(
                         {
                             ...captured,
+                            publicationReceipts: this.publicationReceipts,
                             url,
                             transport:
                                 path === "webtransport"

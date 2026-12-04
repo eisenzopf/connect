@@ -5,7 +5,7 @@ import {envelope,encodeEnvelope,EnvelopeReader} from '../../typescript/dist/uctp
 import {ConnectError} from '../../typescript/dist/errors.js';
 const bytes=text=>new TextEncoder().encode(text);
 // Signed control boundary fixture only: no TLS, network, media or provider proof.
-export async function fixture(run,{algorithm='EdDSA',lostCreateAck=false,tamper=false,raw=false,handler,wtMode,wsMode}={}) {
+export async function fixture(run,{algorithm='EdDSA',lostCreateAck=false,tamper=false,raw=false,handler,wtMode,wsMode,challengeProfiles,sessionProfiles}={}) {
   const keyOptions=algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
   const clientPair=await crypto.subtle.generateKey(keyOptions,false,['sign','verify']);
   const serverPair=await crypto.subtle.generateKey(keyOptions,false,['sign','verify']);
@@ -20,12 +20,12 @@ export async function fixture(run,{algorithm='EdDSA',lostCreateAck=false,tamper=
     sent.push(frame);assert.ok(tasks.length<2048,'bounded fixture requests');
     const task=(async()=>{
       if(frame.type!=='auth.hello')await verifyEnvelope(frame,clientTrust);
-      if(frame.type==='auth.hello')return peer.emit('auth.challenge',{accepted_methods:['bearer'],server_capabilities:{application_profiles:['connect/2']}},frame.id);
+      if(frame.type==='auth.hello')return peer.emit('auth.challenge',{accepted_methods:['bearer'],server_capabilities:{application_profiles:['connect/2'],...(challengeProfiles?{handoff_profiles:challengeProfiles}:{})}},frame.id);
       if(frame.type==='auth.response'){
         if(peer.mode==='auth-timeout')return;
         if(peer.mode==='auth-refused'||frame.payload.credential!==activeCredential)return peer.emit('error',{code:401,category:'auth',reason:'authentication_failed'},frame.id);
         peer.credential=frame.payload.credential;
-        return peer.emit('auth.session',{identity_id:'wss_identity',participant_id:'wss_participant',session_token:'fixture-session',expires_at:new Date(Date.now()+60000).toISOString(),application_profile:'connect/2'},frame.id);
+        return peer.emit('auth.session',{...(sessionProfiles?{capabilities:{handoff_profiles:sessionProfiles}}:{}),identity_id:'wss_identity',participant_id:'wss_participant',session_token:'fixture-session',expires_at:new Date(Date.now()+60000).toISOString(),application_profile:'connect/2'},frame.id);
       }
       if(peer.credential!==activeCredential)return peer.emit('error',{code:401,category:'auth',reason:'authentication_failed'},frame.id,frame);
       if(handler&&await handler({peer,frame,receipts}))return;

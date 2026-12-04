@@ -5,6 +5,7 @@ use connect_store::{NativeReplacementInstallationGuard, NativeReplacementPublicV
 use rvoip_uctp::v2::auth_dispatch::{AuthorityLease, ReceiverVideoReleaseOrigin};
 
 pub(super) struct ReleaseOrigin {
+    pub(super) track_digest: Option<String>,
     pub(super) physical: std::sync::Weak<crate::canonical_runtime::Physical>,
     pub(super) dispatch: Arc<ReceiverVideoReleaseOrigin>,
     pub(super) reservation: crate::canonical_receiver_video_release::Reservation,
@@ -67,6 +68,7 @@ impl Preparation {
         &self,
         root: &PreparedReplacement,
         adoption: &crate::canonical_media::replacement::ReplacementAdoption,
+        commit_effect: &str,
         stop: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
         self.require_published_current(root)?;
@@ -116,6 +118,8 @@ impl Preparation {
                                 && current.is_published() && current.is_current())
                 })
         });
+        owner.dispatch.record_publication_effect(commit_effect)
+            .map_err(super::super::readiness::admission::authority_error)?;
         owner
             .reservation
             .publish(

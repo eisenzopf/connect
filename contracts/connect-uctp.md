@@ -526,3 +526,29 @@ B-only decoded video evidence, not audio readiness. See
 omitted prebinding terminal phase, required nullable key counts, opaque cut IDs,
 independent generations and atomic Activated publication. HTTP has no native
 readiness command; schema conformance is not runtime or media qualification.
+
+### Signed receiver acknowledgment for a WebRTC publication
+
+On the authenticated WebRTC peer, the browser can opt into
+`connect/publication-receipt/1` for the installed public video output. The
+application profile remains `connect/2`. The receiver offers the extension in
+`auth.hello.capabilities.handoff_profiles`, checks the signed challenge's
+`server_capabilities.handoff_profiles`, echoes it in its signed
+`auth.response.capabilities` and checks the selection in the signed
+`auth.session.capabilities`. The scoped public-ready offer carries the target's
+`handoff_receipt_track`, identifying the stream, revision, generation, physical
+receiver and codec binding. The owner freezes that binding before publication.
+
+The server sends `handoff.published` after installing the original cut. The
+receiver returns `handoff.received` on the same physical peer with
+`in_reply_to` set to the signed notice envelope it accepted. Both carry the
+original operation, effect, publication and logical notice IDs, target connection
+and generation, owner incarnation and track-set digest. A retry changes the
+envelope ID and uses the remaining original deadline. An accepted receipt
+settles delivery of that notice. Presentation and terminal operation settlement
+have their own evidence. HTTP clients can read authorized operation status.
+Only the signed physical peer can acknowledge receipt.
+
+This extension covers the installed public video release. The associated audio
+is independently observable at the destination. The separate
+`connect/receiver-overlap/2` behavior has its own negotiation and qualification.

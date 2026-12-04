@@ -44,6 +44,7 @@ enum Turn {
     BeforeEntryBusy,
     Still(rvoip_core::orchestrator::participant_control::PreparedManagedCut),
     Published {
+        commit_effect: String,
         outcome: AudioDeviceReplacementOutcome,
         handle: AudioDeviceReplacementHandle,
         revisions: Result<connect_store::NativeReplacementAudienceCapture>,
@@ -424,6 +425,9 @@ impl Runtime {
                             handle,
                             post: obligation,
                         }) => {
+                            #[cfg(feature = "test-support")]
+                            tracing::debug!(target: "connect_service::core_replacement_publication",
+                                operation_record = root.origin.record_id(), "Core published replacement");
                             post.install(obligation);
                             let observed = post.observe(ObservedCut::Replacement {
                                 outcome: outcome.clone(),
@@ -442,6 +446,7 @@ impl Runtime {
                                     .collect(),
                             );
                             Ok(Turn::Published {
+                                commit_effect: binding.2.to_owned(),
                                 outcome,
                                 handle,
                                 revisions,
@@ -545,6 +550,7 @@ impl Runtime {
                 }
                 Ok(Turn::BeforeEntryBusy) => {}
                 Ok(Turn::Published {
+                    commit_effect,
                     outcome,
                     handle,
                     revisions,
@@ -570,7 +576,7 @@ impl Runtime {
                         }
                         if let Err(error) = root
                             .public_video
-                            .enqueue_receiver_video_release(root, &adoption, &self.stop)
+                            .enqueue_receiver_video_release(root, &adoption, &commit_effect, &self.stop)
                         {
                             tracing::debug!(
                                 target: "connect_service::canonical_replacement",

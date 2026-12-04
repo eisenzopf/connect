@@ -1,0 +1,1523 @@
+--- a/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
++++ b/crates/uctp/rvoip-uctp/src/v2/envelope.schema.json
+@@ -76,7 +76,9 @@
+         "operation.updated",
+         "session.observation",
+         "session.consult.return",
+-        "stream.epoch"
++        "stream.epoch",
++        "handoff.published",
++        "handoff.received"
+       ]
+     },
+     "id": {
+@@ -227,6 +229,9 @@
+               "type": "null"
+             }
+           ]
++        },
++        "capabilities": {
++          "$ref": "#/$defs/HandoffReceiptCapabilities"
+         }
+       },
+       "required": [
+@@ -265,6 +270,9 @@
+         },
+         "application_profile": {
+           "const": "connect/2"
++        },
++        "capabilities": {
++          "$ref": "#/$defs/HandoffReceiptCapabilities"
+         }
+       },
+       "required": [
+@@ -474,6 +482,9 @@
+               "$ref": "#/$defs/WebRtcPublicVideoBridgeReadyMarker"
+             }
+           ]
++        },
++        "handoff_receipt_track": {
++          "$ref": "#/$defs/HandoffReceiptTrack"
+         }
+       },
+       "required": [
+@@ -666,6 +677,34 @@
+               "webrtc_public_video_bridge_opt_in"
+             ]
+           }
++        },
++        {
++          "if": {
++            "required": [
++              "handoff_receipt_track"
++            ]
++          },
++          "then": {
++            "required": [
++              "replacement_preparation",
++              "webrtc_video_receive_reservation"
++            ],
++            "properties": {
++              "substrate": {
++                "const": "websocket+webrtc"
++              },
++              "replacement_preparation": {
++                "$ref": "#/$defs/WebRtcPublicVideoReadyMarker"
++              },
++              "handoff_receipt_track": {
++                "properties": {
++                  "medium": {
++                    "const": "video"
++                  }
++                }
++              }
++            }
++          }
+         }
+       ]
+     },
+@@ -2536,7 +2575,9 @@
+       "allOf": [
+         {
+           "if": {
+-            "required": ["receiver_video_release"]
++            "required": [
++              "receiver_video_release"
++            ]
+           },
+           "then": {
+             "properties": {
+@@ -2544,8 +2585,12 @@
+                 "maxItems": 1,
+                 "items": {
+                   "properties": {
+-                    "kind": {"const": "video"},
+-                    "direction": {"const": "recvonly"}
++                    "kind": {
++                      "const": "video"
++                    },
++                    "direction": {
++                      "const": "recvonly"
++                    }
+                   }
+                 }
+               }
+@@ -4758,6 +4803,169 @@
+         "sig"
+       ],
+       "additionalProperties": true
++    },
++    "HandoffPublished": {
++      "type": "object",
++      "properties": {
++        "profile": {
++          "const": "connect/publication-receipt/1"
++        },
++        "operation_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "effect_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "publication_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "notice_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_connection_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_generation": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
++        "owner_incarnation": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "track_set_sha256": {
++          "type": "string",
++          "pattern": "^[a-f0-9]{64}$",
++          "maxLength": 64
++        },
++        "remaining_ms": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 5000
++        }
++      },
++      "required": [
++        "profile",
++        "operation_id",
++        "effect_id",
++        "publication_id",
++        "notice_id",
++        "target_connection_id",
++        "target_generation",
++        "owner_incarnation",
++        "track_set_sha256",
++        "remaining_ms"
++      ],
++      "additionalProperties": false
++    },
++    "HandoffReceived": {
++      "type": "object",
++      "properties": {
++        "profile": {
++          "const": "connect/publication-receipt/1"
++        },
++        "operation_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "effect_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "publication_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "notice_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_connection_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "target_generation": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
++        "owner_incarnation": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "track_set_sha256": {
++          "type": "string",
++          "pattern": "^[a-f0-9]{64}$",
++          "maxLength": 64
++        },
++        "status": {
++          "const": "received"
++        }
++      },
++      "required": [
++        "profile",
++        "operation_id",
++        "effect_id",
++        "publication_id",
++        "notice_id",
++        "target_connection_id",
++        "target_generation",
++        "owner_incarnation",
++        "track_set_sha256",
++        "status"
++      ],
++      "additionalProperties": false
++    },
++    "HandoffReceiptTrack": {
++      "type": "object",
++      "properties": {
++        "stream_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "stream_revision": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
++        "stream_generation": {
++          "type": "integer",
++          "minimum": 1,
++          "maximum": 9007199254740991
++        },
++        "physical_receiver_incarnation": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "codec_binding_id": {
++          "$ref": "#/$defs/Identifier"
++        },
++        "medium": {
++          "enum": [
++            "audio",
++            "video"
++          ]
++        }
++      },
++      "required": [
++        "stream_id",
++        "stream_revision",
++        "stream_generation",
++        "physical_receiver_incarnation",
++        "codec_binding_id",
++        "medium"
++      ],
++      "additionalProperties": false
++    },
++    "HandoffReceiptCapabilities": {
++      "type": "object",
++      "properties": {
++        "handoff_profiles": {
++          "type": "array",
++          "items": {
++            "const": "connect/publication-receipt/1"
++          },
++          "minItems": 1,
++          "maxItems": 1,
++          "uniqueItems": true
++        }
++      },
++      "required": [
++        "handoff_profiles"
++      ],
++      "additionalProperties": false
+     }
+   },
+   "allOf": [
+@@ -5376,13 +5584,25 @@
+     {
+       "if": {
+         "properties": {
+-          "type": {"const": "connection.ready"},
+-          "payload": {"required": ["receiver_video_release"]}
+-        }
+-      },
+-      "then": {
+-        "required": ["operation_id"],
+-        "not": {"required": ["in_reply_to"]}
++          "type": {
++            "const": "connection.ready"
++          },
++          "payload": {
++            "required": [
++              "receiver_video_release"
++            ]
++          }
++        }
++      },
++      "then": {
++        "required": [
++          "operation_id"
++        ],
++        "not": {
++          "required": [
++            "in_reply_to"
++          ]
++        }
+       }
+     },
+     {
+@@ -6400,27 +6620,18 @@
+     },
+     {
+       "if": {
+-        "required": [
+-          "type",
+-          "payload"
+-        ],
+-        "properties": {
+-          "type": {
+-            "const": "operation.updated"
+-          },
+-          "payload": {
+-            "required": [
+-              "journal_hint"
+-            ],
+-            "properties": {
+-              "journal_hint": {
+-                "const": true
+-              }
+-            }
+-          }
+-        }
+-      },
+-      "then": {
++        "properties": {
++          "type": {
++            "const": "handoff.published"
++          }
++        }
++      },
++      "then": {
++        "properties": {
++          "payload": {
++            "$ref": "#/$defs/HandoffPublished"
++          }
++        },
+         "required": [
+           "cid",
+           "sid",
+@@ -6442,6 +6653,79 @@
+           ]
+         }
+       }
++    },
++    {
++      "if": {
++        "properties": {
++          "type": {
++            "const": "handoff.received"
++          }
++        }
++      },
++      "then": {
++        "properties": {
++          "payload": {
++            "$ref": "#/$defs/HandoffReceived"
++          }
++        },
++        "required": [
++          "cid",
++          "sid",
++          "connid",
++          "operation_id",
++          "in_reply_to"
++        ],
++        "not": {
++          "required": [
++            "expected_revision"
++          ]
++        }
++      }
++    },
++    {
++      "if": {
++        "required": [
++          "type",
++          "payload"
++        ],
++        "properties": {
++          "type": {
++            "const": "operation.updated"
++          },
++          "payload": {
++            "required": [
++              "journal_hint"
++            ],
++            "properties": {
++              "journal_hint": {
++                "const": true
++              }
++            }
++          }
++        }
++      },
++      "then": {
++        "required": [
++          "cid",
++          "sid",
++          "connid",
++          "operation_id"
++        ],
++        "not": {
++          "anyOf": [
++            {
++              "required": [
++                "in_reply_to"
++              ]
++            },
++            {
++              "required": [
++                "expected_revision"
++              ]
++            }
++          ]
++        }
++      }
+     }
+   ]
+ }
+--- a/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
++++ b/crates/uctp/rvoip-uctp/src/v2/golden-vectors.json
+@@ -3301,6 +3301,495 @@
+           "first_sequence": 0,
+           "first_timestamp": 0
+         }
++      }
++    },
++    {
++      "id": "schema-handoff.published",
++      "scope": "schema-only",
++      "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "schema-unsupported-version-handoff.published",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 1,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "schema-handoff.received",
++      "scope": "schema-only",
++      "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "schema-unsupported-version-handoff.received",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 1,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-missing-cid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-missing-sid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-missing-connid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-missing-operation_id",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        }
++      }
++    },
++    {
++      "id": "handoff.published-refuses-foreign-field",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1,
++          "presented": true
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-invalid-digest",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
++          "remaining_ms": 1
++        },
++        "operation_id": "example"
++      }
++    },
++    {
++      "id": "handoff.published-refuses-reply",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.published",
++        "id": "env_vector_67",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "remaining_ms": 1
++        },
++        "operation_id": "example",
++        "in_reply_to": "unrelated"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-missing-cid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-missing-sid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-missing-connid",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-missing-operation_id",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-foreign-field",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received",
++          "presented": true
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-invalid-digest",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
++          "status": "received"
++        },
++        "operation_id": "example",
++        "in_reply_to": "accepted_notice_envelope"
++      }
++    },
++    {
++      "id": "handoff.received-refuses-missing-reply",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "handoff.received",
++        "id": "env_vector_68",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "example",
++        "payload": {
++          "profile": "connect/publication-receipt/1",
++          "operation_id": "example",
++          "effect_id": "example",
++          "publication_id": "example",
++          "notice_id": "example",
++          "target_connection_id": "example",
++          "target_generation": 1,
++          "owner_incarnation": "example",
++          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
++          "status": "received"
++        },
++        "operation_id": "example"
+       }
+     },
+     {
+@@ -6866,6 +7355,409 @@
+       }
+     },
+     {
++      "id": "receipt-track-on-public-b-ready",
++      "scope": "schema-only",
++      "valid": true,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-physical_receiver_incarnation",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-codec_binding_id",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-missing-stream_revision",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "replacement_preparation": {
++            "profile": "connect-replacement-public-video-ready-v1",
++            "operation_record_id": "record-original",
++            "public_video_readiness": {
++              "reservation_id": "original-reservation",
++              "source_cut_id": "cut-original",
++              "nonce": "public-original",
++              "binding": {
++                "stream_id": "public-b",
++                "preview_stream_id": "camera-a",
++                "mid": "2",
++                "stream_generation": 3,
++                "physical_writer_incarnation": "writer-original",
++                "connection_generation": 7,
++                "primary_ssrc": 0,
++                "payload_type": 96,
++                "clock_rate_hz": 90000,
++                "codec": "vp8"
++              },
++              "decoded_frames": 1,
++              "decoded_keyframes": null,
++              "decoder_startup": "fresh-receiver-first-decoded-frame"
++            }
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
++      "id": "receipt-track-without-ready",
++      "scope": "schema-only",
++      "valid": false,
++      "envelope": {
++        "v": 2,
++        "type": "connection.offer",
++        "id": "env_vector_22",
++        "ts": "2026-10-15T12:00:00Z",
++        "cid": "conv_example",
++        "sid": "sess_example",
++        "connid": "conn_example",
++        "payload": {
++          "substrate": "websocket+webrtc",
++          "capabilities": {},
++          "streams_offered": [
++            {
++              "id": "audio",
++              "kind": "audio",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "pcmu"
++              ]
++            },
++            {
++              "id": "camera-a",
++              "kind": "video",
++              "direction": "sendrecv",
++              "codec_preferences": [
++                "vp8"
++              ]
++            },
++            {
++              "id": "public-b",
++              "kind": "video",
++              "direction": "recvonly",
++              "codec_preferences": [
++                "vp8"
++              ]
++            }
++          ],
++          "webrtc_video_receive_reservation": {
++            "profile": "connect/webrtc-public-video-reservation/1",
++            "phase": "intent",
++            "reservation_id": "original-reservation",
++            "nonce": "intent-original",
++            "preview_stream_id": "camera-a",
++            "preview_role": "receive",
++            "public_stream_id": "public-b"
++          },
++          "handoff_receipt_track": {
++            "stream_id": "v",
++            "stream_revision": 4,
++            "stream_generation": 12,
++            "physical_receiver_incarnation": "sink1",
++            "codec_binding_id": "vp81",
++            "medium": "video"
++          }
++        },
++        "operation_id": "op_vector_22"
++      }
++    },
++    {
+       "id": "public-video-ready-refuses-missing-keycounter",
+       "scope": "schema-only",
+       "valid": false,
+--- a/crates/uctp/rvoip-uctp/src/v2/payloads.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/payloads.rs
+@@ -64,6 +64,8 @@
+ 
+ #[derive(Clone, Serialize, Deserialize)]
+ pub struct AuthResponse {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub capabilities: Option<HandoffReceiptCapabilities>,
+     pub method: String,
+     pub credential: String,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -78,6 +80,8 @@
+ 
+ #[derive(Clone, Serialize, Deserialize)]
+ pub struct AuthSession {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub capabilities: Option<HandoffReceiptCapabilities>,
+     pub identity_id: Identifier,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub participant_id: Option<Identifier>,
+@@ -176,6 +180,8 @@
+ 
+ #[derive(Clone, Serialize, Deserialize)]
+ pub struct ConnectionOffer {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub handoff_receipt_track: Option<HandoffReceiptTrack>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub by_participant: Option<Identifier>,
+     pub substrate: String,
+@@ -1614,10 +1620,117 @@
+     RS256,
+ }
+ 
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct HandoffPublished {
++    pub profile: HandoffPublishedProfile,
++    pub operation_id: Identifier,
++    pub effect_id: Identifier,
++    pub publication_id: Identifier,
++    pub notice_id: Identifier,
++    pub target_connection_id: Identifier,
++    pub target_generation: u64,
++    pub owner_incarnation: Identifier,
++    pub track_set_sha256: String,
++    pub remaining_ms: u64,
++}
++
++impl std::fmt::Debug for HandoffPublished {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("HandoffPublished(redacted)")
++    }
++}
++
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct HandoffReceived {
++    pub profile: HandoffReceivedProfile,
++    pub operation_id: Identifier,
++    pub effect_id: Identifier,
++    pub publication_id: Identifier,
++    pub notice_id: Identifier,
++    pub target_connection_id: Identifier,
++    pub target_generation: u64,
++    pub owner_incarnation: Identifier,
++    pub track_set_sha256: String,
++    pub status: HandoffReceivedStatus,
++}
++
++impl std::fmt::Debug for HandoffReceived {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("HandoffReceived(redacted)")
++    }
++}
++
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct HandoffReceiptTrack {
++    pub stream_id: Identifier,
++    pub stream_revision: u64,
++    pub stream_generation: u64,
++    pub physical_receiver_incarnation: Identifier,
++    pub codec_binding_id: Identifier,
++    pub medium: HandoffReceiptTrackMedium,
++}
++
++impl std::fmt::Debug for HandoffReceiptTrack {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("HandoffReceiptTrack(redacted)")
++    }
++}
++
++#[derive(Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct HandoffReceiptCapabilities {
++    pub handoff_profiles: Vec<HandoffReceiptCapabilitiesHandoffProfilesItem>,
++}
++
++impl std::fmt::Debug for HandoffReceiptCapabilities {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("HandoffReceiptCapabilities(redacted)")
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffPublishedProfile {
++    #[serde(rename = "connect/publication-receipt/1")]
++    ConnectPublicationReceipt1,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffReceivedProfile {
++    #[serde(rename = "connect/publication-receipt/1")]
++    ConnectPublicationReceipt1,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffReceivedStatus {
++    #[serde(rename = "received")]
++    Received,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffReceiptTrackMedium {
++    #[serde(rename = "audio")]
++    Audio,
++    #[serde(rename = "video")]
++    Video,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum HandoffReceiptCapabilitiesHandoffProfilesItem {
++    #[serde(rename = "connect/publication-receipt/1")]
++    ConnectPublicationReceipt1,
++}
++
+ /// Checked typed wire payloads. Unknown optional fields are ignored for execution.
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ #[serde(tag = "type", content = "payload")]
+ pub enum Payload {
++    #[serde(rename = "handoff.published")]
++    HandoffPublished(HandoffPublished),
++    #[serde(rename = "handoff.received")]
++    HandoffReceived(HandoffReceived),
+     #[serde(rename = "auth.hello")]
+     AuthHello(AuthHello),
+     #[serde(rename = "auth.challenge")]
+@@ -1757,6 +1870,8 @@
+ impl Payload {
+     pub fn kind(&self) -> &'static str {
+         match self {
++            Self::HandoffPublished(_) => "handoff.published",
++            Self::HandoffReceived(_) => "handoff.received",
+             Self::AuthHello(_) => "auth.hello",
+             Self::AuthChallenge(_) => "auth.challenge",
+             Self::AuthResponse(_) => "auth.response",
+@@ -1897,4 +2012,6 @@
+     ("session.observation", false, false),
+     ("session.consult.return", true, true),
+     ("stream.epoch", false, false),
++    ("handoff.published", true, false),
++    ("handoff.received", true, false),
+ ];
+--- a/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/scope_policy.rs
+@@ -44,6 +44,8 @@
+         | ConnectionEnd(_)
+         | ConnectionIceCandidate(_)
+         | ConnectionQuality(_)
++        | HandoffPublished(_)
++        | HandoffReceived(_)
+         | ConnectionReplace(_)
+         | StreamOpened(_)
+         | StreamEpoch(_)
+--- a/crates/uctp/rvoip-uctp/src/v2/validation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/validation.rs
+@@ -181,8 +181,9 @@
+                 }
+                 "^[!-~]+$" => !text.is_empty() && text.bytes().all(|b| (b'!'..=b'~').contains(&b)),
+                 "^(sip|sips|tel):[!-~]+$" => super::session_target::gateway_syntax(text),
+-                "^[0-9a-f]{32}$" => {
+-                    text.len() == 32
++                "^[0-9a-f]{32}$" | "^[a-f0-9]{64}$" => {
++                    let digits = if pattern == "^[0-9a-f]{32}$" { 32 } else { 64 };
++                    text.len() == digits
+                         && text
+                             .bytes()
+                             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

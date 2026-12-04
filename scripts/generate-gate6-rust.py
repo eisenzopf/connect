@@ -29,7 +29,8 @@ def generate(destination):
                   'type', 'properties', 'required', 'additionalProperties',
                   'enum', 'const', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then',
                   'else', 'minLength', 'maxLength', 'pattern', 'format',
-                  'minimum', 'maximum', 'items', 'minItems', 'maxItems', 'uniqueItems'}
+                  'minimum', 'maximum', 'items', 'minItems', 'maxItems', 'uniqueItems',
+                  'contains', 'minContains', 'maxContains'}
 
     def check_vocabulary(node):
         if not isinstance(node, dict):
@@ -39,8 +40,9 @@ def generate(destination):
             raise ValueError(f'Unsupported compiled schema vocabulary: {unknown}')
         if not isinstance(node.get('additionalProperties', True), bool):
             raise ValueError('Runtime supports boolean additionalProperties only')
-        if 'pattern' in node and node['pattern'] not in ('^[A-Za-z0-9._~-]+$', '^(sip|sips|tel):[!-~]+$'):
-            raise ValueError('Runtime supports only the fixed identifier and Session gateway patterns')
+        if 'pattern' in node and node['pattern'] not in ('^[A-Za-z0-9._~-]+$', '^(sip|sips|tel):[!-~]+$',
+                    '^[!-~]+$', '^[0-9a-f]{32}$', '^(0|[1-9][0-9]{0,19})$', '^[a-f0-9]{64}$'):
+            raise ValueError('Pattern missing from the fixed canonical decoder')
         if 'format' in node and node['format'] != 'date-time':
             raise ValueError('Unsupported format')
         for key in ('$defs', 'properties'):
@@ -49,7 +51,7 @@ def generate(destination):
         for key in ('allOf', 'anyOf', 'oneOf'):
             for child in node.get(key, []):
                 check_vocabulary(child)
-        for key in ('items', 'not', 'if', 'then', 'else'):
+        for key in ('items', 'contains', 'not', 'if', 'then', 'else'):
             if key in node:
                 check_vocabulary(node[key])
 

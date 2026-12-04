@@ -42,6 +42,32 @@ def rust_type(t):
  if t.startswith('Vec<'):return array(rust_type(t[4:-1]))
  return ref(t)
 
+RECEIPT_FAMILIES = {'handoff.published': 'HandoffPublished', 'handoff.received': 'HandoffReceived'}
+
+def add_publication_receipt(definitions):
+ # Use the reviewed logical profile verbatim, moving its discriminator to the
+ # UCTP envelope. The canonical Identifier has the same ASCII length bounds.
+ profile=json.loads((ROOT/'docs/developer/orchestration-readiness/wire-profiles.schema.json').read_text())['$defs']
+ for logical,model in [('Notice','HandoffPublished'),('Receipt','HandoffReceived'),('Track','HandoffReceiptTrack')]:
+  shape=copy.deepcopy(profile[logical])
+  if 'type' in shape['properties']:
+   del shape['properties']['type']
+   shape['required'].remove('type')
+  for field,constraint in shape['properties'].items():
+   if constraint.get('pattern')=='^[A-Za-z0-9._~-]{1,128}$':
+    shape['properties'][field]=ref('Identifier')
+  definitions[model]=shape
+ definitions['ConnectionOffer']['properties']['handoff_receipt_track']=ref('HandoffReceiptTrack')
+ definitions['ConnectionOffer']['allOf'].append({'if':{'required':['handoff_receipt_track']},'then':{
+  'required':['replacement_preparation','webrtc_video_receive_reservation'],
+  'properties':{'substrate':{'const':'websocket+webrtc'},'replacement_preparation':ref('WebRtcPublicVideoReadyMarker'),
+                'handoff_receipt_track':{'properties':{'medium':{'const':'video'}}}}}})
+ definitions['HandoffReceiptCapabilities']={
+  'type':'object','properties':{'handoff_profiles':array({'const':'connect/publication-receipt/1'},1,1)},
+  'required':['handoff_profiles'],'additionalProperties':False}
+ for name in ('AuthResponse','AuthSession'):
+  definitions[name]['properties']['capabilities']=ref('HandoffReceiptCapabilities')
+
 def build():
  ledger=json.loads((ROOT/'contracts/uctp-gate-6-requirements.json').read_text())
  definitions={'Identifier':ID,'BodyEncoding':{'enum':['utf8','base64']},'ConversationPolicy':{'enum':['ephemeral','persistent']},'DataReliability':obj({'mode':{'const':'reliable_ordered'}})}
@@ -219,6 +245,8 @@ def build():
  definitions['OperationCancel']=obj({'operation_id':ref('Identifier'),'reason':{'type':'string','maxLength':512}},['operation_id'])
  definitions['OperationReconcile']=obj({'operation_id':ref('Identifier'),'outcome':{'enum':['completed','cancelled','failed']},'evidence_id':ref('Identifier')})
  definitions['ConversationGet']=obj({'page':copy.deepcopy(TOKEN),'limit':{'type':'integer','minimum':1,'maximum':127}},[])
+ definitions['ConnectionReady']['properties']['receiver_video_release']=ref('WebRtcReceiverVideoRelease')
+ definitions['ConnectionReady']['allOf']=[{'if':{'required':['receiver_video_release']},'then':{'properties':{'streams':{'maxItems':1,'items':{'properties':{'kind':{'const':'video'},'direction':{'const':'recvonly'}}}}}}}]
  definitions['ConversationSubscribe']=obj({'after':copy.deepcopy(TOKEN),'live':{'type':'boolean'},'limit':{'type':'integer','minimum':1,'maximum':500},'lease_seconds':{'type':'integer','minimum':1,'maximum':30}},[])
  definitions['ConversationSnapshot']=obj({'revision':{'type':'integer','minimum':0,'maximum':SAFE_INTEGER},'cursor':copy.deepcopy(TOKEN),'items':array({'type':'object'},0,500),'has_more':{'type':'boolean'}})
  definitions['ConversationSnapshot']['properties']['next_page']=copy.deepcopy(TOKEN)
@@ -230,7 +258,9 @@ def build():
  kinds['stream.epoch']='StreamEpoch'
  mutations={'conversation.create','conversation.close','conversation.participant.add','conversation.participant.update','conversation.participant.remove','session.invite','session.accept','session.reject','session.cancel','session.end','session.update','session.consult','session.consult.return','session.handoff','connection.offer','connection.answer','connection.update','connection.end','connection.replace','stream.subscribe','stream.unsubscribe','message.send','message.read','dtmf.send','operation.cancel','operation.reconcile'}
  revisioned={'conversation.participant.add','conversation.participant.update','conversation.participant.remove','session.update','session.consult','session.consult.return','session.handoff','connection.replace','connection.update','stream.subscribe','stream.unsubscribe'}
+ kinds.update(RECEIPT_FAMILIES)
  definitions['Signature']=obj({'keyid':{'type':'string','minLength':1},'alg':{'enum':['EdDSA','ES256','PS256','RS256']},'sig':{'type':'string','minLength':1}})
+ add_publication_receipt(definitions)
  fields={'v':{'const':2},'type':{'enum':list(kinds)},'id':ref('Identifier'),'ts':{'type':'string','format':'date-time'},'payload':{'type':'object'},'cid':ref('Identifier'),'sid':ref('Identifier'),'connid':ref('Identifier'),'in_reply_to':ref('Identifier'),'operation_id':ref('Identifier'),'expected_revision':{'type':'integer','minimum':0,'maximum':SAFE_INTEGER},'signature':ref('Signature')}
  schema={'$schema':'https://json-schema.org/draft/2020-12/schema','$id':'https://rudeless.ai/connect/contracts/uctp-envelope-2.schema.json','title':'Gate 6 UCTP envelope / connect/2 target','description':'Schema conformance does not establish authorization, active media, provider effects or runtime qualification.',**obj(fields,['v','type','id','ts','payload']),'$defs':definitions,'allOf':[]}
  for name,kind in kinds.items():
@@ -245,7 +275,16 @@ def build():
   if command_required:then['anyOf']=[{'required':command_required},{'required':['in_reply_to']}]
   if name=='auth.session':
    then['allOf']=[{'if':{'properties':{'payload':{'required':['participant_id']}}},'then':{'required':['cid']}}]
+  if name in RECEIPT_FAMILIES:
+   then['required']=['cid','sid','connid','operation_id']
+   if name=='handoff.received':
+    then['required'].append('in_reply_to')
+    then['not']={'required':['expected_revision']}
+   else:
+    then['not']={'anyOf':[{'required':['in_reply_to']},{'required':['expected_revision']}]}
   schema['allOf'].append({'if':{'properties':{'type':{'const':name}}},'then':then})
+  if name=='connection.ready':
+   schema['allOf'].append({'if':{'properties':{'type':{'const':name},'payload':{'required':['receiver_video_release']}}},'then':{'required':['operation_id'],'not':{'required':['in_reply_to']}}})
  schema['allOf'].append({'if':{'required':['type','payload'],'properties':{'type':{'const':'operation.updated'},'payload':{'required':['journal_hint'],'properties':{'journal_hint':{'const':True}}}}},'then':{'required':['cid','sid','connid','operation_id'],'not':{'anyOf':[{'required':['in_reply_to']},{'required':['expected_revision']}]}}})
  # All referenced definitions must be known before vectors can be produced.
  def check_refs(node):
@@ -291,6 +330,11 @@ def main():
   value={'v':2,'type':name,'id':f'env_vector_{i}','ts':'2026-10-15T12:00:00Z','cid':'conv_example','sid':'sess_example','connid':'conn_example','payload':sample(schema['$defs'][kind],schema['$defs'])}
   if name in mutations:value['operation_id']=f'op_vector_{i}'
   if name in revisioned:value['expected_revision']=1
+  if name in RECEIPT_FAMILIES:
+   value['operation_id']=value['payload']['operation_id']
+   value['connid']=value['payload']['target_connection_id']
+   value['payload']['track_set_sha256']='d'*64
+   if name=='handoff.received':value['in_reply_to']='accepted_notice_envelope'
   if name=='stream.active-speaker':value.pop('connid')
   if name=='recording.vcon-fetch':value['payload']['uuid']='00000000-0000-8000-8000-000000000001'
   if name=='recording.vcon-fetched':value['payload'].update(delivery='inline',vcon='{}',content_hash='sha512-fixture-projected-bytes')
@@ -306,6 +350,19 @@ def main():
   if name in revisioned:
    invalid=copy.deepcopy(value);invalid.pop('expected_revision')
    vectors.append(dict(id='schema-missing-revision-'+name,scope='schema-only',valid=False,envelope=invalid))
+ for name in RECEIPT_FAMILIES:
+  def invalid_receipt(label, change):
+   item=copy.deepcopy(next(v['envelope'] for v in vectors if v['id']=='schema-'+name))
+   change(item)
+   vectors.append(dict(id=name+'-refuses-'+label,scope='schema-only',valid=False,envelope=item))
+  for field in ['cid','sid','connid','operation_id']:
+   invalid_receipt('missing-'+field,lambda v:v.pop(field))
+  invalid_receipt('foreign-field',lambda v:v['payload'].update(presented=True))
+  invalid_receipt('invalid-digest',lambda v:v['payload'].update(track_set_sha256='G'*64))
+  if name=='handoff.received':
+   invalid_receipt('missing-reply',lambda v:v.pop('in_reply_to'))
+  else:
+   invalid_receipt('reply',lambda v:v.update(in_reply_to='unrelated'))
  speaker=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-stream.active-speaker')
  speaker['payload']['active_participant']=None
  vectors.append(dict(id='active-speaker-session-silence',scope='schema-only',valid=True,envelope=copy.deepcopy(speaker)))
@@ -494,6 +551,19 @@ def main():
  ready=next(copy.deepcopy(v['envelope']) for v in vectors if v['id']=='schema-connection.offer')
  ready['payload'].update(substrate='websocket+webrtc',webrtc_video_receive_reservation=copy.deepcopy(intent),streams_offered=[{'id':'audio','kind':'audio','direction':'sendrecv','codec_preferences':['pcmu']},{'id':'camera-a','kind':'video','direction':'sendrecv','codec_preferences':['vp8']},{'id':'public-b','kind':'video','direction':'recvonly','codec_preferences':['vp8']}],replacement_preparation={'profile':'connect-replacement-public-video-ready-v1','operation_record_id':'record-original','public_video_readiness':{'reservation_id':'original-reservation','source_cut_id':'cut-original','nonce':'public-original','binding':copy.deepcopy(binding),'decoded_frames':1,'decoded_keyframes':None,'decoder_startup':'fresh-receiver-first-decoded-frame'}})
  vectors.append(dict(id='public-video-ready-original-three-roles-null-native-keycounter',scope='schema-only',valid=True,envelope=copy.deepcopy(ready)))
+ receipt_tracks=json.loads((ROOT/'docs/developer/orchestration-readiness/profile-vectors.json').read_text())['vectors']
+ signed_ready=copy.deepcopy(ready)
+ signed_ready['payload']['handoff_receipt_track']=copy.deepcopy(next(v['payload']['tracks'][1] for v in receipt_tracks if v['id']=='handoff.readiness'))
+ track=signed_ready['payload']['handoff_receipt_track']
+ for extra in ('evidence','decoded_frames','keyframe_witness_id'):track.pop(extra)
+ vectors.append(dict(id='receipt-track-on-public-b-ready',scope='schema-only',valid=True,envelope=signed_ready))
+ for field in ('physical_receiver_incarnation','codec_binding_id','stream_revision'):
+  invalid=copy.deepcopy(signed_ready)
+  invalid['payload']['handoff_receipt_track'].pop(field)
+  vectors.append(dict(id='receipt-track-missing-'+field,scope='schema-only',valid=False,envelope=invalid))
+ invalid=copy.deepcopy(signed_ready)
+ invalid['payload'].pop('replacement_preparation')
+ vectors.append(dict(id='receipt-track-without-ready',scope='schema-only',valid=False,envelope=invalid))
  for label in ['missing-keycounter','zero-frames','audio','authority','extra-marker','missing-intent','wrong-role','numeric-cut']:
   item=copy.deepcopy(ready);marker=item['payload']['replacement_preparation'];observation=marker['public_video_readiness']
   if label=='missing-keycounter':observation.pop('decoded_keyframes')

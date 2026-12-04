@@ -1,5 +1,6 @@
 import { bridgeClosed, bridgeCanonical, parseWebRtcBridgeOptIn, type WebRtcBridgeOptIn, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
 import { BrowserClient, rememberAcceptedVideoRelease, type RequestOptions } from "./browser_client.js";
+import { receiptTrackDigest, reserveReceipt } from "./browser_handoff_receipts.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import {
     replacementFrame,
@@ -81,6 +82,7 @@ export class BrowserWebRtcReplacement {
     private selected?: WebRtcReplacementChallenge;
     private readyOffer?: JsonObject;
     private publicReadyOffer?: JsonObject;
+    private receiptTrack?: Readonly<JsonObject>;
     private bridgeReadyOffer?:JsonObject;
     private bridgeOptIn?:Readonly<WebRtcBridgeOptIn>;
     private readonly originalObservations = new WeakSet<JsonObject>();
@@ -392,6 +394,32 @@ export class BrowserWebRtcReplacement {
         if(!jsonObject(phase)||(final?(value.state!=="completed"||phase.phase!=="activated"):(!["preparing","ready","committing","unknown","interrupted"].includes(String(value.state))||!["cut-bound-post-f","decoded-ready"].includes(String(phase.phase)))))throw protocol("Receiver witness phase differs");
         const raw=final?value.receiver_video_release:value.receiver_video_post_cut;return raw;
     }
+    get requiresPublicationReceipt(): boolean { return this.client.negotiatedPublicationReceipts; }
+    async prepareReceipt(
+        marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack,
+        until: number, current: () => boolean,
+    ): Promise<() => void> {
+        const { root, challenge } = this.reservedContext();
+        if (!this.requiresPublicationReceipt || this.publicReadyOffer || this.receiptTrack || !current())
+            throw protocol("Receiver publication custody requires the original live decoder");
+        const { binding, source_cut_id } = marker.public_video_readiness;
+        const receiverId = receiverTrack.id.replace(/^\{([a-fA-F0-9-]+)\}$/, "$1");
+        const codecBinding = `${binding.codec}.${binding.payload_type}.${binding.mid}`;
+        if (!identifier(receiverId) || !identifier(codecBinding) || !identifier(source_cut_id) ||
+            !identifier(binding.physical_writer_incarnation) || receiverTrack.kind !== "video")
+            throw protocol("Unusable public receiver publication identity");
+        const track = Object.freeze({ stream_id: binding.stream_id, stream_generation: binding.stream_generation,
+            stream_revision: challenge.stream_revision, physical_receiver_incarnation: receiverId,
+            codec_binding_id: codecBinding, medium: "video" });
+        const digest = await receiptTrackDigest([track]);
+        if (!current() || this.client.closed || performance.now() >= until) throw protocol("Receiver retired while preparing its receipt");
+        const stop = reserveReceipt(this.client, { conversationId: root.conversationId, sessionId: root.sessionId,
+            targetConnectionId: root.targetConnectionId, operationId: root.operationId, publicationId: source_cut_id,
+            targetGeneration: challenge.target_generation, ownerIncarnation: binding.physical_writer_incarnation,
+            trackSetDigest: digest }, until, () => !!this.publicReadyOffer && !this.refused && !this.client.closed && current());
+        this.receiptTrack = track;
+        return stop;
+    }
     /** Frozen B marker uses the original signed offer continuation, never a new
      * business operation, challenge, private readiness or media observation. */
     async reservedPublicReady(marker: WebRtcPublicVideoReadyMarker, options: RequestOptions, original?: JsonObject): Promise<void> {
@@ -408,7 +436,11 @@ export class BrowserWebRtcReplacement {
             if (!original || canonicalJson(this.publicReadyOffer.replacement_preparation)!==canonicalJson(value))
                 throw protocol("Original public video readiness already attempted");
             this.checkReservedStatus(original,"cut-bound-post-f");
-        } else this.publicReadyOffer={...copy(this.original!),replacement_preparation:value};
+        } else {
+            if (this.requiresPublicationReceipt && !this.receiptTrack) throw protocol("Negotiated public receipt requires the prepared track");
+            this.publicReadyOffer = { ...copy(this.original!), replacement_preparation: value };
+            if (this.receiptTrack) this.publicReadyOffer.handoff_receipt_track = this.receiptTrack;
+        }
         const frames=await this.client.requestReplacementContinuation("connection.offer",copy(this.publicReadyOffer),{...this.originalScope!},options);
         this.observe(replacementFrame(this.root,frames,this.root.targetConnectionId));
     }

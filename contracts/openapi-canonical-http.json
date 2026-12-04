@@ -352,6 +352,15 @@
           "subscription_record_id": "Stable original explicit stream.subscribe or stream.unsubscribe record that authorized this server-created operation; available while Preparing and preserved through completion or uncertain recovery. Private engine plans are never exposed.",
           "authority": "Current-authorized operation.get only. Parent record identity is not a permission or physical media grant. An owned SDK must verify its original selector, exact current scope, signed preparation and captured completion before adopting new bindings. Owned SDK callbacks use bounded current-journal reads, original selector identity and matching captured completion. Local progress distinguishes Recorded from bindings_adopted; the read-only stream_reconcile operation kind preserves original recovery. Routing-only journal hints trigger fresh authorized reads before counter synchronization. Exact predecessor counters can advance without optional binding capture when the recorded operation proves no physical change; unavailable resource-replacement capture still requires explicit physical reconciliation."
         },
+        "x-handoff-publication-receipt": {
+          "profile": "connect/publication-receipt/1",
+          "physical_only": [
+            "handoff.published",
+            "handoff.received"
+          ],
+          "selection": "Mutual authenticated capability selection on the target WSS peer. The original installed public video output and receiver binding are frozen before publication.",
+          "recovery": "A fresh notice envelope names the same original publication. The signed receiver reply names its notice envelope and confirms delivery. HTTP exposes authorized status of the original operation."
+        },
         "x-native-routing-journal-hints": {
           "schema": {
             "$ref": "#/components/schemas/WireReconciliationHint"
@@ -1184,6 +1193,9 @@
                 "type": "null"
               }
             ]
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/WireHandoffReceiptCapabilities"
           }
         },
         "required": [
@@ -1222,6 +1234,9 @@
           },
           "application_profile": {
             "const": "connect/2"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/WireHandoffReceiptCapabilities"
           }
         },
         "required": [
@@ -1431,6 +1446,9 @@
                 "$ref": "#/components/schemas/WireWebRtcPublicVideoBridgeReadyMarker"
               }
             ]
+          },
+          "handoff_receipt_track": {
+            "$ref": "#/components/schemas/WireHandoffReceiptTrack"
           }
         },
         "required": [
@@ -1622,6 +1640,34 @@
                 "webrtc_video_receive_reservation",
                 "webrtc_public_video_bridge_opt_in"
               ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "handoff_receipt_track"
+              ]
+            },
+            "then": {
+              "required": [
+                "replacement_preparation",
+                "webrtc_video_receive_reservation"
+              ],
+              "properties": {
+                "substrate": {
+                  "const": "websocket+webrtc"
+                },
+                "replacement_preparation": {
+                  "$ref": "#/components/schemas/WireWebRtcPublicVideoReadyMarker"
+                },
+                "handoff_receipt_track": {
+                  "properties": {
+                    "medium": {
+                      "const": "video"
+                    }
+                  }
+                }
+              }
             }
           }
         ]
@@ -5722,6 +5768,169 @@
         ],
         "additionalProperties": true
       },
+      "WireHandoffPublished": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "const": "connect/publication-receipt/1"
+          },
+          "operation_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "effect_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "publication_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "notice_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_connection_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "owner_incarnation": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "track_set_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "maxLength": 64
+          },
+          "remaining_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000
+          }
+        },
+        "required": [
+          "profile",
+          "operation_id",
+          "effect_id",
+          "publication_id",
+          "notice_id",
+          "target_connection_id",
+          "target_generation",
+          "owner_incarnation",
+          "track_set_sha256",
+          "remaining_ms"
+        ],
+        "additionalProperties": false
+      },
+      "WireHandoffReceived": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "const": "connect/publication-receipt/1"
+          },
+          "operation_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "effect_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "publication_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "notice_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_connection_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "owner_incarnation": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "track_set_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "maxLength": 64
+          },
+          "status": {
+            "const": "received"
+          }
+        },
+        "required": [
+          "profile",
+          "operation_id",
+          "effect_id",
+          "publication_id",
+          "notice_id",
+          "target_connection_id",
+          "target_generation",
+          "owner_incarnation",
+          "track_set_sha256",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "WireHandoffReceiptTrack": {
+        "type": "object",
+        "properties": {
+          "stream_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "stream_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "stream_generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "physical_receiver_incarnation": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "codec_binding_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "medium": {
+            "enum": [
+              "audio",
+              "video"
+            ]
+          }
+        },
+        "required": [
+          "stream_id",
+          "stream_revision",
+          "stream_generation",
+          "physical_receiver_incarnation",
+          "codec_binding_id",
+          "medium"
+        ],
+        "additionalProperties": false
+      },
+      "WireHandoffReceiptCapabilities": {
+        "type": "object",
+        "properties": {
+          "handoff_profiles": {
+            "type": "array",
+            "items": {
+              "const": "connect/publication-receipt/1"
+            },
+            "minItems": 1,
+            "maxItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "handoff_profiles"
+        ],
+        "additionalProperties": false
+      },
       "Envelope": {
         "title": "Gate 6 UCTP envelope / connect/2 target",
         "description": "Schema conformance does not establish authorization, active media, provider effects or runtime qualification.",
@@ -5798,7 +6007,9 @@
               "operation.updated",
               "session.observation",
               "session.consult.return",
-              "stream.epoch"
+              "stream.epoch",
+              "handoff.published",
+              "handoff.received"
             ]
           },
           "id": {
@@ -7491,6 +7702,70 @@
                 "sid",
                 "connid"
               ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "handoff.published"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "$ref": "#/components/schemas/WireHandoffPublished"
+                }
+              },
+              "required": [
+                "cid",
+                "sid",
+                "connid",
+                "operation_id"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "in_reply_to"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "expected_revision"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "handoff.received"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "$ref": "#/components/schemas/WireHandoffReceived"
+                }
+              },
+              "required": [
+                "cid",
+                "sid",
+                "connid",
+                "operation_id",
+                "in_reply_to"
+              ],
+              "not": {
+                "required": [
+                  "expected_revision"
+                ]
+              }
             }
           },
           {

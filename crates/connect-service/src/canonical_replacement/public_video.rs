@@ -613,3 +613,45 @@ mod original_freeze_custody_tests {
         }
     }
 }
+
+/// VC-D04 qualifies the one frozen public-B video stream. The receiver mints its physical
+/// decoder identity under this signed Ready. The server verifies every route-derived field.
+fn receipt_track_digest(track:&serde_json::Value,binding:&serde_json::Value,revision:u64)->Result<String> {
+    use sha2::{Digest,Sha256};
+    let object=track.as_object().ok_or_else(Error::forbidden)?;
+    let codec=binding["codec"].as_str().ok_or_else(Error::forbidden)?;
+    let payload=binding["payload_type"].as_u64().ok_or_else(Error::forbidden)?;
+    let mid=binding["mid"].as_str().ok_or_else(Error::forbidden)?;
+    if object.len()!=6 || track["medium"]!="video" || track["stream_id"]!=binding["stream_id"]
+        || track["stream_generation"]!=binding["stream_generation"]
+        || track["stream_revision"].as_u64()!=Some(revision) || track["codec_binding_id"]!=format!("{codec}.{payload}.{mid}")
+        || track["physical_receiver_incarnation"].as_str().is_none_or(|s|s.is_empty() || s.len()>128) {
+        return Err(Error::forbidden());
+    }
+    let canonical=serde_jcs::to_vec(&[track]).map_err(|_|Error::forbidden())?;
+    Ok(hex::encode(Sha256::digest(canonical)))
+}
+
+#[cfg(test)]
+mod receipt_track_tests {
+    use super::receipt_track_digest;
+    use serde_json::json;
+
+    #[test]
+    fn receipt_covers_only_the_exact_frozen_video_track_and_local_receiver_instance() {
+        let binding=json!({"stream_id":"videoB","stream_generation":4,"codec":"vp8","payload_type":120,"mid":"2"});
+        let track=json!({"stream_id":"videoB","stream_generation":4,"stream_revision":7,"codec_binding_id":"vp8.120.2",
+            "physical_receiver_incarnation":"receiverA","medium":"video"});
+        let original=receipt_track_digest(&track,&binding,7).unwrap();
+        assert_eq!(original.len(),64);
+        for (field, changed) in [("stream_id",json!("other")),("stream_generation",json!(5)),
+            ("stream_revision",json!(8)),("codec_binding_id",json!("vp8.121.2")),("medium",json!("audio")),
+            ("physical_receiver_incarnation",json!("")),("unknown",json!(true))] {
+            let mut invalid=track.clone(); invalid[field]=changed;
+            assert!(receipt_track_digest(&invalid,&binding,7).is_err(),"{field}");
+        }
+        let mut next_receiver=track;
+        next_receiver["physical_receiver_incarnation"]=json!("receiverB");
+        assert_ne!(receipt_track_digest(&next_receiver,&binding,7).unwrap(),original);
+    }
+}

@@ -585,12 +585,22 @@ async fn co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld
     mixed_public_target("firefox", false, Boundary::WithheldReleases).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "negotiated Firefox receiver acknowledgment loss at the physical signed WebSocket"]
+async fn co_r046_lost_receiver_ack_recovers_one_original_physical_switch() {
+    mixed_public_target("firefox", false, Boundary::LostReceiverAck).await;
+}
+
+#[path = "receipt_publication_probe.rs"]
+mod receipt_publication_probe;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
     Ordinary,
     UnpublishedSeal,
     FirstCompletion,
     LostFirstRelease,
+    LostReceiverAck,
     WithheldReleases,
 }
 
@@ -624,7 +634,8 @@ fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, c
 async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) {
     let withhold_releases = boundary == Boundary::WithheldReleases;
     let drop_first_release = withhold_releases || boundary == Boundary::LostFirstRelease;
-    let hold_first_completion = drop_first_release || boundary == Boundary::FirstCompletion;
+    let drop_receiver_ack = boundary == Boundary::LostReceiverAck;
+    let hold_first_completion = drop_receiver_ack || drop_first_release || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -634,8 +645,12 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     // Shared targets also have packet sites; admit only these exact cold
     // modules. Missing module metadata fails closed for this diagnostic.
     use tracing_subscriber::prelude::*;
+    let publications = receipt_publication_probe::CorePublications::default();
     let control_trace_installed =
         tracing_subscriber::registry()
+            .with(drop_receiver_ack.then(|| publications.clone().with_filter(
+                tracing_subscriber::filter::filter_fn(|meta| meta.target() == "connect_service::core_replacement_publication"),
+            )))
             .with(
                 tracing_subscriber::fmt::layer()
                     .with_ansi(false)
@@ -668,6 +683,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             )
             .try_init()
             .is_ok();
+    if drop_receiver_ack {
+        assert!(control_trace_installed, "own direct Core publication observation during this isolated run");
+    }
     eprintln!(
         "native-replacement-control-diagnostic subscriber_installed={control_trace_installed}"
     );
@@ -790,7 +808,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
         let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion;
-        let spec=json!({"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let spec=json!({"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -937,7 +955,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             ).unwrap()];
             // The original no-loss control also excludes the Conversation Writer.
             // CO-R046 directly excludes the terminal SQLite write in its loss cases.
-            let writer = if drop_first_release { None } else { Some(timeout_at(cutoff, async {
+            let writer = if drop_first_release || drop_receiver_ack { None } else { Some(timeout_at(cutoff, async {
                 loop {
                     match f.server.store.try_acquire_authority(&scope) {
                         Ok(guard) => break guard,
@@ -981,6 +999,28 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     eprintln!("CO-R046 withheld every signed notice under terminal SQL exclusion: zero public video draws and zero public audio samples");
                     return first["signed_receiver_video_release"].clone();
                 }
+                let lost_ack = if drop_receiver_ack {
+                    let first = read_browser_file(&directory,"first-receiver-ack-dropped",runner.as_mut().unwrap(),cutoff).await;
+                    assert_eq!(first["operation_id"], MIXED);
+                    assert_eq!(first["target"], candidate);
+                    assert_eq!(first["family"], "handoff.received");
+                    assert_eq!(first["binding"]["profile"], "connect/publication-receipt/1");
+                    assert_eq!(publications.for_record(record.as_str()), 1, "original physical cut precedes dropped acknowledgment");
+                    let flowing = read_browser_file(&directory,"media-with-receiver-ack-lost",runner.as_mut().unwrap(),cutoff).await;
+                    assert_eq!(flowing["target"],candidate);
+                    assert_eq!(flowing["record_id"],record.as_str());
+                    assert_eq!(flowing["publications"],1);
+                    assert!(flowing["frames"].as_u64().unwrap() >= 5);
+                    assert!(flowing["audio_samples"].as_u64().unwrap() >= 4800);
+                    assert_eq!(flowing["source_hz"],660);
+                    let pending = f.server.service.canonical_publication_receipt_for_test(MIXED).unwrap();
+                    assert_eq!(pending["acknowledged"],false);
+                    assert!(pending["receipt_id"].is_null() && pending["reply_to"].is_null());
+                    assert!(pending["attempts"].as_u64().is_some_and(|attempts| (1..=6).contains(&attempts)));
+                    require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                    publish_file(&directory,"first-receiver-ack-dropped.ack",&json!({"operation_id":MIXED,"server":pending}));
+                    Some(first)
+                } else { None };
                 let rendered = read_browser_file(&directory,"public-rendered-before-terminal",runner.as_mut().unwrap(),cutoff).await;
                 assert_eq!(rendered["target"],candidate);
                 assert_eq!(rendered["record_id"],record.as_str());
@@ -991,6 +1031,33 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert!(rendered["video_frames"].as_u64().unwrap()>=5);
                 assert!(rendered["audio_samples"].as_u64().unwrap()>=4800);
                 assert_eq!(rendered["public_destination"]["source_hz"], 660);
+                if let Some(first) = lost_ack {
+                    let recovery = &rendered["receiver_ack_recovery"];
+                    assert_eq!(recovery["binding"], first["binding"]);
+                    assert_eq!(recovery["first_ack"], first["acknowledgment"]);
+                    assert_eq!(recovery["first_notice"], first["notice"]);
+                    assert_ne!(recovery["retry_ack"], recovery["first_ack"]);
+                    assert_ne!(recovery["retry_notice"], recovery["first_notice"]);
+                    assert_eq!(recovery["discarded_receipts"], 1);
+                    assert_eq!(recovery["publications"], 1, "SDK selected the public output exactly once");
+                    let accepted = timeout_at(cutoff, async {
+                        loop {
+                            let state = f.server.service.canonical_publication_receipt_for_test(MIXED).unwrap();
+                            if state["acknowledged"] == true { break state; }
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }).await.expect("server accepted the original signed receiver receipt before SQL was released");
+                    assert_eq!(accepted["receipt_id"], recovery["retry_ack"]);
+                    assert_eq!(accepted["reply_to"], recovery["retry_notice"]);
+                    assert!(accepted["attempts"].as_u64().is_some_and(|attempts| (2..=6).contains(&attempts)));
+                    for key in ["operation_id", "effect_id", "publication_id", "notice_id", "target_connection_id",
+                        "target_generation", "owner_incarnation", "track_set_sha256"] {
+                        assert_eq!(accepted["notice"][key], recovery["binding"][key], "same {key} at the receiver and server");
+                    }
+                    assert_eq!(publications.for_record(record.as_str()), 1);
+                    publish_file(&directory,"accepted-receiver-ack",&json!({"operation_id":MIXED,"record_id":record.as_str(),
+                        "server":accepted,"core_publications":1,"while_sql_held":true}));
+                }
                 if let Some(dropped) = dropped {
                     assert_eq!(dropped["signed_receiver_video_release"], rendered["signed_receiver_video_release"]);
                     assert_eq!(dropped["envelope_id"], rendered["release_recovery"]["dropped_id"]);
@@ -1079,13 +1146,26 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         let actual=f.server.store.execute_operation_action(&auth,OperationAction::Get{operation_id:MIXED.into()}).unwrap();assert_eq!(actual.state,OperationState::Completed);
         assert_eq!(actual.record_id,record.as_str());let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();
-        if drop_first_release {
+        if drop_first_release || drop_receiver_ack {
             let counts: (i64,i64,i64,i64) = db.query_row(
                 "SELECT count(*),sum(e.attempt),sum(e.state='confirmed'),(SELECT count(*) FROM native_replacement_public_video_phases v
                     WHERE v.operation_record_id=?1 AND v.phase='activated')
                  FROM operation_effects e WHERE e.operation_record_id=?1 AND e.provider='native-replacement-commit'",
                 [record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-            assert_eq!(counts, (1,1,1,1), "one original physical commit effect, one attempt, one confirmation and one Activated phase after lost release");
+            assert_eq!(counts, (1,1,1,1), "one original commit effect, one attempt, one confirmation and one Activated phase");
+            if drop_receiver_ack {
+                let core_publications = publications.for_record(record.as_str());
+                assert_eq!(core_publications, 1, "count directly at the Core successful publication result");
+                let accepted = std::fs::read(directory.join("accepted-receiver-ack.json")).unwrap();
+                let accepted: Value = serde_json::from_slice(&accepted).unwrap();
+                let effect: String = db.query_row(
+                    "SELECT id FROM operation_effects WHERE operation_record_id=?1 AND provider='native-replacement-commit'",
+                    [record.as_str()], |row| row.get(0)).unwrap();
+                assert_eq!(accepted["server"]["notice"]["effect_id"],effect,"same durable original commit effect");
+                publish_file(&directory,"receiver-ack-original-commit",&json!({"operation_id":MIXED,"record_id":record.as_str(),
+                    "target":candidate,"core_publications":core_publications,"commit_effects":counts.0,
+                    "attempts":counts.1,"confirmed":counts.2,"activated":counts.3}));
+            }
         }
         drop(db);
         let mut stored_phase:Value=serde_json::from_str(&activated).unwrap();
@@ -1215,6 +1295,12 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         }
     }
     let joined = f.server.shutdown().await;
+    if drop_receiver_ack && work.is_ok() && cleanup.is_empty() && joined.is_ok() {
+        let after_shutdown = publications.total();
+        publish_file(&directory,"receiver-ack-final-switch-count",&json!({"operation_id":MIXED,
+            "core_publications_after_shutdown":after_shutdown,"browser_and_server_joined":true}));
+        assert_eq!(after_shutdown, 1, "no second switch during cleanup or under another operation");
+    }
     let artifact_result = retained_artifacts.save("after-original-cleanup-attempts");
     if joined.is_err() {
         cleanup.push(format!("original server: {joined:?}"));

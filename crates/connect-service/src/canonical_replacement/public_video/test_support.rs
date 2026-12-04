@@ -337,6 +337,13 @@ impl Runtime {
     }
 }
 impl crate::Service {
+    /// Observe the original physically verified receiver acknowledgment without entering Store.
+    pub fn canonical_publication_receipt_for_test(&self,operation_id:&str)->Result<serde_json::Value> {
+        let runtime=self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let root=runtime.public_video_probe_root(operation_id)?;
+        root.public_video.release_origin.get().and_then(|owner|owner.dispatch.receipt())
+            .map(|receipt|receipt.snapshot()).ok_or_else(Error::forbidden)
+    }
     /// Same probe plus an optional FIRST-capture pause holding actual signed
     /// Readers. Replays cannot release that handler's publication predicate.
     pub fn arm_canonical_public_video_reader_release_probe_for_test(

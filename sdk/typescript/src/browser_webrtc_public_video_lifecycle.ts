@@ -91,6 +91,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
     private publicationPhase?: Readonly<WebRtcPublicVideoPhase>;
     private publishedRelease?: Readonly<ReceiverVideoRelease>;
     private stopPublications?: () => void;
+    private stopReceipts?: () => void;
     private resolvePublication!: (value: WebRtcVideoHandoffSelection) => void;
     private rejectPublication!: (error: unknown) => void;
     private readonly publication = new Promise<WebRtcVideoHandoffSelection>((yes, no) => {
@@ -282,6 +283,18 @@ export class BrowserWebRtcPublicVideoLifecycle {
             this.prearmed=undefined;
             this.check();const marker=this.observation.readiness;
             this.publicationPhase = phase;
+            if (this.original.requiresPublicationReceipt) {
+                const binding = this.roles!.binding("public");
+                if (!binding) throw invalid();
+                const current = () => {
+                    if (this.stopped || this.signal.aborted || this.peer?.connectionState === "closed" || this.peer?.connectionState === "failed" ||
+                        binding.track.readyState !== "live" || binding.receiver.track !== binding.track) return false;
+                    try { return this.roles?.binding("public")?.track === binding.track; }
+                    catch { return false; }
+                };
+                const until = performance.now() + this.budget.remaining();
+                this.stopReceipts = await this.original.prepareReceipt(marker, binding.track, until, current);
+            }
             this.audioHandoffClosed = true;
             if (this.audioHandoff) {
                 // The verified status binds the exact receiving peer to the
@@ -365,6 +378,7 @@ export class BrowserWebRtcPublicVideoLifecycle {
     }
     close():Promise<void> {
         if(this.stopped)return Promise.resolve();this.stopped=true;this.cancel.abort();this.phaseOwner.close();
+        this.stopReceipts?.();this.stopReceipts=undefined;
         this.stopPublications?.();this.stopPublications=undefined;this.rejectPublication(cancelled());
         this.audioHandoff?.fail(cancelled());this.audioHandoff=undefined;
         const pending=this.observation??this.prearmed,completed=this.completed;this.observation=undefined;this.prearmed=undefined;this.completed=undefined;

@@ -15,6 +15,25 @@ const CAPACITY: usize = 16;
 const RETRY_OFFSETS_MS: [u64; 6] = [0, 100, 300, 700, 1500, 3100];
 pub(super) const DELIVERY_LIFETIME: Duration = Duration::from_secs(5);
 
+/// The negotiated application profile belongs to the physical WSS. Key and credential
+/// incarnations change independently and still fence every individual publication.
+#[derive(Default)]
+pub(crate) struct NegotiatedReceipt(std::sync::OnceLock<bool>);
+impl NegotiatedReceipt {
+    pub(crate) fn admit(&self, kind: &str, requested: bool, supported: bool) -> Result<(), DispatchError> {
+        if let Some(selected) = self.0.get() {
+            return if requested && !*selected { Err(DispatchError::Authority) } else { Ok(()) };
+        }
+        if kind != "auth.response" || (requested && !supported) {
+            return Err(DispatchError::Authority);
+        }
+        self.0.set(requested).map_err(|_| DispatchError::Authority)
+    }
+    pub(crate) fn selected(&self) -> bool {
+        self.0.get().copied().unwrap_or(false)
+    }
+}
+
 pub(crate) struct Queue {
     sender: mpsc::Sender<Box<Publication>>,
     slots: Arc<Semaphore>,
@@ -26,12 +45,16 @@ struct Reader {
     pending: Vec<Box<Publication>>,
 }
 
+struct Slot {
+    _physical: OwnedSemaphorePermit,
+    _scope: Option<Box<dyn Send + Sync>>,
+}
 pub(crate) struct Reservation {
-    slot: Mutex<Option<(mpsc::OwnedPermit<Box<Publication>>, OwnedSemaphorePermit)>>,
+    slot: Mutex<Option<(mpsc::OwnedPermit<Box<Publication>>, Arc<Slot>)>>,
 }
 
 struct Publication {
-    _slot: OwnedSemaphorePermit,
+    slot: Arc<Slot>,
     origin: Arc<ReceiverVideoReleaseOrigin>,
     binding: ReadyMediaBinding,
     release: Value,
@@ -50,7 +73,7 @@ impl Publication {
         if !self.installed.current() || Instant::now() >= self.origin.deadline() {
             return Err(DispatchError::Authority);
         }
-        match self.first.take() {
+        let delivery = match self.first.take() {
             Some(first) => Ok(first),
             // Fresh signed envelope ID, same original scope, floor and installed authority.
             None => self.origin.delivery(
@@ -58,7 +81,8 @@ impl Publication {
                 self.release.clone(),
                 self.installed.retained(),
             ),
-        }
+        }?;
+        Ok(delivery.retaining_publication_slot(self.slot.clone()))
     }
 
     fn schedule_next(&mut self, now: Instant) -> bool {
@@ -105,7 +129,7 @@ impl Reservation {
             .take()
             .ok_or(DispatchError::Closed)?;
         permit.send(Box::new(Publication {
-            _slot: slot,
+            slot,
             origin,
             binding,
             release,
@@ -133,7 +157,11 @@ impl Default for Queue {
 }
 
 impl Queue {
+    #[cfg(test)]
     pub(crate) fn reserve(&self) -> Result<Reservation, DispatchError> {
+        self.reserve_scoped(None)
+    }
+    pub(crate) fn reserve_scoped(&self, scope:Option<Box<dyn Send + Sync>>) -> Result<Reservation, DispatchError> {
         // This slot covers the whole retained publication, including retries
         // after the initial queue item was consumed.
         let slot = self
@@ -145,7 +173,7 @@ impl Queue {
             .clone()
             .try_reserve_owned()
             .map(|permit| Reservation {
-                slot: Mutex::new(Some((permit, slot))),
+                slot: Mutex::new(Some((permit, Arc::new(Slot {_physical:slot, _scope:scope})))),
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => DispatchError::Capacity,
@@ -207,6 +235,22 @@ mod tests {
     use std::time::Duration;
     use tokio::time::Instant;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer() {
+        let negotiated = super::NegotiatedReceipt::default();
+        assert!(negotiated.admit("auth.refresh", true, true).is_err());
+        negotiated.admit("auth.response", true, true).unwrap();
+        negotiated.admit("auth.refresh", false, true).unwrap();
+        negotiated.admit("auth.response", false, true).unwrap();
+        assert!(negotiated.selected());
+
+        let stock = super::NegotiatedReceipt::default();
+        stock.admit("auth.response", false, true).unwrap();
+        assert!(stock.admit("auth.response", true, true).is_err());
+        assert!(!stock.selected());
+        assert!(super::NegotiatedReceipt::default().admit("auth.response", true, false).is_err());
+    }
 
     #[test]
     fn saturation_refuses_preparation_and_dropping_one_reservation_releases_capacity() {

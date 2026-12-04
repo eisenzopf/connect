@@ -133,7 +133,18 @@ impl Runtime {
             .map_err(|_| Error::storage())?
             .clone()
             .ok_or_else(|| Error::new("not-ready", "Original B transport is not started"))?;
+        let track=a.envelope().original()["payload"].get("handoff_receipt_track");
+        if track.is_some() != physical.negotiated_receipts.selected() {
+            return Err(Error::forbidden());
+        }
+        let digest=track.map(|track| -> Result<String> {
+            let revision=started.policy.readiness.as_ref().ok_or_else(Error::forbidden)?.challenge()["stream_revision"].as_u64().ok_or_else(Error::forbidden)?;
+            super::receipt_track_digest(track,&marker["public_video_readiness"]["binding"],revision)
+        }).transpose()?;
         let historical = root.public_video.existing_ready(&marker)?;
+        if historical && root.public_video.release_origin.get().and_then(|owner|owner.track_digest.as_deref())!=digest.as_deref() {
+            return Err(Error::forbidden());
+        }
         let requested = (!historical).then_some(root.deadline);
         let release_origin = if let Some(until) = requested {
             let dispatch = a
@@ -143,14 +154,32 @@ impl Runtime {
                     until,
                 )
                 .map_err(admission::authority_error)?;
+            if let Some(digest)=digest.as_ref() {
+                let guard=a.authority::<StoreInvocationAuthority>().and_then(|bound|bound.peer_guard()).filter(|g|g.current()).ok_or_else(Error::forbidden)?;
+                let current=&guard.key;
+                let key=rvoip_auth_core::sig9421::PrincipalVerificationKey::from_current(
+                    a.principal(),guard.key_id().to_owned(),rvoip_auth_core::sig9421::ResolvedVerificationKey{
+                        public_key:current.public_key.clone(),algorithm:current.algorithm.as_str().into(),
+                        not_before:chrono::DateTime::from_timestamp(current.not_before,0),
+                        expires_at:chrono::DateTime::from_timestamp(current.expires_at,0),revoked:false,
+                    }).map_err(|_|Error::forbidden())?;
+                dispatch.bind_publication_receipt(&a,key,digest.clone()).map_err(admission::authority_error)?;
+            }
             // Claim the physical peer's bounded queue before accepting the
             // Ready marker that can drive the original irreversible cut.
+            let scope: Option<Box<dyn Send+Sync>> = if digest.is_some() {
+                let tenant=a.principal().tenant.as_deref().ok_or_else(Error::forbidden)?;
+                let slots=self.control_owners.publication_notice_slots(tenant,&root.origin.request().conversation_id)
+                    .map_err(|_|Error::new("capacity-exceeded","Publication notice capacity exhausted"))?;
+                Some(Box::new(slots))
+            } else {None};
             let reservation = physical
                 .video_releases
-                .reserve()
+                .reserve_scoped(scope)
                 .map_err(admission::authority_error)?;
             Some(super::installation::ReleaseOrigin {
                 physical: Arc::downgrade(&physical),
+                track_digest: digest,
                 dispatch,
                 reservation,
             })

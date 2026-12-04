@@ -430,11 +430,14 @@ impl CanonicalHandler {
 
 #[async_trait]
 impl AuthenticatedHandler for CanonicalHandler {
+    fn supports_publication_receipts(&self) -> bool {
+        self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
+    }
     async fn admit_peer(
         &self,
         credential: &rvoip_auth_core::bearer::ValidatedBearer,
         device: &rvoip_uctp::v2::payloads::Device,
-        _envelope: &Envelope,
+        envelope: &Envelope,
         held: &rvoip_uctp::v2::auth_dispatch::AuthorityLease,
     ) -> Result<(), DispatchError> {
         if !held.current() {
@@ -459,7 +462,15 @@ impl AuthenticatedHandler for CanonicalHandler {
             authority,
         )
         .await
-        .map_err(|_| DispatchError::Authority)
+        .map_err(|_| DispatchError::Authority)?;
+        if let Some(physical) = &self.physical {
+            physical.negotiated_receipts.admit(
+                envelope.kind(),
+                envelope.original()["payload"].get("capabilities").is_some(),
+                self.supports_publication_receipts(),
+            )?;
+        }
+        Ok(())
     }
     async fn next_delivery(
         &self,

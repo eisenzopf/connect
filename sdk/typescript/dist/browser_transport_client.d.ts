@@ -4,13 +4,15 @@ import { type Envelope } from "./uctp_wire.js";
 /** The WSS label identifies a control/media path, never media readiness. */
 export type BrowserTransportPath = "webtransport" | "wss-webrtc";
 export type BrowserFallbackReason = "preferred-not-configured" | "preferred-unsupported" | "preferred-transport-timeout" | "preferred-transport-failed";
-export type BrowserEnrollment = Omit<BrowserClientOptions, "transport" | "url" | "timeoutMs" | "signal">;
+export type BrowserEnrollment = Omit<BrowserClientOptions, "transport" | "publicationReceipts" | "url" | "timeoutMs" | "signal">;
 export interface BrowserTransportClientOptions {
     identityId: string;
     deviceId: string;
     endpoints: Partial<Record<BrowserTransportPath, string>>;
     preferredTransport?: BrowserTransportPath;
     allowFallback?: boolean;
+    /** Require authenticated receipt recovery on the selected physical connection. */
+    publicationReceipts?: boolean;
     /** Resolve current enrollment separately for each usable physical contact.
      * A credential approved for WT cannot authorize a WSS fallback. Persist
      * original enrollment intent; resolution must never invent a replacement
@@ -68,6 +70,7 @@ export declare class BrowserTransportClient {
     private readonly endpoints;
     private readonly resolveEnrollment;
     private readonly allowFallback;
+    private readonly publicationReceipts;
     private readonly timeoutMs;
     private readonly attemptTimeoutMs;
     private preferred;

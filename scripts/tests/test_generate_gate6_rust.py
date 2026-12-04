@@ -54,8 +54,14 @@ class RequiredNullableGeneration(unittest.TestCase):
             if key in definition.get('required', [])
             and any(branch.get('type') == 'null' for branch in field.get('anyOf', []))
         ]
-        self.assertEqual(required_nullable, [('StreamActiveSpeaker', 'active_participant')])
+        self.assertIn(('StreamActiveSpeaker', 'active_participant'), required_nullable)
         source = self.generate()['payloads.rs'].decode()
+        for model, key in required_nullable:
+            with self.subTest(model=model, key=key):
+                fields = struct_fields(source, model)
+                self.assertIn(
+                    '#[serde(deserialize_with = "deserialize_required_nullable")]\n'
+                    f'    pub {key}: Option<', fields)
         fields = struct_fields(source, 'StreamActiveSpeaker')
         self.assertIn(
             '#[serde(deserialize_with = "deserialize_required_nullable")]\n'

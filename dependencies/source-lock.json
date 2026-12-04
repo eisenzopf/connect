@@ -3932,6 +3932,18 @@
       "path": "patches/rvoip/connect-project-installed-video-egress-to-receiver.patch",
       "sha256": "34ded4670a26c8c956dfa23e5da18a6059aa8935ee0ebdbb966f7b8b6929ed4a",
       "source": "COS-05 validate the installed server-only WebRTC video egress and project its original authenticated release to the remote recvonly stream, preserving the same grant and RTP floor."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-negotiated-publication-receipt-wire.patch",
+      "sha256": "7c4cb2754d92648cafbd05de7efc0ceeb0f4d646a0aaf1f44b91e208864cb5c6",
+      "source": "COS-05 register signed handoff publication and receipt, authenticated capability echoes, and target-bound WebRTC receiver track identity."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-negotiated-publication-receipt-physical.patch",
+      "sha256": "69ef80c01c3f70caa3dc504f0759a51195b8bcb59a04144abb6b8351676020b1",
+      "source": "COS-05 negotiate publication-receipt/1 on the authenticated target WSS peer and check signed acknowledgments against the original installed publication."
     }
   ]
 }

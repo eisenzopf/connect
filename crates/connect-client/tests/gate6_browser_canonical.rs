@@ -102,7 +102,7 @@ fn frozen_rust_parser_and_browser_share_schema_registry_calendar_and_body_vector
         );
         count += 1;
     }
-    assert_eq!(count, 379);
-    assert_eq!(ids.len(), 379);
+    assert_eq!(count, 402);
+    assert_eq!(ids.len(), 402);
     println!("{count} shared schema/registry/calendar/body vectors matched the frozen Rust parser; no execution or authority claim");
 }

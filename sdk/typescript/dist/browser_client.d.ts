@@ -8,6 +8,8 @@ export interface BrowserClientOptions {
     /** Explicit physical control transport; WebTransport is the default. No mutation is retried on transport loss. */
     transport?: "webtransport" | "websocket";
     url: string;
+    /** Require the negotiated, signed publication receipt profile on this physical peer. */
+    publicationReceipts?: boolean;
     credential: string;
     identityId: string;
     device: {
@@ -64,6 +66,7 @@ export declare class BrowserClient {
     readonly disposed: Promise<void>;
     private constructor();
     static open(options: BrowserClientOptions, own?: (client: BrowserClient) => void): Promise<BrowserClient>;
+    get negotiatedPublicationReceipts(): boolean;
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport(): "webtransport" | "websocket";
     get identityId(): string;
