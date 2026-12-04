@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 78,
+  "revision": 79,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -190,7 +190,8 @@
         "docs/developer/orchestration-readiness/fresh-native-handoff-reconnect.json",
         "docs/developer/orchestration-readiness/outgoing-sendrecv-handoff-reconnect.json",
         "docs/developer/orchestration-readiness/committed-observer-publishing.json",
-        "docs/developer/orchestration-readiness/observer-publication-fence.json"
+        "docs/developer/orchestration-readiness/observer-publication-fence.json",
+        "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -9859,11 +9860,110 @@
             "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
             "observed": "All six receiver-release tests passed. Reordering keys in the outer release, its floor and its original frame preserved equality. Changing the first public RTP timestamp by one caused inequality.",
             "output_sha256": "8dba20a02a12d6a7b7d3f3592f29a852dfb1aea4f59243bbce30e284c46a2bcd"
+          },
+          {
+            "id": "COS05-negotiated-receipt-wire-vectors",
+            "outcome": "pass",
+            "command": "wire-probe-first signed_handoff_family_shapes_and_all_existing_wire_vectors",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "317 shared positive and negative envelope vectors matched across 69 registered families, including the original 67 and two receipt families. No media was run.",
+            "output_sha256": "488a66841316bd68cb60278806a03ab0ca1008f20b24da7b2668e6675825f568"
+          },
+          {
+            "id": "COS05-negotiated-receipt-browser-sdk",
+            "outcome": "pass",
+            "command": "node --test (13 scoped SDK suites, including browser_handoff_receipts.test.mjs and browser_canonical.test.mjs)",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "200 tests passed. Includes six receipt cases covering signed negotiation, a fresh signed return per retry, changed identity, grant limits, fixed expiry and bounded aliases. All 402 shared parser vectors were checked.",
+            "output_sha256": "be229fbee245e62a3f914eca23588d5f1a5657e600856a293f916822adf3eb41"
+          },
+          {
+            "id": "COS05-negotiated-receipt-rust-sdk",
+            "outcome": "pass",
+            "command": "frozen_rust_parser_and_browser_share_schema_registry_calendar_and_body_vectors --exact --nocapture",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "All 402 distinct shared browser and Rust vectors matched the public connect_client::canonical::Envelope parser using freshly compiled local libraries.",
+            "output_sha256": "64d0711b7cd3c8db7392a8b28f95a93e0241b6e554c4d49335ec0c4a1f1adc33"
+          },
+          {
+            "id": "COS05-negotiated-receipt-signed-fault",
+            "outcome": "pass",
+            "command": "node --test scripts/tests/browser_handoff_receipt_loss.test.mjs",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "A controlled signed WebSocket dropped only the first receiver acknowledgment and sent the retry on the original socket. This fixture control does not start Firefox.",
+            "output_sha256": "a4f32d9852cfd3a1a502400056cd0597b613a80e333127e15dc59d6f520b9eeb"
+          },
+          {
+            "id": "COS05-negotiated-receipt-authority",
+            "outcome": "pass",
+            "command": "Checkout queue tests and exact Track source test extracted into focused Rust test binary",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "Six isolated Rust cases passed for the real queue and the exact Track function. Controls include renewal on the same physical peer, retained capacity after queue dequeue, preserved retry deadline, shutdown and a different physical receiver.",
+            "output_sha256": "5bbb0b49ca850c1c4fa0203ca53bd7967047240dfb700e6506c697741880be56"
+          },
+          {
+            "id": "COS05-negotiated-receipt-server-signature",
+            "command": "real_ed25519_receipts_require_the_submitted_alias_exact_scope_current_lease_and_fresh_signature",
+            "observed": "The server accepted a fresh Ed25519-signed receipt for the exact submitted notice alias. A duplicate left the original acknowledgment intact. Wrong aliases, changed fields, wrong signing keys, a revoked installed grant and replayed envelope IDs could not settle it. Verification performed zero key-store lookups.",
+            "output_sha256": "3b20a1aba3aebf7ab4971fce765d3ee2d903bc3df9824b528bafc4ec372e9612",
+            "outcome": "pass",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+          },
+          {
+            "id": "COS05-negotiated-receipt-firefox-lost-receiver-ack",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_receiver_ack_recovers_one_original_physical_switch",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "Firefox and the server negotiated the receipt profile. The original reached cut-bound-post-f. Its signed public B-ready offer was refused with 409 operation_conflict. The target observed zero handoff.published notices and sent zero handoff.received receipts, so loss injection and recovery were unreached. The fixture and workers joined.",
+            "output_sha256": "ce97255f1c731d09be0311dbf1dc9f1894a2424c0bc2385fef5f13b5c237b429"
+          },
+          {
+            "id": "COS05-negotiated-ready-store-before",
+            "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+            "command": "ready_projects_to_its_original_allocation and mismatched_track_is_refused_and_every_other_original_field_survives",
+            "observed": "The original projection retained the signed receiver track in the reconstructed allocation. The same legitimate B-ready descriptor failed exact equality before any delivery or acknowledgment.",
+            "output_sha256": "3e557f55c06b761b46be7a0b8099b59c6b4354b6f5eb49ba70bde041a5c30e70",
+            "outcome": "intended-failure",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+          },
+          {
+            "id": "COS05-negotiated-ready-store-corrected",
+            "source_identity": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+            "command": "ready_projects_to_its_original_allocation and mismatched_track_is_refused_and_every_other_original_field_survives",
+            "observed": "Both extracted Store projection cases passed. The legitimate signed B-ready offer reconstructed the original allocation. A changed track was refused and other original offer fields remained bound.",
+            "output_sha256": "c721a0b2a438ce95715021802c3334de3f9d79c8588db2942d3947ad0437315f",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+          },
+          {
+            "id": "COS05-negotiated-ready-store-provisioned",
+            "source_identity": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+            "command": "connection_control::tests::replacement_sources::public_video_ledger::runtime_issuer::ready_peer --test-threads=1",
+            "observed": "All 11 provisioned Store cases passed in 32.12 seconds. These exercised the original public-ready read, signed track comparison, capability and refusal behavior, original expiry and previously recorded effects.",
+            "output_sha256": "cbc8df1add05243d7f80cba8902fb6e06e6d9049308d27c0a171e7fe96885ca7",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+          },
+          {
+            "id": "COS05-negotiated-receipt-firefox-store-fixed-receiver-ack",
+            "outcome": "pass",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_receiver_ack_recovers_one_original_physical_switch",
+            "source_identity": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+            "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
+            "observed": "Firefox dropped its first signed handoff.received. The same target rendered five frames and 8,640 samples of identified 660 Hz audio while its acknowledgment and the terminal SQLite write were held. Its fresh signed acknowledgment of the second notice settled the original publication before SQL was released. The original recorded one effect, one attempt, one confirmation and one Activated phase. Core counted one physical switch through shutdown. Video and audio handoff gaps were 215.823 ms and 50.343 ms. Revocation closed the receiver, and the server, browser and workers joined without force.",
+            "output_sha256": "557b76eac57f780e9e5d906d25d31bf813d5b1c6920a1f8ebbe9b2bd621128cb"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "The production physical WebSocket now forwards releases, and the installed VP8 server send port is projected as the browser’s receive-only track. The stock-v1 Mac Firefox first-loss, all-withheld and ordinary controls pass. Next, qualify VC-D04’s negotiated publication/return receipt, including receipt loss, authorized retransmission of the same original, expiry and tenant/process limits. Independently qualify the signed per-track readiness and post-publication failure cases. COS-04 and COS-07A still require independent review.",
+        "next_action": "The local Firefox receipt-loss check passed. The original recovered one signed acknowledgment while terminal SQL remained held. Next qualify stale or revoked recipients, independent-track readiness and post-publication failure along the integrated paths. Tenant and process quotas, restart custody and the receiver-overlap profile remain open. The full G6-058 matrix is paused.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",

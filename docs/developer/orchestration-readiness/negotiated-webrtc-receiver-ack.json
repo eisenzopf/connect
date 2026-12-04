@@ -1,0 +1,363 @@
+{
+  "task": "COS-05",
+  "requirement": "CO-R046",
+  "decision": "VC-D04",
+  "profile": "connect/publication-receipt/1",
+  "operation": "connection.replace",
+  "platform": "Local Mac Studio, Darwin arm64",
+  "prior_stock_profile_evidence": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+  "question": "After a signed receiver acknowledgment is lost on the return path, does the same original publication recover while terminal SQLite settlement is held, with one physical switch?",
+  "physical_result": {
+    "status": "passed",
+    "observation": "Firefox dropped its first signed handoff.received. The same target rendered five frames and 8,640 samples of identified 660 Hz audio while its acknowledgment and the terminal SQLite write were held. Its fresh signed acknowledgment of the second notice settled the original publication before SQL was released. The original recorded one effect, one attempt, one confirmation and one Activated phase. Core counted one physical switch through shutdown. Video and audio handoff gaps were 215.823 ms and 50.343 ms. Revocation closed the receiver, and the server, browser and workers joined without force."
+  },
+  "scope": "One ready native-to-WebRTC handoff in Firefox. The receipt covers one installed WebRTC video output. Decoded audio and video are observed separately. Delivery acknowledgment does not select the output or prove presentation. Distributed capacity, restart, the independent overlap profile and remaining Gate 6 cells have separate qualification. The full matrix is paused.",
+  "implementation": {
+    "negotiation": "The target offers the receipt profile on the actual WebSocket. The server signs the intersection in auth.challenge, the target signs its acceptance in auth.response and the server confirms it in auth.session. Stock peers retain their original release.",
+    "signed_ready": "The original B-ready offer binds one Track to the stream ID, generation, initial challenge revision, actual RTCRtpReceiver track incarnation and negotiated codec binding. The SHA-256 digest covers its canonical one-element array.",
+    "retry": "Each signed handoff.published uses a fresh envelope ID and the original publication, effect, notice, target, generation, physical writer and track digest. The receiver signs handoff.received with status received and in_reply_to set to that delivery. Signing and local receipt verification stay on the control path.",
+    "withdrawal": "The write and return verification use the retained installed lease, current original physical connection and fixed delivery deadline. A valid receipt settles only the notice. The independent original connection.ready retry can still deliver the media release."
+  },
+  "source_sha256": {
+    "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs": "3cecd1fc797a3fec8260428955a157db8575846879f8b85b918fcd2996ffc9f5",
+    "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/receipt_publication_probe.rs": "79e9e1b8c7289455cd1276687a0daed7b34eb64387ac6591ff7f00a4e7e0a776",
+    "scripts/video/browser-native-public-b-target.mjs": "8d6ae849c8f0a502e97aaad71851e3f39d0eb345a81d9bd6a8f311a3b5f1df2a",
+    "scripts/lib/browser_handoff_receipt_loss.mjs": "09f6308dafb67b5bd6f132d997f579619db1061a78e7337eca6752f02a305a78",
+    "sdk/typescript/src/browser_handoff_receipts.ts": "7cdf6ec434b8bc3df02e7af5522aa3d9fc4703a28621967c837ccc57267c62f9",
+    "sdk/typescript/src/browser_webrtc_replacement.ts": "d9cf4df18a8182158b1fb0774f5a3fddec44fefd2372430823f1acd12b9bffb9",
+    "sdk/typescript/dist/browser_handoff_receipts.js": "51f9bbce630b30f7232dd40f8a8efacb5f48e8d6356dc2b5936a65c579ea9977",
+    "crates/connect-service/src/canonical_replacement/public_video/installation.rs": "04ca7d7937ee31bd9ce66f3c5d6d7310b5bbf9253fa9e5a8735f355d28f9620b",
+    "crates/connect-service/src/canonical_receiver_video_release.rs": "e016e738eaef0dfb192c44031e68fac75a3f80273ef08a95f85ad96435a4fa11",
+    "patches/rvoip/connect-negotiated-publication-receipt-physical.patch": "69ef80c01c3f70caa3dc504f0759a51195b8bcb59a04144abb6b8351676020b1",
+    "patches/rvoip/connect-negotiated-publication-receipt-wire.patch": "7c4cb2754d92648cafbd05de7efc0ceeb0f4d646a0aaf1f44b91e208864cb5c6",
+    "dependencies/source-lock.json": "03cc82d7875d3caa176fab07630c75994a302956a0b02fc73cc6a9720d46926c",
+    "contracts/schemas/uctp-envelope-2.schema.json": "a053ae0aa660e9e448bc0c68c093529da971baf99cfe2a385e22717298f51e4d"
+  },
+  "test_profile": {
+    "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_receiver_ack_recovers_one_original_physical_switch",
+    "positive_and_counter": "Drop exactly the first signed outbound handoff.received on the target WebSocket. Hold later receipts until the server observes original unacknowledged custody and the target renders actual source-identified video and audio. Release a fresh signed reply to a fresh notice on the same socket, keeping the SQL transaction open.",
+    "server_oracle": "Compare all eight immutable publication identity fields on both sides, the two envelope correlations, the immutable database record and original commit effect. Count successful publications in Core independently of browser events and journal entries, both under exclusion and after teardown.",
+    "retirement_and_isolation": "Verify active peers on the other Session, old-source retirement, exact revocation and joined workers. The full selector must complete for a physical pass."
+  },
+  "component_evidence": [
+    {
+      "id": "COS05-negotiated-receipt-wire-vectors",
+      "scope": "Rust generated envelopes and registry",
+      "command": "wire-probe-first signed_handoff_family_shapes_and_all_existing_wire_vectors",
+      "observed": "317 shared positive and negative envelope vectors matched across 69 registered families, including the original 67 and two receipt families. No media was run.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/first-vectors.log",
+      "output_sha256": "488a66841316bd68cb60278806a03ab0ca1008f20b24da7b2668e6675825f568",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-receipt-browser-sdk",
+      "scope": "Mac signed browser SDK component suite",
+      "command": "node --test (13 scoped SDK suites, including browser_handoff_receipts.test.mjs and browser_canonical.test.mjs)",
+      "observed": "200 tests passed. Includes six receipt cases covering signed negotiation, a fresh signed return per retry, changed identity, grant limits, fixed expiry and bounded aliases. All 402 shared parser vectors were checked.",
+      "local_output": ".local/cos-05/receipt-wire-sdk-final.log",
+      "output_sha256": "be229fbee245e62a3f914eca23588d5f1a5657e600856a293f916822adf3eb41",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-receipt-rust-sdk",
+      "scope": "Mac Rust SDK parser parity",
+      "command": "frozen_rust_parser_and_browser_share_schema_registry_calendar_and_body_vectors --exact --nocapture",
+      "observed": "All 402 distinct shared browser and Rust vectors matched the public connect_client::canonical::Envelope parser using freshly compiled local libraries.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/sdk-parity-402.log",
+      "output_sha256": "64d0711b7cd3c8db7392a8b28f95a93e0241b6e554c4d49335ec0c4a1f1adc33",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-receipt-signed-fault",
+      "scope": "First outbound receipt fault control",
+      "command": "node --test scripts/tests/browser_handoff_receipt_loss.test.mjs",
+      "observed": "A controlled signed WebSocket dropped only the first receiver acknowledgment and sent the retry on the original socket. This fixture control does not start Firefox.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/physical/fault-injector.test.log",
+      "output_sha256": "a4f32d9852cfd3a1a502400056cd0597b613a80e333127e15dc59d6f520b9eeb",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-receipt-authority",
+      "scope": "Mac receipt queue and exact Track controls",
+      "command": "Checkout queue tests and exact Track source test extracted into focused Rust test binary",
+      "observed": "Six isolated Rust cases passed for the real queue and the exact Track function. Controls include renewal on the same physical peer, retained capacity after queue dequeue, preserved retry deadline, shutdown and a different physical receiver.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/authority-units/result.log",
+      "output_sha256": "5bbb0b49ca850c1c4fa0203ca53bd7967047240dfb700e6506c697741880be56",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-receipt-server-signature",
+      "scope": "Actual pinned rvoip implementation with isolated Ed25519 counter-test. Two unrelated upstream time-controlled modules were omitted because the application Tokio build lacks test-util.",
+      "command": "real_ed25519_receipts_require_the_submitted_alias_exact_scope_current_lease_and_fresh_signature",
+      "observed": "The server accepted a fresh Ed25519-signed receipt for the exact submitted notice alias. A duplicate left the original acknowledgment intact. Wrong aliases, changed fields, wrong signing keys, a revoked installed grant and replayed envelope IDs could not settle it. Verification performed zero key-store lookups.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/server-receipt-controls/result.log",
+      "output_sha256": "3b20a1aba3aebf7ab4971fce765d3ee2d903bc3df9824b528bafc4ec372e9612",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+    },
+    {
+      "id": "COS05-negotiated-ready-store-before",
+      "source_identity": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+      "scope": "Isolated Store projection helper",
+      "command": "ready_projects_to_its_original_allocation and mismatched_track_is_refused_and_every_other_original_field_survives",
+      "observed": "The original projection retained the signed receiver track in the reconstructed allocation. The same legitimate B-ready descriptor failed exact equality before any delivery or acknowledgment.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/ready-store/old.log",
+      "output_sha256": "3e557f55c06b761b46be7a0b8099b59c6b4354b6f5eb49ba70bde041a5c30e70",
+      "outcome": "intended-failure"
+    },
+    {
+      "id": "COS05-negotiated-ready-store-corrected",
+      "source_identity": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+      "scope": "Isolated Store projection helper",
+      "command": "ready_projects_to_its_original_allocation and mismatched_track_is_refused_and_every_other_original_field_survives",
+      "observed": "Both extracted Store projection cases passed. The legitimate signed B-ready offer reconstructed the original allocation. A changed track was refused and other original offer fields remained bound.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/ready-store/candidate.log",
+      "output_sha256": "c721a0b2a438ce95715021802c3334de3f9d79c8588db2942d3947ad0437315f",
+      "outcome": "pass"
+    },
+    {
+      "id": "COS05-negotiated-ready-store-provisioned",
+      "source_identity": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+      "scope": "Real provisioned Store signing-peer and replacement ledger regressions on Mac arm64",
+      "command": "connection_control::tests::replacement_sources::public_video_ledger::runtime_issuer::ready_peer --test-threads=1",
+      "observed": "All 11 provisioned Store cases passed in 32.12 seconds. These exercised the original public-ready read, signed track comparison, capability and refusal behavior, original expiry and previously recorded effects.",
+      "local_output": ".local/cos-05/challenges/negotiated-receipt/ready-store/results.log",
+      "output_sha256": "cbc8df1add05243d7f80cba8902fb6e06e6d9049308d27c0a171e7fe96885ca7",
+      "outcome": "pass"
+    }
+  ],
+  "local_archive_root": ".local/cos-05/ under the product worktree",
+  "supporting_receipts": {
+    ".local/cos-05/challenges/negotiated-receipt/wire-contract.json": "31a6ca99c316fcdfa53c13fab283001fd619efef9339e1b4c88ced183c588411",
+    ".local/cos-05/challenges/negotiated-receipt/authority-units/receipt.json": "7027fa203373cd5b06d34297db07c394c23e35c5dbd6c09f32c60736832c8a02",
+    ".local/cos-05/challenges/negotiated-receipt/sdk-parity-402.json": "351e8498c0919513ade919dfe3f6feec26f72c5e4366d9fb0e117326f4626919",
+    ".local/cos-05/challenges/negotiated-receipt/physical/pre-build-commit-crosscheck.json": "31e88ec0edf2cc67d0d21914c97b686a61905291028d7da17b1fb7d5c056f757",
+    ".local/cos-05/challenges/negotiated-receipt/physical/receiver-source-identities.json": "32e2ce6c93bd41049989d3acd74c159ccf69cdf76f4ba0a6622a2f55c91904d9",
+    ".local/cos-05/challenges/negotiated-receipt/server-receipt-controls/receipt.json": "eef12a0fc8e4cd5de12ab5986594c1707ea64d096854ea467d4c0636c2b23a8f",
+    ".local/cos-05/challenges/negotiated-receipt/ready-store/projection-receipt.json": "50cfce307d5e4f646e281cebbb8b0018747129bae8ec462f0bcb64c3732c81fc",
+    ".local/cos-05/challenges/negotiated-receipt/physical/store-commit-crosscheck.json": "865c6d006cb8a61be28f3b5879c725dc45e7ba0f49b3d83f0e6b02f6583d9cf0",
+    ".local/cos-05/challenges/negotiated-receipt/physical/store-source-identities.json": "198363d86c99603397ff2ad9be598ca283061fd5d00d4a4c6bf94303ae30c2e0",
+    ".local/cos-05/challenges/negotiated-receipt/ready-store/store-receipt.json": "5c6aac2fe5e7c9a2ca0a9a471e701c455ff02edfff06fd18ac5ac3c5188904cc"
+  },
+  "review_findings": [
+    {
+      "issue": "Capacity exhaustion in the original receipt proposal could terminate the shared physical writer while later ordinary release delivery was still needed.",
+      "resolution": "Keep the negotiated publication reservation with its aliases through expiry and keep receipt emission independent of the original release. The queue/dequeue unit check exercises retained ownership."
+    },
+    {
+      "issue": "A credential refresh does not repeat the initial negotiation fields. Treating every admission as a new offer would clear the per-peer selection.",
+      "resolution": "Freeze negotiated capability on the signed initial response. Refresh and step-up keep that physical selection while the retired authenticated generation continues to reject stale acknowledgments."
+    }
+  ],
+  "physical_trials": [
+    {
+      "id": "COS05-negotiated-receipt-firefox-lost-receiver-ack",
+      "source_commit": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+      "profile": "Local Mac Studio; real Firefox 158.0.1 signed WSS and live WebRTC, original Native QUIC peers; one exact CO-R046 injected selector",
+      "result": "failed",
+      "observation": "Firefox and the server negotiated the receipt profile. The original reached cut-bound-post-f. Its signed public B-ready offer was refused with 409 operation_conflict. The target observed zero handoff.published notices and sent zero handoff.received receipts, so loss injection and recovery were unreached. The fixture and workers joined.",
+      "run": {
+        "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_receiver_ack_recovers_one_original_physical_switch",
+        "passed": false,
+        "wall_seconds": 19.869,
+        "binary_sha256": "5300897e4b6e1b15558d3378771924741cbbeb6be81b14fbc0996f054eff1c2c",
+        "frozen_source_manifest_sha256": "32e2ce6c93bd41049989d3acd74c159ccf69cdf76f4ba0a6622a2f55c91904d9",
+        "sdk_pump_sha256": "3b63087cd6121e9a5dac9d2358428699c2c046d94d135f27c50f778c353f62cc",
+        "node_fixture_sha256": "8d6ae849c8f0a502e97aaad71851e3f39d0eb345a81d9bd6a8f311a3b5f1df2a",
+        "timed_out": false,
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 101
+        }
+      },
+      "sha256": {
+        "summary": "c2effe387616183922ddcde2762a84256ec1049166d0e79ae0271935458b4063",
+        "runner_receipt": "219d61b021be19294ffccbc67d41281f5b81e5b224a070bb8f7cf1bb9dec587d",
+        "runner_output": "ce97255f1c731d09be0311dbf1dc9f1894a2424c0bc2385fef5f13b5c237b429",
+        "capture.json": "b6b964480b75be82f623774ca4f1626c3d368b315ef49394f57f1e25ea504494",
+        "rtc-audio-failure.json": "8d53470d5bddeb13e4f64ebb8e51fbdfff32c3baa71b121356dae15c5ae13eeb"
+      },
+      "fault": {
+        "first_family": null,
+        "discarded_ack_id": null,
+        "physical_notice_envelope_id": null,
+        "confirmed_unacknowledged": null,
+        "typed_attempts_at_unacked_snapshot": null
+      },
+      "while_ack_and_sql_held": {},
+      "acknowledgment": {},
+      "negotiation": null,
+      "original_identity": null,
+      "fresh_retry": null,
+      "accepted_exact_retry": null,
+      "same_logical_binding": null,
+      "pending_original_while_recovering": null,
+      "original_counts": {},
+      "after_shutdown": {},
+      "old_to_new_playout_gaps_ms": {},
+      "exact_revocation": {},
+      "receiver_wire_counts": {
+        "publication_count": 0,
+        "receipt_count": 0,
+        "offered_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "selected_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "saw_ready": true,
+        "saw_answer": true
+      },
+      "browser_refusal": {
+        "code": 409,
+        "source": null,
+        "category": "conflict",
+        "reason": "operation_conflict"
+      },
+      "original_phase_at_refusal": "cut-bound-post-f"
+    },
+    {
+      "id": "COS05-negotiated-receipt-firefox-store-fixed-receiver-ack",
+      "source_commit": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+      "profile": "Local Mac Studio; real Firefox 158.0.1 signed WSS and live WebRTC, original Native QUIC peers; one exact CO-R046 injected selector",
+      "result": "passed",
+      "observation": "Firefox dropped its first signed handoff.received. The same target rendered five frames and 8,640 samples of identified 660 Hz audio while its acknowledgment and the terminal SQLite write were held. Its fresh signed acknowledgment of the second notice settled the original publication before SQL was released. The original recorded one effect, one attempt, one confirmation and one Activated phase. Core counted one physical switch through shutdown. Video and audio handoff gaps were 215.823 ms and 50.343 ms. Revocation closed the receiver, and the server, browser and workers joined without force.",
+      "run": {
+        "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_receiver_ack_recovers_one_original_physical_switch",
+        "passed": true,
+        "wall_seconds": 16.659,
+        "binary_sha256": "07761bee8857b432c3cf5714db15f84d426a0ae8cccbdad973f1252df57cf630",
+        "frozen_source_manifest_sha256": "198363d86c99603397ff2ad9be598ca283061fd5d00d4a4c6bf94303ae30c2e0",
+        "sdk_pump_sha256": "3b63087cd6121e9a5dac9d2358428699c2c046d94d135f27c50f778c353f62cc",
+        "node_fixture_sha256": "8d6ae849c8f0a502e97aaad71851e3f39d0eb345a81d9bd6a8f311a3b5f1df2a",
+        "timed_out": false,
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        }
+      },
+      "sha256": {
+        "summary": "3a2596dfd0e7ac5ea9df9c2898f600967704ca074996f280a91f1fde6b32edb0",
+        "runner_receipt": "50027b70953a0bc2ddc292fe1ce19bbf96ebc8d8e32f03b97b1fbbf8098a3064",
+        "runner_output": "557b76eac57f780e9e5d906d25d31bf813d5b1c6920a1f8ebbe9b2bd621128cb",
+        "first-receiver-ack-dropped.json": "9bd252e49183d10c6863673b60bf3090b4763103c1fcd7275b75f8be6ccefe4a",
+        "first-receiver-ack-dropped.ack.json": "3bb10b7460f5e7ea1ebb78de5ca89c339c364382fd686fffeba3a724f3797275",
+        "media-with-receiver-ack-lost.json": "b516db8aeced0a4e7f668e8054cc47fea1b85aca9d4062e783c9b17172c87801",
+        "accepted-receiver-ack.json": "f7b80381be76c17ccf0d6501c0b4514444a1cee9635bdc8c9cb026ea952d3ef5",
+        "public-rendered-before-terminal.json": "f256057319ac7175812a652b699eb0574f3ddfa957ff1ae265721a396fca4b17",
+        "receiver-ack-original-commit.json": "ee4723ec86ebb81659dc7033a68e96b5e5717496b36305ed8b34d454ed96f41d",
+        "receiver-ack-final-switch-count.json": "676c4ac6fec55a18aa91d96697d2c727ee900a0d5b9f63e44bd45f2f07cf71c1",
+        "first-public-continuity.json": "a9753698c421c3c547c798b6376f2e0bf76dac5674e60a62b60f1360570286dc",
+        "exact-revocation.json": "a622ac11894e48edee378031fbe7dd1e69b224abf75f1ca77ab870ce64260fa3",
+        "capture.json": "6b895a4832a40d6c3a979e606efcf5773df1317959fa018c167ac94523f3d05d"
+      },
+      "fault": {
+        "first_family": "handoff.received",
+        "discarded_ack_id": "env_abfd14da91d94102b827cbdfc35b3809",
+        "physical_notice_envelope_id": "published_ea0ebba5282f419f8b9075ce8b0e016f",
+        "confirmed_unacknowledged": true,
+        "typed_attempts_at_unacked_snapshot": 2
+      },
+      "while_ack_and_sql_held": {
+        "frames": 5,
+        "audio_samples": 8640,
+        "source_hz": 660,
+        "publications": 1
+      },
+      "acknowledgment": {
+        "acknowledged": true,
+        "attempts": 2,
+        "receipt_id": "env_a579ccc5172545508dc5eaf17b9c11f2",
+        "reply_to": "published_49a9a44a27764de7bee4d69cd577bbc7"
+      },
+      "negotiation": {
+        "offered_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "selected_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "track": {
+          "stream_id": "mixed-target-incoming",
+          "stream_generation": 1,
+          "stream_revision": 2,
+          "physical_receiver_incarnation": "7e6b3cd1-e74a-46e1-9c6d-f395a2f8daf7",
+          "codec_binding_id": "vp8.120.2",
+          "medium": "video"
+        },
+        "track_set_sha256": "733d74b9debef451179fb373caf56efcbd1b25365eafc1e033c7aca72f151a4d"
+      },
+      "original_identity": {
+        "effect_id": "nre_6d2cd77e-63b3-423b-9a52-c71d32bd99b6",
+        "notice_id": "notice_27b666675ee24b51af01e0b53ae95f5f",
+        "operation_id": "native-rtc-public-b-original",
+        "owner_incarnation": "9f560f2fbf3942e7bfde7c0f3eb79051",
+        "profile": "connect/publication-receipt/1",
+        "publication_id": "source-cut-ed9bd23d-c353-481b-a94f-ad40c87c8360",
+        "target_connection_id": "replacement_opr_1888ebf3-a2ba-41d5-b443-864f0acde9c5",
+        "target_generation": 2,
+        "track_set_sha256": "733d74b9debef451179fb373caf56efcbd1b25365eafc1e033c7aca72f151a4d"
+      },
+      "fresh_retry": true,
+      "accepted_exact_retry": true,
+      "same_logical_binding": true,
+      "pending_original_while_recovering": true,
+      "original_counts": {
+        "activated": 1,
+        "attempts": 1,
+        "commit_effects": 1,
+        "confirmed": 1,
+        "core_publications": 1,
+        "operation_id": "native-rtc-public-b-original",
+        "record_id": "opr_1888ebf3-a2ba-41d5-b443-864f0acde9c5",
+        "target": "replacement_opr_1888ebf3-a2ba-41d5-b443-864f0acde9c5"
+      },
+      "after_shutdown": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "old_to_new_playout_gaps_ms": {
+        "video": 215.823,
+        "audio": 50.343
+      },
+      "exact_revocation": {
+        "rtc_state": "closed",
+        "capture_closed": true,
+        "renderer_closed": true
+      },
+      "receiver_wire_counts": {
+        "publication_count": 2,
+        "receipt_count": 2,
+        "offered_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "selected_profiles": [
+          "connect/publication-receipt/1"
+        ],
+        "saw_ready": true,
+        "saw_answer": true
+      }
+    }
+  ],
+  "store_projection_fix": {
+    "commit": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+    "prior_candidate": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf",
+    "cause": "The endpoint sent the signed public-ready receiver track after the original transport offer had been frozen. While reconstructing that offer for comparison, Store kept this later field. The original preparation conflicted before the physical switch or either typed notice.",
+    "repair": "Service verifies and freezes the exact track. Store verifies that the track in the signed offer equals the independently verified track, then removes that Ready-only field from both original allocation comparisons. Every ordinary offer field participates in the existing comparison. A mismatched track is refused.",
+    "source_sha256": {
+      "crates/connect-store/src/transitions/native_replacements/allocation/start/webrtc/public_video_ready.rs": "c68d40deadfe21a1a29819c44fa57908db992cc3ebad94336395696ac02ddc5a",
+      "crates/connect-store/src/connection_control/tests/replacement_sources/public_video_ledger/runtime_issuer/ready_peer.rs": "2b2e821c673b2965b729e7f30e2f8cd2306e78edce7c694e6ffbf38b04cc115a",
+      "crates/connect-service/src/canonical_replacement/public_video/ready.rs": "8f3dd1d117d16d61bb2f49cbb3df53afb2e35e8a1b53a081e2f2178f14556e5f"
+    }
+  },
+  "successful_candidate": "5aea3a79751b8af0f63f028d11f3583fc22b1375",
+  "component_baseline": "47b18f24e1f1cffeea55aa0d8ed5bc16c80890cf"
+}
