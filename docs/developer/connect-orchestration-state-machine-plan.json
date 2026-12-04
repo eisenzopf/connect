@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 76,
+  "revision": 77,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9648,7 +9648,7 @@
             "id": "COS05-release-sdk-envelope",
             "outcome": "pass",
             "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
-            "command": "node --test (signed WebSocket signature and replay controls)",
+            "command": "node --test --test-name-pattern=\"WSS rejects a forged signed server session|WSS server replay retires the physical client\" sdk/tests/browser_wss.test.mjs",
             "output_sha256": "0c2ef9f116312adf9a675a244c2f0bae6d21eb44e1dbadfdbacd267e555ebd6b",
             "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
             "observed": "2 passed; zero failures or skips. The envelope replay and signature fences remained active."
@@ -9661,11 +9661,101 @@
             "output_sha256": "f19cb917cd6c3147e147e544c11594b60361414f7182f8bf954c82f3119a578b",
             "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
             "observed": "All four Rust module checks passed for retained capacity, precise retry scheduling and cancellation."
+          },
+          {
+            "id": "COS05-release-sdk-control-regressions",
+            "outcome": "pass",
+            "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+            "command": "node --test --test-concurrency=1 sdk/tests/browser_wss.test.mjs sdk/tests/browser_transport_client.test.mjs sdk/tests/browser_original_status_retry.test.mjs sdk/tests/browser_native_continuation.test.mjs sdk/tests/browser_webrtc_signaling.test.mjs",
+            "output_sha256": "5c36e3eba7c8b70b99e16aa6d94c4bb9ecdfcac3c09447ae7d58b7cf8fbf0672",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "149 browser control, original status recovery, native continuation, WSS trust and WebRTC signaling tests passed."
+          },
+          {
+            "id": "COS05-release-before-lost-first",
+            "outcome": "unexpected-failure",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "command": "gate6_replacement_video::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "output_sha256": "13f26417ec56de70ec6269f57d809459f902d40d141723ba181b6de16c50a8c8",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The retained source refused candidate warmup before publication. No release could be dropped. A later run passed this point. The underlying source refusal remains unclassified."
+          },
+          {
+            "id": "COS05-release-before-lost-first-leaf",
+            "outcome": "unexpected-failure",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "command": "gate6_replacement_video::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "output_sha256": "6746996e3610c15a51fa3328b9829cea43065baaa235562c6b590a0c19273f66",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The old server reached the switch. Its test fixture attempted to acquire an additional Conversation writer once and failed while it was busy. The focused loss case now uses the actual SQLite writer required for this proof."
+          },
+          {
+            "id": "COS05-release-before-lost-first-sql",
+            "outcome": "unexpected-failure",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "command": "gate6_replacement_video::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "output_sha256": "5acde22cebdb6231ead93aec354ca8cb898e94712e8b2d53db427ceab58d0531",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The SQLite transaction held the terminal write. The browser timed out before observing the first release."
+          },
+          {
+            "id": "COS05-release-before-wire-diagnostic",
+            "outcome": "unexpected-failure",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "command": "gate6_replacement_video::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "output_sha256": "fb2eb1193a2beb235b092c3b322c64bcd87d244064e1222d55fff51bb6665251",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "One correct target WebSocket observed 113 text messages and zero connection.ready envelopes. The receiver could not exercise loss recovery because no signed release arrived."
+          },
+          {
+            "id": "COS05-web-rtc-before-physical-dispatch",
+            "outcome": "unexpected-failure",
+            "command": "co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "source_identity": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "With the Connect retry queue installed, Firefox received 111 messages on the target WebSocket and zero release notices. The service recorded a forbidden refusal while enqueuing the original installed release. The browser never reached the deliberate first-notice loss.",
+            "output_sha256": "96d16745f8d29d753c6cb1962f0649ef8b2d50c4a6275787eeaff4c1bac8f85b"
+          },
+          {
+            "id": "COS05-release-physical-handler-red",
+            "outcome": "intended-failure",
+            "command": "receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue",
+            "source_identity": "pre-fix comparison of 20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "Earlier wrapper never polled the delegated release.",
+            "output_sha256": "4bab8df3fcfa939be680925f4914b4ec566ab83dbb940ec38b9c7afecb5e434d"
+          },
+          {
+            "id": "COS05-release-physical-handler-green",
+            "outcome": "pass",
+            "command": "receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The ordinary physical DataHandler delivery future stayed pending. The independent signed video release reached the writer ahead of queued ordinary control.",
+            "output_sha256": "bfbdd298ce7c082a25c62c5508f8334be48c33b8008362e64444884782e9bf31"
+          },
+          {
+            "id": "COS05-release-receiver-direction-red",
+            "outcome": "intended-failure",
+            "command": "installed_server_send_port_describes_only_the_remote_recvonly_stream",
+            "source_identity": "pre-fix comparison of 20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "Earlier code refused the legitimate server-side send binding.",
+            "output_sha256": "7387219988ae0b00cb0dcb06e654bc9fa22be1c9ebee771a0608fa5bcd2efd60"
+          },
+          {
+            "id": "COS05-release-receiver-direction-green",
+            "outcome": "pass",
+            "command": "installed_server_send_port_describes_only_the_remote_recvonly_stream",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The actual server-side VP8 send binding produced a signed recvonly receiver descriptor with the original stream, floor and generation. The opposite direction, a second source and a missing sink were refused.",
+            "output_sha256": "cde769b68da570ea0568a650eba453b6518e610abf9f402ea8c7bdd040b38d85"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Challenge the signed WebRTC release on the Mac while holding the terminal SQLite write. Drop the first physical release notice. Measure identified video and audio before unblocking persistence, correlate fresh delivery to the original switch and check stale or retired receivers. Independently audit CO-R040, CO-R041 and CO-R047. The negotiated receiver-to-server publication receipt has its own loss case.",
+        "next_action": "Forward receiver-video release from the production WSS handler to Connect independently of ordinary event delivery. Verify the wrapper in isolation, then run the held-SQL Firefox first-loss check and the all-notices-withheld control. Separately qualify negotiated receipt loss, per-track readiness and post-publication failure.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -10104,7 +10194,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "COS-05 has a bounded retry for the original signed WebRTC release. With controlled media, all 51 release and receiver SDK checks and 75 independent readiness checks passed on the Mac. The original SDK reproduced an idle-queue duplicate. The fixed SDK refused a retired physical writer on a fresh signed client and preserved unseen events. Four Rust delivery queue checks passed. The live Firefox proof still needs to show actual A/V under a held terminal write after the first notice is lost. The negotiated browser-to-server receipt remains open. G6-058 is paused.",
+  "implementation_status": "Two Mac component tests reproduced the WebRTC release failure on the earlier code. The physical WebSocket wrapper never polled the dedicated release queue. The notice builder also rejected the installed server send port when describing the browser’s receive-only track. Both counterexamples pass with the combined repairs, including the direction, identity, retirement and expiry checks. The live Firefox comparison now has to establish that the browser draws the selected source and receives its audio while terminal SQLite is held after a deliberately lost first notice. The earlier 51 TypeScript receiver tests ran under Node.js with controlled WebRTC media. G6-058 is paused.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

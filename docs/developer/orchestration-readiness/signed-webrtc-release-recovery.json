@@ -105,12 +105,199 @@
     },
     {
       "label": "Signed WebSocket replay and authentication",
-      "command": "node --test (signed WebSocket signature and replay controls)",
+      "command": "node --test --test-name-pattern=\"WSS rejects a forged signed server session|WSS server replay retires the physical client\" sdk/tests/browser_wss.test.mjs",
       "result": "2 passed; zero failures or skips",
       "scope": "The envelope replay and signature fences remained active.",
       "output_sha256": "0c2ef9f116312adf9a675a244c2f0bae6d21eb44e1dbadfdbacd267e555ebd6b",
       "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+    },
+    {
+      "label": "SDK control path regressions",
+      "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+      "command": "node --test --test-concurrency=1 sdk/tests/browser_wss.test.mjs sdk/tests/browser_transport_client.test.mjs sdk/tests/browser_original_status_retry.test.mjs sdk/tests/browser_native_continuation.test.mjs sdk/tests/browser_webrtc_signaling.test.mjs",
+      "result": "149 passed, zero failures or skips",
+      "scope": "Browser control, original status recovery, native continuation, WebSocket trust, replay and WebRTC signaling. This suite includes the two separately recorded signature and replay controls.",
+      "output_sha256": "5c36e3eba7c8b70b99e16aa6d94c4bb9ecdfcac3c09447ae7d58b7cf8fbf0672"
+    },
+    {
+      "label": "before-lost-first",
+      "audio_video_profile": "Live Firefox 158.0.1 on Mac arm64 with a signed WebSocket and WebRTC media",
+      "product": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+      "result": "failed",
+      "observation": "The retained source refused candidate warmup before publication. No release could be dropped. A later run passed this point. The underlying source refusal remains unclassified.",
+      "binary_sha256": "f65782dfb29e2dc90c4afe5459c75d28bd920cad7cdd027a3f3bceee69908d88",
+      "confirmed_first_notice_dropped": false,
+      "wall_seconds": 15.585,
+      "worker_and_browser_joined": true,
+      "output_sha256": "13f26417ec56de70ec6269f57d809459f902d40d141723ba181b6de16c50a8c8"
+    },
+    {
+      "label": "before-lost-first-leaf",
+      "audio_video_profile": "Live Firefox 158.0.1 on Mac arm64 with a signed WebSocket and WebRTC media",
+      "product": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+      "result": "failed",
+      "observation": "The old server reached the switch. Its test fixture attempted to acquire an additional Conversation writer once and failed while it was busy. The focused loss case now uses the actual SQLite writer required for this proof.",
+      "binary_sha256": "153c17720ef7ab9a14e88cc9189cffd4a042c3866a66d51f86d8f70bbe7589d4",
+      "confirmed_first_notice_dropped": false,
+      "wall_seconds": 15.494,
+      "worker_and_browser_joined": true,
+      "output_sha256": "6746996e3610c15a51fa3328b9829cea43065baaa235562c6b590a0c19273f66"
+    },
+    {
+      "label": "before-lost-first-sql",
+      "audio_video_profile": "Live Firefox 158.0.1 on Mac arm64 with a signed WebSocket and WebRTC media",
+      "product": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+      "result": "failed",
+      "observation": "The SQLite transaction held the terminal write. The browser timed out before observing the first release.",
+      "binary_sha256": "e4298ee1d44ca15226598a6f344cf995b0e276f43cb0758e3f0c88f35d874c7c",
+      "confirmed_first_notice_dropped": false,
+      "wall_seconds": 20.412,
+      "worker_and_browser_joined": true,
+      "output_sha256": "5acde22cebdb6231ead93aec354ca8cb898e94712e8b2d53db427ceab58d0531"
+    },
+    {
+      "label": "before-wire-diagnostic",
+      "audio_video_profile": "Live Firefox 158.0.1 on Mac arm64 with a signed WebSocket and WebRTC media",
+      "product": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+      "result": "failed",
+      "observation": "One correct target WebSocket observed 113 text messages and zero connection.ready envelopes. The receiver could not exercise loss recovery because no signed release arrived.",
+      "binary_sha256": "e4298ee1d44ca15226598a6f344cf995b0e276f43cb0758e3f0c88f35d874c7c",
+      "confirmed_first_notice_dropped": false,
+      "wall_seconds": 18.842,
+      "worker_and_browser_joined": true,
+      "output_sha256": "fb2eb1193a2beb235b092c3b322c64bcd87d244064e1222d55fff51bb6665251"
+    },
+    {
+      "label": "COS05-web-rtc-before-physical-dispatch",
+      "source": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+      "binary_sha256": "b9b357ae3bfb29fbf61b2ae4593b503ea34b99a7149fef2c42b42e111b37443e",
+      "profile": "Live Firefox, ordinary signed WebSocket and WebRTC, real SQLite write held",
+      "result": "failed",
+      "observation": "With the Connect retry queue installed, Firefox received 111 messages on the target WebSocket and zero release notices. The service recorded a forbidden refusal while enqueuing the original installed release. The browser never reached the deliberate first-notice loss.",
+      "confirmed_first_notice_dropped": false,
+      "worker_and_browser_joined": true,
+      "output_sha256": "96d16745f8d29d753c6cb1962f0649ef8b2d50c4a6275787eeaff4c1bac8f85b"
     }
   ],
-  "candidate": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e"
+  "candidate": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
+  "runtime_wiring": {
+    "entry": "crates/connect-service/src/canonical_subscriptions.rs (Physical::with_data_handler)",
+    "reader": "rvoip-uctp v2/auth_peer/exchange.rs receiver_video_write_slot",
+    "application": "crates/connect-service/src/canonical.rs CanonicalHandler::next_receiver_video_release",
+    "gap": "The WSS peer drives the outer DataHandler. Its inherited next_receiver_video_release future never completes. Delegating next_delivery only reaches ordinary events.",
+    "effect": "The physical WebSocket can send other signed control messages while the original video-release queue goes unread. This method is an asynchronous control notification and is outside per-packet media processing.",
+    "server_and_endpoint_directions": "The reserved video writer sends from the server. The target receives on the corresponding WebRTC transceiver. The old notice builder required a server-local Receive binding. A valid Send binding could never pass that check."
+  },
+  "integrated_candidate": "20419c5a28cb5db939bd85c5315496059d82ea80",
+  "source_lock_sha256": "8027dbba220ee09bf4cfbeb64bbaa30666510e37958c2dd1c732231af1e19fde",
+  "component_receipts": {
+    "physical-handler": {
+      "scope": "Local macOS arm64 UCTP physical-handler component. No live browser, matrix, or SIP qualification.",
+      "selector": "v2::auth_peer::exchange::tests::receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue",
+      "result": {
+        "red": {
+          "result": "failed at unavailable publication through real WSS data handler",
+          "sha256": {
+            "unit-tests": "2123522598ab9c0ebe6072920f9d36c6b6aae8721681d48588c5156ebee73a21",
+            "result.log": "4bab8df3fcfa939be680925f4914b4ec566ab83dbb940ec38b9c7afecb5e434d",
+            "build.json": "e17b931c062cd92d297f8f05cfcddf42ace80a1b7a33887d8923a68491b385f1",
+            "crates/uctp/rvoip-uctp/src/staged_data.rs": "2b5bdfe85695e4431698e85b6aa12cc9f52bcdc9cf3067a4c72fe50ae0ad4939",
+            "crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs": "e2004c3d3ef4da958ab8b923b27ac8da2b81f00699914496d4f039cd66568cce"
+          }
+        },
+        "green": {
+          "result": "passed",
+          "sha256": {
+            "unit-tests": "5e41406e49af07806715ac7bd4c742573cdf1b748895fa5d5c1ffb3a32d269be",
+            "result.log": "bfbdd298ce7c082a25c62c5508f8334be48c33b8008362e64444884782e9bf31",
+            "build.json": "62222089f912539bc4416e8bfc90e5a926d83c41ee4cb81682f7b16535d899b3",
+            "crates/uctp/rvoip-uctp/src/staged_data.rs": "4029d93595f4d20d574c41757c032d4d5b0c7536ba41ea2f2f15e95b9f7a8131",
+            "crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs": "e2004c3d3ef4da958ab8b923b27ac8da2b81f00699914496d4f039cd66568cce"
+          }
+        }
+      },
+      "signed_lease_sibling_selector": "v2::auth_dispatch::receiver_video_release::tests::",
+      "signed_lease_sibling_log_sha256": "95bf4ca5e8ad0637fea16683704c7d6c31153651c94ae2e0797a5ca04003df16",
+      "source_lock_sha256": "ffe3deddfb19d82961fc059f9f560ff13ddfcb3f9389c6755576c0ff496339d3",
+      "patch_path": "patches/rvoip/connect-forward-receiver-video-through-physical-handler.patch",
+      "patch_sha256": "3d70911770fe6f97ed8c28bff5f8d7f8fb2dfdd13320214a0147c4d389c5d2a0",
+      "complete_preparation": {
+        "fresh_directory_log_sha256": "dc25d5b238e84aac73caf1ceff185c9d5d5b43a3d18c51d5a14bf7aece9cb809",
+        "active_directory_log_sha256": "39b14324f53d7b46ed6c9d0568a4e6a957c7fad22620a6afb0b772065f9786b9"
+      },
+      "verification_scope": {
+        "archived_production_tokio": "Matching original build lacks the Tokio test-util feature. Four unrelated paused-clock tests in these two source files are omitted in ignored test copies only. Deployed code and exact receiver-video selector remain identical.",
+        "omitted": [
+          {
+            "variant": "red",
+            "source": "state/terminal_supervisor_tests.rs",
+            "count": 2
+          },
+          {
+            "variant": "red",
+            "source": "staged_media/video_feedback/initial_picture_tests/rate_tests.rs",
+            "count": 2
+          },
+          {
+            "variant": "green",
+            "source": "state/terminal_supervisor_tests.rs",
+            "count": 2
+          },
+          {
+            "variant": "green",
+            "source": "staged_media/video_feedback/initial_picture_tests/rate_tests.rs",
+            "count": 2
+          }
+        ]
+      },
+      "target_arch": "arm64",
+      "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6"
+    },
+    "receiver-direction": {
+      "scope": "Mac local rvoip UCTP component. Isolated test copies and captured Cargo dependencies as in the physical-handler proof. Core source defines the installed binding shape. Firefox wire and rendered media qualify separately.",
+      "contract": {
+        "core_reserved_port": "crates/foundation/rvoip-core/src/staged_streams/public_video_reservation.rs",
+        "looked_up_port": "crates/connect-service/src/canonical_media/established_native.rs",
+        "installed_direction": "Send",
+        "installed_sink_ready": true,
+        "installed_source_ready": false,
+        "received_wire_direction": "recvonly",
+        "retired_or_revoked_origin": "refused",
+        "rejected": [
+          "Receive",
+          "Both",
+          "Send with source_ready",
+          "Send without sink_ready"
+        ]
+      },
+      "before": {
+        "passed": 0,
+        "failed": 1,
+        "observed": "Authority on actual server-side Send binding"
+      },
+      "after": {
+        "passed": 6,
+        "failed": 0,
+        "selectors": [
+          "v2::auth_dispatch::receiver_video_release::tests::",
+          "v2::auth_peer::exchange::tests::receiver_video_reserves_before_dequeue_and_writes_ahead_of_full_control_queue"
+        ]
+      },
+      "source_lock": "8027dbba220ee09bf4cfbeb64bbaa30666510e37958c2dd1c732231af1e19fde",
+      "patch": {
+        "path": "patches/rvoip/connect-project-installed-video-egress-to-receiver.patch",
+        "sha256": "34ded4670a26c8c956dfa23e5da18a6059aa8935ee0ebdbb966f7b8b6929ed4a"
+      },
+      "installed_builder": "55252d7d543bf6206e8f619b2b81f519b927c54b9ad5b860b2caba746b7d353b",
+      "sha256": {
+        "red/unit-tests": "2a5e3369482687fd8cc7f4b14805cc60647491558b5bc5e11850726f5ebdbe29",
+        "green/unit-tests": "dd99b6f9ccbe71d775a7f08c77ebe281494ea3da766504bddba3b0fec7f25655",
+        "red/build.json": "710ac2d9da016dc165909136b4f9f0ae37f460020812daf5019d72ce297bca7d",
+        "green/build.json": "8cdda67f6a4753a2ff7cfcbe6bf8f0806f6f5c1819f84e70a4a06e65bf8ee1ad",
+        "red/result.log": "7387219988ae0b00cb0dcb06e654bc9fa22be1c9ebee771a0608fa5bcd2efd60",
+        "green/result.log": "cde769b68da570ea0568a650eba453b6518e610abf9f402ea8c7bdd040b38d85",
+        "green/wrapper-result.log": "25e1919a0c7910e72ebfdeadc733122ff5ffcc681539ce0e7bd334b0283f40b0"
+      }
+    }
+  }
 }
