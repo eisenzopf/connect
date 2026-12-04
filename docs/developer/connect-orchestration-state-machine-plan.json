@@ -1,8 +1,8 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 79,
+  "revision": 80,
   "status": "cos-03-component-ready",
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-04",
   "html": "connect-orchestration-state-machine-plan.html",
   "html_sha256": "e9df4a0446232e15a8cafd4c1d5f477f5c434818207a658dad12fcd17c2425e3",
   "audited_source": "725b8a5ea266bdc562a82aa018902c515758689c",
@@ -9959,11 +9959,128 @@
             "evidence_reference": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
             "observed": "Firefox dropped its first signed handoff.received. The same target rendered five frames and 8,640 samples of identified 660 Hz audio while its acknowledgment and the terminal SQLite write were held. Its fresh signed acknowledgment of the second notice settled the original publication before SQL was released. The original recorded one effect, one attempt, one confirmation and one Activated phase. Core counted one physical switch through shutdown. Video and audio handoff gaps were 215.823 ms and 50.343 ms. Revocation closed the receiver, and the server, browser and workers joined without force.",
             "output_sha256": "557b76eac57f780e9e5d906d25d31bf813d5b1c6920a1f8ebbe9b2bd621128cb"
+          },
+          {
+            "id": "COS05-receiver-fences-and-recovery-components-v2",
+            "outcome": "pass",
+            "command": "node --test scripts/tests/browser_handoff_track_hold.test.mjs scripts/tests/browser_handoff_receipt_loss.test.mjs",
+            "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+            "observed": "11 fixture controls passed. They cover holding and releasing original encoded input, early decoder output, and disposition of queued receiver acknowledgments on the original WebSocket. Live behavior is measured separately.",
+            "output_sha256": "15c17cc542f0601b7709067549d111216fc356ee9db7acc05f4c28177d1c925c"
+          },
+          {
+            "id": "COS05-receiver-fences-v2-revoked",
+            "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_revoke_target_while_receiver_ack_is_in_flight",
+            "observed": "Passed. Firefox submitted four already signed acknowledgments on its original, still-open WebSocket after the receiver was revoked. The server left the notice unacknowledged. The closed receiver's public counters stayed fixed at 44 frames and 68,160 samples while each unrelated peer decoded six frames and 10,560 audio samples. The original operation completed and Core recorded one physical switch through shutdown. The browser's submission alone does not establish where each packet was discarded.",
+            "output_sha256": "44ee3520623f8ff028a90d13f9a9543b657084696416372ad250dc98ee87c0ad",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v2-audio",
+            "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed. Holding the first 157-byte encoded audio unit left the successor at zero decoded audio samples while its video decoder produced a frame. Incumbent and retained peers each decoded three video frames and 4,800 audio samples with zero Core cuts. After release, signed Ready reported 960 decoded samples, four frames and one keyframe. Exactly one switch occurred through shutdown.",
+            "output_sha256": "f7c143e78378065cc706770583feea67cdf433a593046a9b2ac7cec4e7b4bb91",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v2-video",
+            "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+            "observed": "Passed. Firefox decoded 18,138 audio samples with the first VP8 keyframe held and zero video frames decoded. During the hold, the incumbent and retained peers each decoded 5,760 audio samples and three or four video frames, and Core recorded zero switches. Releasing the original keyframe produced signed two-track readiness, public playout and one switch through shutdown.",
+            "output_sha256": "2d9f2b6e4bce4890ef621f8a8c748ead50d4c64c7b6f680b1a0708c59074c96d",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v2-settlement",
+            "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_terminal_write_fails_after_physical_publication",
+            "observed": "Failed. The original terminal UPDATE returned SQLite 1811. Firefox decoded two changing frames and 2,880 samples of 660 Hz audio; each unrelated peer decoded three frames and 4,800 samples. Restoring writes let the original operation complete with one confirmed commit effect, one attempt and one Activated row. The old Native audio receiver then reported a read deadline as a worker error. A clean final switch-count receipt requires resolving retirement of that superseded receiver.",
+            "output_sha256": "05c5180c9baa30bc3dfabe8baf945f5c857a2454a15c88f88fa910699e8a37ee",
+            "outcome": "unexpected-failure",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v3-audio",
+            "source_identity": "7cfdf682276f103f673832e922da2fa0d4a05658",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed with a passive wire observer. Zero premature Ready offers crossed the original socket. With the successor at zero decoded audio, each incumbent peer decoded three frames and 4,800 audio samples. After both tracks decoded, public output reached nine frames and 12,480 samples. Core switched once through shutdown.",
+            "output_sha256": "e0e16abb81ae658450c883670cd2e14e15ffff7c1736537fb40293db6130fe1a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v3-video",
+            "source_identity": "7cfdf682276f103f673832e922da2fa0d4a05658",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+            "observed": "Passed with a passive wire observer. Zero premature Ready offers crossed the original socket. The successor decoded 17,760 audio samples while its first keyframe was held and it had decoded zero video frames. During that interval each incumbent peer decoded three frames and 3,840 samples. Public output reached nine frames and 13,440 samples after release. Core switched once through shutdown.",
+            "output_sha256": "15901eeca133ac3bfd160eca4655e8812e76ad632cf3b30d1a7b4fbb4b467067",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-and-recovery-components-passive",
+            "outcome": "pass",
+            "command": "node --test scripts/tests/browser_handoff_track_hold.test.mjs scripts/tests/browser_handoff_receipt_loss.test.mjs",
+            "source_identity": "7cfdf682276f103f673832e922da2fa0d4a05658",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+            "observed": "12 fixture checks passed. The additional counter-test sends the original premature Ready bytes through the socket unchanged and proves that a later retry cannot erase the observed protocol violation.",
+            "output_sha256": "207c4aced5ff734d1f487e340a283dda122deb48a0b6c6b8b30ae64eb5cf84c5"
+          },
+          {
+            "id": "COS05-receiver-fences-v4-settlement",
+            "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_terminal_write_fails_after_physical_publication",
+            "observed": "Passed. While SQLite returned error 1811 on the original completion UPDATE, Firefox decoded two changing frames and 3,840 samples of identified 660 Hz audio. The old native video read reached its ordinary deadline after successor playout while the row was still preparing, and both unrelated peers advanced. Restoring writes completed the same record and effect with one attempt and one Activated row. Core switched once through joined shutdown.",
+            "output_sha256": "7e85431c55405b2530ced24cd4aa87ddfaa97a4df20deae67cc1002d1e7a9562",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-old-reader-counterexamples",
+            "outcome": "pass",
+            "command": "original_read_deadline_requires_exact_published_successor_playout_while_sql_is_pending and original_readonly_deadline_requires_exact_confirmed_retirement (exact Rust tests)",
+            "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+            "observed": "Both Rust checks passed. A premature deadline and a deadline on the retained peer still fail. An otherwise identical old audio read ends normally after the exact cut and successor playout even with the database unavailable. The durable retirement path also passed its original identity counter-tests.",
+            "output_sha256": "f2e9b93d52c3e1ed58d7cfa3a4656a68d7c0c749b398f9879f052723375da9cc"
+          },
+          {
+            "id": "COS05-receiver-fences-v4-revoked",
+            "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_revoke_target_while_receiver_ack_is_in_flight",
+            "observed": "Passed on the repaired shared fixture. After revocation Firefox submitted five queued signed acknowledgments on its still-open original socket. The same server notice stayed unacknowledged, the target stopped playing, and each unrelated peer decoded seven more frames and 10,560 samples. One Core switch through joined shutdown.",
+            "output_sha256": "b89946812dd7aeee06bee50feed3da72523a2e3d6dc7c6d012b60a3c2fffc358",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v4-audio",
+            "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed on the repaired shared fixture. The successor produced a video frame and zero audio while its first encoded audio unit was held. The old and retained peers each decoded three frames and 4,800 audio samples. Firefox sent zero premature Ready offers and Core switched once after both tracks decoded.",
+            "output_sha256": "e56e8be296b246c30597229ef536ae05ef22cdf9a2394719199d8414e2e029eb",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
+          },
+          {
+            "id": "COS05-receiver-fences-v4-video",
+            "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+            "observed": "Passed on the repaired shared fixture. With its first VP8 keyframe held Firefox decoded 15,069 audio samples and zero video frames. Both incumbent peers decoded three frames and 3,840 samples with zero switches. After release Firefox signed Ready with one decoded keyframe and rendered eight public frames and 13,440 samples. Zero premature Ready offers and one Core switch through joined shutdown.",
+            "output_sha256": "6d4de57df3e5e01f6cb44cd0cf67bec8ac010d8c15943fad836de26be6d71e34",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "The local Firefox receipt-loss check passed. The original recovered one signed acknowledgment while terminal SQL remained held. Next qualify stale or revoked recipients, independent-track readiness and post-publication failure along the integrated paths. Tenant and process quotas, restart custody and the receiver-overlap profile remain open. The full G6-058 matrix is paused.",
+        "next_action": "All four focused Mac checks passed on one binary. Next verify the negotiated bounded old receive-only drain (CO-R043) through takeover, fixed expiry and revocation. Test permanent post-publication target loss separately from the recovered SQLite error. Tenant and process quotas, restart custody and the other transport profiles remain open. The full G6-058 matrix is paused.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",

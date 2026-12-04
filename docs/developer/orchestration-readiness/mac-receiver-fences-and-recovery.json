@@ -1,0 +1,1020 @@
+{
+  "task": "COS-05",
+  "platform": "Mac Studio, Darwin arm64, Firefox 158.0.1",
+  "scope": "Four focused native-to-WebRTC checks on the existing server, SDK and Core. The full G6-058 matrix is paused.",
+  "requirements": [
+    "CO-R041",
+    "CO-R046",
+    "CO-R047"
+  ],
+  "components": [
+    {
+      "id": "COS05-receiver-fences-and-recovery-components-v2",
+      "outcome": "pass",
+      "command": "node --test scripts/tests/browser_handoff_track_hold.test.mjs scripts/tests/browser_handoff_receipt_loss.test.mjs",
+      "source_identity": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+      "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+      "observed": "11 fixture controls passed. They cover holding and releasing original encoded input, early decoder output, and disposition of queued receiver acknowledgments on the original WebSocket. Live behavior is measured separately.",
+      "output_sha256": "15c17cc542f0601b7709067549d111216fc356ee9db7acc05f4c28177d1c925c"
+    },
+    {
+      "id": "COS05-receiver-fences-and-recovery-components-passive",
+      "outcome": "pass",
+      "command": "node --test scripts/tests/browser_handoff_track_hold.test.mjs scripts/tests/browser_handoff_receipt_loss.test.mjs",
+      "source_identity": "7cfdf682276f103f673832e922da2fa0d4a05658",
+      "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+      "observed": "12 fixture checks passed. The additional counter-test sends the original premature Ready bytes through the socket unchanged and proves that a later retry cannot erase the observed protocol violation.",
+      "output_sha256": "207c4aced5ff734d1f487e340a283dda122deb48a0b6c6b8b30ae64eb5cf84c5"
+    },
+    {
+      "id": "COS05-receiver-fences-old-reader-counterexamples",
+      "outcome": "pass",
+      "command": "original_read_deadline_requires_exact_published_successor_playout_while_sql_is_pending and original_readonly_deadline_requires_exact_confirmed_retirement (exact Rust tests)",
+      "source_identity": "04175331b231c09371e6b59b07edb001fc728017",
+      "evidence_reference": "docs/developer/orchestration-readiness/mac-receiver-fences-and-recovery.json",
+      "observed": "Both Rust checks passed. A premature deadline and a deadline on the retained peer still fail. An otherwise identical old audio read ends normally after the exact cut and successor playout even with the database unavailable. The durable retirement path also passed its original identity counter-tests.",
+      "output_sha256": "f2e9b93d52c3e1ed58d7cfa3a4656a68d7c0c749b398f9879f052723375da9cc"
+    }
+  ],
+  "physical_runs": [
+    {
+      "id": "v2-revoked",
+      "source": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_revoke_target_while_receiver_ack_is_in_flight",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 17.578,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "44ee3520623f8ff028a90d13f9a9543b657084696416372ad250dc98ee87c0ad",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "3a1ad786ffed0d24ccf0092d75ee3af3d8cb1adf499d31a7759923577aab0e38"
+      },
+      "public_output": {
+        "video_frames": 25,
+        "changing_video_frames": 24,
+        "audio_samples": 38400,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {
+        "video": 252.851,
+        "audio": 55.066
+      },
+      "before_revocation": {
+        "core_publications": 1,
+        "decoded_frames": 5,
+        "decoded_audio_samples": 7680,
+        "source_hz": 660
+      },
+      "after_revocation": {
+        "core_publications": 1,
+        "original_completed": true,
+        "unaffected_duplex_peer_deltas": [
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 11,
+            "decoded_audio_samples": 10560,
+            "decoded_frames": 6,
+            "published_audio_packets": 12,
+            "published_frames": 7
+          },
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 11,
+            "decoded_audio_samples": 10560,
+            "decoded_frames": 6,
+            "published_audio_packets": 12,
+            "published_frames": 7
+          }
+        ],
+        "remaining_incoming_source_for_retained_peer": false,
+        "socket": {
+          "socket_state": 1,
+          "disposition": "submitted-on-original-wss",
+          "resumed_writes": 4,
+          "age_ms": 1446,
+          "remaining_ms": 4999
+        },
+        "server": {
+          "attempts": 4,
+          "acknowledged": false,
+          "receipt_id": null
+        },
+        "closed_output": {
+          "before": {
+            "draws": 44,
+            "frames": 44,
+            "samples": 68160
+          },
+          "after": {
+            "draws": 44,
+            "frames": 44,
+            "samples": 68160
+          }
+        }
+      },
+      "observation": "Passed. Firefox submitted four already signed acknowledgments on its original, still-open WebSocket after the receiver was revoked. The server left the notice unacknowledged. The closed receiver's public counters stayed fixed at 44 frames and 68,160 samples while each unrelated peer decoded six frames and 10,560 audio samples. The original operation completed and Core recorded one physical switch through shutdown. The browser's submission alone does not establish where each packet was discarded."
+    },
+    {
+      "id": "v2-audio",
+      "source": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.406,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "f7c143e78378065cc706770583feea67cdf433a593046a9b2ac7cec4e7b4bb91",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "3a1ad786ffed0d24ccf0092d75ee3af3d8cb1adf499d31a7759923577aab0e38"
+      },
+      "public_output": {
+        "video_frames": 8,
+        "changing_video_frames": 7,
+        "audio_samples": 11520,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 6720,
+          "bytes": 157
+        },
+        "held_decoded": 0,
+        "sibling": "video",
+        "sibling_decoded": 1,
+        "held_mid": "0",
+        "sibling_mid": "1",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 960,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 4,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 6720,
+          "bytes": 157
+        }
+      },
+      "observation": "Passed. Holding the first 157-byte encoded audio unit left the successor at zero decoded audio samples while its video decoder produced a frame. Incumbent and retained peers each decoded three video frames and 4,800 audio samples with zero Core cuts. After release, signed Ready reported 960 decoded samples, four frames and one keyframe. Exactly one switch occurred through shutdown."
+    },
+    {
+      "id": "v2-video",
+      "source": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.52,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "2d9f2b6e4bce4890ef621f8a8c748ead50d4c64c7b6f680b1a0708c59074c96d",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "3a1ad786ffed0d24ccf0092d75ee3af3d8cb1adf499d31a7759923577aab0e38"
+      },
+      "public_output": {
+        "video_frames": 9,
+        "changing_video_frames": 8,
+        "audio_samples": 11520,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        },
+        "held_decoded": 0,
+        "sibling": "audio",
+        "sibling_decoded": 18138,
+        "held_mid": "1",
+        "sibling_mid": "0",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 6,
+          "decoded_audio_samples": 5760,
+          "decoded_frames": 3,
+          "published_audio_packets": 6,
+          "published_frames": 3
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 6,
+          "decoded_audio_samples": 5760,
+          "decoded_frames": 4,
+          "published_audio_packets": 6,
+          "published_frames": 3
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 26298,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 3,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        }
+      },
+      "observation": "Passed. Firefox decoded 18,138 audio samples with the first VP8 keyframe held and zero video frames decoded. During the hold, the incumbent and retained peers each decoded 5,760 audio samples and three or four video frames, and Core recorded zero switches. Releasing the original keyframe produced signed two-track readiness, public playout and one switch through shutdown."
+    },
+    {
+      "id": "v2-settlement",
+      "source": "387cb1673250bb7e827d164bd6c9fffa60df16a4",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_terminal_write_fails_after_physical_publication",
+      "receipt": {
+        "passed": false,
+        "timed_out": false,
+        "wall_seconds": 15.787,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 101
+        },
+        "archive_log_sha256": "05c5180c9baa30bc3dfabe8baf945f5c857a2454a15c88f88fa910699e8a37ee",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "3a1ad786ffed0d24ccf0092d75ee3af3d8cb1adf499d31a7759923577aab0e38"
+      },
+      "public_output": {
+        "video_frames": 47,
+        "changing_video_frames": 46,
+        "audio_samples": 75840,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {},
+      "incumbent_to_successor_gaps_ms": {
+        "video": 283.386,
+        "audio": 45.946
+      },
+      "failed_settlement": {
+        "sqlite_extended_code": 1811,
+        "original": {
+          "activated": 0,
+          "attempts": 1,
+          "commit_effects": 1,
+          "confirmed": 1,
+          "effect_id": "nre_573385bc-96c3-4f67-9625-23b715ed321d",
+          "operation_id": "native-rtc-public-b-original",
+          "record_id": "opr_aaaaa1ac-8724-40b6-9404-b63b2b103005",
+          "state": "preparing",
+          "target": "replacement_opr_aaaaa1ac-8724-40b6-9404-b63b2b103005"
+        },
+        "core_publications": 1,
+        "unrelated_native_progress": [
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 5,
+            "decoded_audio_samples": 4800,
+            "decoded_frames": 3,
+            "published_audio_packets": 5,
+            "published_frames": 3
+          },
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 5,
+            "decoded_audio_samples": 4800,
+            "decoded_frames": 3,
+            "published_audio_packets": 5,
+            "published_frames": 3
+          }
+        ]
+      },
+      "firefox_during_sql_failure": {
+        "changing_video_frames": 2,
+        "source_hz": 660,
+        "video_identity_luma": 115,
+        "decoded_audio_samples": 2880
+      },
+      "recovered_settlement": {
+        "original": {
+          "activated": 1,
+          "attempts": 1,
+          "commit_effects": 1,
+          "confirmed": 1,
+          "effect_id": "nre_573385bc-96c3-4f67-9625-23b715ed321d",
+          "operation_id": "native-rtc-public-b-original",
+          "record_id": "opr_aaaaa1ac-8724-40b6-9404-b63b2b103005",
+          "state": "completed",
+          "target": "replacement_opr_aaaaa1ac-8724-40b6-9404-b63b2b103005"
+        },
+        "core_publications": 1,
+        "signed_wait_target": "replacement_opr_aaaaa1ac-8724-40b6-9404-b63b2b103005"
+      },
+      "observation": "Failed. The original terminal UPDATE returned SQLite 1811. Firefox decoded two changing frames and 2,880 samples of 660 Hz audio; each unrelated peer decoded three frames and 4,800 samples. Restoring writes let the original operation complete with one confirmed commit effect, one attempt and one Activated row. The old Native audio receiver then reported a read deadline as a worker error. A clean final switch-count receipt requires resolving retirement of that superseded receiver."
+    },
+    {
+      "id": "v3-audio",
+      "source": "7cfdf682276f103f673832e922da2fa0d4a05658",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.383,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "e0e16abb81ae658450c883670cd2e14e15ffff7c1736537fb40293db6130fe1a",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "4adcc84e5c4384977c3e02d8335cfa53afe027664ef55fcdbefbae668a4ffb94"
+      },
+      "public_output": {
+        "video_frames": 9,
+        "changing_video_frames": 8,
+        "audio_samples": 12480,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 6720,
+          "bytes": 157
+        },
+        "held_decoded": 0,
+        "sibling": "video",
+        "sibling_decoded": 1,
+        "held_mid": "0",
+        "sibling_mid": "1",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 960,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 3,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 6720,
+          "bytes": 157
+        },
+        "premature_ready_offers": 0
+      },
+      "observation": "Passed with a passive wire observer. Zero premature Ready offers crossed the original socket. With the successor at zero decoded audio, each incumbent peer decoded three frames and 4,800 audio samples. After both tracks decoded, public output reached nine frames and 12,480 samples. Core switched once through shutdown."
+    },
+    {
+      "id": "v3-video",
+      "source": "7cfdf682276f103f673832e922da2fa0d4a05658",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.4,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "15901eeca133ac3bfd160eca4655e8812e76ad632cf3b30d1a7b4fbb4b467067",
+        "binary_sha256": "736dd2140af6a2e4bf553b08b974241ce1777a6fd9505f6146b208468ab9969e",
+        "frozen_source_manifest_sha256": "4adcc84e5c4384977c3e02d8335cfa53afe027664ef55fcdbefbae668a4ffb94"
+      },
+      "public_output": {
+        "video_frames": 9,
+        "changing_video_frames": 8,
+        "audio_samples": 13440,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        },
+        "held_decoded": 0,
+        "sibling": "audio",
+        "sibling_decoded": 17760,
+        "held_mid": "1",
+        "sibling_mid": "0",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 4,
+          "decoded_audio_samples": 3840,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 4,
+          "decoded_audio_samples": 3840,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 3
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 24960,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 3,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        },
+        "premature_ready_offers": 0
+      },
+      "observation": "Passed with a passive wire observer. Zero premature Ready offers crossed the original socket. The successor decoded 17,760 audio samples while its first keyframe was held and it had decoded zero video frames. During that interval each incumbent peer decoded three frames and 3,840 samples. Public output reached nine frames and 13,440 samples after release. Core switched once through shutdown."
+    },
+    {
+      "id": "v4-settlement",
+      "source": "04175331b231c09371e6b59b07edb001fc728017",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_terminal_write_fails_after_physical_publication",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 15.832,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "7e85431c55405b2530ced24cd4aa87ddfaa97a4df20deae67cc1002d1e7a9562",
+        "binary_sha256": "8d6ee6556d95383ca8e71230894ae7c1ea604dc3caa1f9a575cdad9907ae51ba",
+        "frozen_source_manifest_sha256": "1556969b80bc91ea2976671fd805863657a3613a67861174e3ad8fa2bb555516"
+      },
+      "public_output": {
+        "video_frames": 46,
+        "changing_video_frames": 45,
+        "audio_samples": 73920,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {
+        "video": 241.025,
+        "audio": 67.993
+      },
+      "failed_settlement": {
+        "sqlite_extended_code": 1811,
+        "original": {
+          "activated": 0,
+          "attempts": 1,
+          "commit_effects": 1,
+          "confirmed": 1,
+          "effect_id": "nre_1889a817-b4b7-466d-83e0-3651d4ea137e",
+          "operation_id": "native-rtc-public-b-original",
+          "record_id": "opr_5435148e-9e88-4fa1-be0e-115446122a36",
+          "state": "preparing",
+          "target": "replacement_opr_5435148e-9e88-4fa1-be0e-115446122a36"
+        },
+        "core_publications": 1,
+        "unrelated_native_progress": [
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 5,
+            "decoded_audio_samples": 4800,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          },
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 5,
+            "decoded_audio_samples": 4800,
+            "decoded_frames": 3,
+            "published_audio_packets": 4,
+            "published_frames": 2
+          }
+        ],
+        "old_read": {
+          "certainty": "ReadOnly",
+          "kind": "Deadline",
+          "medium": "video",
+          "source": "mixed-native-0",
+          "still_pending_at_observation": true,
+          "successor_already_playing": true
+        }
+      },
+      "firefox_during_sql_failure": {
+        "changing_video_frames": 2,
+        "source_hz": 660,
+        "video_identity_luma": 115,
+        "decoded_audio_samples": 3840
+      },
+      "recovered_settlement": {
+        "original": {
+          "activated": 1,
+          "attempts": 1,
+          "commit_effects": 1,
+          "confirmed": 1,
+          "effect_id": "nre_1889a817-b4b7-466d-83e0-3651d4ea137e",
+          "operation_id": "native-rtc-public-b-original",
+          "record_id": "opr_5435148e-9e88-4fa1-be0e-115446122a36",
+          "state": "completed",
+          "target": "replacement_opr_5435148e-9e88-4fa1-be0e-115446122a36"
+        },
+        "core_publications": 1,
+        "signed_wait_target": "replacement_opr_5435148e-9e88-4fa1-be0e-115446122a36"
+      },
+      "observation": "Passed. While SQLite returned error 1811 on the original completion UPDATE, Firefox decoded two changing frames and 3,840 samples of identified 660 Hz audio. The old native video read reached its ordinary deadline after successor playout while the row was still preparing, and both unrelated peers advanced. Restoring writes completed the same record and effect with one attempt and one Activated row. Core switched once through joined shutdown."
+    },
+    {
+      "id": "v4-revoked",
+      "source": "04175331b231c09371e6b59b07edb001fc728017",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_revoke_target_while_receiver_ack_is_in_flight",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 16.034,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "b89946812dd7aeee06bee50feed3da72523a2e3d6dc7c6d012b60a3c2fffc358",
+        "binary_sha256": "8d6ee6556d95383ca8e71230894ae7c1ea604dc3caa1f9a575cdad9907ae51ba",
+        "frozen_source_manifest_sha256": "1556969b80bc91ea2976671fd805863657a3613a67861174e3ad8fa2bb555516"
+      },
+      "public_output": {
+        "video_frames": 23,
+        "changing_video_frames": 22,
+        "audio_samples": 35520,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {
+        "video": 265.023,
+        "audio": 46.134
+      },
+      "before_revocation": {
+        "core_publications": 1,
+        "decoded_frames": 5,
+        "decoded_audio_samples": 8640,
+        "source_hz": 660
+      },
+      "after_revocation": {
+        "core_publications": 1,
+        "original_completed": true,
+        "unaffected_duplex_peer_deltas": [
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 11,
+            "decoded_audio_samples": 10560,
+            "decoded_frames": 7,
+            "published_audio_packets": 11,
+            "published_frames": 7
+          },
+          {
+            "audio_run_resets": 0,
+            "audio_sequence_discontinuities": 0,
+            "audio_ssrc_changes": 0,
+            "audio_timestamp_discontinuities": 0,
+            "decoded_audio_packets": 11,
+            "decoded_audio_samples": 10560,
+            "decoded_frames": 7,
+            "published_audio_packets": 11,
+            "published_frames": 7
+          }
+        ],
+        "remaining_incoming_source_for_retained_peer": false,
+        "socket": {
+          "socket_state": 1,
+          "disposition": "submitted-on-original-wss",
+          "resumed_writes": 5,
+          "age_ms": 1560,
+          "remaining_ms": 4999
+        },
+        "server": {
+          "attempts": 5,
+          "acknowledged": false,
+          "receipt_id": null
+        },
+        "closed_output": {
+          "before": {
+            "draws": 49,
+            "frames": 49,
+            "samples": 75840
+          },
+          "after": {
+            "draws": 49,
+            "frames": 49,
+            "samples": 75840
+          }
+        }
+      },
+      "observation": "Passed on the repaired shared fixture. After revocation Firefox submitted five queued signed acknowledgments on its still-open original socket. The same server notice stayed unacknowledged, the target stopped playing, and each unrelated peer decoded seven more frames and 10,560 samples. One Core switch through joined shutdown."
+    },
+    {
+      "id": "v4-audio",
+      "source": "04175331b231c09371e6b59b07edb001fc728017",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.195,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "e56e8be296b246c30597229ef536ae05ef22cdf9a2394719199d8414e2e029eb",
+        "binary_sha256": "8d6ee6556d95383ca8e71230894ae7c1ea604dc3caa1f9a575cdad9907ae51ba",
+        "frozen_source_manifest_sha256": "1556969b80bc91ea2976671fd805863657a3613a67861174e3ad8fa2bb555516"
+      },
+      "public_output": {
+        "video_frames": 8,
+        "changing_video_frames": 7,
+        "audio_samples": 12480,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 960,
+          "bytes": 3
+        },
+        "held_decoded": 0,
+        "sibling": "video",
+        "sibling_decoded": 1,
+        "held_mid": "0",
+        "sibling_mid": "1",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 2
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 5,
+          "decoded_audio_samples": 4800,
+          "decoded_frames": 3,
+          "published_audio_packets": 5,
+          "published_frames": 2
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 1920,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 4,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "audio",
+          "frame_type": "audio",
+          "rtp_timestamp": 960,
+          "bytes": 3
+        },
+        "premature_ready_offers": 0
+      },
+      "observation": "Passed on the repaired shared fixture. The successor produced a video frame and zero audio while its first encoded audio unit was held. The old and retained peers each decoded three frames and 4,800 audio samples. Firefox sent zero premature Ready offers and Core switched once after both tracks decoded."
+    },
+    {
+      "id": "v4-video",
+      "source": "04175331b231c09371e6b59b07edb001fc728017",
+      "test": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_video_keyframe",
+      "receipt": {
+        "passed": true,
+        "timed_out": false,
+        "wall_seconds": 14.248,
+        "outer_group_drained": true,
+        "fixture_child_joined": true,
+        "custody": {
+          "original_supervisor_joined": true,
+          "original_workers_joined": true,
+          "forced": false,
+          "exit_code": 0
+        },
+        "archive_log_sha256": "6d4de57df3e5e01f6cb44cd0cf67bec8ac010d8c15943fad836de26be6d71e34",
+        "binary_sha256": "8d6ee6556d95383ca8e71230894ae7c1ea604dc3caa1f9a575cdad9907ae51ba",
+        "frozen_source_manifest_sha256": "1556969b80bc91ea2976671fd805863657a3613a67861174e3ad8fa2bb555516"
+      },
+      "public_output": {
+        "video_frames": 8,
+        "changing_video_frames": 7,
+        "audio_samples": 13440,
+        "audio_identity_hz": 660,
+        "video_identity_luma": 115
+      },
+      "terminal_switch": {
+        "browser_and_server_joined": true,
+        "core_publications_after_shutdown": 1,
+        "operation_id": "native-rtc-public-b-original"
+      },
+      "incumbent_to_successor_gaps_ms": {},
+      "private_decoder": {
+        "held": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        },
+        "held_decoded": 0,
+        "sibling": "audio",
+        "sibling_decoded": 15069,
+        "held_mid": "1",
+        "sibling_mid": "0",
+        "incumbent": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 4,
+          "decoded_audio_samples": 3840,
+          "decoded_frames": 3,
+          "published_audio_packets": 4,
+          "published_frames": 3
+        },
+        "retained_peer": {
+          "audio_run_resets": 0,
+          "audio_sequence_discontinuities": 0,
+          "audio_ssrc_changes": 0,
+          "audio_timestamp_discontinuities": 0,
+          "decoded_audio_packets": 4,
+          "decoded_audio_samples": 3840,
+          "decoded_frames": 3,
+          "published_audio_packets": 4,
+          "published_frames": 3
+        },
+        "core_publications": 0,
+        "commit_observed": false,
+        "readiness": {
+          "audio": {
+            "decoded_samples": 22749,
+            "stream_id": "mixed-target-audio"
+          },
+          "source_generation": 1,
+          "stream_revision": 2,
+          "target_generation": 2,
+          "video": {
+            "decoded_frames": 3,
+            "decoded_keyframes": 1,
+            "decoder_startup": "fresh-peer-first-decoded-frame",
+            "stream_id": "mixed-target-video"
+          }
+        },
+        "released": {
+          "track": "video",
+          "frame_type": "key",
+          "rtp_timestamp": 180000,
+          "bytes": 13953
+        },
+        "premature_ready_offers": 0
+      },
+      "observation": "Passed on the repaired shared fixture. With its first VP8 keyframe held Firefox decoded 15,069 audio samples and zero video frames. Both incumbent peers decoded three frames and 3,840 samples with zero switches. After release Firefox signed Ready with one decoded keyframe and rendered eight public frames and 13,440 samples. Zero premature Ready offers and one Core switch through joined shutdown."
+    }
+  ],
+  "local_evidence_directory": ".local/cos-05/challenges/receiver-fences-and-recovery/ in the cos-02-reducer checkout",
+  "interpretation": {
+    "receipt_revocation": "Four queued writes were submitted on the original open WebSocket. Server settlement stayed false. Per-message parsing was not instrumented. Separate authentic signed-envelope tests cover refusal at the server after lease withdrawal.",
+    "readiness": "The two holds independently exercise candidate decoded audio and VP8 decoder startup. The physical switch count comes from the successful original Core publication result. The signed readiness observer forwards bytes unchanged.",
+    "retirement": "The old native SDK reader receives its ordinary read deadline when media ceases before SQLite has projected Completed. The current early signed receiver release is addressed to the successor. Evidence that the successor is playing is distinct from final durable retirement.",
+    "prior_evidence": "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json"
+  },
+  "final_result": {
+    "focused_checks": 4,
+    "passed": 4,
+    "failed": 0,
+    "blocked": 0,
+    "series": "v4",
+    "source": "04175331b231c09371e6b59b07edb001fc728017",
+    "full_matrix": "paused",
+    "scope": "All four cases ran serially against one local binary. Each had one successful physical switch including teardown. The earlier settlement cleanup failure is retained in the history.",
+    "remaining": "Qualify the bounded old receive-only drain under connect/receiver-overlap/2 (CO-R043) and its withdrawal, expiry and shutdown paths. Tenant and process quotas, restart custody, permanent post-publication target loss and remaining transport profiles require separate proof."
+  },
+  "reproduction": {
+    "platform": "Local arm64 Mac. Prepare dependencies with bash scripts/prepare-dependencies.sh and use the pinned Firefox 158.0.1, Node and Puppeteer runtimes. Each physical trial runs in its own process.",
+    "build": "cargo test --locked --offline --features test-support -p connect-server --test gate6_replacement_video --no-run",
+    "run": "Use each final physical_runs entry’s exact test name with the compiled gate6_replacement_video binary and --exact --ignored --test-threads=1 --nocapture. Configure CONNECT_GATE6_FIREFOX, CONNECT_GATE6_NODE and CONNECT_PUPPETEER_MODULE; set CONNECT_GATE6_CANONICAL_BROWSER_ARTIFACTS to a separate private directory for each trial. The local supervisor also verified process-group drain and retained binary and log digests."
+  }
+}
