@@ -323,7 +323,7 @@ try{
     const value=receipts[1].value.value;check(value.connection.id===prepared.connection.id&&value.binding.generation===2&&value.retired[0]===input.source,'same original native→RTC replacement completes');
     check(latest?.state==='completed'&&latest.webrtc_public_video_phase?.phase==='activated'&&warmed,'actual Completed+Activated');
     if(spec.holdFirstCompletion){
-     check(JSON.stringify(latest.receiver_video_release)===JSON.stringify(publicRelease),'same early signed receiver release in first durable result');
+     check(canonicalJson(latest.receiver_video_release)===canonicalJson(publicRelease),'same early signed receiver release in first durable result');
     }else if(spec.holdHandoffBoundaries||spec.returnEndpoint){
      selectPublicRelease(latest.receiver_video_release,latest.webrtc_public_video_phase,input.source,prepared.connection.id);
     }

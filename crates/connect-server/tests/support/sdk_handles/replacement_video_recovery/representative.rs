@@ -720,6 +720,13 @@ struct RetirementWitness {
     original: Mutex<Option<RetiredMove>>,
 }
 impl RetirementWitness {
+    fn ended_stream_refusal(&self, error: &sdk::Error, certainty: sdk::Certainty) -> bool {
+        matches!(error.kind, sdk::ErrorKind::Unsupported | sdk::ErrorKind::ResyncRequired)
+            && error.certainty == certainty
+            && error.operation.is_none()
+            && self.committed()
+    }
+
     // Packet/timer loops consult only the already-observed historical fact.
     // They perform no database IO and cannot forecast a later commit.
     fn observed(&self) -> bool {
@@ -987,10 +994,9 @@ fn original_packet(
     match result {
         Ok(packet) => Some(packet),
         Err(error)
-            if (error.kind == sdk::ErrorKind::Unsupported
+            if retirement.ended_stream_refusal(&error, sdk::Certainty::ReadOnly)
                 || (error.kind == sdk::ErrorKind::Deadline
-                    && error.certainty == sdk::Certainty::ReadOnly))
-                && retirement.committed() =>
+                    && error.certainty == sdk::Certainty::ReadOnly && retirement.committed()) =>
         {
             eprintln!("representative original receiver observed exact recorded source retirement source={}",retirement.source);
             None
@@ -1012,7 +1018,7 @@ async fn send_original(
             }
             true
         }
-        Err(error) if error.kind == sdk::ErrorKind::Unsupported && retirement.committed() => {
+        Err(error) if retirement.ended_stream_refusal(&error, sdk::Certainty::NotSubmitted) => {
             if let Some(fragment) = first_key_fragment.as_mut() {
                 fragment.finish("confirmed-retirement");
             }
@@ -1372,7 +1378,7 @@ fn spawn_publisher(
                             }
                         }
                         Err(error) if error.kind == sdk::ErrorKind::Deadline && error.certainty == sdk::Certainty::ReadOnly => {}
-                        Err(error) if error.kind == sdk::ErrorKind::Unsupported && retirement.committed() => break,
+                        Err(error) if retirement.ended_stream_refusal(&error, sdk::Certainty::NotSubmitted) => break,
                         Err(error) => panic!("original publisher feedback failed: {error:?}"),
                     },
                     sample = samples.recv() => {
@@ -1504,8 +1510,7 @@ fn spawn_original_receiver_with_read_cutoff(
                                     measured.feedback_requests += 1;
                                     measured.video_diagnostics.record("receiver-pli-locally-submitted",Some((continuity.ssrc.unwrap_or(0),request.datagram_sequence,0)),None);
                                 },
-                                Err(error) if error.kind == sdk::ErrorKind::Unsupported
-                                    && retirement.committed() => break,
+                                Err(error) if retirement.ended_stream_refusal(&error, sdk::Certainty::NotSubmitted) => break,
                                 Err(error) => panic!("original current keyframe request failed: {error:?}"),
                             }
                         }

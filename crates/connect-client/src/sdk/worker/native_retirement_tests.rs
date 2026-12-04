@@ -80,7 +80,7 @@ async fn completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire() {
     let kept = install(&mut cache, &inbox, "remote", 8);
     let passive = install(&mut cache, &inbox, "passive", 9);
     let (requests, mut request_rx) = mpsc::channel(1);
-    let (media_requests, _media_rx) = mpsc::channel(1);
+    let (media_requests, mut media_rx) = mpsc::channel(1);
     let client = Client {
         shared: Arc::new(Shared {
             authority_expires: chrono::Utc::now() + chrono::Duration::hours(1),
@@ -181,7 +181,43 @@ async fn completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire() {
     assert_eq!(stale.unwrap_err().certainty, Certainty::NotSubmitted);
     assert!(inbox.routes.get(&old).is_err());
     assert!(Arc::ptr_eq(&neighbor, &inbox.routes.get(&kept).unwrap()));
-    send(&neighbor, &neighbor_pending).unwrap();
+
+    let public_stream = |key: &streams::StreamKey| {
+        client
+            .conversation_by_id(key.conversation_id.clone())
+            .session_by_id(key.session_id.clone())
+            .connection_by_id(key.connection_id.clone())
+            .stream_by_id(key.stream_id.clone())
+    };
+    let options = || RequestOptions::new(Duration::from_secs(1)).unwrap();
+    let refusal = public_stream(&old)
+        .request_keyframe(options())
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.kind, ErrorKind::ResyncRequired);
+    assert_eq!(refusal.certainty, Certainty::NotSubmitted);
+    assert!(matches!(
+        media_rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(matches!(
+        read().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+
+    let neighbor_stream = public_stream(&kept);
+    let (submitted, ()) = tokio::join!(neighbor_stream.request_keyframe(options()), async {
+        let command = tokio::time::timeout(Duration::from_secs(1), media_rx.recv())
+            .await
+            .expect("current neighbor submits to the same queue")
+            .unwrap();
+        let MediaSend::Keyframe { route, target } = &command.packet else {
+            panic!("expected neighbor feedback");
+        };
+        assert!(Arc::ptr_eq(route, &neighbor));
+        assert!(command.reply.send(send(route, target)).is_ok());
+    });
+    submitted.unwrap();
     assert_eq!(read().unwrap(), 8);
 
     // A peer that did not originate the movement only sees conversation.get.
