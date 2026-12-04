@@ -202,6 +202,7 @@ fn public_ready_peer_uses_same_complete_original_proof_without_nested_reader_rec
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     assert!(proof.current() && read.current());
@@ -243,6 +244,7 @@ fn public_ready_peer_uses_same_complete_original_proof_without_nested_reader_rec
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     assert_eq!(record.state, OperationState::Preparing);
@@ -270,7 +272,8 @@ fn public_ready_peer_uses_same_complete_original_proof_without_nested_reader_rec
             .native_replacement_public_video_ready_read_with_peer(
                 &m.started,
                 &request.credentials[0],
-                &proof
+                &proof,
+                None,
             )
             .err()
             .unwrap()
@@ -353,7 +356,8 @@ fn public_ready_peer_rejects_original_offer_root_cut_binding_and_marker_contradi
                 .native_replacement_public_video_ready_read_with_peer(
                     &m.started,
                     &request.credentials[0],
-                    &proof
+                    &proof,
+                    None,
                 )
                 .is_err(),
             "fault={fault}"
@@ -365,7 +369,8 @@ fn public_ready_peer_rejects_original_offer_root_cut_binding_and_marker_contradi
                 .replay_native_replacement_public_video_ready_with_peer(
                     &m.started,
                     &request.credentials[0],
-                    &proof
+                    &proof,
+                    None,
                 )
                 .is_err(),
             "fault={fault}"
@@ -418,7 +423,8 @@ fn public_ready_peer_rejects_original_offer_root_cut_binding_and_marker_contradi
         .native_replacement_public_video_ready_read_with_peer(
             &foreign.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     assert!(m
@@ -428,7 +434,8 @@ fn public_ready_peer_rejects_original_offer_root_cut_binding_and_marker_contradi
         .replay_native_replacement_public_video_ready_with_peer(
             &foreign.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     drop(proof);
@@ -451,7 +458,8 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
         .native_replacement_public_video_ready_read_with_peer(
             &m.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     assert!(m
@@ -461,7 +469,8 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
         .replay_native_replacement_public_video_ready_with_peer(
             &m.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     drop(proof);
@@ -484,6 +493,7 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     let snapshot_until = read.expires_at();
@@ -516,6 +526,7 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
                 &m.started,
                 &request.credentials[0],
                 &proof,
+                None,
             )
             .unwrap();
         assert!(fresh.current() && fresh.expires_at() > snapshot_until);
@@ -545,6 +556,7 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
                     &m.started,
                     &request.credentials[0],
                     &proof,
+                    None,
                 )
                 .is_err(),
             "an expired original proof cannot authorize a fresh source snapshot"
@@ -569,6 +581,7 @@ fn public_ready_peer_requires_original_cut_and_same_expiry_and_never_uses_negoti
                     &m.started,
                     &request.credentials[0],
                     &proof,
+                    None,
                 )
                 .is_err(),
             "fresh current target/source authority cannot renew the original operation cutoff"
@@ -607,6 +620,7 @@ fn public_ready_peer_fresh_read_rechecks_withdrawn_source_while_same_marker_repl
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     assert!(read.current());
@@ -623,7 +637,8 @@ fn public_ready_peer_fresh_read_rechecks_withdrawn_source_while_same_marker_repl
         .native_replacement_public_video_ready_read_with_peer(
             &m.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     let crate::PeerCommand::NativeConnectionOffer(intent) = &request.command else {
@@ -638,6 +653,7 @@ fn public_ready_peer_fresh_read_rechecks_withdrawn_source_while_same_marker_repl
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     assert_eq!(record.record_id, m.scene.reservation.operation_record_id());
@@ -671,6 +687,7 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     drop(read);
@@ -707,7 +724,8 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
         .native_replacement_public_video_ready_read_with_peer(
             &m.started,
             &request.credentials[0],
-            &proof
+            &proof,
+            None,
         )
         .is_err());
     let replay = m
@@ -718,6 +736,7 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
             &m.started,
             &request.credentials[0],
             &proof,
+            None,
         )
         .unwrap();
     assert_eq!(replay.state, OperationState::Completed);
@@ -737,3 +756,38 @@ fn public_ready_peer_completed_original_replay_never_recreates_private_readiness
 
 #[path = "ready_peer/not_submitted.rs"]
 mod not_submitted;
+
+#[test]
+fn receipt_ready_matches_the_original_allocation_only_for_the_verified_signed_track() {
+    let m = ready_fixture();
+    issue(&m.scene.f, &m.scene.reservation, &m.scene.command, Stage::CutBoundPostF);
+    let track = json!({
+        "stream_id":"public-b", "stream_revision":2, "stream_generation":3,
+        "physical_receiver_incarnation":"target-receiver", "codec_binding_id":"vp8.96.2",
+        "medium":"video"
+    });
+    let initial = Store::inspect_snapshot(m.scene.f.store.path()).unwrap();
+    for (confirmed, change_original, expect_allowed) in [
+        (Some(track.clone()), false, true),
+        (None, false, false),
+        (Some({let mut v=track.clone();v["physical_receiver_incarnation"]=json!("other");v}), false, false),
+        (Some(track.clone()), true, false),
+    ] {
+        let mut request = public_request(&m);
+        let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else { panic!() };
+        intent.offer["handoff_receipt_track"]=track.clone();
+        if change_original {
+            intent.offer["streams_offered"][0]["direction"]=json!("recvonly");
+        }
+        let proof=m.scene.f.admit(&request);
+        let fresh=m.scene.f.store.native_replacement_public_video_ready_read_with_peer(
+            &m.started, &request.credentials[0], &proof, confirmed.as_ref());
+        assert_eq!(fresh.is_ok(),expect_allowed,"fresh {:?}",fresh.as_ref().err().map(|e| &e.code));
+        drop(fresh);
+        let replay=m.scene.f.store.replay_native_replacement_public_video_ready_with_peer(
+            &m.started, &request.credentials[0], &proof, confirmed.as_ref());
+        assert_eq!(replay.is_ok(),expect_allowed,"replay {:?}",replay.as_ref().err().map(|e| &e.code));
+        drop(proof);
+        assert_eq!(Store::inspect_snapshot(m.scene.f.store.path()).unwrap(),initial);
+    }
+}

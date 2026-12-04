@@ -141,6 +141,7 @@ impl Runtime {
             let revision=started.policy.readiness.as_ref().ok_or_else(Error::forbidden)?.challenge()["stream_revision"].as_u64().ok_or_else(Error::forbidden)?;
             super::receipt_track_digest(track,&marker["public_video_readiness"]["binding"],revision)
         }).transpose()?;
+        let verified_track = track.cloned();
         let historical = root.public_video.existing_ready(&marker)?;
         if historical && root.public_video.release_origin.get().and_then(|owner|owner.track_digest.as_deref())!=digest.as_deref() {
             return Err(Error::forbidden());
@@ -238,6 +239,7 @@ impl Runtime {
                         &started.receipt,
                         credential,
                         proof,
+                        verified_track.as_ref(),
                     )?;
                 if !read.current()
                     || !self.native_connection_live(&root.handle.intent().replacement)
@@ -325,6 +327,7 @@ impl Runtime {
                             &started.receipt,
                             credential,
                             proof,
+                            verified_track.as_ref(),
                         )?;
                     Ok((record, current))
                 });

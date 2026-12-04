@@ -2,7 +2,16 @@
 use super::*;
 use crate::transitions::native_replacements::public_video::validate_public_ready_marker;
 const PROFILE: &str = "connect-replacement-public-video-ready-v1";
-fn normalize_public_ready(value: &mut serde_json::Value) -> Result<serde_json::Value> {
+fn normalize_public_ready(
+    value: &mut serde_json::Value,
+    verified_track: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    // This is a signed Ready observation on the allocated receiver. Compare it with the
+    // exact track the Service authenticated and bound to this original before comparing
+    // the allocation descriptor. Every other offer property remains in that comparison.
+    if value.get("handoff_receipt_track") != verified_track {
+        return Err(Error::forbidden());
+    }
     let marker = &mut value["replacement_preparation"];
     if marker["profile"] != PROFILE
         || marker.as_object().map(|value| value.len()) != Some(3)
@@ -16,6 +25,7 @@ fn normalize_public_ready(value: &mut serde_json::Value) -> Result<serde_json::V
         .as_object_mut()
         .ok_or_else(invalid)?
         .remove("public_video_readiness");
+    value.as_object_mut().ok_or_else(invalid)?.remove("handoff_receipt_track");
     Ok(original)
 }
 impl Store {
@@ -26,6 +36,7 @@ impl Store {
         started: &NativeReplacementStarted,
         credential: &str,
         proof: &PeerAuthorityGuard,
+        verified_track: Option<&serde_json::Value>,
     ) -> Result<NativeReplacementStartRead> {
         let a = &started.attempt;
         let p = &a.allocated.attempt.prepared;
@@ -34,7 +45,7 @@ impl Store {
             let saved = allocated_current(self, &c, &a.allocated)?;
             let (member, mut descriptor) =
                 target_facts_for_profile(self, &c, p, credential, proof, &saved, PROFILE)?;
-            let marker = normalize_public_ready(&mut descriptor["intent"]["offer"])?;
+            let marker = normalize_public_ready(&mut descriptor["intent"]["offer"], verified_track)?;
             if crate::provisioning::canonical_json(&descriptor)? != a.target {
                 return Err(conflict());
             }
@@ -67,6 +78,7 @@ impl Store {
         started: &NativeReplacementStarted,
         credential: &str,
         proof: &PeerAuthorityGuard,
+        verified_track: Option<&serde_json::Value>,
     ) -> Result<OperationRecord> {
         let a = &started.attempt;
         let p = &a.allocated.attempt.prepared;
@@ -78,7 +90,7 @@ impl Store {
             return Err(Error::forbidden());
         };
         let mut normalized = intent.clone();
-        let marker = normalize_public_ready(&mut normalized.offer)?;
+        let marker = normalize_public_ready(&mut normalized.offer, verified_track)?;
         let frozen: serde_json::Value =
             serde_json::from_str(&a.target).map_err(|_| Error::storage())?;
         if frozen["intent"] != serde_json::to_value(normalized).map_err(|_| Error::storage())?
