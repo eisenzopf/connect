@@ -2,6 +2,7 @@
 use super::*;
 mod signal;
 mod snapshots;
+mod return_lineage;
 // Ordinary controlled mutation uses actual coordinated scopes and the bound
 // SQL Unit. Extra keys name independent carrier principals; original fixture
 // keys remain included after membership/permission withdrawal. No test grant
