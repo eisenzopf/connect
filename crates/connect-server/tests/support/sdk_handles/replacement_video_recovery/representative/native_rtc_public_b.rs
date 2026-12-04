@@ -579,12 +579,19 @@ async fn co_r046_lost_first_release_recovers_public_av_before_terminal_sql() {
     mixed_public_target("firefox", false, Boundary::LostFirstRelease).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "actual Firefox withholding every signed release while terminal SQL is held"]
+async fn co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld() {
+    mixed_public_target("firefox", false, Boundary::WithheldReleases).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
     Ordinary,
     UnpublishedSeal,
     FirstCompletion,
     LostFirstRelease,
+    WithheldReleases,
 }
 
 fn wall_millis() -> f64 {
@@ -615,7 +622,8 @@ fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, c
 }
 
 async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) {
-    let drop_first_release = boundary == Boundary::LostFirstRelease;
+    let withhold_releases = boundary == Boundary::WithheldReleases;
+    let drop_first_release = withhold_releases || boundary == Boundary::LostFirstRelease;
     let hold_first_completion = drop_first_release || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
@@ -633,6 +641,16 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     .with_ansi(false)
                     .with_writer(std::io::stderr)
                     .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                        if matches!(meta.module_path(), Some("rvoip_core::staged_streams")
+                            | Some("connect_service::canonical_replacement::public_video::installation")
+                            | Some("connect_service::canonical_media::established_native")) {
+                            return meta.target() == "connect_service::original_replacement_terminal"
+                                && meta.level() == &tracing::Level::DEBUG;
+                        }
+                        if meta.module_path() == Some("connect_service::canonical_replacement::movement::managed_final") {
+                            return meta.target() == "connect_service::canonical_replacement"
+                                && meta.level() == &tracing::Level::DEBUG;
+                        }
                         matches!(
                         meta.module_path(),
                         Some("connect_service::canonical_replacement::preparation")
@@ -772,7 +790,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
         let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion;
-        let spec=json!({"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let spec=json!({"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -914,10 +932,22 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         }
         let held_release = if let Some((release, projection)) = &paused_projection {
             timeout_at(cutoff, release.entered()).await.expect("actual original physical Core cut reached the signed receiver release boundary");
-            let writer = f.server.store.try_acquire_authority(&[connect_store::AuthorityScope::conversation(
+            let scope = [connect_store::AuthorityScope::conversation(
                 conversation.id().as_str(), connect_store::AuthorityMode::Write,
-            ).unwrap()]).expect("own the matching real Conversation Writer after physical cut");
+            ).unwrap()];
+            // The original no-loss control also excludes the Conversation Writer.
+            // CO-R046 directly excludes the terminal SQLite write in its loss cases.
+            let writer = if drop_first_release { None } else { Some(timeout_at(cutoff, async {
+                loop {
+                    match f.server.store.try_acquire_authority(&scope) {
+                        Ok(guard) => break guard,
+                        Err(error) if error.code == "authority-busy" => tokio::time::sleep(Duration::from_millis(2)).await,
+                        Err(error) => panic!("matching Conversation Writer refused after physical cut: {error:?}"),
+                    }
+                }
+            }).await.expect("own the matching real Conversation Writer before the original cutoff")) };
             let sql = rusqlite::Connection::open(&f.config.database).unwrap();
+            sql.busy_timeout(cutoff.saturating_duration_since(Instant::now())).unwrap();
             sql.execute_batch("BEGIN IMMEDIATE").expect("actual SQLite write exclusion after physical cut");
             let witness = AssertUnwindSafe(async {
                 require_first_completion_unwritten(&sql, record.as_str(), &candidate);
@@ -936,6 +966,21 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     eprintln!("CO-R046 dropped first verified connection.ready before SDK delivery under terminal SQL exclusion");
                     Some(proof)
                 } else { None };
+                if withhold_releases {
+                    let proof = read_browser_file(&directory,"withheld-releases",runner.as_mut().unwrap(),cutoff).await;
+                    let first=dropped.as_ref().unwrap();
+                    assert_eq!(proof["target"],candidate);
+                    assert_eq!(proof["first_id"],first["envelope_id"]);
+                    assert!(proof["retry_id"].as_str().is_some_and(|s|!s.is_empty()));
+                    assert_ne!(proof["retry_id"],proof["first_id"]);
+                    assert_eq!(proof["public_draws"],0);
+                    assert_eq!(proof["public_audio_samples"],0);
+                    assert!(proof["private_decoded_frames"].as_u64().unwrap()>0);
+                    await_pooled_advancement(&progress[2..],cutoff).await;
+                    require_first_completion_unwritten(&sql,record.as_str(),&candidate);
+                    eprintln!("CO-R046 withheld every signed notice under terminal SQL exclusion: zero public video draws and zero public audio samples");
+                    return first["signed_receiver_video_release"].clone();
+                }
                 let rendered = read_browser_file(&directory,"public-rendered-before-terminal",runner.as_mut().unwrap(),cutoff).await;
                 assert_eq!(rendered["target"],candidate);
                 assert_eq!(rendered["record_id"],record.as_str());
@@ -987,6 +1032,11 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 }
             };
             rollback.unwrap();
+            if withhold_releases {
+                publish_file(&directory,"release-withholding-ended",&json!({"operation_id":MIXED}));
+                let open = read_browser_file(&directory,"release-withholding-ended.ack",runner.as_mut().unwrap(),cutoff).await;
+                assert_eq!(open["operation_id"],MIXED);
+            }
             // The Service can reconcile dormant routes before reaching this
             // second hook. That reconciliation may legitimately wait on the
             // two fixture owners just released. Public media did not.

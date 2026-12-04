@@ -3920,6 +3920,18 @@
       "path": "patches/rvoip/connect-private-audio-publication-witness-scope.patch",
       "sha256": "daee7dab9d636cb0bd981b0c02ad7ea5c4dbc4c3c5f62ab8a2c18d4b2ac71edb",
       "source": "Require reciprocal native RTP witnesses only for a host-held private consultation seal, and preserve ordinary audience muting and ticket retirement."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-forward-receiver-video-through-physical-handler.patch",
+      "sha256": "3d70911770fe6f97ed8c28bff5f8d7f8fb2dfdd13320214a0147c4d389c5d2a0",
+      "source": "CO-R046 forward the installed receiver-video release on the composed physical WSS handler while its ordinary data and control delivery is pending."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-project-installed-video-egress-to-receiver.patch",
+      "sha256": "34ded4670a26c8c956dfa23e5da18a6059aa8935ee0ebdbb966f7b8b6929ed4a",
+      "source": "COS-05 validate the installed server-only WebRTC video egress and project its original authenticated release to the remote recvonly stream, preserving the same grant and RTP floor."
     }
   ]
 }
