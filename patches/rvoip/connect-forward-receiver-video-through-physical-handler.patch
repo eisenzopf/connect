@@ -1,0 +1,60 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_data.rs b/crates/uctp/rvoip-uctp/src/staged_data.rs
+--- a/crates/uctp/rvoip-uctp/src/staged_data.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_data.rs
+@@ -119,6 +119,9 @@
+     }
+     async fn handle_replies(&self, e: AuthorizedEnvelope) -> Result<HandlerReplies, DispatchError> {
+         self.app.handle_replies(e).await
++    }
++    async fn next_receiver_video_release(&self) -> Result<ReceiverVideoDelivery, DispatchError> {
++        self.app.next_receiver_video_release().await
+     }
+     async fn next_delivery(&self) -> Result<HandlerDelivery, DispatchError> {
+         let mut state = self.state.lock().await;
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs
+@@ -1254,7 +1254,22 @@
+         let delivery = Arc::new(origin)
+             .delivery(&binding, release, AuthorityLease::holding(()))
+             .unwrap();
+-        let handler = Handler(tokio::sync::Mutex::new(Some(delivery)), AtomicUsize::new(0));
++        let handler = Arc::new(Handler(
++            tokio::sync::Mutex::new(Some(delivery)),
++            AtomicUsize::new(0),
++        ));
++        let physical_binding = crate::v2::native::NativePhysicalBinding::new(
++            crate::v2::server::NativeTransportContext::new(
++                crate::v2::reachability::PeerTransport::WebSocket,
++                CancellationToken::new(),
++                deadline,
++                (),
++            ),
++        );
++        let wrapped = physical_binding.with_data_handler(handler.clone()).unwrap();
++        // Poll once to hold DataHandler's ordinary delivery state across the release.
++        let mut ordinary = Box::pin(wrapped.next_delivery());
++        assert!(futures::poll!(ordinary.as_mut()).is_pending());
+         let physical = CancellationToken::new();
+         let control = Envelope::from_value(json!({
+             "v": 2, "type": "ack", "id": "control_ack",
+@@ -1274,12 +1289,17 @@
+         let (release_tx, release_rx) = mpsc::channel(1);
+         {
+             let blocked = release_tx.try_reserve().unwrap();
+-            let next = receiver_video_write_slot(&release_tx, &handler);
++            let next = receiver_video_write_slot(&release_tx, wrapped.as_ref());
+             let mut next = std::pin::pin!(next);
+             assert!(futures::poll!(next.as_mut()).is_pending());
+             assert_eq!(handler.1.load(Ordering::Acquire), 0);
+             drop(blocked);
+-            let (slot, publication) = next.await.unwrap();
++            let (slot, publication) = next
++                .as_mut()
++                .now_or_never()
++                .expect("the WSS data wrapper must forward publication while ordinary delivery waits")
++                .unwrap();
++            assert!(futures::poll!(ordinary.as_mut()).is_pending());
+             let (_, frame, pending, end) = publication.into_parts();
+             let mut queued = job(output(vec![frame], None), end, &physical, None, None);
+             queued.journal = Some(pending);

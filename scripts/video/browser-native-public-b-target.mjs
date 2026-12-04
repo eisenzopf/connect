@@ -49,6 +49,14 @@ try{
   assert.equal(value.operation_id,spec.operationId);
   await emit('first-release-dropped',value);
  });
+ await page.exposeFunction('mixedWithheldReleases',async(value,remainingMs)=>{
+  assert.equal(spec.withholdReleases,true);assert.equal(value.operation_id,spec.operationId);
+  assert.ok(remainingMs>0&&remainingMs<=8000);
+  await emit('withheld-releases',value);
+  const released=await read('release-withholding-ended',performance.now()+remainingMs);
+  assert.equal(released.operation_id,spec.operationId);
+ });
+ await page.exposeFunction('mixedWithholdingEnded',()=>emit('release-withholding-ended.ack',{operation_id:spec.operationId}));
  await page.exposeFunction('mixedRoot',async()=>{const value=await read('original-root',performance.now()+30000);assert.equal(value.operation_id,spec.operationId);const remainingMs=Math.floor(value.expires_at_ms-Date.now());assert.ok(remainingMs>0&&remainingMs<=8000);return {...value,remainingMs};});
  await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{
   const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
@@ -90,6 +98,8 @@ try{
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
   const nativeSocket=globalThis.WebSocket;
   let firstLostRelease,firstDeliveredRelease,lossRecorded,earlyPublications=0;
+  let withholdReleases=Boolean(spec.withholdReleases),withheldProof;
+  const releaseWire={sockets:0,matching_endpoint:0,messages:0,ready:0,release:0,operation:0,connection:0,target:0,first_verified:false,notices:[]};
   const {canonicalJson}=await import('/sdk/uctp_json.js');
   let markEarlyRender,assertPrivatePreview,physicalClosure,revocationVerified=false;
   const earlyRenderArmed=spec.holdFirstCompletion?new Promise(resolve=>{markEarlyRender=resolve;}):null;
@@ -212,7 +222,7 @@ try{
      state:kind(read(snapshot,'state')),revision:Number.isSafeInteger(revision)?revision:null,
      problem:problem(read(snapshot,'problem')),phase:kind(read(phase,'phase'))}};
   }
-  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,audio_playback:audioPlayback,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,...(spec.dropFirstRelease?{release_wire:releaseWire}:{}),render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,audio_playback:audioPlayback,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    const a=spec.actor,algorithm=a.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
    const key=await crypto.subtle.importKey('jwk',a.signing.jwk,algorithm,false,['sign']),trust=await crypto.subtle.importKey('jwk',a.server.jwk,a.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
@@ -222,15 +232,44 @@ try{
     globalThis.WebSocket=class extends nativeSocket{
      constructor(...args){
       super(...args);
+      releaseWire.sockets++;
       if(this.url!==new URL(a.url).href)return;
+      releaseWire.matching_endpoint++;
       this.addEventListener('message',event=>{
        if(typeof event.data!=='string')return;
+       releaseWire.messages++;
        const frame=JSON.parse(event.data);
        const release=frame.payload?.receiver_video_release;
+       if(frame.type==='connection.ready'){
+        releaseWire.ready++;
+        if(release){
+         releaseWire.release++;
+         if(frame.operation_id===spec.operationId)releaseWire.operation++;
+         if(peerId&&frame.connid===peerId)releaseWire.connection++;
+         if(peerId&&release.target_connection_id===peerId)releaseWire.target++;
+         if(releaseWire.notices.length<6)releaseWire.notices.push({id:frame.id,operation:frame.operation_id,
+          connid:frame.connid,release_target:release.target_connection_id,peer_id:peerId??null,profile:release.profile});
+        }
+       }
        if(frame.type!=='connection.ready'||frame.operation_id!==spec.operationId||
           frame.connid!==peerId||release?.target_connection_id!==peerId||
           release?.profile!=='connect-receiver-video-release-v1')return;
        if(firstLostRelease){
+        if(withholdReleases){
+         event.stopImmediatePropagation();
+         if(!withheldProof){
+          withheldProof=Promise.all([lossRecorded,verifyEnvelope(frame,enrollment.server)]).then(async()=>{
+           check(firstLostRelease.id!==frame.id&&canonicalJson(release)===canonicalJson(firstLostRelease.payload.receiver_video_release),'two independently signed deliveries for one original cut');
+           const privateOnly=assertPrivatePreview();
+           await globalThis.mixedWithheldReleases({operation_id:spec.operationId,target:peerId,
+            first_id:firstLostRelease.id,retry_id:frame.id,private_decoded_frames:warmed.count,...privateOnly},remaining());
+           withholdReleases=false;
+           await globalThis.mixedWithholdingEnded();
+          });
+          void withheldProof.catch(error=>failures.push(String(error.message)));
+         }
+         return;
+        }
         firstDeliveredRelease??=frame;
         return;
        }
@@ -240,7 +279,10 @@ try{
        firstLostRelease=frame;
        const observed={operation_id:frame.operation_id,record_id:release.operation_record_id,
         target:peerId,envelope_id:frame.id,public_draws:publicDraws,signed_receiver_video_release:release};
-       lossRecorded=verifyEnvelope(frame,enrollment.server).then(()=>globalThis.mixedFirstReleaseDropped(observed));
+       lossRecorded=verifyEnvelope(frame,enrollment.server).then(()=>{
+        releaseWire.first_verified=true;
+        return globalThis.mixedFirstReleaseDropped(observed);
+       });
        void lossRecorded.catch(error=>failures.push(String(error.message)));
       });
      }
@@ -387,8 +429,9 @@ try{
    const output={audio:true,video:[{stream:prepared.connection.streams.byId('mixed-target-incoming'),canvas:publicCanvas}]};
    if(spec.holdFirstCompletion)output.onReplacementVideo=selection=>{
     check(!publicRelease&&publicDraws===0&&warmed,'one exact publication before first public draw');
+    check(!withholdReleases,'public video stayed private for the whole controlled notice exclusion');
     check(selection.operationId===spec.operationId&&selection.sourceConnectionId===input.source&&selection.targetConnectionId===prepared.connection.id&&selection.targetGeneration===2,'signed early renderer identity');
-    if(spec.dropFirstRelease){
+    if(spec.dropFirstRelease&&!spec.withholdReleases){
      check(firstLostRelease&&firstDeliveredRelease,'a second real release reached the SDK after the first was lost');
      check(firstLostRelease.id!==firstDeliveredRelease.id,'retransmission uses a fresh signed envelope id');
      for(const frame of [firstLostRelease,firstDeliveredRelease])
@@ -401,7 +444,11 @@ try{
     const rendering=prepared.connection.render(output,opts());
     markEarlyRender?.();
     renderer=await rendering;
-    if(spec.holdFirstCompletion){
+    if(spec.withholdReleases){
+     await withheldProof;
+     check(!withholdReleases,'controlled SQL exclusion ended before any allowed delivery');
+     await checkTerminal();
+    }else if(spec.holdFirstCompletion){
      check(audioPlayback.public_held===1&&isolation.renderer,'actual public audio play hold completed exactly once');
      const held=await globalThis.mixedFirstCompletionHeld(opts().timeoutMs);
      check(held.target===prepared.connection.id&&held.record_id===publicRelease?.operation_record_id,'same real Store exclusion receipt');

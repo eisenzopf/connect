@@ -753,12 +753,19 @@ impl NativeQuicBindings {
         &self,
         target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
         source: &MediaSource,
-    ) -> Option<PublishedReceiverVideo> {
-        let cut = self.replacement_cut.load_full()?;
+    ) -> Result<PublishedReceiverVideo, &'static str> {
+        let cut = self
+            .replacement_cut
+            .load_full()
+            .ok_or("candidate-cut-visibility")?;
         if !cut.publication.is_published() {
-            return None;
+            return Err("core-cut-not-published");
         }
-        let routes = self.routes.snapshot().ok()?;
+        let routes = self
+            .routes
+            .snapshot()
+            .map_err(|_| "selected-routes-snapshot")?;
+        let mut refusal = "selected-source-target-route";
         let mut matches = routes
             .selected(Some(&source.connection), &target.transport_id)
             .iter()
@@ -770,12 +777,14 @@ impl NativeQuicBindings {
                     .as_ref()
                     .is_some_and(|owner| Arc::ptr_eq(owner, &cut))
                 {
+                    refusal = "selected-route-original-cut";
                     return None;
                 }
                 let RtpRouteSelection::Receive(edges) = route.selection.as_ref() else {
+                    refusal = "selected-route-receive";
                     return None;
                 };
-                let edge = edges.iter().find(|edge| {
+                let Some(edge) = edges.iter().find(|edge| {
                     let b = &edge.target.binding;
                     edge.target.transport == Transport::WebRtc
                         && edge.source.matches_source(source)
@@ -784,16 +793,35 @@ impl NativeQuicBindings {
                         && b.transport_id == target.transport_id
                         && b.generation == target.stream_generation
                         && b.connection_generation == target.connection_generation
-                })?;
+                }) else {
+                    refusal = "selected-edge-binding";
+                    return None;
+                };
                 let candidate = PublishedReceiverVideo {
                     edge: edge.clone(),
                     epoch: route.lease.epoch.clone(),
                     expires_at: route.lease.expires_at,
                 };
-                candidate.current().then_some(candidate)
+                if candidate.current() {
+                    Some(candidate)
+                } else {
+                    refusal = if !candidate.epoch.live() {
+                        "selected-edge-lifetime"
+                    } else if !candidate.epoch.visible() {
+                        "selected-edge-visibility"
+                    } else if !candidate.epoch.store.current() {
+                        "selected-edge-store-epoch"
+                    } else {
+                        "selected-edge-port-retired"
+                    };
+                    None
+                }
             });
-        let exact = matches.next()?;
-        matches.next().is_none().then_some(exact)
+        match (matches.next(), matches.next()) {
+            (Some(exact), None) => Ok(exact),
+            (Some(_), Some(_)) => Err("ambiguous-selected-edge"),
+            _ => Err(refusal),
+        }
     }
 
     pub(super) fn finish_replacement(&self) {

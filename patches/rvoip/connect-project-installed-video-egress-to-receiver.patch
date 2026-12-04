@@ -1,0 +1,85 @@
+diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch/receiver_video_release.rs
+@@ -201,7 +201,11 @@
+             || !exact_release
+             || binding.negotiated.requested.logical_id.as_str() != self.stream.as_str()
+             || binding.negotiated.requested.medium != Medium::Video
+-            || binding.negotiated.requested.direction != StreamDirection::Receive
++            // The installed port is local to the server. This sink sends
++            // RTP to the target's recvonly transceiver.
++            || binding.negotiated.requested.direction != StreamDirection::Send
++            || !binding.sink_ready
++            || binding.source_ready
+             || binding.generation != self.stream_generation
+             || binding.connection_generation != self.connection_generation
+             || binding.stream_local_id == 0
+@@ -209,6 +213,10 @@
+             return Err(DispatchError::Authority);
+         }
+         let mut stream = crate::v2::native_lifecycle::binding(binding);
++        // This notice describes the original remote receiver's stream.
++        stream["direction"] = json!(crate::v2::native_negotiation::catalog::direction(
++            StreamDirection::Receive
++        ));
+         stream["codec"]["params"]["payload_type"] = json!(self.payload_type);
+         let frame = Envelope::from_value(json!({
+             "v": 2, "type": "connection.ready",
+@@ -273,12 +281,12 @@
+             negotiated: NegotiatedStream {
+                 requested: DesiredStream {
+                     logical_id: StreamId::from_string("public-b"),
+-                    direction: StreamDirection::Receive,
++                    direction: StreamDirection::Send,
+                     medium: Medium::Video,
+                 },
+                 format: MediaFormat::Encoded {
+                     name: "vp8".into(),
+-                    channels: 1,
++                    channels: 0,
+                     clock_rate_hz: 90_000,
+                     fmtp: None,
+                 },
+@@ -311,6 +319,42 @@
+             }
+         });
+         (origin, binding, release)
++    }
++
++    #[test]
++    fn installed_server_send_port_describes_only_the_remote_recvonly_stream() {
++        let (origin, binding, release) = fixture();
++        let origin = Arc::new(origin);
++        let delivered = origin
++            .delivery(&binding, release.clone(), AuthorityLease::holding(()))
++            .unwrap();
++        let (_, frame, _, _) = delivered.into_parts();
++        let stream = &frame.original()["payload"]["streams"][0];
++        assert_eq!(stream["direction"], "recvonly");
++        assert_eq!(stream["codec"]["params"]["channels"], 0);
++        assert_eq!(
++            stream["codec"]["params"]["payload_type"],
++            origin.payload_type
++        );
++        assert_eq!(
++            frame.original()["payload"]["receiver_video_release"],
++            release
++        );
++        for (direction, source_ready, sink_ready) in [
++            (StreamDirection::Receive, false, true),
++            (StreamDirection::Both, false, true),
++            (StreamDirection::Send, true, true),
++            (StreamDirection::Send, false, false),
++        ] {
++            let mut other = binding.clone();
++            other.negotiated.requested.direction = direction;
++            other.source_ready = source_ready;
++            other.sink_ready = sink_ready;
++            assert!(matches!(
++                origin.delivery(&other, release.clone(), AuthorityLease::holding(())),
++                Err(DispatchError::Authority)
++            ));
++        }
+     }
+ 
+     #[test]

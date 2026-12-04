@@ -15,16 +15,22 @@ pub(in crate::canonical_replacement) struct Guard<'a> {
     pub root: &'a Arc<PreparedReplacement>,
     pub started: &'a Arc<StartedReplacement>,
 }
+fn release_refusal(leaf: &'static str) -> Error {
+    tracing::debug!(target:"connect_service::original_replacement_terminal",
+        boundary="receiver-video-release",leaf,"Installed receiver release refused");
+    Error::forbidden()
+}
+
 impl Preparation {
     fn require_published_current(&self, root: &PreparedReplacement) -> Result<()> {
         if !self.required()
             || !self.ready_recorded.load(Ordering::Acquire)
             || !root.handle.is_committed()
         {
-            return Err(Error::forbidden());
+            return Err(release_refusal("commit-and-ready"));
         }
-        let cut = self.cut.get().ok_or_else(Error::forbidden)?;
-        let warm = self.warm.get().ok_or_else(Error::forbidden)?;
+        let cut = self.cut.get().ok_or_else(|| release_refusal("cut"))?;
+        let warm = self.warm.get().ok_or_else(|| release_refusal("warm"))?;
         let scopes = warm.scopes();
         // Successful Core adoption intentionally invalidates the WARM owner.
         // The SAME scope now owns its ordinary Published floor, independent of
@@ -38,10 +44,20 @@ impl Preparation {
             || scopes[0].original_intent() != root.handle.intent()
             || self.ready.get().is_none()
         {
+            tracing::debug!(target:"connect_service::original_replacement_terminal",
+                boundary="receiver-video-release",leaf="published-scope",
+                matching_plan=warm.matches_original_plan(&cut.plan),scope_count=scopes.len(),
+                published=scopes.first().is_some_and(|s|s.is_published()),
+                current=scopes.first().is_some_and(|s|s.is_current()),
+                "Published scope failed its original receiver binding");
             return Err(Error::forbidden());
         }
-        self.require_native_keyframe_submission()?;
-        self.require_final_keyframe_submission()
+        self.require_native_keyframe_submission().inspect_err(|_| {
+            release_refusal("native-keyframe-submission");
+        })?;
+        self.require_final_keyframe_submission().inspect_err(|_| {
+            release_refusal("final-keyframe-submission");
+        })
     }
 
     /// Send the actual installed public receive floor on the original signed
@@ -54,25 +70,31 @@ impl Preparation {
         stop: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
         self.require_published_current(root)?;
-        let owner = self.release_origin.get().ok_or_else(Error::forbidden)?;
-        let physical = owner.physical.upgrade().ok_or_else(Error::forbidden)?;
+        let owner = self
+            .release_origin
+            .get()
+            .ok_or_else(|| release_refusal("signed-ready-origin"))?;
+        let physical = owner
+            .physical
+            .upgrade()
+            .ok_or_else(|| release_refusal("original-physical-peer"))?;
         let release = self
             .receiver_video_boundary(root, true)
-            .ok_or_else(Error::forbidden)?;
-        let warm = self.warm.get().ok_or_else(Error::forbidden)?;
+            .ok_or_else(|| release_refusal("installed-floor"))?;
+        let warm = self.warm.get().ok_or_else(|| release_refusal("warm"))?;
         let scopes = warm.scopes();
         let [scope] = scopes.as_slice() else {
-            return Err(Error::forbidden());
+            return Err(release_refusal("single-public-scope"));
         };
         let selected = adoption
             .published_receiver_video(scope.target(), scope.source())
             .map(Arc::new)
-            .ok_or_else(Error::forbidden)?;
+            .map_err(release_refusal)?;
         let binding = selected.binding().clone();
         let now = tokio::time::Instant::now();
         let remaining = (selected.expires_at() - chrono::Utc::now())
             .to_std()
-            .map_err(|_| Error::forbidden())?;
+            .map_err(|_| release_refusal("selected-lease-expiry"))?;
         let deadline = (now
             + remaining.min(crate::canonical_receiver_video_release::DELIVERY_LIFETIME))
         .min(owner.dispatch.deadline());
@@ -103,6 +125,11 @@ impl Preparation {
                 lease,
                 now,
             )
+            .inspect_err(|error| {
+                tracing::debug!(target:"connect_service::original_replacement_terminal",
+                boundary="receiver-video-release",leaf="signed-physical-delivery",?error,
+                "Original signed receiver release could not be enqueued")
+            })
             .map_err(super::super::readiness::admission::authority_error)
     }
 }

@@ -780,10 +780,11 @@ impl ReplacementAdoption {
         &self,
         target: &rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmTarget,
         source: &rvoip_core::staged_streams::MediaSource,
-    ) -> Option<super::established_native::PublishedReceiverVideo> {
+    ) -> Result<super::established_native::PublishedReceiverVideo, &'static str> {
         self.entry
             .established_quic
-            .as_ref()?
+            .as_ref()
+            .ok_or("candidate-installed-bindings")?
             .published_receiver_video(target, source)
     }
 
