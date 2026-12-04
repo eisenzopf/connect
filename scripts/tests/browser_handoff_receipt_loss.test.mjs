@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {dropFirstHandoffReceipt} from '../lib/browser_handoff_receipt_loss.mjs';
+import {delayOriginalReceiptWrites, dropFirstHandoffReceipt} from '../lib/browser_handoff_receipt_loss.mjs';
 import {canonicalJson} from '../../sdk/typescript/dist/uctp_json.js';
 import {signEnvelope, verifyEnvelope} from '../../sdk/typescript/dist/uctp_signing.js';
 
-test('only the first signed receiver receipt is lost and retries use the same physical socket', async () => {
-    const [server, receiver] = await Promise.all(['server', 'receiver'].map(async keyId => {
+async function signedPeers() {
+    return Promise.all(['server', 'receiver'].map(async keyId => {
         const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
         const common = {algorithm: 'EdDSA', keyId, notBefore: 0, expiresAt: Date.now() / 1000 + 60};
         return {signing: {...common, key: pair.privateKey}, trust: {...common, key: pair.publicKey},
             jwk: await crypto.subtle.exportKey('jwk', pair.privateKey)};
     }));
+}
+
+test('only the first signed receiver receipt is lost and retries use the same physical socket', async () => {
+    const [server, receiver] = await signedPeers();
     class Socket extends EventTarget {
         constructor(url) { super(); this.url = url; }
         sent = [];
@@ -65,4 +69,45 @@ test('only the first signed receiver receipt is lost and retries use the same ph
         release:{floor:{physical_writer_incarnation:'writer'},source_cut_id:'publication',target_connection_id:'target'}};
     assert.equal((await loss.verifyOriginalReceiver(renderer)).track_set_sha256,digest);
     await assert.rejects(loss.verifyOriginalReceiver({...renderer,track:{id:'other-receiver'}}),/actual warmed B track/);
+});
+
+test('ordinary queued SDK writes retain their exact bytes and follow the original socket state on resumption', async t => {
+    const [server, receiver] = await signedPeers();
+    class Socket extends EventTarget {
+        static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+        constructor(url) { super(); this.url = url; }
+        readyState = Socket.OPEN;
+        sent = [];
+        send(data) { if (this.readyState === Socket.OPEN) this.sent.push(data); }
+    }
+    const url = 'wss://localhost/connect';
+    const scope = {operation_id:'move', cid:'conversation', sid:'session', connid:'target'};
+    for (const state of [Socket.OPEN, Socket.CLOSING, Socket.CLOSED]) {
+        await t.test('physical readyState ' + state, async () => {
+            const delay = await delayOriginalReceiptWrites({Socket, url, operationId:scope.operation_id,
+                enrollment:{signing:receiver.signing,server:server.trust},actor:{signing:{jwk:receiver.jwk}},
+                verify:verifyEnvelope, canonical:canonicalJson});
+            const ws = new delay.Socket(url);
+            const other = JSON.stringify({type:'connection.answer',operation_id:'another'});
+            ws.send(other);
+            const binding = {profile:'connect/publication-receipt/1', operation_id:'move', target_connection_id:'target',
+                target_generation:2, effect_id:'effect', publication_id:'cut', owner_incarnation:'writer', track_set_sha256:'0'.repeat(64)};
+            const ts = new Date().toISOString();
+            const notice = await signEnvelope({...scope,ts,id:'notice',type:'handoff.published',payload:{...binding,remaining_ms:5000}},server.signing);
+            ws.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(notice)}));
+            const ack = JSON.stringify(await signEnvelope({...scope,ts,id:'ack',in_reply_to:notice.id,type:'handoff.received',
+                payload:{...binding,status:'received'}},receiver.signing));
+            ws.send(ack);
+            assert.equal(delay.ready(),true);
+            assert.equal((await delay.first()).acknowledgment,'ack');
+            assert.deepEqual(ws.sent,[other]);
+            ws.readyState=state;
+            const proof=await delay.resume();
+            assert.deepEqual(ws.sent,state === Socket.OPEN ? [other,ack] : [other]);
+            assert.equal(proof.socket_state,state);
+            assert.equal(proof.resumed_writes,1);
+            assert.equal(proof.disposition,state === Socket.OPEN ? 'submitted-on-original-wss' : 'discarded-by-closing-or-closed-original-wss');
+            await assert.rejects(delay.resume(),/exactly once/);
+        });
+    }
 });

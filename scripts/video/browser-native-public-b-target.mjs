@@ -25,6 +25,8 @@ const assets=http.createServer(async(req,res)=>{try{assert.equal(req.method,'GET
  else if(url.pathname==='/browser_matrix_rtc_track_boundary.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_track_boundary.mjs');
  else if(url.pathname==='/browser_matrix_rtc_audio_diagnostics.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_audio_diagnostics.mjs');
  else if(url.pathname==='/receipt-loss.mjs')file=path.join(root,'scripts/lib/browser_handoff_receipt_loss.mjs');
+ else if(url.pathname==='/decoder-track.mjs')file=path.join(root,'scripts/lib/browser_handoff_track_hold.mjs');
+ else if(url.pathname==='/decoder-track-worker.mjs')file=path.join(root,'scripts/lib/browser_handoff_track_hold_worker.mjs');
  else if(url.pathname==='/pcm-identity.mjs')file=path.join(root,'scripts/lib/browser_matrix_pcm.mjs');
  else{assert.ok(url.pathname.startsWith('/sdk/'));file=await fs.realpath(path.resolve(sdk,'.'+url.pathname.slice(4)));assert.ok(file.startsWith(sdk+path.sep)&&file.endsWith('.js'));}
  res.writeHead(200,{'Content-Type':'text/javascript'});res.end(await fs.readFile(file));}catch{res.writeHead(404);res.end('unavailable');}});
@@ -61,6 +63,10 @@ try{
   assert.equal(spec.dropReceiverAck,true);assert.equal(value.operation_id,spec.operationId);
   return emit('media-with-receiver-ack-lost',value);
  });
+ await page.exposeFunction('mixedRevokedOutputQuiet',value=>{
+  assert.equal(spec.revokePendingAck,true);assert.equal(value.operation_id,spec.operationId);
+  return emit('revoked-output-quiet',value);
+ });
  await page.exposeFunction('mixedWithheldReleases',async(value,remainingMs)=>{
   assert.equal(spec.withholdReleases,true);assert.equal(value.operation_id,spec.operationId);
   assert.ok(remainingMs>0&&remainingMs<=8000);
@@ -72,7 +78,8 @@ try{
  await page.exposeFunction('mixedRoot',async()=>{const value=await read('original-root',performance.now()+30000);assert.equal(value.operation_id,spec.operationId);const remainingMs=Math.floor(value.expires_at_ms-Date.now());assert.ok(remainingMs>0&&remainingMs<=8000);return {...value,remainingMs};});
  await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{
   const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
-  assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name)));
+  if(spec.failTerminalWrite)firstCompletion.push('terminal-write-media');
+  assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name))||(spec.holdDecoderTrack&&name==='private-decoder-held'));
   assert.equal(value.operation_id,spec.operationId);assert.ok(remainingMs>0&&remainingMs<=8000);
   await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);return ack;
  });
@@ -109,7 +116,7 @@ try{
   const audioPlayback={private_passthrough:0,public_held:0};
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
   const nativeSocket=globalThis.WebSocket;
-  let firstLostRelease,firstDeliveredRelease,lossRecorded,receiptLoss,earlyPublications=0;
+  let firstLostRelease,firstDeliveredRelease,lossRecorded,receiptLoss,queuedReceipts,earlyPublications=0;
   let withholdReleases=Boolean(spec.withholdReleases),withheldProof;
   const releaseWire={sockets:0,matching_endpoint:0,messages:0,ready:0,release:0,operation:0,connection:0,target:0,first_verified:false,notices:[]};
   const {canonicalJson}=await import('/sdk/uctp_json.js');
@@ -128,6 +135,10 @@ try{
     ice:peer.iceConnectionState,gathering:peer.iceGatheringState,connection:peer.connectionState});
   }
   const remaining=()=>{const ms=Math.floor(moveUntil-performance.now());check(ms>0,'original target isolation deadline');return ms;};
+  const decoderHold=spec.holdDecoderTrack?(await import('/decoder-track.mjs')).candidateDecoderHold({
+   track:spec.holdDecoderTrack,operationId:spec.operationId,remaining,target:()=>peerId,
+   checkpoint:value=>globalThis.mixedCheckpoint('private-decoder-held',value,remaining())
+  }):null;
   const pause=()=>new Promise(resolve=>setTimeout(resolve,5));
   async function inboundCounters(){
    check(warmed&&warmed.transceiver.receiver.track===warmed.track,'same warmed B decoder at acknowledgement');
@@ -147,6 +158,10 @@ try{
     for(const event of ['signalingstatechange','iceconnectionstatechange','icegatheringstatechange','connectionstatechange'])
      this.addEventListener(event,()=>rtcEvidence(event));
    }
+  };
+  if(decoderHold)globalThis.RTCPeerConnection.prototype.addTransceiver=function(kind,init){
+   const tx=NativePeer.prototype.addTransceiver.call(this,kind,init);
+   decoderHold.connect(this,kind,tx,init.direction);return tx;
   };
   if(spec.holdHandoffBoundaries)globalThis.RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
     if(!isolation.sdp){
@@ -210,8 +225,9 @@ try{
    check(peer.getTransceivers().filter(other=>other!==t).every(other=>other.direction==='sendrecv'&&other.currentDirection==='sendrecv'&&other.sender.track?.readyState==='live'),'original camera/A and audio duplex remain live');
    check(JSON.stringify(marker.public_video_readiness.binding)===JSON.stringify(phase.binding),'exact native B readiness tuple');warmed=value;frozenPublicMarker=bytes;
    const beforePublicReady=async()=>{
+    const decoderProof=decoderHold?await decoderHold.proof():undefined;
     const privatePreview=spec.holdFirstCompletion?assertPrivatePreview():undefined;
-    await globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count},private_preview:privatePreview},spec.holdFirstCompletion?remaining():options.timeoutMs);
+    await globalThis.mixedCheckpoint('before-public-ready',{operation_id:spec.operationId,record_id:marker.operation_record_id,target:scope.connid,marker,phase,native:{mid:t.mid,track_id:value.track.id,callbacks:value.count},private_preview:privatePreview,decoder_hold:decoderProof},spec.holdFirstCompletion?remaining():options.timeoutMs);
     if(spec.holdFirstCompletion)assertPrivatePreview();
    };
    publicMarkerGate=earlyRenderArmed?earlyRenderArmed.then(beforePublicReady):beforePublicReady();
@@ -239,6 +255,11 @@ try{
    const a=spec.actor,algorithm=a.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
    const key=await crypto.subtle.importKey('jwk',a.signing.jwk,algorithm,false,['sign']),trust=await crypto.subtle.importKey('jwk',a.server.jwk,a.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
    const enrollment={credential:a.credential,identityId:a.identityId,device:a.device,signing:{key,keyId:a.signing.keyId,algorithm:a.signing.algorithm},server:{key:trust,keyId:a.server.keyId,algorithm:a.server.algorithm,notBefore:a.server.notBefore,expiresAt:a.server.expiresAt}};
+   if(decoderHold){
+    const {verifyEnvelope}=await import('/sdk/uctp_signing.js');
+    globalThis.WebSocket=await decoderHold.signingSocket({Socket:nativeSocket,url:new URL(a.url).href,
+     verify:verifyEnvelope,actor:a,enrollment});
+   }
    if(spec.dropFirstRelease){
     const {verifyEnvelope}=await import('/sdk/uctp_signing.js');
     globalThis.WebSocket=class extends nativeSocket{
@@ -307,7 +328,14 @@ try{
      enrollment,actor:a,verify:verifyEnvelope,canonical:canonicalJson,onDropped:value=>globalThis.mixedReceiverAckDropped(value,remaining())});
     globalThis.WebSocket=receiptLoss.Socket;
    }
-   client=await BrowserSdkClient.connect({...(spec.dropReceiverAck?{publicationReceipts:true}:{}),tenantId:'tnt_default',identityId:a.identityId,deviceId:a.device.id,endpoints:{'wss-webrtc':a.url},preferredTransport:'wss-webrtc',allowFallback:false,timeoutMs:8000,attemptTimeoutMs:3000,media:spec.rtcConfiguration,resolveEnrollment:async()=>enrollment});
+   if(spec.revokePendingAck){
+    const {verifyEnvelope}=await import('/sdk/uctp_signing.js');
+    const {delayOriginalReceiptWrites}=await import('/receipt-loss.mjs');
+    queuedReceipts=await delayOriginalReceiptWrites({Socket:nativeSocket,url:new URL(a.url).href,operationId:spec.operationId,
+     enrollment,actor:a,verify:verifyEnvelope,canonical:canonicalJson});
+    globalThis.WebSocket=queuedReceipts.Socket;
+   }
+   client=await BrowserSdkClient.connect({...(spec.dropReceiverAck||spec.revokePendingAck?{publicationReceipts:true}:{}),tenantId:'tnt_default',identityId:a.identityId,deviceId:a.device.id,endpoints:{'wss-webrtc':a.url},preferredTransport:'wss-webrtc',allowFallback:false,timeoutMs:8000,attemptTimeoutMs:3000,media:spec.rtcConfiguration,resolveEnrollment:async()=>enrollment});
    const toneIndex=[440,660,880,1100].indexOf(spec.expectedAudioHz);check(toneIndex>=0&&spec.expectedAudioHz===660&&spec.expectedVideoLuma===115,'declared actual Native programme source3 media identity');
    // Mixed-local competitors include the ACTUAL original Native source0
    // programme at330Hz, not only the shared four-tone matrix bank. This is
@@ -347,7 +375,7 @@ try{
      selectPublicRelease(latest.receiver_video_release,latest.webrtc_public_video_phase,input.source,prepared.connection.id);
     }
    };
-   if(!spec.holdFirstCompletion)await checkTerminal();
+   if(!spec.holdFirstCompletion)await (decoderHold?Promise.race([checkTerminal(),decoderHold.failed]):checkTerminal());
    publicCanvas=document.createElement('canvas');publicCanvas.width=640;publicCanvas.height=360;
    observer=browserMatrixRtcObservation(BrowserRtcConnection,{invalid(...args){if(failures.length<16)failures.push(String(args.at(-1)).slice(0,160));},measurementOrigin(id){return active&&id===peerId?pcmOrigins.get(id)?.started:null;},audio(id,ts,at,samples,clock){if(active&&id===prepared.connection.id){
     check(samples.length===960,'actual20ms PCM');const identity=pcmIdentity(samples,toneIndex,{competitors:[330]});
@@ -457,7 +485,7 @@ try{
       check(canonicalJson(frame.payload.receiver_video_release)===canonicalJson(selection.receiverVideoRelease),'same original release selected from recovered delivery');
      earlyPublications++;
     }
-    if(spec.dropReceiverAck)earlyPublications++;
+    if(spec.dropReceiverAck||spec.revokePendingAck)earlyPublications++;
     selectPublicRelease(selection.receiverVideoRelease,latest?.webrtc_public_video_phase,input.source,prepared.connection.id);
    };
    try{
@@ -485,17 +513,32 @@ try{
        selected_video_marker:spec.expectedVideoLuma,publications:earlyPublications});
       while(!receiptLoss.ready()){remaining();await pause();}
      }
+     if(queuedReceipts){while(!queuedReceipts.ready()){remaining();await pause();}}
+     const heldAck=queuedReceipts?await queuedReceipts.first():undefined;
      const ackRecovery=receiptLoss?{...await receiptLoss.proof(),
       negotiated:await receiptLoss.verifyOriginalReceiver({phase:latest.webrtc_public_video_phase,track:warmed.track,release:publicRelease})}:undefined;
-     await globalThis.mixedCheckpoint('public-rendered-before-terminal',{
+     const projection=await globalThis.mixedCheckpoint('public-rendered-before-terminal',{
       operation_id:spec.operationId,record_id:held.record_id,target:prepared.connection.id,source:input.source,
       operation_wait_pending:!operationSettled,preparation_completion_pending:!preparationSettled,private_preview_was_public:false,
       video_frames:videoFrames-before.frames,audio_samples:audioSamples-before.samples,public_destination:audible,
       first_video_ms:performance.timeOrigin+firstPublicVideoAt,first_audio_ms:performance.timeOrigin+firstAudibleAt,
       signed_receiver_video_release:publicRelease,
+      ...(heldAck?{held_ack:{...heldAck,publications:earlyPublications}}:{}),
       ...(ackRecovery?{receiver_ack_recovery:{...ackRecovery,publications:earlyPublications}}:{}),
       ...(spec.dropFirstRelease?{release_recovery:{dropped_id:firstLostRelease.id,delivered_id:firstDeliveredRelease.id,publications:earlyPublications}}:{}),
      },opts().timeoutMs);
+     if(spec.failTerminalWrite){
+      check(projection.failed_record===held.record_id,'server observed the terminal SQLite error on this original');
+      const beforeFailure={changes:changingVideo,audio:audioSamples};
+      let output;
+      do{remaining();await pause();output=destinationAudio();}
+      while(!output||changingVideo<beforeFailure.changes+2||audioSamples<beforeFailure.audio+2880);
+      check(!operationSettled&&!preparationSettled,'signed original is pending throughout the terminal write failure');
+      check(failures.length===0,'source continuity during the failed terminal write: '+failures.join(';'));
+      await globalThis.mixedCheckpoint('terminal-write-media',{operation_id:spec.operationId,record_id:held.record_id,
+       target:prepared.connection.id,source:input.source,changing_video_frames:changingVideo-beforeFailure.changes,
+       decoded_audio_samples:audioSamples-beforeFailure.audio,source_hz:output.source_hz,video_identity_luma:spec.expectedVideoLuma},remaining());
+     }
      await checkTerminal();
     }
    }finally{if(proveAudibleDestination){
@@ -512,14 +555,22 @@ try{
    const report={signed_receiver_video_release:latest.receiver_video_release,...(publicRelease?{receiver_release:{source_cut_id:publicRelease.source_cut_id,original_frame:publicRelease.original_frame,floor:publicRelease.floor,first_displayed_rtp:firstDisplayedRtp,last_displayed_rtp:lastDisplayedRtp}}:{}),...(spec.holdHandoffBoundaries?{isolation}:{}),operation_id:spec.operationId,target:prepared.connection.id,source:input.source,activated:latest.webrtc_public_video_phase,same_warmed_element:true,native_mid:warmed.transceiver.mid,decoded_callbacks:callbacks,public_draws:publicDraws,video_frames:videoFrames,changing_video_frames:changingVideo,audio_samples:audioSamples,audio_identity_hz:spec.expectedAudioHz,audio_source_identity_profile:'connect/decoded-tone-recognition/2',audio_sample_measurement:pcmLedger.report(),audio_min_explained_energy_fraction:minAudioExplainedEnergy,video_identity_luma:spec.expectedVideoLuma};
    const renderedAck=await globalThis.mixedCheckpoint('public-rendered',report,opts().timeoutMs);
    if(spec.holdFirstCompletion){
+    let resumed;
+    if(queuedReceipts){
+     check(Number.isFinite(renderedAck.revocation_committed_ms),'ordinary target revocation committed before releasing queued writes');
+     resumed=await queuedReceipts.resume();
+    }
     while(!(physicalClosure&&capture.closed&&renderer.diagnostics.closed&&peer.connectionState==='closed')){remaining();await pause();}
     check(Number.isFinite(renderedAck.revocation_started_ms)&&physicalClosure.connectionId===prepared.connection.id&&physicalClosure.at>=renderedAck.revocation_started_ms,'same actual Firefox physical closure follows the exact credential revocation');
     const before={draws:publicDraws,frames:videoFrames,samples:audioSamples};
     await globalThis.mixedCheckpoint('exact-revocation',{
      operation_id:spec.operationId,record_id:publicRelease.operation_record_id,target:prepared.connection.id,
      rtc_state:peer.connectionState,capture_closed:capture.closed,renderer_closed:renderer.diagnostics.closed,
+     ...(resumed?{receipt:resumed,output_at_close:before}:{}),
     },opts().timeoutMs);
     check(publicDraws===before.draws&&videoFrames===before.frames&&audioSamples===before.samples,'revoked physical owner emits no public output while disjoint Session advances');
+    if(queuedReceipts)await globalThis.mixedRevokedOutputQuiet({operation_id:spec.operationId,record_id:publicRelease.operation_record_id,
+     target:prepared.connection.id,before,after:{draws:publicDraws,frames:videoFrames,samples:audioSamples}});
     revocationVerified=true;
    }
    if(spec.returnEndpoint) {
@@ -556,7 +607,7 @@ try{
    return {passed:true,...report};
   }catch(error){primary=error;await retainPcm('failure');throw error;}
   finally{
-   if(spec.dropFirstRelease||spec.dropReceiverAck)globalThis.WebSocket=nativeSocket;
+   if(spec.dropFirstRelease||spec.dropReceiverAck||spec.revokePendingAck)globalThis.WebSocket=nativeSocket;
    if(timer)clearInterval(timer);
    try{capture?.close();}catch(e){failures.push(String(e.message));}
    try{renderer?.close();}catch(e){failures.push(String(e.message));}
@@ -579,6 +630,7 @@ try{
    if(oscillator){try{oscillator.stop();oscillator.disconnect();}catch(e){failures.push(String(e.message));}}
    if(audio){try{await audio.close();}catch(e){failures.push(String(e.message));}}
    if(client){try{await client.close({timeoutMs:8000});}catch(e){failures.push(String(e.message));}}
+   if(decoderHold){decoderHold.close();globalThis.WebSocket=nativeSocket;}
    BrowserClient.prototype.requestReplacementContinuation=continuation;BrowserRtcConnection.beginReplacement=begin;globalThis.RTCPeerConnection=NativePeer;HTMLVideoElement.prototype.requestVideoFrameCallback=nativeFrame;CanvasRenderingContext2D.prototype.drawImage=nativeDraw;
    decoded.clear();warmed=undefined;latest=undefined;frozenPublicMarker=undefined;publicMarkerGate=undefined;previousTexture=undefined;if(measurement){measurement.width=0;measurement.height=0;}if(publicCanvas){publicCanvas.width=0;publicCanvas.height=0;}if(!primary)check(peer?.connectionState==='closed'&&failures.length===0,'same native target closed after all local owners');
   }

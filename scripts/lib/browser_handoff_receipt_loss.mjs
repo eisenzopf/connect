@@ -108,3 +108,76 @@ export async function dropFirstHandoffReceipt({Socket, url, operationId, enrollm
         observed: () => ({publication_count: notices.size, receipt_count: receipts.length,
             offered_profiles:offeredProfiles, selected_profiles:selectedProfiles, saw_ready:!!signedReady, saw_answer:!!signedAnswer})};
 }
+
+// Scope a delayed outbound write to one real SDK socket. Closing that socket
+// discards queued writes; the fixture never transfers a receipt to another peer.
+export async function delayOriginalReceiptWrites({Socket, url, operationId, enrollment, actor, verify, canonical}) {
+    const publicJwk = {...actor.signing.jwk, key_ops: ['verify']};
+    delete publicJwk.d;
+    const key = await crypto.subtle.importKey('jwk', publicJwk, enrollment.signing.key.algorithm, false, ['verify']);
+    const trust = {...enrollment.server, ...enrollment.signing, key};
+    const notices = new Map();
+    const queued = [];
+    let originalSocket;
+    let firstProof;
+    let released = false;
+    const check = (ok, message) => { if (!ok) throw Error(message); };
+    class QueuedSocket extends Socket {
+        constructor(...args) {
+            super(...args);
+            if (this.url !== url) return;
+            this.addEventListener('message', event => {
+                if (typeof event.data !== 'string') return;
+                const frame = JSON.parse(event.data);
+                if (frame.type !== 'handoff.published' || frame.operation_id !== operationId) return;
+                check(!originalSocket || originalSocket === this, 'publication moved between physical sockets');
+                originalSocket = this;
+                check(!notices.has(frame.id) && notices.size < 6, 'expected a fresh bounded publication');
+                notices.set(frame.id, {frame, at: performance.now()});
+            });
+        }
+        send(data) {
+            if (this.url !== url || typeof data !== 'string') return super.send(data);
+            const frame = JSON.parse(data);
+            if (released || frame.type !== 'handoff.received' || frame.operation_id !== operationId) return super.send(data);
+            const notice = notices.get(frame.in_reply_to);
+            check(this === originalSocket && this.readyState === Socket.OPEN && notice, 'expected receipt for the live original target');
+            check(queued.length < 6, 'expected at most six delayed receiver writes');
+            queued.push(() => super.send(data));
+            if (!firstProof) {
+                firstProof = (async () => {
+                    await verify(notice.frame, enrollment.server);
+                    await verify(frame, trust);
+                    const {remaining_ms, ...binding} = notice.frame.payload;
+                    check(remaining_ms > 0 && remaining_ms <= 5000, 'publication lifetime is bounded');
+                    check(canonical(frame.payload) === canonical({...binding, status:'received'}), 'original receipt binding differs');
+                    check(binding.profile === 'connect/publication-receipt/1' && binding.target_connection_id === frame.connid &&
+                        binding.operation_id === operationId && binding.target_generation === 2, 'unexpected publication target');
+                    for (const field of ['cid','sid','connid','operation_id']) {
+                        check(typeof frame[field] === 'string' && frame[field] === notice.frame[field], 'unexpected receipt scope ' + field);
+                    }
+                    return {notice:notice.frame.id, acknowledgment:frame.id, binding, remaining_ms};
+                })();
+                firstProof.catch(() => {}); // awaited at the in-flight checkpoint
+            }
+        }
+    }
+    return {
+        Socket: QueuedSocket,
+        ready: () => !!firstProof,
+        first: () => firstProof,
+        resume: async () => {
+            check(!released && firstProof && queued.length, 'resume the queued SDK writes exactly once');
+            released = true;
+            const state = originalSocket.readyState;
+            const writes = queued.splice(0);
+            for (const complete of writes) complete();
+            const proof = await firstProof;
+            const ageMs = performance.now() - notices.get(proof.notice).at;
+            check(ageMs < proof.remaining_ms, 'ordinary revocation must win before original receipt expiry');
+            check([Socket.OPEN, Socket.CLOSING, Socket.CLOSED].includes(state), 'unknown original socket state');
+            return {...proof, resumed_writes:writes.length, socket_state:state, age_ms:ageMs,
+                disposition:state === Socket.OPEN ? 'submitted-on-original-wss' : 'discarded-by-closing-or-closed-original-wss'};
+        },
+    };
+}

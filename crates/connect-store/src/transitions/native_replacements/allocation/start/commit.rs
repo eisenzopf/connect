@@ -1583,7 +1583,18 @@ impl Store {
             "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
             params![p.record, result.to_string()],
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_error| {
+            #[cfg(feature = "test-support")]
+            if let rusqlite::Error::SqliteFailure(code, _) = &_error {
+                tracing::debug!(
+                    target: "connect_store::replacement_terminal_sql",
+                    operation_record = p.record.as_str(),
+                    sqlite_extended_code = code.extended_code,
+                    "Original replacement completion UPDATE failed"
+                );
+            }
+            Error::storage()
+        })?;
         tx.execute("INSERT INTO native_replacement_lifetimes(operation_record_id,credential_id,key_id,device_id,endpoint_id,participant_id,membership_epoch,generation,resources_json,source_expires_at,attempt_runtime,attempt_id,effect_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![p.record,descriptor["credential_id"].as_str().ok_or_else(invalid)?,descriptor["key_id"].as_str().ok_or_else(invalid)?,target.device_id,target.connection.endpoint_id,target.connection.participant_id,target.connection.membership_epoch,target.connection.generation,p.facts.resources,p.facts.source_expires_at,p.runtime,p.attempt,p.effect]).map_err(|_| Error::storage())?;
         tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation,retired) VALUES(?1,?2,?3,?4,?5)",params![p.record,target.connection.connection_id,p.runtime,target.connection.generation,stopped]).map_err(|_| Error::storage())?;
         if !stopped {

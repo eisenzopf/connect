@@ -344,6 +344,21 @@ impl crate::Service {
         root.public_video.release_origin.get().and_then(|owner|owner.dispatch.receipt())
             .map(|receipt|receipt.snapshot()).ok_or_else(Error::forbidden)
     }
+    /// Read the same negotiated receipt after the prepared root or socket leaves.
+    /// The observer retains only the dispatch origin, never the installed media
+    /// authority, publication reservation, or the original deadline.
+    pub fn canonical_publication_receipt_observer_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<Box<dyn Fn() -> serde_json::Value + Send + Sync>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let root = runtime.public_video_probe_root(operation_id)?;
+        let origin = root.public_video.release_origin.get().ok_or_else(Error::forbidden)?.dispatch.clone();
+        origin.receipt().ok_or_else(Error::forbidden)?;
+        Ok(Box::new(move || {
+            origin.receipt().expect("original receipt is write-once").snapshot()
+        }))
+    }
     /// Same probe plus an optional FIRST-capture pause holding actual signed
     /// Readers. Replays cannot release that handler's publication predicate.
     pub fn arm_canonical_public_video_reader_release_probe_for_test(
