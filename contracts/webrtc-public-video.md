@@ -46,7 +46,15 @@ descriptor and `receiver_video_release`. Its envelope names the original scoped
 operation and the target Connection. The release binds the final old ordinal,
 new keyframe ordinal, physical writer incarnation, primary SSRC and first public
 RTP timestamp. The installed selected route remains current through delivery.
-The warmed renderer applies the floor on its original track. The original
+The physical peer reserves delivery capacity before it accepts public readiness.
+It can send the same immutable release in up to six freshly signed envelopes at
+0, 100, 300, 700, 1500 and 3100 ms from publication. A delayed writer skips
+missed retry times. Delivery ends within five seconds or earlier if the
+original operation, selected route, credential or physical peer loses authority.
+The peer holds at most 16 pending reservations and publications. Each retry
+describes the original switch and uses its original receiver, stream and floor.
+The warmed renderer applies the floor once on its original track. This v1
+profile sends no receiver-to-server publication receipt. The original
 `completed` / `activated` response records the same release and settles the
 operation separately. Both ordinary and opt-in bridge handoffs use this final
 release. Only opt-in bridge warmup exposes

@@ -1,8 +1,10 @@
 // Controlled original native APIs + real constructor/signaling/readiness/render.
 // No browser/Core/F/wire qualification is claimed by these component controls.
-import {test} from 'node:test';
+import {mock,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserRtcConnection} from '../typescript/dist/browser_sdk_webrtc.js';
+import {BrowserClient} from '../typescript/dist/browser_client.js';
+import {fixture as signedControl} from './fixtures/browser_control_peer.mjs';
 import {WebRtcReceiveReservationIntentOwner} from '../typescript/dist/browser_webrtc_receive_reservation.js';
 import {BrowserWebRtcPublicVideoLifecycle} from '../typescript/dist/browser_webrtc_public_video_lifecycle.js';
 import {BrowserDeadline} from '../typescript/dist/browser_deadline.js';
@@ -29,13 +31,14 @@ async function scenario(run,options={}){
     let now=10,revision=0,phaseName,committed=false,privateFrames=1,privateBFrames=0,publicFrames=0,statusState,
         phaseChange=options.phaseChange,publicCalls=0,privateCalls=0,statusCalls=0,wholeQueries=0,receiverQueries=0,blockedStats;
     const requests=[],canvasDraws=[];
-    const selectedBinding={...binding,physical_writer_incarnation:'a'.repeat(32)};
+    const selectedBinding={...binding,physical_writer_incarnation:options.physicalWriter??'a'.repeat(32)};
     const bridgeSeen=deferred(),keyframesPolled=deferred(),keyframeReads=[];let bridgeFeeding=false,bridgeMarker,bridgeCalls=0;
     let keyframes=options.noPreCutKeyframes?undefined:[12000];
     const bridgeSnapshot=()=>({opt_in:{...WEBRTC_BRIDGE_OPT_IN},feeding:bridgeFeeding?{profile:WEBRTC_BRIDGE_OPT_IN.profile,phase:'feeding',reservation_id:intent.reservation_id,operation_record_id:root.recordId,operation_id:root.operationId,target_connection_id:root.targetConnectionId,target_generation:2,binding:{...selectedBinding},bridge_readiness:{nonce:'bridge-nonce',expires_at:Math.floor(Date.now()/1000)+5,decoder_startup:'fresh-b-receiver-precut-keyframe'}}:null,decoded_ready:bridgeMarker??null});
     // Immutable original Store challenge, never renewed on a metadata read.
     const bridgeExpiry=Math.floor(Date.now()/1000)+5;
     const witness=profile=>({profile,operation_record_id:'record',operation_id:'move',reservation_id:'reservation',source_connection_id:'old',target_connection_id:'target',stream_id:'public-b',stream_generation:1,connection_generation:1,target_generation:2,source_cut_id:'cut',original_frame:{realm:'b'.repeat(32),ordinal:'8',last_old_ordinal:'7'},floor:{carrier:'webrtc-rtp',physical_writer_incarnation:selectedBinding.physical_writer_incarnation,primary_ssrc:44,first_public_rtp_timestamp:options.releaseTimestamp??(options.bridge?21000:15000)}});
+    const publicationPayload=()=>({streams:[{strm_id:'public-b',kind:'video',codec:{name:'vp8',params:{sample_rate:90000,channels:1,payload_type:96}},direction:'recvonly',stream_local_id:3}],receiver_video_release:witness('connect-receiver-video-release-v1')});
     class Track{constructor(kind,index){this.kind=kind;this.id=`original-${index}`;this.readyState='live';this.stops=0;}stop(){this.stops++;this.readyState='ended';}}
     class Stream{constructor(tracks){this.tracks=tracks;}getTracks(){return this.tracks;}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}}
     const receiverReport=()=>new Map([
@@ -95,7 +98,11 @@ async function scenario(run,options={}){
         ...(state==='completed'&&!options.missingRelease?{receiver_video_release:options.releaseChange?options.releaseChange(witness('connect-receiver-video-release-v1')):witness('connect-receiver-video-release-v1')}:{ }),
         ...(state==='completed'?{result:options.resultChange?.(receipt())??receipt()}:{}),
     },{cid:'room',sid:'session',connid:connection,operation_id:'move'});};
-    const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){eventListeners.add(fn);if(options.queuedPublication&&phaseName==='negotiated-never-fed')fn(envelope('connection.ready',{receiver_video_release:witness('connect-receiver-video-release-v1')},{cid:'room',sid:'session',connid:'target',operation_id:'move'}));return()=>eventListeners.delete(fn);},
+    const client={closed:false,controlTransport:'websocket',deviceId:'device',onClose(fn){closeListeners.add(fn);return()=>closeListeners.delete(fn);},onEvent(fn){
+            eventListeners.add(fn);
+            if(options.queuedPublication&&phaseName==='negotiated-never-fed')fn(envelope('connection.ready',{receiver_video_release:witness('connect-receiver-video-release-v1')},{cid:'room',sid:'session',connid:'target',operation_id:'move'}));
+            return()=>eventListeners.delete(fn);
+        },
         async requestReplacementContinuation(type,body,sentScope){requests.push({type,body:structuredClone(body),scope:structuredClone(sentScope)});
             if(type==='operation.get'){statusCalls++;if(bridgeFeeding&&!bridgeMarker){keyframesPolled.resolve();for(const read of keyframeReads.splice(0))read.resolve();}if(phaseName==='decoded-ready')decodedObserved.resolve();return[record('old',committed?'completed':statusState??'preparing')];}
             assert.equal(type,'connection.offer');const marker=body.replacement_preparation;
@@ -117,11 +124,15 @@ async function scenario(run,options={}){
             return[record('target','preparing')];
         },
     };
+    // The signed cases use the same BrowserClient for release delivery, replacement
+    // ownership and idle queueing. Only the offer/status replies use the controlled fixture.
+    const control=options.publicationClient??client;
+    const continuation=options.publicationClient&&mock.method(control,'requestReplacementContinuation',client.requestReplacementContinuation);
     let begun,workError;
     for(const[name,value]of Object.entries(values)){saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,writable:true,value});}
     try{
         const owner=new WebRtcReceiveReservationIntentOwner(scope),selected=owner.observe(intent,root),reservation={owner,intent:selected};
-        begun=BrowserRtcConnection.beginReplacement(client,{conversationId:'room',sessionId:'session',connectionId:'target',operationId:'move',audio:'audio',video:'camera-a',receiveVideo:'public-b'},'participant',{},root,{timeoutMs:1000,signal:originalAbort.signal},reservation);
+        begun=BrowserRtcConnection.beginReplacement(control,{conversationId:'room',sessionId:'session',connectionId:'target',operationId:'move',audio:'audio',video:'camera-a',receiveVideo:'public-b'},'participant',{},root,{timeoutMs:1000,signal:originalAbort.signal},reservation);
         const wait=promise=>Promise.race([promise,begun.completed.then(()=>{throw Error('completed before requested fixture stage');})]);
         const frame=element=>{if(element.firstPlayPending){element.firstPlayPending=false;element.firstPlay.resolve();}now++;const callbacks=[...element.callbacks.values()];element.callbacks.clear();assert(callbacks.length>0);element.presented++;for(const callback of callbacks)callback(now,{width:640,height:360,mediaTime:element.presented/30,presentedFrames:element.presented,presentationTime:now,rtpTimestamp:9000+element.presented*3000});};
         await run({begun,client,reservation,peers,elements,contexts,worklets,requests,canvasDraws,wait,frame,
@@ -131,8 +142,9 @@ async function scenario(run,options={}){
             keyframesPolled:()=>wait(keyframesPolled.promise),setKeyframes(value){keyframes=value;const read=deferred();keyframeReads.push(read);return read.promise;},
             bridgeSeen:()=>wait(bridgeSeen.promise),privateSeen:()=>wait(privateSeen.promise),publicAttempt:()=>wait(publicAttempt.promise),publicCaptured:()=>wait(publicCaptured.promise),decodedObserved:()=>wait(decodedObserved.promise),receiverStarted:()=>wait(receiverStarted.promise),
             releasePublicReply(){heldPublicReply.resolve();},
+            publicationPayload,
             publish(change=value=>value,scopeChange={}){
-                const payload=change({streams:[{strm_id:'public-b',kind:'video',codec:{name:'vp8',params:{sample_rate:90000,channels:1,payload_type:96}},direction:'recvonly',stream_local_id:3}],receiver_video_release:witness('connect-receiver-video-release-v1')});
+                const payload=change(publicationPayload());
                 const frame=envelope('connection.ready',payload,{cid:'room',sid:'session',connid:'target',operation_id:'move',...scopeChange});
                 for(const listener of [...eventListeners])listener(frame);
                 return payload;
@@ -147,6 +159,7 @@ async function scenario(run,options={}){
     }catch(error){workError=error;}finally{
         blockedStats?.resolve(receiverReport());heldPublicReply.resolve();
         if(begun){await begun.owner.shutdown();await begun.completed.catch(()=>{});}
+        continuation?.mock.restore();
         const closed=peers.every(peer=>peer.connectionState==='closed'&&peer.closes===1&&peer.transceivers.every(tx=>tx.receiver.track.stops===1));
         const decoderClean=elements.every(element=>element.srcObject===null&&element.callbacks.size===0)&&contexts.every(context=>context.closes===1)&&worklets.every(node=>node.port.closed);
         const listenersGone=closeListeners.size===0&&eventListeners.size===0,workersGone=workers.every(worker=>worker.terminated);
@@ -526,6 +539,117 @@ test('signed original physical publication renders the same B while the FIRST pu
     renderer.close();await renderer.retirement;
 },{holdPublicReply:true}));
 
+function emitRelease(peer,payload,scopeChange={}){
+    const release=payload.receiver_video_release;
+    return peer.socket().emit('connection.ready',payload,undefined,{cid:root.conversationId,sid:root.sessionId,connid:release.target_connection_id,operation_id:release.operation_id,...scopeChange});
+}
+
+for(const retireBeforeRelease of [false,true]){
+    const outcome=retireBeforeRelease?'refuses the delayed original after receiver retirement':'keeps one renderer across repeated notices for the live original';
+    test(`WebRTC receiver ignores a sibling's signed connection.ready and ${outcome}`,()=>signedControl(async peer=>{
+        const signed=await BrowserClient.open({...peer.options,device:{...peer.options.device,id:root.deviceId}});
+        try{
+            await scenario(async f=>{
+                await f.privateInput();await f.privateSeen();
+                const picture=await f.publicInput();await f.publicCaptured();
+                const selected=[];
+                const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas},onReplacementVideo(value){selected.push(value);}},{timeoutMs:500});
+                void rendering.catch(()=>{});
+                const deliver=async payload=>{
+                    const release=payload.receiver_video_release;
+                    const received=deferred();
+                    const stop=signed.onEvent(frame=>{
+                        if(frame.type==='connection.ready'&&frame.operation_id===release.operation_id)received.resolve(frame);
+                    });
+                    const timer=setTimeout(()=>received.reject(Error('signed release did not reach the verified event dispatcher')),500);
+                    try{
+                        await emitRelease(peer,payload);
+                        const frame=await received.promise;
+                        assert.ok(Object.isFrozen(frame.payload.receiver_video_release.floor));
+                    }finally{clearTimeout(timer);stop();}
+                };
+                // A previous handoff on this same logical target has its own reservation and cut.
+                const sibling=f.publicationPayload();
+                Object.assign(sibling.receiver_video_release,{operation_id:'prior-move',operation_record_id:'prior-record',reservation_id:'prior-reservation',source_cut_id:'prior-cut'});
+                await deliver(sibling);
+                await tick();
+                if(picture.callbacks.size)f.frame(picture);
+                await tick();
+                assert.deepEqual(selected,[]);
+                assert.deepEqual(f.canvasDraws,[]);
+                if(retireBeforeRelease){
+                    const refused=assert.rejects(rendering);
+                    f.begun.owner.close();
+                    await refused;
+                    await deliver(f.publicationPayload());
+                    assert.deepEqual(selected,[]);
+                    assert.equal(picture.srcObject,null);
+                    assert.equal(picture.callbacks.size,0);
+                    assert.deepEqual(f.canvasDraws,[]);
+                }else{
+                    await deliver(f.publicationPayload());
+                    await f.renderFrame(rendering,picture);
+                    const renderer=await rendering;
+                    assert.deepEqual(selected.map(value=>value.operationId),[root.operationId]);
+                    assert.deepEqual(f.canvasDraws,[picture]);
+                    // A new signed connection.ready envelope repeats the same release witness.
+                    await deliver(f.publicationPayload());
+                    await assert.rejects(f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500}),{code:'conflict'});
+                    assert.equal(picture.callbacks.size,1);
+                    f.frame(picture);
+                    assert.deepEqual(f.canvasDraws,[picture,picture]);
+                    assert.deepEqual(selected.map(value=>value.operationId),[root.operationId]);
+                    assert.equal(f.counts().publicCalls,1);
+                    f.commit();f.releasePublicReply();await f.begun.completed;
+                    renderer.close();await renderer.retirement;
+                }
+            },{holdPublicReply:true,publicationClient:signed});
+        }finally{await signed.shutdown();}
+    }));
+}
+
+test('idle signed release queue coalesces only the original notice already accepted by the renderer',()=>signedControl(async peer=>{
+    const signed=await BrowserClient.open({...peer.options,device:{...peer.options.device,id:root.deviceId}});
+    try{
+        await scenario(async f=>{
+            await f.privateInput();await f.privateSeen();
+            const picture=await f.publicInput();await f.publicCaptured();
+            const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
+            void rendering.catch(()=>{});
+            const first=await emitRelease(peer,f.publicationPayload());
+            await signed.createConversation('active-release-barrier');
+            await f.renderFrame(rendering,picture);
+            const renderer=await rendering;
+            assert.deepEqual(f.canvasDraws,[picture]);
+            f.commit();f.releasePublicReply();await f.begun.completed;
+            renderer.close();await renderer.retirement;
+            await f.begun.owner.shutdown();
+
+            const repeated=await emitRelease(peer,f.publicationPayload());
+            assert.notEqual(repeated.id,first.id);
+            const changedFloor=f.publicationPayload();
+            changedFloor.receiver_video_release.floor.first_public_rtp_timestamp+=3000;
+            const changed=await emitRelease(peer,changedFloor);
+            const scoped=await emitRelease(peer,f.publicationPayload(),{sid:'another-session'});
+            const next=f.publicationPayload();
+            Object.assign(next.receiver_video_release,{operation_id:'next-move',operation_record_id:'next-record',reservation_id:'next-reservation',source_cut_id:'next-cut'});
+            const unseen=await emitRelease(peer,next);
+            // A later signed reply on the same ordered control channel proves all four
+            // unsolicited events finished verification before installing a new listener.
+            await signed.createConversation('idle-queue-barrier');
+            const queued=[];
+            const stop=signed.onEvent(frame=>queued.push(frame.id));
+            stop();
+            assert.deepEqual(queued,[changed.id,scoped.id,unseen.id]);
+            assert.equal(signed.closed,false);
+            // Even a previously coalesced envelope ID still falls under replay protection.
+            peer.socket().text(canonicalJson(repeated));
+            await assert.rejects(signed.createConversation('replayed-release-barrier'),{code:'protocol'});
+            assert.equal(signed.closed,true);
+        },{holdPublicReply:true,publicationClient:signed});
+    }finally{await signed.shutdown();}
+}));
+
 test('published public B survives original terminal read expiry and closes on original physical control retirement',()=>scenario(async f=>{
     await f.privateInput();await f.privateSeen();const picture=await f.publicInput();await f.publicCaptured();
     const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas}},{timeoutMs:500});
@@ -572,6 +696,59 @@ test('duplicate physical release is immutable and a changed signed floor retires
     assert.equal(picture.srcObject,null);assert.equal(f.counts().publicCalls,1);
 },{holdPublicReply:true}));
 
+
+test('a release accepted before physical retirement cannot select a fresh signed client’s receiver', {timeout:5000}, ()=>signedControl(async peer=>{
+    const options={...peer.options,device:{...peer.options.device,id:root.deviceId}};
+    const original=await BrowserClient.open(options);
+    const originalSocket=peer.socket();
+    let originalFloor;
+    try{
+        await scenario(async f=>{
+            await f.privateInput();await f.privateSeen();
+            const picture=await f.publicInput();await f.publicCaptured();
+            const selections=[];
+            const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas},onReplacementVideo:value=>selections.push(value)},{timeoutMs:500});
+            originalFloor=(await emitRelease(peer,f.publicationPayload())).payload;
+            await original.createConversation('original-release-observed');
+            await f.renderFrame(rendering,picture);
+            const renderer=await rendering;
+            assert.equal(selections.length,1);
+            assert.equal(canonicalJson(selections[0].receiverVideoRelease),canonicalJson(originalFloor.receiver_video_release));
+            assert.deepEqual(f.canvasDraws,[picture]);
+            f.commit();f.releasePublicReply();await f.begun.completed;
+            originalSocket.close();
+            await renderer.retirement;
+            assert.equal(original.closed,true);
+            assert.equal(picture.srcObject,null);
+            assert.equal(picture.callbacks.size,0);
+        },{holdPublicReply:true,publicationClient:original});
+    }finally{await original.shutdown();}
+
+    // Reconnect the same enrolled identity and keep every logical operation/track ID.
+    // A new physical writer is the only difference in the signed publication payload.
+    const fresh=await BrowserClient.open(options);
+    try{
+        assert.notEqual(peer.socket(),originalSocket);
+        assert.equal(peer.sockets.length,2);
+        await scenario(async f=>{
+            await f.privateInput();await f.privateSeen();
+            const picture=await f.publicInput();await f.publicCaptured();
+            const expected=f.publicationPayload();
+            assert.notEqual(expected.receiver_video_release.floor.physical_writer_incarnation,
+                originalFloor.receiver_video_release.floor.physical_writer_incarnation);
+            const selections=[];
+            const rendering=f.begun.owner.render({audio:false,video:{'public-b':f.canvas},onReplacementVideo:value=>selections.push(value)},{timeoutMs:500});
+            const refused=assert.rejects(rendering,{code:'protocol',message:'Original receiver release changed'});
+            await emitRelease(peer,originalFloor);
+            await refused;
+            assert.deepEqual(selections,[]);
+            assert.deepEqual(f.canvasDraws,[]);
+            assert.equal(picture.srcObject,null);
+            assert.equal(picture.callbacks.size,0);
+            assert.equal(f.counts().publicCalls,1);
+        },{holdPublicReply:true,publicationClient:fresh,physicalWriter:'c'.repeat(32)});
+    }finally{await fresh.shutdown();}
+}));
 
 test('a queued premature signed publication retires the listener even during its original registration',()=>scenario(async f=>{
     await assert.rejects(f.begun.completed);assert.equal(f.counts().publicCalls,0);assert.equal(f.canvasDraws.length,0);

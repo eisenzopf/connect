@@ -4,9 +4,40 @@ import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
 import { WebTransportControl, WebSocketControl, } from "./browser_control_transport.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
-import { canonicalJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
+import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
 import { signEnvelope, validateSigningIdentity, verifyEnvelope, } from "./uctp_signing.js";
 import { encodeEnvelope, envelope, EnvelopeReader, identifier, } from "./uctp_wire.js";
+// Keep late retries of a release already accepted by its renderer out of an
+// idle event queue. Unobserved notices, changed floors and live listeners
+// still follow the normal signed event path.
+const acceptedVideoReleases = new WeakMap();
+function releaseContent(frame) {
+    const { id, ts, signature, ...publication } = frame;
+    return canonicalWireJson(publication);
+}
+/** @internal Called synchronously by the original renderer after validating the signed scope and floor. */
+export function rememberAcceptedVideoRelease(client, frame) {
+    if (typeof frame.operation_id !== "string")
+        return;
+    let recent = acceptedVideoReleases.get(client);
+    if (!recent) {
+        recent = new Map();
+        acceptedVideoReleases.set(client, recent);
+    }
+    const now = performance.now();
+    for (const [id, item] of recent)
+        if (item.until <= now)
+            recent.delete(id);
+    if (recent.has(frame.operation_id))
+        return;
+    const content = releaseContent(frame);
+    // Oversize or evicted records retain ordinary event queue semantics.
+    if (content.length > 8192)
+        return;
+    if (recent.size === 16)
+        recent.delete(recent.keys().next().value);
+    recent.set(frame.operation_id, { content, until: now + 5000 });
+}
 // This closes only the new RTC readiness marker at the existing original-offer
 // boundary. The owning replacement still pins the signed Root, original offer,
 // phase, challenge and native lease; validation here creates none of them.
@@ -413,6 +444,12 @@ export class BrowserClient {
                         callback(frame);
                 }
                 else {
+                    if (frame.type === "connection.ready" && frame.in_reply_to === undefined &&
+                        frame.payload.receiver_video_release !== undefined && typeof frame.operation_id === "string") {
+                        const accepted = acceptedVideoReleases.get(this)?.get(frame.operation_id);
+                        if (accepted && performance.now() < accepted.until && releaseContent(frame) === accepted.content)
+                            continue;
+                    }
                     const size = encodeEnvelope(frame).length;
                     if (this.events.length >= 256 ||
                         this.eventBytes + size > 1048576)
@@ -744,6 +781,7 @@ export class BrowserClient {
         this.pending.clear();
         this.abandonedReplies.clear();
         mediaOwners.delete(this);
+        acceptedVideoReleases.delete(this);
         this.events = [];
         this.eventBytes = 0;
         this.listeners.clear();

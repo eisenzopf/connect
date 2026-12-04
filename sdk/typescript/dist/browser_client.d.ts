@@ -2,6 +2,8 @@ import { ConnectError } from "./errors.js";
 import { type JsonObject } from "./uctp_json.js";
 import { type ServerTrust, type SigningIdentity } from "./uctp_signing.js";
 import { type Envelope, type Scope } from "./uctp_wire.js";
+/** @internal Called synchronously by the original renderer after validating the signed scope and floor. */
+export declare function rememberAcceptedVideoRelease(client: BrowserClient, frame: Envelope): void;
 export interface BrowserClientOptions {
     /** Explicit physical control transport; WebTransport is the default. No mutation is retried on transport loss. */
     transport?: "webtransport" | "websocket";

@@ -73,8 +73,9 @@ impl Preparation {
         let remaining = (selected.expires_at() - chrono::Utc::now())
             .to_std()
             .map_err(|_| Error::forbidden())?;
-        let deadline =
-            now + remaining.min(owner.dispatch.deadline().saturating_duration_since(now));
+        let deadline = (now
+            + remaining.min(crate::canonical_receiver_video_release::DELIVERY_LIFETIME))
+        .min(owner.dispatch.deadline());
         let writer = scope.target().physical_writer_incarnation;
         let warm = Arc::downgrade(warm);
         let physical_stop = physical.lifetime.clone();
@@ -93,17 +94,15 @@ impl Preparation {
                                 && current.is_published() && current.is_current())
                 })
         });
-        let delivery = owner
-            .dispatch
-            .delivery(
-                &binding,
-                serde_json::to_value(release).map_err(|_| Error::storage())?,
-                lease,
-            )
-            .map_err(super::super::readiness::admission::authority_error)?;
         owner
             .reservation
-            .publish(delivery)
+            .publish(
+                owner.dispatch.clone(),
+                binding,
+                serde_json::to_value(release).map_err(|_| Error::storage())?,
+                lease,
+                now,
+            )
             .map_err(super::super::readiness::admission::authority_error)
     }
 }

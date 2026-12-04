@@ -44,6 +44,11 @@ try{
  }
  context=await browser.newContext();const page=await context.newPage();
  await page.exposeFunction('mixedReady',()=>emit('browser-ready',{operation_id:spec.operationId}));
+ await page.exposeFunction('mixedFirstReleaseDropped',async value=>{
+  assert.equal(spec.dropFirstRelease,true);
+  assert.equal(value.operation_id,spec.operationId);
+  await emit('first-release-dropped',value);
+ });
  await page.exposeFunction('mixedRoot',async()=>{const value=await read('original-root',performance.now()+30000);assert.equal(value.operation_id,spec.operationId);const remainingMs=Math.floor(value.expires_at_ms-Date.now());assert.ok(remainingMs>0&&remainingMs<=8000);return {...value,remainingMs};});
  await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{
   const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
@@ -83,6 +88,9 @@ try{
   const isolation={}, negotiations=[];
   const audioPlayback={private_passthrough:0,public_held:0};
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
+  const nativeSocket=globalThis.WebSocket;
+  let firstLostRelease,firstDeliveredRelease,lossRecorded,earlyPublications=0;
+  const {canonicalJson}=await import('/sdk/uctp_json.js');
   let markEarlyRender,assertPrivatePreview,physicalClosure,revocationVerified=false;
   const earlyRenderArmed=spec.holdFirstCompletion?new Promise(resolve=>{markEarlyRender=resolve;}):null;
   function selectPublicRelease(release,phase,source,target){
@@ -209,6 +217,35 @@ try{
    const a=spec.actor,algorithm=a.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
    const key=await crypto.subtle.importKey('jwk',a.signing.jwk,algorithm,false,['sign']),trust=await crypto.subtle.importKey('jwk',a.server.jwk,a.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
    const enrollment={credential:a.credential,identityId:a.identityId,device:a.device,signing:{key,keyId:a.signing.keyId,algorithm:a.signing.algorithm},server:{key:trust,keyId:a.server.keyId,algorithm:a.server.algorithm,notBefore:a.server.notBefore,expiresAt:a.server.expiresAt}};
+   if(spec.dropFirstRelease){
+    const {verifyEnvelope}=await import('/sdk/uctp_signing.js');
+    globalThis.WebSocket=class extends nativeSocket{
+     constructor(...args){
+      super(...args);
+      if(this.url!==new URL(a.url).href)return;
+      this.addEventListener('message',event=>{
+       if(typeof event.data!=='string')return;
+       const frame=JSON.parse(event.data);
+       const release=frame.payload?.receiver_video_release;
+       if(frame.type!=='connection.ready'||frame.operation_id!==spec.operationId||
+          frame.connid!==peerId||release?.target_connection_id!==peerId||
+          release?.profile!=='connect-receiver-video-release-v1')return;
+       if(firstLostRelease){
+        firstDeliveredRelease??=frame;
+        return;
+       }
+       // Prevent exactly the first real server event from entering the SDK.
+       // All subsequent events use the socket's normal listener and signature checks.
+       event.stopImmediatePropagation();
+       firstLostRelease=frame;
+       const observed={operation_id:frame.operation_id,record_id:release.operation_record_id,
+        target:peerId,envelope_id:frame.id,public_draws:publicDraws,signed_receiver_video_release:release};
+       lossRecorded=verifyEnvelope(frame,enrollment.server).then(()=>globalThis.mixedFirstReleaseDropped(observed));
+       void lossRecorded.catch(error=>failures.push(String(error.message)));
+      });
+     }
+    };
+   }
    client=await BrowserSdkClient.connect({tenantId:'tnt_default',identityId:a.identityId,deviceId:a.device.id,endpoints:{'wss-webrtc':a.url},preferredTransport:'wss-webrtc',allowFallback:false,timeoutMs:8000,attemptTimeoutMs:3000,media:spec.rtcConfiguration,resolveEnrollment:async()=>enrollment});
    const toneIndex=[440,660,880,1100].indexOf(spec.expectedAudioHz);check(toneIndex>=0&&spec.expectedAudioHz===660&&spec.expectedVideoLuma===115,'declared actual Native programme source3 media identity');
    // Mixed-local competitors include the ACTUAL original Native source0
@@ -351,6 +388,13 @@ try{
    if(spec.holdFirstCompletion)output.onReplacementVideo=selection=>{
     check(!publicRelease&&publicDraws===0&&warmed,'one exact publication before first public draw');
     check(selection.operationId===spec.operationId&&selection.sourceConnectionId===input.source&&selection.targetConnectionId===prepared.connection.id&&selection.targetGeneration===2,'signed early renderer identity');
+    if(spec.dropFirstRelease){
+     check(firstLostRelease&&firstDeliveredRelease,'a second real release reached the SDK after the first was lost');
+     check(firstLostRelease.id!==firstDeliveredRelease.id,'retransmission uses a fresh signed envelope id');
+     for(const frame of [firstLostRelease,firstDeliveredRelease])
+      check(canonicalJson(frame.payload.receiver_video_release)===canonicalJson(selection.receiverVideoRelease),'same original release selected from recovered delivery');
+     earlyPublications++;
+    }
     selectPublicRelease(selection.receiverVideoRelease,latest?.webrtc_public_video_phase,input.source,prepared.connection.id);
    };
    try{
@@ -367,12 +411,14 @@ try{
      while(!audible||videoFrames<before.frames+5||audioSamples<before.samples+4800);
      check(!operationSettled&&!preparationSettled,'neither first original signed completion settled while Store projection was withheld');
      check(failures.length===0,'no private/foreign media reached the actual public renderer: '+failures.join(';'));
+     if(spec.dropFirstRelease)await lossRecorded;
      await globalThis.mixedCheckpoint('public-rendered-before-terminal',{
       operation_id:spec.operationId,record_id:held.record_id,target:prepared.connection.id,source:input.source,
       operation_wait_pending:!operationSettled,preparation_completion_pending:!preparationSettled,private_preview_was_public:false,
       video_frames:videoFrames-before.frames,audio_samples:audioSamples-before.samples,public_destination:audible,
       first_video_ms:performance.timeOrigin+firstPublicVideoAt,first_audio_ms:performance.timeOrigin+firstAudibleAt,
       signed_receiver_video_release:publicRelease,
+      ...(spec.dropFirstRelease?{release_recovery:{dropped_id:firstLostRelease.id,delivered_id:firstDeliveredRelease.id,publications:earlyPublications}}:{}),
      },opts().timeoutMs);
      await checkTerminal();
     }
@@ -434,6 +480,7 @@ try{
    return {passed:true,...report};
   }catch(error){primary=error;await retainPcm('failure');throw error;}
   finally{
+   if(spec.dropFirstRelease)globalThis.WebSocket=nativeSocket;
    if(timer)clearInterval(timer);
    try{capture?.close();}catch(e){failures.push(String(e.message));}
    try{renderer?.close();}catch(e){failures.push(String(e.message));}

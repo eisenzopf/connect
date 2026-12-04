@@ -1,5 +1,5 @@
 import { bridgeClosed, bridgeCanonical, parseWebRtcBridgeOptIn, type WebRtcBridgeOptIn, type WebRtcBridgeReadyMarker } from "./browser_webrtc_public_video_bridge.js";
-import { BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserClient, rememberAcceptedVideoRelease, type RequestOptions } from "./browser_client.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import {
     replacementFrame,
@@ -322,6 +322,7 @@ export class BrowserWebRtcReplacement {
                 const value = originalStatusSnapshot(frame.payload);
                 this.originalPublications.add(value);
                 observe(value);
+                rememberAcceptedVideoRelease(this.client, frame);
             } catch (error) { fail(error); }
         });
     }

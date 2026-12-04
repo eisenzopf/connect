@@ -573,11 +573,18 @@ async fn actual_firefox_public_av_advances_before_first_original_completed_and_a
     mixed_public_target("firefox", false, Boundary::FirstCompletion).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "actual Firefox original signed release loss under terminal SQL exclusion"]
+async fn co_r046_lost_first_release_recovers_public_av_before_terminal_sql() {
+    mixed_public_target("firefox", false, Boundary::LostFirstRelease).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
     Ordinary,
     UnpublishedSeal,
     FirstCompletion,
+    LostFirstRelease,
 }
 
 fn wall_millis() -> f64 {
@@ -608,7 +615,8 @@ fn require_first_completion_unwritten(db: &rusqlite::Connection, record: &str, c
 }
 
 async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) {
-    let hold_first_completion = boundary == Boundary::FirstCompletion;
+    let drop_first_release = boundary == Boundary::LostFirstRelease;
+    let hold_first_completion = drop_first_release || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -764,7 +772,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
         let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion;
-        let spec=json!({"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let spec=json!({"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -917,6 +925,17 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 let released_at_ms = wall_millis();
                 release.release();
                 timeout_at(cutoff, release.left()).await.expect("same signed target release left its pre-enqueue observation boundary");
+                let dropped = if drop_first_release {
+                    let proof = read_browser_file(&directory,"first-release-dropped",runner.as_mut().unwrap(),cutoff).await;
+                    assert_eq!(proof["operation_id"], MIXED);
+                    assert_eq!(proof["record_id"], record.as_str());
+                    assert_eq!(proof["target"], candidate);
+                    assert_eq!(proof["public_draws"], 0);
+                    assert!(proof["envelope_id"].as_str().is_some_and(|s| !s.is_empty()));
+                    require_first_completion_unwritten(&sql, record.as_str(), &candidate);
+                    eprintln!("CO-R046 dropped first verified connection.ready before SDK delivery under terminal SQL exclusion");
+                    Some(proof)
+                } else { None };
                 let rendered = read_browser_file(&directory,"public-rendered-before-terminal",runner.as_mut().unwrap(),cutoff).await;
                 assert_eq!(rendered["target"],candidate);
                 assert_eq!(rendered["record_id"],record.as_str());
@@ -927,6 +946,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert!(rendered["video_frames"].as_u64().unwrap()>=5);
                 assert!(rendered["audio_samples"].as_u64().unwrap()>=4800);
                 assert_eq!(rendered["public_destination"]["source_hz"], 660);
+                if let Some(dropped) = dropped {
+                    assert_eq!(dropped["signed_receiver_video_release"], rendered["signed_receiver_video_release"]);
+                    assert_eq!(dropped["envelope_id"], rendered["release_recovery"]["dropped_id"]);
+                    assert!(rendered["release_recovery"]["delivered_id"].as_str().is_some_and(|s| !s.is_empty()));
+                    assert_ne!(dropped["envelope_id"], rendered["release_recovery"]["delivered_id"], "retransmission has a fresh signed envelope identity");
+                    assert_eq!(rendered["release_recovery"]["publications"], 1);
+                    eprintln!("CO-R046 recovered original signed release under terminal SQL exclusion: {} changing-source video frames, {} decoded audio samples, {} Hz",rendered["video_frames"],rendered["audio_samples"],rendered["public_destination"]["source_hz"]);
+                }
                 let (old_video, old_audio) = {
                     let old = progress[0].lock().unwrap();
                     (old.last_video.unwrap(), old.last_audio.unwrap())
@@ -1000,6 +1027,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         let actual=f.server.store.execute_operation_action(&auth,OperationAction::Get{operation_id:MIXED.into()}).unwrap();assert_eq!(actual.state,OperationState::Completed);
         assert_eq!(actual.record_id,record.as_str());let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();
+        if drop_first_release {
+            let counts: (i64,i64,i64,i64) = db.query_row(
+                "SELECT count(*),sum(e.attempt),sum(e.state='confirmed'),(SELECT count(*) FROM native_replacement_public_video_phases v
+                    WHERE v.operation_record_id=?1 AND v.phase='activated')
+                 FROM operation_effects e WHERE e.operation_record_id=?1 AND e.provider='native-replacement-commit'",
+                [record.as_str()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(counts, (1,1,1,1), "one original physical commit effect, one attempt, one confirmation and one Activated phase after lost release");
+        }
         drop(db);
         let mut stored_phase:Value=serde_json::from_str(&activated).unwrap();
         // The transaction stores the release under the phase. OperationUpdated

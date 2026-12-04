@@ -8,7 +8,7 @@ import {
     type BrowserControlTransport,
 } from "./browser_control_transport.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
-import { canonicalJson, jsonObject, parseCanonicalJson, type JsonObject } from "./uctp_json.js";
+import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson, type JsonObject } from "./uctp_json.js";
 import {
     signEnvelope,
     validateSigningIdentity,
@@ -25,6 +25,31 @@ import {
     type Scope,
 } from "./uctp_wire.js";
 
+// Keep late retries of a release already accepted by its renderer out of an
+// idle event queue. Unobserved notices, changed floors and live listeners
+// still follow the normal signed event path.
+const acceptedVideoReleases = new WeakMap<BrowserClient, Map<string, { content: string; until: number }>>();
+function releaseContent(frame: Envelope): string {
+    const { id, ts, signature, ...publication } = frame;
+    return canonicalWireJson(publication);
+}
+/** @internal Called synchronously by the original renderer after validating the signed scope and floor. */
+export function rememberAcceptedVideoRelease(client: BrowserClient, frame: Envelope): void {
+    if (typeof frame.operation_id !== "string") return;
+    let recent = acceptedVideoReleases.get(client);
+    if (!recent) {
+        recent = new Map();
+        acceptedVideoReleases.set(client, recent);
+    }
+    const now = performance.now();
+    for (const [id, item] of recent) if (item.until <= now) recent.delete(id);
+    if (recent.has(frame.operation_id)) return;
+    const content = releaseContent(frame);
+    // Oversize or evicted records retain ordinary event queue semantics.
+    if (content.length > 8192) return;
+    if (recent.size === 16) recent.delete(recent.keys().next().value!);
+    recent.set(frame.operation_id, { content, until: now + 5000 });
+}
 export interface BrowserClientOptions {
     /** Explicit physical control transport; WebTransport is the default. No mutation is retried on transport loss. */
     transport?: "webtransport" | "websocket";
@@ -546,6 +571,11 @@ export class BrowserClient {
                 } else if (this.listeners.size) {
                     for (const callback of this.listeners) callback(frame);
                 } else {
+                    if (frame.type === "connection.ready" && frame.in_reply_to === undefined &&
+                        frame.payload.receiver_video_release !== undefined && typeof frame.operation_id === "string") {
+                        const accepted = acceptedVideoReleases.get(this)?.get(frame.operation_id);
+                        if (accepted && performance.now() < accepted.until && releaseContent(frame) === accepted.content) continue;
+                    }
                     const size = encodeEnvelope(frame).length;
                     if (
                         this.events.length >= 256 ||
@@ -1018,6 +1048,7 @@ export class BrowserClient {
         this.pending.clear();
         this.abandonedReplies.clear();
         mediaOwners.delete(this);
+        acceptedVideoReleases.delete(this);
         this.events = [];
         this.eventBytes = 0;
         this.listeners.clear();

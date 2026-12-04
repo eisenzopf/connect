@@ -491,6 +491,7 @@
           "scope": "Native/telephone movement records exact retained/admitted/retired topology alongside actual target and original source. Physical media still requires current route custody."
         },
         "x-webrtc-public-video-original-phases": {
+          "physical-release": "After Core publishes, the signed target WSS peer can receive fresh connection.ready envelopes for the same installed receiver_video_release while the terminal SQL write is pending. Delivery reuses the original scope and floor, with at most six attempts over five seconds subject to current authority. The v1 notice has no return receipt. HTTP operation.get exposes the durable release when the original completes.",
           "operation.get": {
             "fields": {
               "webrtc_video_receive_reservation": {
@@ -539,7 +540,7 @@
             "schema": {
               "$ref": "#/components/schemas/WebRtcReceiverVideoRelease"
             },
-            "scope": "The same original coordinate appears separately only with durable Completed and actual Activated publication."
+            "scope": "The HTTP operation returns the original coordinate with durable Completed and actual Activated publication. The target can receive that same coordinate earlier on its signed WebSocket."
           },
           "feeding": "Same original negotiated B tuple and one server challenge. Absolute expiry is selected once at first Feeding commit, at most five seconds and no later than original/current source expiry. Replays retain it.",
           "ready": {
