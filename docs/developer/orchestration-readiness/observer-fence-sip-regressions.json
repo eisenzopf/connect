@@ -379,5 +379,457 @@
       }
     ],
     "interpretation": "The supplemental SIP invitation passed. After the phone role fix, all three local role cycles restored two-way audio on promotion to speaker. All three subsequently failed on the native return when a private candidate received non-silent audio. The same assertion failed on an older build. The captured evidence does not identify the sender of that audio. The complete SIP return check remains open."
+  },
+  "private_native_return": {
+    "policy": "The signed native candidate can receive an authorized copy of the replaced SIP receiver's selected audio during preparation. It inherits the participant's role at the switch. The private candidate has no public microphone before that switch.",
+    "previous_result": "Historical runs tested for silence and did not identify the speaker. Their failures are retained above.",
+    "method": "On the negotiated PCMU streams the retained native, SIP phone and candidate send distinct 2 kHz, 1 kHz and 250 Hz markers. Each receiver decodes and tests the three sources independently, including mixtures. The test withholds signed decoder readiness while it measures the established and prepared routes. It then checks the signed operation, allowed media in both directions, the end of the old SIP leg, old-route removal and replay.",
+    "runs": [
+      {
+        "source": "e6d398701d1901865450c49221fc7f0dcdd94455",
+        "source_tree": "5b144c44f348578aae61212c231334b83b946330",
+        "host": "Mac Studio",
+        "macos": "26.6.2",
+        "architecture": "arm64",
+        "binary_sha256": "05e65b7730929d96cebbc2c089490eba68a07e30559d9fa58935c5331fc3d675",
+        "build_trace_sha256": "b5af2513f4a74dd192f89383e0115bd4cebf22ca216ca50d9d10d68f0ed53bf5",
+        "cargo_lock_sha256": "3d86d51f2f365d59c7d4c2a27544f9cb77030d064e415ee3f133b7ddbdd0af89",
+        "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+        "features": {
+          "rvoip_core": [
+            "default",
+            "identity",
+            "media",
+            "opus",
+            "rtp",
+            "sip",
+            "test-support",
+            "uctp",
+            "vcon"
+          ],
+          "connect_client": [
+            "test-support"
+          ],
+          "connect_store": [
+            "test-support"
+          ],
+          "connect_service": [
+            "test-support"
+          ],
+          "connect_server": [
+            "cli",
+            "default"
+          ],
+          "gate6_canonical_runtime": [
+            "cli",
+            "default"
+          ]
+        },
+        "trials": [
+          {
+            "label": "source-discrimination",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::return_native::private_return_markers_separate_selection_and_unpublished_sources",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 0.0,
+            "output_sha256": "169cbd8bf0c55f22d7de0b9877013815122c6e68a326d004ea74ce7f501de52f",
+            "pre_ready": [],
+            "restored_sip": {},
+            "signed_return_observed": false
+          },
+          {
+            "label": "observer-1",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "failed",
+            "passed": 0,
+            "failed": 1,
+            "test_seconds": 40.72,
+            "output_sha256": "c53e0420d8ec65d1c03dd1952342137b3f648e7e0fb3ab40b541b28144acb1eb",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 17,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 28,
+              "native-to-sip": 100
+            },
+            "signed_return_observed": false,
+            "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9"
+          },
+          {
+            "label": "observer-2",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "failed",
+            "passed": 0,
+            "failed": 1,
+            "test_seconds": 42.92,
+            "output_sha256": "530c41a4e472007613e05a6dfb96b5e3a086ee7dab8a76a53a63111093e9ac9e",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 17,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 30,
+              "native-to-sip": 87
+            },
+            "signed_return_observed": false,
+            "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9"
+          },
+          {
+            "label": "observer-3",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "failed",
+            "passed": 0,
+            "failed": 1,
+            "test_seconds": 48.37,
+            "output_sha256": "d43eaa1ac6c5ce58369d50afb3325fb23c4346680338b78a472666fa96a8ca0e",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 17,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 27,
+              "native-to-sip": 72
+            },
+            "signed_return_observed": false,
+            "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9"
+          },
+          {
+            "label": "speaker",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial",
+            "outcome": "failed",
+            "passed": 0,
+            "failed": 1,
+            "test_seconds": 28.63,
+            "output_sha256": "99eb623a6a944996c1020a4cf9c2dde9daa755476f7e325f64066344c0d1134d",
+            "pre_ready": [
+              {
+                "observer": false,
+                "phone_to_native": 17,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 17,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {},
+            "signed_return_observed": false,
+            "first_assertion": "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9"
+          }
+        ]
+      },
+      {
+        "source": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+        "source_tree": "cc8d45488defc86e2992f83ef9185945763edc46",
+        "host": "Mac Studio",
+        "macos": "26.6.2",
+        "architecture": "arm64",
+        "binary_sha256": "12d7dc796939d434b003531037a262954feff32f1760a070d87bef5dea945718",
+        "build_trace_sha256": "479d7beca75f65e2e845b31052bc7448e97ba7b774334c5a226cae51911859bd",
+        "cargo_lock_sha256": "3d86d51f2f365d59c7d4c2a27544f9cb77030d064e415ee3f133b7ddbdd0af89",
+        "source_lock_sha256": "efc9caef0342d1f64bc511c0b56a86ff6756b5272b6c985d2984cd1e7e4f35dd",
+        "features": {
+          "rvoip_core": [
+            "default",
+            "identity",
+            "media",
+            "opus",
+            "rtp",
+            "sip",
+            "test-support",
+            "uctp",
+            "vcon"
+          ],
+          "connect_client": [
+            "test-support"
+          ],
+          "connect_store": [
+            "test-support"
+          ],
+          "connect_service": [
+            "test-support"
+          ],
+          "connect_server": [
+            "cli",
+            "default"
+          ],
+          "gate6_canonical_runtime": [
+            "cli",
+            "default"
+          ]
+        },
+        "trials": [
+          {
+            "label": "source-discrimination",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::return_native::private_return_markers_separate_selection_and_unpublished_sources",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 0.0,
+            "output_sha256": "169cbd8bf0c55f22d7de0b9877013815122c6e68a326d004ea74ce7f501de52f",
+            "pre_ready": [],
+            "restored_sip": {},
+            "signed_return_observed": false
+          },
+          {
+            "label": "observer-1",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 55.82,
+            "output_sha256": "47cea278ba91f4e03a3dc21cd61243a0d7d40a35dbc2145021f81ab9afb5c30e",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 16,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 28,
+              "native-to-sip": 86
+            },
+            "signed_return_observed": true
+          },
+          {
+            "label": "observer-2",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 44.59,
+            "output_sha256": "8dc4e299b068217bac5a93b22e7b1c6b2b5dec117131eabb2691cfb216f4daee",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 16,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 30,
+              "native-to-sip": 100
+            },
+            "signed_return_observed": true
+          },
+          {
+            "label": "observer-3",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 57.21,
+            "output_sha256": "c4f2b4efc5fcec06b88de5b58b435e6028257435da7137fa381e87b1be41d321",
+            "pre_ready": [
+              {
+                "observer": true,
+                "phone_to_native": 0,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 16,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {
+              "sip-to-native": 28,
+              "native-to-sip": 100
+            },
+            "signed_return_observed": true
+          },
+          {
+            "label": "speaker",
+            "selector": "canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial",
+            "outcome": "pass",
+            "passed": 1,
+            "failed": 0,
+            "test_seconds": 23.12,
+            "output_sha256": "d913e3ae7234f82c24120cc00b5aa722e66caa368a4d7d35c6aa286a7b7b5171",
+            "pre_ready": [
+              {
+                "observer": false,
+                "phone_to_native": 17,
+                "retained_to_phone": 17,
+                "retained_to_candidate": 16,
+                "candidate_to_established": 0,
+                "phone_to_candidate": 0
+              }
+            ],
+            "restored_sip": {},
+            "signed_return_observed": true
+          }
+        ]
+      }
+    ],
+    "store_root_cause": {
+      "source": "e6d398701d1901865450c49221fc7f0dcdd94455",
+      "schema": 135,
+      "scenario": "SIP speaker returns to native",
+      "old_live_row": {
+        "state": "retired",
+        "generation": 3
+      },
+      "telephone_lifetime": {
+        "generation": 2,
+        "retired": true
+      },
+      "intended_native_generation": 3,
+      "old_schema_accepts_generation": false,
+      "observed_operation": {
+        "revision": 15,
+        "state": "preparing"
+      },
+      "captured_effects": 7,
+      "observer_activation_trace": {
+        "attempts": 202,
+        "admitted_transaction_aborts_reported": 191,
+        "authority_busy": 11,
+        "result": "storage-unavailable"
+      },
+      "trace_sha256": "0100daf27cb521b1fb3a1f95d5c5963c69752ce680f317ed71a03137d05b0dfa",
+      "confound": "The trace counters are from a separate Observer trial. The snapshot is from the speaker trial on the same binary."
+    },
+    "trigger_comparison": {
+      "snapshot_sha256": "7865d9596ada8d8b5698db39cd2c505693409bee09a9941b3e99c0f37133d455",
+      "scope": "Exact generation trigger only, in memory, using unmodified snapshot rows. Runtime writer, other triggers and media qualification belong to the normal Store and live tests.",
+      "prior_schema": "invalid connection lineage generation",
+      "repaired_schema": "accepted",
+      "unrelated_candidate": "invalid connection lineage generation",
+      "connection_generation": 3,
+      "recorded_sip_generation": 2,
+      "confirmed_native_generation": 3
+    },
+    "repaired_finalization_trace": {
+      "source": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+      "selector": "canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial",
+      "passed": 1,
+      "log_sha256": "3b8c4de6c1e367e805cb737f894cfe94c661c1c2b25a66f25f53b453f673c1be",
+      "counts": [
+        {
+          "phase": "capture",
+          "calls": 1,
+          "authority_busy": 0,
+          "storage_unavailable": 0,
+          "permanent_refusal": 0,
+          "result": "ok"
+        },
+        {
+          "phase": "activation",
+          "calls": 2,
+          "authority_busy": 1,
+          "storage_unavailable": 0,
+          "permanent_refusal": 0,
+          "result": "ok"
+        }
+      ]
+    },
+    "correction": "Schema 136 allows a native successor to use the retired phone's actual generation when its recorded lifetime and the already-confirmed switch both name that exact successor. Ordinary connection lineage still uses its original check. The service records the original switch once.",
+    "database_compatibility": "The existing pre-alpha file Store opens an exact schema version. The serial Mac checks used freshly initialized databases. Upgrading an existing file in place was outside this qualification.",
+    "store_regressions": {
+      "selectors": [
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::control_chain::commit_control_wait_releases_old_read_before_sql_and_returns_one_fenced_cut",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::control_chain::resources_and_phase_control_admissions_preserve_original_custody_on_reader_contention",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_programme_final_scene_coexists_with_staged_successor_and_rejects_revocation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_asserted_get_recovery",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_due_get_recovery",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_first_and_readmitted_cut",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_public_cancel",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::record_fence::original_sip_record_fences_worker_recovery",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::telephone_cold_planning_recovers_from_actual_sql_busy_without_starting_a_second_attempt",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::final_admission::telephone_commit_preparation_and_same_attempt_readmission_keep_no_idle_writer_and_never_renew",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::fixture_phase_retry_preserves_original_cutoff_and_reserves_once_after_actual_reader_drains",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::pending_telephone_cut_outlives_only_the_preparation_expiry_and_only_after_exact_confirmation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::return_lineage::retired_phone_requires_the_exact_captured_return",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::return_lineage::unrecorded_successor_cannot_reuse_a_retired_phone_lifetime",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::established_sip_audience_captured_revision_never_rebinds_call_or_rewrites_later_state",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::established_sip_audience_requires_complete_current_nonduplicated_scene",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::established_sip_audience_uses_current_route_without_retired_native_credentials",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::established_sip_captured_origin_keeps_route_authority_separate_and_owns_no_idle_reader",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::established_sip_captured_origin_refuses_foreign_dialog_and_retired_generation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_captured_audience_records_its_generation_and_establishes_current_typed_context",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_fresh_packet_pair_grants_only_its_current_registered_native_connection",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_plan_cannot_activate_the_phone_or_give_private_audio_to_the_retained_remote",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_private_dtmf_does_not_require_offer_subscribe_or_codec_permissions",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_private_dtmf_pairs_use_only_the_exact_registered_consultant",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_private_dtmf_rechecks_independent_current_named_signal_permissions",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_private_grants_cannot_be_borrowed_by_a_public_sibling_of_the_consultant",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_read_owns_only_typed_private_edges_and_releases_all_idle_readers",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_read_refuses_incomplete_duplicated_and_borrowed_private_sets",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ceilings",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_rechecks_on_write",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::private_primary::sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained::retained_established_sip_return_completion_does_not_confuse_withdrawn_receive_right_with_departure",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained::retained_established_sip_return_completion_keeps_original_call_and_replays_once",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained::retained_established_sip_return_completion_uses_phone_identity_and_current_route_recipient_ceiling",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::audience::retained::retained_established_sip_scene_records_its_own_revision_and_current_private_lifetime",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::established_signal_pair_holds_one_bounded_interval_and_refuses_fresh_read_after_route_revocation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::established_signal_pair_rejects_same_participant_native_connection",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::established_signal_pair_requires_opposite_native_direction_and_both_recipient_ceilings",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::established_signal_rechecks_actual_call_route_device_and_membership_lifetime",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::established_signal_requires_independent_named_directions_without_codec_or_media_permission",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outcome_survives",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_failed_reservation_rolls_back_and_retries_original_schedule_only",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_freezes_actual_committed_generation_without_initial_or_native_surrogate",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and_never_replays",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrowed_native_facts",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::gateways::established_gateway_dtmf_snapshot_digest_includes_recipient_only_reservation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_directions_are_independent_and_known_output_survives_route_revocation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_original_input_replay_rechecks_route_ceiling_without_recapturing_audience",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_owns_logical_member_and_real_call_without_borrowing_retired_credentials",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_single_current_interval_blocks_revocation_without_queued_readers",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_snapshot_detects_recipient_reservation_and_sql_origin_kind_is_immutable",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::established_received_dtmf_successor_preserves_reserved_unknown_and_never_replays_input",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::refresh::dtmf_refresh_native_source_and_native_recipient_use_applied_epoch_without_changing_lineage",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::signal::received::refresh::dtmf_refresh_received_queued_recipient_keeps_original_epoch_and_fresh_input_uses_current_view",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::established_sip_snapshot_io_drains_but_queued_epoch_never_reauthorizes",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::established_sip_snapshot_route_revocation_refuses_without_reborrowing_retired_source",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::established_sip_unary_and_pair_delivery_do_not_reenter_sql",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::installed_replacement_sip_packets_survive_held_control_until_exact_cleanup",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_route",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::snapshots::staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_commit_consumes_planning_read_and_keeps_only_original_short_cut_writer",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_commit_records_actual_capture_before_projection_and_established_read_ignores_old_credentials",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_commit_requires_confirmed_private_readiness_and_never_begins_twice",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_commit_uncertainty_late_known_result_and_projection_rollback_never_reexecute",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_established_cleanup_requires_exact_absence_preserves_retained_and_is_idempotent",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_established_pair_requires_independent_named_subscribe_and_both_recipient_ceilings",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_muted_activation_keeps_existing_route_revisions",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_role_read_requires_complete_current_native_and_phone_sources_without_surrogate",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_role_read_retains_one_complete_interval_behind_queued_route_revocation",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_route_publication_refuses_revoked_authority_and_retires_only_the_pending_original",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_route_publication_retries_original_projection_after_final_acknowledgment_fails",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_source_native_replacement_uses_independent_current_origin_and_generation_three",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_stream_pair_reuses_complete_original_interval_behind_a_queued_route_writer",
+        "connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit::telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permissions"
+      ],
+      "passed": 74,
+      "output_sha256": "097200da581ba564f9d263891df5142ff591bdddf15b79c812d3844033f95185"
+    },
+    "finding": "The SIP-to-native return passed on the Mac in three Observer trials and two speaker trials. Before the switch, the incumbent phone and the prepared native device both heard the selected retained speaker. The candidate's microphone stayed private. After the switch the Observer could listen, the speaker could publish, and replay returned the original result without redialing. Source-marked audio exposed an independent Store error in the earlier run. Retirement advanced the SIP connection row from 2 to 3 before the Store recorded the generation-3 native successor. Schema 136 recognizes the generation-2 SIP lifetime and the matching confirmed switch. The final traced speaker return recorded its activation in two Store calls, including one transient authority retry and zero storage failures. All 74 focused Store tests passed."
   }
 }

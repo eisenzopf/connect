@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 74,
+  "revision": 75,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9516,6 +9516,114 @@
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
             "observed": "After promotion the receiver decoded 27 sip-to-native markers and 75 native-to-sip markers. The later private native candidate received a non-silent RTP payload. The assertion records neither the sender nor the decoded source marker.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-series-source-discrimination",
+            "outcome": "pass",
+            "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
+            "output_sha256": "169cbd8bf0c55f22d7de0b9877013815122c6e68a326d004ea74ce7f501de52f",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The PCMU check correctly distinguished silence and all seven combinations of retained, phone and candidate sources.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::private_return_markers_separate_selection_and_unpublished_sources -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-series-observer-1",
+            "outcome": "unexpected-failure",
+            "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
+            "output_sha256": "c53e0420d8ec65d1c03dd1952342137b3f648e7e0fb3ab40b541b28144acb1eb",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-series-observer-2",
+            "outcome": "unexpected-failure",
+            "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
+            "output_sha256": "530c41a4e472007613e05a6dfb96b5e3a086ee7dab8a76a53a63111093e9ac9e",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-series-observer-3",
+            "outcome": "unexpected-failure",
+            "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
+            "output_sha256": "d43eaa1ac6c5ce58369d50afb3325fb23c4346680338b78a472666fa96a8ca0e",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-series-speaker",
+            "outcome": "unexpected-failure",
+            "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
+            "output_sha256": "99eb623a6a944996c1020a4cf9c2dde9daa755476f7e325f64066344c0d1134d",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-schema136-source-discrimination",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "169cbd8bf0c55f22d7de0b9877013815122c6e68a326d004ea74ce7f501de52f",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The PCMU check correctly distinguished silence and all seven combinations of retained, phone and candidate sources.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::private_return_markers_separate_selection_and_unpublished_sources -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-schema136-observer-1",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "47cea278ba91f4e03a3dc21cd61243a0d7d40a35dbc2145021f81ab9afb5c30e",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Before signed readiness the phone and candidate decoded 17 and 16 distinct retained-speaker packets. The candidate stayed private. The signed return to a generation-three native connection, role permissions, retirement and replay passed.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-schema136-observer-2",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "8dc4e299b068217bac5a93b22e7b1c6b2b5dec117131eabb2691cfb216f4daee",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Before signed readiness the phone and candidate decoded 17 and 16 distinct retained-speaker packets. The candidate stayed private. The signed return to a generation-three native connection, role permissions, retirement and replay passed.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-schema136-observer-3",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "c4f2b4efc5fcec06b88de5b58b435e6028257435da7137fa381e87b1be41d321",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Before signed readiness the phone and candidate decoded 17 and 16 distinct retained-speaker packets. The candidate stayed private. The signed return to a generation-three native connection, role permissions, retirement and replay passed.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-schema136-speaker",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "d913e3ae7234f82c24120cc00b5aa722e66caa368a4d7d35c6aa286a7b7b5171",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "Before signed readiness the phone and candidate decoded 17 and 16 distinct retained-speaker packets. The candidate stayed private. The signed return to a generation-three native connection, role permissions, retirement and replay passed.",
+            "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-traced-projection",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "3b8c4de6c1e367e805cb737f894cfe94c661c1c2b25a66f25f53b453f673c1be",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "The signed return completed. The receipt records the actual Store capture and activation calls for this run.",
+            "command": "RUST_LOG=connect_service::canonical_replacement::projection=debug cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial -- --exact --test-threads=1 --nocapture"
+          },
+          {
+            "id": "COS05-native-return-source-store",
+            "outcome": "pass",
+            "source_identity": "19721ce8829e661916ed9cf4e06a27dcce35ca66",
+            "output_sha256": "097200da581ba564f9d263891df5142ff591bdddf15b79c812d3844033f95185",
+            "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
+            "observed": "74 Store tests passed, including the exact retired telephone lifetime and 14 mismatched return records.",
+            "command": "cargo test --locked --offline -p connect-store --lib connection_control::tests::replacement_sources::telephone::runtime::media::continuation::commit:: -- --test-threads=1"
           }
         ],
         "causal_experiments": [],
@@ -9959,7 +10067,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. The supplemental SIP invitation passed. After the phone role fix, all three local role cycles restored two-way audio on promotion to speaker. All three subsequently failed on the native return when a private candidate received non-silent audio. The same assertion failed on an older build. The captured evidence does not identify the sender of that audio. The complete SIP return check remains open.",
+  "implementation_status": "Across five signed Mac checks, both subscribers heard the outgoing participant until the Session owner committed its Observer role. A stale revision was refused and the participant kept publishing. After the valid role acknowledgment, both subscribers decoded zero of 32 new Observer markers on the existing connection and zero of 32 after each fresh send/receive connection. The Observer still heard both other peers and they continued to hear each other. The longest missing sequence in the active measurement window was five 20 ms markers toward the Observer and one marker between the two peers. These counts measure decoded audio and include the edges of the observation window. Speaker playout was outside this check. Replay preserved the original Unknown handoff at revision 4 with one confirmed switch. The native regression passed 17/17. Both earlier failures remain recorded. G6-058 is paused. The SIP-to-native return passed on the Mac in three Observer trials and two speaker trials. Before the switch, the incumbent phone and the prepared native device both heard the selected retained speaker. The candidate's microphone stayed private. After the switch the Observer could listen, the speaker could publish, and replay returned the original result without redialing. Source-marked audio exposed an independent Store error in the earlier run. Retirement advanced the SIP connection row from 2 to 3 before the Store recorded the generation-3 native successor. Schema 136 recognizes the generation-2 SIP lifetime and the matching confirmed switch. The final traced speaker return recorded its activation in two Store calls, including one transient authority retry and zero storage failures. All 74 focused Store tests passed.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",
