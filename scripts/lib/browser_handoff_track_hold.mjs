@@ -4,7 +4,7 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
     const check = (condition, message) => { if (!condition) throw Error(message); };
     const worker = new Worker('/decoder-track-worker.mjs', {type:'module'});
     const transceivers = new Map();
-    let held, forwarded, peer, peerId, restored = false, handoff, failure;
+    let held, forwarded, peer, peerId, restored = false, handoff, failure, lastSiblingDecoded;
     let fail;
     const failed = new Promise((_, reject) => { fail = reject; });
     failed.catch(() => {});
@@ -26,8 +26,13 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
     async function proveHold() {
         const sibling = track === 'audio' ? 'video' : 'audio';
         let siblingDecoded;
-        do { remaining(); siblingDecoded = await read(sibling); if (siblingDecoded < (sibling === 'audio' ? 960 : 1)) await wait(); }
-        while (siblingDecoded < (sibling === 'audio' ? 960 : 1));
+        const minimum = sibling === 'audio' ? 960 : 1;
+        do {
+            remaining();
+            siblingDecoded = await read(sibling);
+            lastSiblingDecoded = siblingDecoded;
+            if (siblingDecoded < minimum) await wait();
+        } while (siblingDecoded < minimum);
         check(held && !forwarded && !restored, 'held payload escaped before the witness');
         const heldDecoded = await read(track);
         check(heldDecoded === 0, 'decoder reported usable output with no original encoded input: ' + heldDecoded);
@@ -55,7 +60,12 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
             check(connection === peer || !peer, 'a second peer cannot satisfy this hold');
             check(!transceivers.has(kind), 'duplicate private candidate receiver');
             peer = connection; peerId = target(); transceivers.set(kind, tx);
-            if (kind === track) tx.receiver.transform = new RTCRtpScriptTransform(worker, {track});
+            if (kind === track) {
+                check('transform' in tx.receiver && typeof RTCRtpScriptTransform === 'function', 'encoded receiver transform unavailable');
+                const transform = new RTCRtpScriptTransform(worker, {track});
+                tx.receiver.transform = transform;
+                check(tx.receiver.transform === transform, 'original receiver did not retain its transform');
+            }
         },
         async signingSocket({Socket, url, verify, actor, enrollment}) {
             const jwk = {...actor.signing.jwk, key_ops:['verify']}; delete jwk.d;
@@ -107,6 +117,8 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
             };
         },
         async proof() { if (failure) throw failure; check(handoff, 'missing signed original private Ready'); return handoff; },
+        observed: () => ({track, held, forwarded, restored, sibling_decoded:lastSiblingDecoded,
+            signed_ready:!!handoff, error:failure?.message}),
         failed,
         close() { worker.terminate(); }
     };

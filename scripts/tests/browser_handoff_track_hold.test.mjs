@@ -64,7 +64,7 @@ for (const track of ['audio', 'video']) {
             {type:'inbound-rtp', kind:'video', mid:'1', framesDecoded:1}];
         const peer = {getStats:async () => rows};
         for (const [i,kind] of ['audio','video'].entries()) {
-            hold.connect(peer, kind, {mid:String(i), receiver:{track:{id:kind,kind}}}, 'sendrecv');
+            hold.connect(peer, kind, {mid:String(i), receiver:{track:{id:kind,kind},transform:null}}, 'sendrecv');
         }
         worker.onmessage({data:{stage:'held', value:{track, rtp_timestamp:5, bytes:12, frame_type:track === 'video' ? 'key' : 'audio'}}});
         await assert.rejects(hold.failed, /no original encoded input/);

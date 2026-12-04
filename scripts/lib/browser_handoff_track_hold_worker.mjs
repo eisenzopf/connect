@@ -11,6 +11,7 @@ export async function withholdFirstEncodedUnit(transformer, held, release, forwa
             const original = {track, frame_type: track === 'video' ? frame.type : 'audio',
                 rtp_timestamp: frame.timestamp, bytes: frame.data.byteLength};
             if (!original.bytes) throw Error('empty encoded unit cannot prove decoder readiness');
+            if (!Number.isInteger(original.rtp_timestamp)) throw Error('missing original encoded RTP timestamp');
             held(original);
             await release;
             output.enqueue(frame);
@@ -20,7 +21,7 @@ export async function withholdFirstEncodedUnit(transformer, held, release, forwa
     })).pipeTo(transformer.writable);
 }
 
-if (typeof DedicatedWorkerGlobalScope !== 'undefined' && globalThis instanceof DedicatedWorkerGlobalScope) {
+if (typeof globalThis.postMessage === 'function' && typeof globalThis.document === 'undefined') {
     let resume, attached = false;
     const release = new Promise(resolve => { resume = resolve; });
     globalThis.onmessage = event => {

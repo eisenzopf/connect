@@ -1319,6 +1319,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             assert_eq!(pooled_bindings(&connections[2..],sessions[1].id(),cutoff).await,pooled_original);
             assert_eq!(clients[0].conversation_by_id(conversation.id().clone()).session_by_id(sessions[1].id().clone()).refresh(fresh_until(cutoff)).await.unwrap().id,sessions[1].id().clone());
         }
+        let retained_before_revoke = if revoke_pending_ack {
+            Some(connections[1].refresh(fresh_until(cutoff)).await.unwrap())
+        } else { None };
         let revocation_started_ms = if hold_first_completion {
             if let Some(observer) = revoked_observer.as_ref() { revoked_receipt::pending(observer.as_ref()); }
             let started = wall_millis();
@@ -1359,6 +1362,12 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 let pending = revoked_receipt::pending(observer.as_ref());
                 assert_eq!(quiet["before"], revoked["output_at_close"]);
                 assert_eq!(publications.for_record(record.as_str()),1);
+                let retained = connections[1].refresh(fresh_until(cutoff)).await.unwrap();
+                let original = retained_before_revoke.as_ref().unwrap();
+                assert_eq!(retained.id, original.id);
+                assert_eq!(retained.generation, original.generation);
+                assert_eq!(retained.state, original.state);
+                assert_eq!(retained.session_id, *session.id());
                 revoked_receipt::result(&directory, record.as_str(), &candidate, peers_after.as_ref().unwrap(),
                     &revoked["receipt"], &quiet, &pending, connections[1].id().as_str(),
                     revocation_started_ms.unwrap(), revocation_committed_ms.unwrap());
