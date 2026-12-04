@@ -916,7 +916,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             }
         }).await.expect("same original8s native allocation observation cutoff");
         assert_eq!(generation,2);
-        *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false))});
+        *retirements[0].original.lock().unwrap()=Some(RetiredMove {record:record.as_str().into(),reservation,candidate: candidate.clone(),runtime,generation,observed_commit:Arc::new(AtomicBool::new(false)),successor_playing:None});
         let remaining=cutoff.checked_duration_since(Instant::now()).unwrap();let expires_at_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()+remaining.as_millis();
         publish_file(&directory,"original-root",&json!({"operation_id":MIXED,"source":connections[0].id(),"retained":connections[1].id(),"conversation_id":conversation.id(),"session_id":session.id(),"reference":operation.reference_json(),"expires_at_ms":u64::try_from(expires_at_ms).unwrap()}));
         if held_boundaries {
@@ -1111,6 +1111,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert!(rendered["video_frames"].as_u64().unwrap()>=5);
                 assert!(rendered["audio_samples"].as_u64().unwrap()>=4800);
                 assert_eq!(rendered["public_destination"]["source_hz"], 660);
+                if count_original_switch {
+                    assert!(retirements[0].observe_public_successor(&rendered, publications.for_record(record.as_str())));
+                }
                 if revoke_pending_ack {
                     assert_eq!(publications.for_record(record.as_str()), 1);
                     let observer = f.server.service.canonical_publication_receipt_observer_for_test(MIXED).unwrap();
@@ -1220,11 +1223,15 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 assert_eq!(media["video_identity_luma"], marker(3));
                 assert!(media["changing_video_frames"].as_u64().unwrap() >= 2);
                 assert!(media["decoded_audio_samples"].as_u64().unwrap() >= 2880);
+                let old_medium = retirements[0].require_old_read_deadline(cutoff).await;
+                assert!(matches!(old_medium,"audio"|"video"));
                 assert_eq!(fault.failed_projection(record.as_str(), &candidate), failed);
                 assert_eq!(publications.for_record(record.as_str()), 1);
                 publish_file(&directory,"terminal-write-failed",&json!({"operation_id":MIXED,
                     "original":failed,"sqlite_extended_code":rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
                     "core_publications":1,"firefox_output":media,
+                    "old_read":{"source":connections[0].id().as_str(),"medium":old_medium,"kind":"Deadline",
+                        "certainty":"ReadOnly","successor_already_playing":true,"still_pending_at_observation":true},
                     "unrelated_native_progress":progress_deltas(&before,&clone_progress(&progress[2..]))}));
                 fault.restore();
                 publish_file(&directory,"terminal-write-media.ack",&json!({"operation_id":MIXED}));
