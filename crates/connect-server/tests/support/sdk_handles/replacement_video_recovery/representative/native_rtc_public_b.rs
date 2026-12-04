@@ -1051,7 +1051,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         if engine == "firefox" {
             assert_eq!(connections[0].refresh(fresh_until(cutoff)).await.unwrap().state,"retired");
             let stale = connections[0].stream_by_id("representative-video-3".parse().unwrap()).request_keyframe(fresh_until(cutoff)).await;
-            assert!(matches!(stale, Err(ref e) if matches!(e.kind,sdk::ErrorKind::Unsupported|sdk::ErrorKind::Cancelled)),
+            assert!(matches!(stale, Err(ref e) if retirements[0].ended_stream_refusal(e,sdk::Certainty::NotSubmitted)
+                || (e.kind==sdk::ErrorKind::Cancelled && e.certainty==sdk::Certainty::NotSubmitted
+                    && e.operation.is_none() && retirements[0].committed())),
                 "retired native decoder must never submit feedback against the replacement lease: {stale:?}");
             publish_file(&directory,"retired-native-fence",&json!({"operation_id":MIXED,"old":connections[0].id(),
                 "candidate":candidate,"current":connections[1].id(),"old_feedback_refused":true}));

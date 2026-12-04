@@ -2,6 +2,16 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {ReceiverVideoReleaseOwner} from '../typescript/dist/browser_receiver_video_release.js';
+import {canonicalJson} from '../typescript/dist/uctp_json.js';
+
+test('early and durable RTP releases compare every field independently of key order',()=>{
+    const early=wire();
+    const reversed=value=>Object.fromEntries(Object.entries(value).reverse());
+    const durable=reversed({...early,floor:reversed(early.floor),original_frame:reversed(early.original_frame)});
+    assert.equal(canonicalJson(early),canonicalJson(durable));
+    const changed={...durable,floor:{...durable.floor,first_public_rtp_timestamp:(durable.floor.first_public_rtp_timestamp+1)>>>0}};
+    assert.notEqual(canonicalJson(early),canonicalJson(changed));
+});
 const scope=()=>({operation_record_id:'record',operation_id:'move',reservation_id:'reservation',source_connection_id:'old',target_connection_id:'target',stream_id:'public-video',stream_generation:7,connection_generation:9,target_generation:2,source_cut_id:'cut'});
 const original=()=>({operationRecordId:'record',operationId:'move',targetConnectionId:'target',releaseAuthorized:true});
 const writer='a'.repeat(32);
