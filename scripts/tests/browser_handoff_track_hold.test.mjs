@@ -71,3 +71,37 @@ for (const track of ['audio', 'video']) {
         assert.equal(checked, false);
     });
 }
+
+test('an early private Ready reaches the wire unchanged and a retry cannot erase the first failure', async t => {
+    const originalWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+    let worker;
+    globalThis.Worker = class {
+        constructor() { worker = this; }
+        terminate() {}
+    };
+    t.after(() => {
+        if (originalWorker) Object.defineProperty(globalThis, 'Worker', originalWorker); else delete globalThis.Worker;
+    });
+    const hold = candidateDecoderHold({track:'video', remaining:() => 1000, target:() => 'candidate',
+        operationId:'move', checkpoint:assert.fail});
+    t.after(() => hold.close());
+    const keys = await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'}, true, ['sign','verify']);
+    const actor = {signing:{jwk:await crypto.subtle.exportKey('jwk', keys.publicKey)}};
+    const sent = [], wireResult = Symbol('send result'), url = 'wss://original.example.test/';
+    class Socket extends EventTarget {
+        constructor(url) { super(); this.url = url; }
+        send(bytes) { sent.push(bytes); return wireResult; }
+    }
+    const Observed = await hold.signingSocket({Socket,url,actor,verify:assert.fail,enrollment:{signing:{key:keys.privateKey}}});
+    const socket = new Observed(url);
+    const early = '{ "type": "connection.offer", "operation_id": "move", "payload":{"replacement_preparation":{"profile":"connect-replacement-ready-v1"}} }';
+    const retry = early + ' ';
+    assert.equal(socket.send(early), wireResult);
+    await assert.rejects(hold.failed, /signed private Ready before/);
+    assert.equal(socket.send(retry), wireResult);
+    // A later worker error must also preserve the first causal observation.
+    worker.onerror({message:'later transport teardown'});
+    assert.deepEqual(sent, [early,retry]);
+    assert.equal(hold.observed().premature_ready_offers, 2);
+    await assert.rejects(hold.proof(), /signed private Ready before/);
+});

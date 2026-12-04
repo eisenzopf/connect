@@ -5,7 +5,7 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
     const worker = new Worker('/decoder-track-worker.mjs', {type:'module'});
     const transceivers = new Map();
     let held, forwarded, peer, peerId, restored = false, handoff, failure, lastSiblingDecoded;
-    let fail;
+    let fail, prematureOffers = 0;
     const failed = new Promise((_, reject) => { fail = reject; });
     failed.catch(() => {});
     const wait = () => new Promise(resolve => setTimeout(resolve, 10));
@@ -43,7 +43,7 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
         restored = true;
         worker.postMessage('release');
     }
-    const reject = error => { failure = error; fail(error); };
+    const reject = error => { failure ??= error; fail(failure); };
     worker.onmessage = ({data}) => {
         if (data.stage === 'failed') { reject(Error(data.value)); return; }
         if (data.stage === 'held') {
@@ -83,11 +83,17 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
                     });
                 }
                 send(data) {
+                    // A failed observation must never intercept the application's original bytes.
+                    const sent = super.send(data);
                     if (this.url === url && typeof data === 'string') {
-                        const wire = JSON.parse(data), marker = wire.payload?.replacement_preparation;
-                        if (wire.type === 'connection.offer' && wire.operation_id === operationId && marker?.profile === 'connect-replacement-ready-v1') {
-                            check(restored, 'SDK signed private Ready before missing decoder became available');
-                            if (!handoff) {
+                        let wire;
+                        try { wire = JSON.parse(data); } catch { return sent; }
+                        const marker = wire?.payload?.replacement_preparation;
+                        if (wire?.type === 'connection.offer' && wire.operation_id === operationId && marker?.profile === 'connect-replacement-ready-v1') {
+                            if (!restored) {
+                                prematureOffers++;
+                                reject(Error('SDK signed private Ready before missing decoder became available'));
+                            } else if (!handoff) {
                                 handoff = (async () => {
                                     check(challenge && wire.connid === peerId && challenge.connid === peerId &&
                                         wire.cid === challenge.cid && wire.sid === challenge.sid, 'private Ready differs from original signed scope');
@@ -106,19 +112,19 @@ export function candidateDecoderHold({track, remaining, checkpoint, target, oper
                                     check(held.rtp_timestamp === forwarded.rtp_timestamp && held.bytes === forwarded.bytes &&
                                         held.track === forwarded.track && held.frame_type === forwarded.frame_type, 'released a different encoded unit');
                                     return {record_id:marker.operation_record_id, target:wire.connid, ready_id:wire.id,
-                                        challenge_id:challenge.id, readiness:r, released:forwarded};
+                                        challenge_id:challenge.id, readiness:r, released:forwarded, premature_ready_offers:prematureOffers};
                                 })();
                                 handoff.catch(reject);
                             }
                         }
                     }
-                    return super.send(data);
+                    return sent;
                 }
             };
         },
         async proof() { if (failure) throw failure; check(handoff, 'missing signed original private Ready'); return handoff; },
         observed: () => ({track, held, forwarded, restored, sibling_decoded:lastSiblingDecoded,
-            signed_ready:!!handoff, error:failure?.message}),
+            signed_ready:!!handoff, premature_ready_offers:prematureOffers, error:failure?.message}),
         failed,
         close() { worker.terminate(); }
     };
