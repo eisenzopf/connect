@@ -1,6 +1,6 @@
 {
   "format": "connect/orchestration-design-plan/1",
-  "revision": 77,
+  "revision": 78,
   "status": "cos-03-component-ready",
   "updated_at": "2026-12-03",
   "html": "connect-orchestration-state-machine-plan.html",
@@ -9751,11 +9751,119 @@
             "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
             "observed": "The actual server-side VP8 send binding produced a signed recvonly receiver descriptor with the original stream, floor and generation. The opposite direction, a second source and a missing sink were refused.",
             "output_sha256": "cde769b68da570ea0568a650eba453b6518e610abf9f402ea8c7bdd040b38d85"
+          },
+          {
+            "id": "COS05-release-firefox-combined-first-loss",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "After the first verified release was dropped before SDK delivery, the retry carried the same installed release in a fresh signed envelope. Firefox selected it once and rendered 5 video frames and 7,680 samples of the 660 Hz source while SQL settlement remained held. Old-to-new gaps were 319.756 ms video and 147.227 ms audio. The original operation completed and the old connection reported retired. The stale keyframe request returned ResyncRequired/NotSubmitted, outside the fixture’s Unsupported/Cancelled oracle. The later one-attempt database assertion and exact revocation check were unreached.",
+            "output_sha256": "41873538dce63e4e47b7ffc78d0f81eec2910fd1d9792b4b2d81c15060e35acf"
+          },
+          {
+            "id": "COS05-release-firefox-combined-all-withheld",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "During the SQL hold, Firefox saw two distinct signed envelopes, privately decoded 24 frames, and made zero public video draws and zero public audio samples. The browser acknowledged the end of withholding. The original then completed and appeared retired. Its keyframe refusal was ResyncRequired/NotSubmitted, outside the fixture’s expected result, so the final original-effect and exact-revocation checks were unreached.",
+            "output_sha256": "98265f17f8bcad0e8b9d41c09ea9a47d5982da7a8bf2922f349484d2a3a10277"
+          },
+          {
+            "id": "COS05-release-firefox-combined-no-loss",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "With ordinary delivery and the SQLite writer held, the browser rendered five video frames and 8,640 samples of identified 660 Hz audio. Old-to-new gaps were 211.308 ms video and 46.945 ms audio. After the original completed, a keyframe request on its retired connection returned ResyncRequired/NotSubmitted. The trial failed at that assertion before final media and revocation checks.",
+            "output_sha256": "5ef5987d30a3199ae09b8d6d96fb1ab3a931f2bfbf006a4888b179c9c5812766"
+          },
+          {
+            "id": "COS05-release-retired-native-wire-fence",
+            "outcome": "pass",
+            "command": "sdk::worker::native_retirement_tests::completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire",
+            "source_identity": "66b714771af92cd2227469d85c77eec915cdcf5d32406c350c364a728dd159b6",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The public keyframe request for the retired original returned ResyncRequired/NotSubmitted. It enqueued zero commands and sent zero UDP packets. The same socket received the current neighboring handle 8. This isolates the native SDK refusal and current-route positive control.",
+            "output_sha256": "8aa085ef43cec74cf24c1c1a0b3d94870b8b9bec52ca5436f086ee5eef9118db"
+          },
+          {
+            "id": "COS05-release-firefox-sealed-first-loss",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The same release arrived in a fresh signed envelope after the first was deliberately dropped. Exactly one public selection delivered five video frames and 7,680 660 Hz samples while SQL was held. Gaps were 322.279 ms video and 154.516 ms audio. The original operation subsequently returned the expected candidate, but the immediate retirement witness returned false. Final durable counts, exact revocation and post-completion A/V were unreached.",
+            "output_sha256": "bc3e853501ddec4bd93eca01b2ffb710a768aa0da2d6a697630e82b2b4b0501f"
+          },
+          {
+            "id": "COS05-release-firefox-sealed-all-withheld",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "While all signed releases were withheld, Firefox privately decoded 24 frames and emitted zero public video draws or audio samples. The target acknowledged the end of withholding. The original operation returned its candidate, but the immediate retirement witness was false. Final counts and exact revocation were unreached.",
+            "output_sha256": "a4d97835abbed9db179d0c527fdca333010bf308d54ffaabe134982af6d2d134"
+          },
+          {
+            "id": "COS05-release-firefox-sealed-no-loss",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "Firefox with ordinary signed release delivery rendered five frames and 8,640 samples of 660 Hz audio while SQL was held. The gaps were 211.146 ms video and 63.297 ms audio. The original returned the expected candidate, but the immediate retirement witness was false. Final media and revocation assertions were unreached.",
+            "output_sha256": "1de4ea3ff6c15a507b68ed08a8d63448c546d018e78fe8064ca939b2085817ec"
+          },
+          {
+            "id": "COS05-release-firefox-sealed-retirement-observation",
+            "outcome": "unexpected-failure",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "source_identity": "20419c5a28cb5db939bd85c5315496059d82ea80",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "The retry again selected the same release once and carried identified A/V under held SQL. Read-only SQL snapshots observed the same original completed, its old connection retired, and the target ready at generation 2. A later snapshot showed the target retired at generation 3. The browser fixture had aborted on its release-equality assertion and closed the target. The retirement witness returned false after that closure.",
+            "output_sha256": "064287968f7ddb869a9c72d75b8184cd87d9d7cfa7bec4193c4b455e29da862c"
+          },
+          {
+            "id": "COS05-release-firefox-structured-first-loss",
+            "outcome": "pass",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+            "source_identity": "50090f96af0fd1a2e48d32382dca637141206b87",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "One real signed release was dropped before SDK delivery. The retry had a fresh signed envelope and the identical installed release. Firefox selected it once, rendered five video frames and 7,680 samples from the identified 660 Hz source under held terminal SQL, and measured gaps of 311.248 ms video and 137.434 ms audio. After completion, 23 changing frames were observed. Exact public release, one original effect/attempt/confirmation/Activated row, revoked credential, ongoing unrelated peers and worker joins all passed.",
+            "output_sha256": "4f74a8e684995cfab49abd62418a2cf8b27f108c5f4b330d40db09241fefb255"
+          },
+          {
+            "id": "COS05-release-firefox-structured-all-withheld",
+            "outcome": "pass",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+            "source_identity": "50090f96af0fd1a2e48d32382dca637141206b87",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "With every signed release withheld during SQL exclusion, Firefox privately decoded 25 frames while public video draws and public audio samples both stayed at zero. Withholding ended, and seven changing frames were observed after completion. The original had one effect, one attempt, one confirmation and one Activated row. The exact revoked credential closed the target, the unrelated peers kept advancing, and workers joined.",
+            "output_sha256": "e549c194120ee0a799dd313c4acdebed9ca565e5846483e989d15387f7c095d0"
+          },
+          {
+            "id": "COS05-release-firefox-structured-no-loss",
+            "outcome": "pass",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+            "source_identity": "50090f96af0fd1a2e48d32382dca637141206b87",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "Ordinary signed release delivery produced five video frames and 8,640 samples from the identified 660 Hz source under held terminal SQL. The gaps were 207.655 ms video and 57.474 ms audio. The target produced 23 changing frames after completion, the signed release matched the original persisted Activated record, exact revocation closed the target and unrelated peers continued. Workers joined. This selector reads the durable original and does not count its effect rows.",
+            "output_sha256": "f04b529b135450c11963c8f378f047ad4907eb413a56e68986d19fc93d87bcfc"
+          },
+          {
+            "id": "COS05-release-early-durable-field-equality",
+            "outcome": "pass",
+            "command": "node --test sdk/tests/browser_receiver_video_release.test.mjs",
+            "source_identity": "50090f96af0fd1a2e48d32382dca637141206b87",
+            "evidence_reference": "docs/developer/orchestration-readiness/signed-webrtc-release-recovery.json",
+            "observed": "All six receiver-release tests passed. Reordering keys in the outer release, its floor and its original frame preserved equality. Changing the first public RTP timestamp by one caused inequality.",
+            "output_sha256": "8dba20a02a12d6a7b7d3f3592f29a852dfb1aea4f59243bbce30e284c46a2bcd"
           }
         ],
         "causal_experiments": [],
         "review": null,
-        "next_action": "Forward receiver-video release from the production WSS handler to Connect independently of ordinary event delivery. Verify the wrapper in isolation, then run the held-SQL Firefox first-loss check and the all-notices-withheld control. Separately qualify negotiated receipt loss, per-track readiness and post-publication failure.",
+        "next_action": "The production physical WebSocket now forwards releases, and the installed VP8 server send port is projected as the browser’s receive-only track. The stock-v1 Mac Firefox first-loss, all-withheld and ordinary controls pass. Next, qualify VC-D04’s negotiated publication/return receipt, including receipt loss, authorized retransmission of the same original, expiry and tenant/process limits. Independently qualify the signed per-track readiness and post-publication failure cases. COS-04 and COS-07A still require independent review.",
         "strategy_verification": {
           "proof_ids": [
             "COS-T02",
@@ -10194,7 +10302,7 @@
     "checker": "scripts/check-orchestration-start.py"
   },
   "authorization_scope": "The owner requested merging the verified Session runtime and design into main and completing production rewiring. Local Mac component and signed verification continue. The full matrix requires separate approval.",
-  "implementation_status": "Two Mac component tests reproduced the WebRTC release failure on the earlier code. The physical WebSocket wrapper never polled the dedicated release queue. The notice builder also rejected the installed server send port when describing the browser’s receive-only track. Both counterexamples pass with the combined repairs, including the direction, identity, retirement and expiry checks. The live Firefox comparison now has to establish that the browser draws the selected source and receives its audio while terminal SQLite is held after a deliberately lost first notice. The earlier 51 TypeScript receiver tests ran under Node.js with controlled WebRTC media. G6-058 is paused.",
+  "implementation_status": "Three focused Mac Firefox handoffs passed on the same local build. With the first signed release lost, Firefox selected the retry once and rendered five video frames and 7,680 samples of the 660 Hz source while terminal SQLite was held. With every notice withheld, Firefox privately decoded 25 frames and produced zero public draws or audio samples. Ordinary delivery also passed. All three reached exact credential revocation and joined their workers. The two injected-loss trials each confirmed one original effect, one attempt and one Activated row. Negotiated return-receipt recovery and the full G6-058 matrix remain open.",
   "runtime_strategy": {
     "status": "selected-for-implementation-planning",
     "decision": "connect-session-runtime-proposal.html#selected-handoff-strategy",

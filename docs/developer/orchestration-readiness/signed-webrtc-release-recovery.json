@@ -36,8 +36,13 @@
     },
     {
       "requirement": "CO-R046",
-      "recorded": "The existing signed WebRTC profile carries the installed release in a server-to-browser connection.ready. The approved negotiated profile specifies a separate handoff.received reply from the browser.",
-      "remaining": "Independently drop the negotiated return receipt and verify fresh retransmission of the same publication, expiry, authorization and one physical cut. Qualify tenant and process limits as well as the physical peer limit."
+      "recorded": "Three focused native-to-Firefox checks passed for the stock signed WebRTC profile on the local Mac. A fresh envelope recovered the identical publication after its first notice was lost while terminal SQLite was held. With every notice withheld, public output stayed closed even as private video advanced. Ordinary delivery also passed. Both deliberately perturbed selectors counted the original effect, attempt, confirmation and Activated row exactly once; all three checked exact credential revocation. The approved negotiated profile requires a separate browser return receipt.",
+      "remaining": "Implement and qualify VC-D04’s negotiated publication and return receipt, including lost return receipt, same-original retry subject to current authorization and expiry, and tenant/process bounds. This scoped Mac evidence leaves the full CO-R046 and COS-05 qualification open.",
+      "scoped_attempts": [
+        "COS05-release-firefox-structured-first-loss",
+        "COS05-release-firefox-structured-all-withheld",
+        "COS05-release-firefox-structured-no-loss"
+      ]
     },
     {
       "requirement": "CO-R047",
@@ -177,6 +182,669 @@
       "confirmed_first_notice_dropped": false,
       "worker_and_browser_joined": true,
       "output_sha256": "96d16745f8d29d753c6cb1962f0649ef8b2d50c4a6275787eeaff4c1bac8f85b"
+    },
+    {
+      "label": "COS05-release-firefox-combined-first-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "11c77bdd9e648b34003c51694f77a80e9124cf8a31e9e763750059d64c6d4e71",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "After the first verified release was dropped before SDK delivery, the retry carried the same installed release in a fresh signed envelope. Firefox selected it once and rendered 5 video frames and 7,680 samples of the 660 Hz source while SQL settlement remained held. Old-to-new gaps were 319.756 ms video and 147.227 ms audio. The original operation completed and the old connection reported retired. The stale keyframe request returned ResyncRequired/NotSubmitted, outside the fixture’s Unsupported/Cancelled oracle. The later one-attempt database assertion and exact revocation check were unreached.",
+      "output_sha256": "41873538dce63e4e47b7ffc78d0f81eec2910fd1d9792b4b2d81c15060e35acf",
+      "run": {
+        "passed": false,
+        "wall_seconds": 15.389,
+        "exit_code": 101,
+        "binary_sha256": "842c381b8de77fbb2e1b0b504b008dd05e94949a9746e565cd7a5923c7a6ca18",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": true,
+        "same_release": true,
+        "early_publications": 1,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 7680,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 319.756,
+          "audio": 147.227
+        },
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "fa61ec24217ac2f71d8df367da93f081118e307ccfa0d07d87fdc22adc948d8c",
+      "evidence_sha256": {
+        "first-release-dropped.json": "225a186bd8aa17852c74f73aa74379a8a043982c3f4674daaa0f90e8a0b295c7",
+        "public-rendered-before-terminal.json": "78e8a8a00799349172e621186c0f552092bcbb2ae5fd876b4f537997d1ce34b7",
+        "first-public-continuity.json": "03c719139291cca3103cda8c0cf018bc57981eb59d8a1ad81966548b4a136fbb",
+        "capture.json": "9330c7964e4b8791d29629b03b5541094739bc6eeee9b4d6d736ccb20c64f767",
+        "first-completion-held.json": "3fdb77efe83ca95d545ab3d12bc9f51a1ddc93acc1709ba6e9fccde296f0094d",
+        "rtc-audio-failure.json": "4746695ec675e2c566e72e198a3a0ce6012df9c30b6d59e4c040144a305c987a",
+        "rtc-audio-closed.json": "d56174d2f28b7b622c651805beb555d8a739ae2f96928532851250b27db2efd2"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 121,
+        "ready": 4,
+        "release": 4,
+        "operation": 4,
+        "connection": 4,
+        "target": 4,
+        "first_verified": true
+      }
+    },
+    {
+      "label": "COS05-release-firefox-combined-all-withheld",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "11c77bdd9e648b34003c51694f77a80e9124cf8a31e9e763750059d64c6d4e71",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "During the SQL hold, Firefox saw two distinct signed envelopes, privately decoded 24 frames, and made zero public video draws and zero public audio samples. The browser acknowledged the end of withholding. The original then completed and appeared retired. Its keyframe refusal was ResyncRequired/NotSubmitted, outside the fixture’s expected result, so the final original-effect and exact-revocation checks were unreached.",
+      "output_sha256": "98265f17f8bcad0e8b9d41c09ea9a47d5982da7a8bf2922f349484d2a3a10277",
+      "run": {
+        "passed": false,
+        "wall_seconds": 13.878,
+        "exit_code": 101,
+        "binary_sha256": "842c381b8de77fbb2e1b0b504b008dd05e94949a9746e565cd7a5923c7a6ca18",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": null,
+        "audio_samples_under_held_write": null,
+        "audio_hz": null,
+        "operation_wait_pending": null,
+        "candidate_preparation_pending": null,
+        "handoff_gap_ms": {},
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "4d8f9adf64fafdc8052838e8a2e2bb6cd69bc4be0fc344cc9c22e5e31290aa27",
+      "evidence_sha256": {
+        "first-release-dropped.json": "74c2cc7afa04a7e63444870857f8e470fb50e8c927efbdf1a66f267df4188a93",
+        "capture.json": "d348ef4726c575db959df3c5855a5d71a9573ffc9364ecfb4375051373ff8071",
+        "first-completion-held.json": "66256eb2f742efa7b6af53c116a47dd25b1495dc13711becf8fc56c59c3d9cbf",
+        "withheld-releases.json": "ddc150aaf46abcc487aad9e234aec6cefe652cb959d899ff958e3879819ae19e",
+        "release-withholding-ended.ack.json": "f946994593b254160fee95b6ef594cfb87aecbad2d0087dcad7bb353f7f6d6f1",
+        "rtc-audio-failure.json": "58aa04fbb4c31d1e457cb04c9792db02afcd39866edf38b6b53340f5b4c2bad0",
+        "rtc-audio-closed.json": "75af197a948e28db7e825f26f4024e173fc1ffb98f375fcc5e98769b3f07849c"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 122,
+        "ready": 3,
+        "release": 3,
+        "operation": 3,
+        "connection": 3,
+        "target": 3,
+        "first_verified": true
+      },
+      "withheld": {
+        "private_decoded_frames": 24,
+        "public_draws": 0,
+        "public_audio_samples": 0,
+        "two_distinct_envelopes": true,
+        "exclusion_ended_acknowledged": true
+      }
+    },
+    {
+      "label": "COS05-release-firefox-combined-no-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "11c77bdd9e648b34003c51694f77a80e9124cf8a31e9e763750059d64c6d4e71",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "With ordinary delivery and the SQLite writer held, the browser rendered five video frames and 8,640 samples of identified 660 Hz audio. Old-to-new gaps were 211.308 ms video and 46.945 ms audio. After the original completed, a keyframe request on its retired connection returned ResyncRequired/NotSubmitted. The trial failed at that assertion before final media and revocation checks.",
+      "output_sha256": "5ef5987d30a3199ae09b8d6d96fb1ab3a931f2bfbf006a4888b179c9c5812766",
+      "run": {
+        "passed": false,
+        "wall_seconds": 13.553,
+        "exit_code": 101,
+        "binary_sha256": "842c381b8de77fbb2e1b0b504b008dd05e94949a9746e565cd7a5923c7a6ca18",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "dropped_before_draw_count": null,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 8640,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 211.308,
+          "audio": 46.945
+        },
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "e30a5329313515f2c1c38a4b94c3121aa0b239789118d2a15d236e428a50dec0",
+      "evidence_sha256": {
+        "public-rendered-before-terminal.json": "2c05cd18a60a6f3e7a9e1c922f8b888b7a1b3902ff6e9cdfbcbabf66cbbadf53",
+        "first-public-continuity.json": "03af5a17e3ae21943e0e0ef6a0268783cfb2554731bc463d1da44696b06ae521",
+        "capture.json": "012dd8f43a5dd32a7c98a28168dd9a5ef33aa0a86a95580c975cd0a2d38d150a",
+        "first-completion-held.json": "bd0f329bf1500d9b352f29bf876b41956227c38b0ef6a293a1b97ebdd40787a6",
+        "rtc-audio-failure.json": "44ad720a9d24195bd14edc9851cf298d91392b382d553d6f31e269773fe3c9c3",
+        "rtc-audio-closed.json": "f6b5317d7cc96d1c1a7b2490002c36c6c8e796f5bfbeec29bc53c76ebce6231e"
+      },
+      "wire": {}
+    },
+    {
+      "label": "COS05-release-firefox-sealed-first-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "68674d443b152bd1048b2c8d6d8ef9874b6e0b66acc7d2f24f12de375f1e31b3",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "The same release arrived in a fresh signed envelope after the first was deliberately dropped. Exactly one public selection delivered five video frames and 7,680 660 Hz samples while SQL was held. Gaps were 322.279 ms video and 154.516 ms audio. The original operation subsequently returned the expected candidate, but the immediate retirement witness returned false. Final durable counts, exact revocation and post-completion A/V were unreached.",
+      "output_sha256": "bc3e853501ddec4bd93eca01b2ffb710a768aa0da2d6a697630e82b2b4b0501f",
+      "run": {
+        "passed": false,
+        "wall_seconds": 13.959,
+        "exit_code": 101,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": true,
+        "same_release": true,
+        "early_publications": 1,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 7680,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 322.279,
+          "audio": 154.516
+        },
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "6cd118e58deeb9ab281534b9b67a1946cb12df5ad8d39a5211fc218f85d13c25",
+      "evidence_sha256": {
+        "first-release-dropped.json": "78a085067d53c8a78ebb283371941a17ed0ab706f6518de514a19a970e76d830",
+        "public-rendered-before-terminal.json": "30270299893113e839a5e87b2130d045a94d8d45cab8aa38373dc6603cc0ffed",
+        "first-public-continuity.json": "9dcf6e2484ccb852d6c6ba8dcdd1d7bf1d93998eb6bd869763bad06ff93cbb22",
+        "capture.json": "c40b2f2ca19ef9458b104b33ed6e8d0d72cf1f495f4a2ec82afae77dd0222054",
+        "first-completion-held.json": "b3b816c1c7898f7bbf6fa2afbae3551dbbdae965069fc1ca737d2529d144f2f5",
+        "rtc-audio-failure.json": "c1d8e20611f658a7d953bbd7b8384f71bac297995f68b2bff4032ff2e03da5b6",
+        "rtc-audio-closed.json": "301f6e0e1fc5425fe8eed5ac797b41f210f82bfda735bed619698bfa6a804e3d"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 122,
+        "ready": 3,
+        "release": 3,
+        "operation": 3,
+        "connection": 3,
+        "target": 3,
+        "first_verified": true
+      },
+      "source_note": "Product commit with separately hashed test fixture",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "9ec5e56a1a5792f8a9da40d4245e84f29265c6f0f1fe4a161633611d4bcecc86"
+    },
+    {
+      "label": "COS05-release-firefox-sealed-all-withheld",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "68674d443b152bd1048b2c8d6d8ef9874b6e0b66acc7d2f24f12de375f1e31b3",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "While all signed releases were withheld, Firefox privately decoded 24 frames and emitted zero public video draws or audio samples. The target acknowledged the end of withholding. The original operation returned its candidate, but the immediate retirement witness was false. Final counts and exact revocation were unreached.",
+      "output_sha256": "a4d97835abbed9db179d0c527fdca333010bf308d54ffaabe134982af6d2d134",
+      "run": {
+        "passed": false,
+        "wall_seconds": 13.883,
+        "exit_code": 101,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": null,
+        "audio_samples_under_held_write": null,
+        "audio_hz": null,
+        "operation_wait_pending": null,
+        "candidate_preparation_pending": null,
+        "handoff_gap_ms": {},
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "84e6458debe714e13265e76d1bcb03321e69072fe3d45cb1c49fd602e4eb8ae2",
+      "evidence_sha256": {
+        "first-release-dropped.json": "82a38224442cc879443d3dd498184be4f2dd8b7c31e68e05674d4bedf72f69de",
+        "capture.json": "484a49e7dc07b4c795989fc0da263a02560c738da97f3ed0ecda18d18ca2d825",
+        "first-completion-held.json": "7838d447bcec161fdb25252c03f6cb20459f6658b1f5167314c79551d5557b65",
+        "withheld-releases.json": "9425879a7bb04cbaadcce99e14ccd34b48c09106a1daf4a791c70d9850dd4283",
+        "release-withholding-ended.ack.json": "f946994593b254160fee95b6ef594cfb87aecbad2d0087dcad7bb353f7f6d6f1",
+        "rtc-audio-failure.json": "7eabf241b657ffe8df3ac16a7a5af2ae4956c3abdcf52ad5c907809a03dad9d5",
+        "rtc-audio-closed.json": "0974668b360f5fcd438162241cf57984cda4f7f103bfe133b8b49a29f79003c1"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 128,
+        "ready": 3,
+        "release": 3,
+        "operation": 3,
+        "connection": 3,
+        "target": 3,
+        "first_verified": true
+      },
+      "withheld": {
+        "private_decoded_frames": 24,
+        "public_draws": 0,
+        "public_audio_samples": 0,
+        "two_distinct_envelopes": true,
+        "exclusion_ended_acknowledged": true
+      },
+      "source_note": "Product commit with separately hashed test fixture",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "9ec5e56a1a5792f8a9da40d4245e84f29265c6f0f1fe4a161633611d4bcecc86"
+    },
+    {
+      "label": "COS05-release-firefox-sealed-no-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "68674d443b152bd1048b2c8d6d8ef9874b6e0b66acc7d2f24f12de375f1e31b3",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "Firefox with ordinary signed release delivery rendered five frames and 8,640 samples of 660 Hz audio while SQL was held. The gaps were 211.146 ms video and 63.297 ms audio. The original returned the expected candidate, but the immediate retirement witness was false. Final media and revocation assertions were unreached.",
+      "output_sha256": "1de4ea3ff6c15a507b68ed08a8d63448c546d018e78fe8064ca939b2085817ec",
+      "run": {
+        "passed": false,
+        "wall_seconds": 13.341,
+        "exit_code": 101,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "dropped_before_draw_count": null,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 8640,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 211.146,
+          "audio": 63.297
+        },
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "9d859dd829e5c6d67bf60a4e154f388fdbe08d9b4eda001d324570f1a6d88028",
+      "evidence_sha256": {
+        "public-rendered-before-terminal.json": "918483cee534945f87f4fbf678e8460b2dae9940cf8b7468e43addff05060394",
+        "first-public-continuity.json": "5a4a3f42952d85d46717c74e96f70c2822db4125fe62e88abe8f5a6686e8af8d",
+        "capture.json": "d7218edd0b7e79fd911e003af8b6c4c69f6a51f759415648e3b67f9f45655979",
+        "first-completion-held.json": "cfed0bc8869d5601f0fe4f35d773d2f3f3b8e52954f38d7fe313751f48abe6bb",
+        "rtc-audio-failure.json": "27f14c1fcda7bb102d167c2daed5ca60e0bb37150d122ffa2195555e3d853acd",
+        "rtc-audio-closed.json": "f997e7cffa51d13d0e006972423a5ee7ff27723fa89328569d7b198d6f9d8aec"
+      },
+      "wire": {},
+      "source_note": "Product commit with separately hashed test fixture",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "9ec5e56a1a5792f8a9da40d4245e84f29265c6f0f1fe4a161633611d4bcecc86"
+    },
+    {
+      "label": "COS05-release-firefox-sealed-retirement-observation",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+      "source": "20419c5a28cb5db939bd85c5315496059d82ea80",
+      "source_manifest_sha256": "68674d443b152bd1048b2c8d6d8ef9874b6e0b66acc7d2f24f12de375f1e31b3",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "failed",
+      "observation": "The retry again selected the same release once and carried identified A/V under held SQL. Read-only SQL snapshots observed the same original completed, its old connection retired, and the target ready at generation 2. A later snapshot showed the target retired at generation 3. The browser fixture had aborted on its release-equality assertion and closed the target. The retirement witness returned false after that closure.",
+      "output_sha256": "064287968f7ddb869a9c72d75b8184cd87d9d7cfa7bec4193c4b455e29da862c",
+      "run": {
+        "passed": false,
+        "wall_seconds": 14.132,
+        "exit_code": 101,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": true,
+        "same_release": true,
+        "early_publications": 1,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 7680,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 348.77,
+          "audio": 145.231
+        },
+        "changing_video_after_completion": null,
+        "exact_revocation": false
+      },
+      "receipt_sha256": "7f06477e7d5026e9adf3fb426387f65c6c0fa51b03b46887b4114bc0ba56c588",
+      "evidence_sha256": {
+        "first-release-dropped.json": "ed63771dd884a2117b12cba9caad94a4bf5f3a1b84c3ddc141debbc36d85e476",
+        "public-rendered-before-terminal.json": "b3726cf800e924c04a4898a96e70629ce11f2ab6543b4385b3688dea4522f72c",
+        "first-public-continuity.json": "35ef058ed237bdf3d1b4501d78e4559cbd46a143cbfcac42383302212f56f71f",
+        "capture.json": "900ee12c6c122b43cfad103f151dccc5c94cc6c769bbd2c35dc9d3d5c2a1b01b",
+        "first-completion-held.json": "612503411b6e1aa068f00acbd56afbfba04250f048b4e3daea34f2bf08246b46",
+        "rtc-audio-failure.json": "c6e00810b856ce245a7624f6aef7ce7451210decd0adb51048d4c587fd1e8cec",
+        "rtc-audio-closed.json": "47440a459a440ea41c08d448236d58cc18b57f330cb3488e80973aa5051a8b6f"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 128,
+        "ready": 3,
+        "release": 3,
+        "operation": 3,
+        "connection": 3,
+        "target": 3,
+        "first_verified": true
+      },
+      "source_note": "Product commit with separately hashed test fixture",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "9ec5e56a1a5792f8a9da40d4245e84f29265c6f0f1fe4a161633611d4bcecc86",
+      "db_observation": {
+        "source": "Read-only snapshots during this focused trial",
+        "rows_sha256": "b3177063093f09bbd76cf1239b081c1f6a7024a1917b7a5cc1367ed4905aae6e",
+        "snapshots": 10,
+        "observed_transitions": [
+          [
+            "preparing",
+            "ready",
+            null,
+            null,
+            null
+          ],
+          [
+            "preparing",
+            "ready",
+            null,
+            null,
+            1
+          ],
+          [
+            "completed",
+            "retired",
+            "ready",
+            2,
+            1
+          ],
+          [
+            "completed",
+            "retired",
+            "retired",
+            3,
+            1
+          ]
+        ],
+        "transition_fields": [
+          "operation_state",
+          "old_state",
+          "target_state",
+          "target_generation",
+          "commit_attempt"
+        ]
+      }
+    },
+    {
+      "label": "COS05-release-firefox-structured-first-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_lost_first_release_recovers_public_av_before_terminal_sql",
+      "source": "50090f96af0fd1a2e48d32382dca637141206b87",
+      "source_manifest_sha256": "9b97083f122fceabe39b6d5940d316537a7082c3f76a9592f9d1a5f46e715523",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "passed",
+      "observation": "One real signed release was dropped before SDK delivery. The retry had a fresh signed envelope and the identical installed release. Firefox selected it once, rendered five video frames and 7,680 samples from the identified 660 Hz source under held terminal SQL, and measured gaps of 311.248 ms video and 137.434 ms audio. After completion, 23 changing frames were observed. Exact public release, one original effect/attempt/confirmation/Activated row, revoked credential, ongoing unrelated peers and worker joins all passed.",
+      "output_sha256": "4f74a8e684995cfab49abd62418a2cf8b27f108c5f4b330d40db09241fefb255",
+      "run": {
+        "passed": true,
+        "wall_seconds": 14.553,
+        "exit_code": 0,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": true,
+        "same_release": true,
+        "early_publications": 1,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 7680,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 311.248,
+          "audio": 137.434
+        },
+        "changing_video_after_completion": 23,
+        "exact_revocation": true,
+        "signed_release_matches_durable_original": true,
+        "unrelated_session_advanced": true,
+        "original_commit_counts": {
+          "effects": 1,
+          "attempts": 1,
+          "confirmed": 1,
+          "activated_rows": 1
+        }
+      },
+      "receipt_sha256": "5a46910ab05c22f6dbcf4f5e0d53c95bbac3aedc7f57579b8b391bbd65e62287",
+      "evidence_sha256": {
+        "first-release-dropped.json": "3a634090256f4f5c60e4966e38ef357772c191b0fd5346f178b6f9f27dbc4fb2",
+        "public-rendered-before-terminal.json": "468e6e30831ad8a5deaae5bf2786f8166fdc493a3370fecaf83715eb5ddac415",
+        "first-public-continuity.json": "de9839de03fadef2aeb982ef7e84efcf3b75a3cb53b4034240069ebd08a2a2c5",
+        "exact-revocation.json": "d750258c8a3b37fa3fc039578b60c5c995e3619fcdb46345955ee6a1112e10e2",
+        "capture.json": "37090e22f35a5519b2025f3d969b85c1f00a06666c1670b569f06dd53c0b16bd",
+        "first-completion-held.json": "8845636ee86cadc4cbf044735ed09ab0d7f9ddccb666f1e9c301f015297befa5",
+        "retired-native-fence.json": "6268ae84264f4d75053ac67d7deffa947f598ee1346a557383950b8c3e98b021",
+        "public-rendered.json": "8b9675aa4a1c5a92e071ec1c2157b3f1723f5aa5e238314d61d2543b44311db0",
+        "rtc-audio-closed.json": "941f090f92b4f4f0ebbd6d1715e5d849af10bbafce191e4be2ef13beeea27e3b"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 133,
+        "ready": 4,
+        "release": 4,
+        "operation": 4,
+        "connection": 4,
+        "target": 4,
+        "first_verified": true
+      },
+      "source_note": "Verified against the checked-in Rust and browser fixtures.",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "404c201dd2d9e4b4a5827223a15df0dce0482e23fcc7724354c6b1709307a302"
+    },
+    {
+      "label": "COS05-release-firefox-structured-all-withheld",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r046_withheld_signed_releases_keep_public_av_closed_until_sql_unheld",
+      "source": "50090f96af0fd1a2e48d32382dca637141206b87",
+      "source_manifest_sha256": "9b97083f122fceabe39b6d5940d316537a7082c3f76a9592f9d1a5f46e715523",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "passed",
+      "observation": "With every signed release withheld during SQL exclusion, Firefox privately decoded 25 frames while public video draws and public audio samples both stayed at zero. Withholding ended, and seven changing frames were observed after completion. The original had one effect, one attempt, one confirmation and one Activated row. The exact revoked credential closed the target, the unrelated peers kept advancing, and workers joined.",
+      "output_sha256": "e549c194120ee0a799dd313c4acdebed9ca565e5846483e989d15387f7c095d0",
+      "run": {
+        "passed": true,
+        "wall_seconds": 14.041,
+        "exit_code": 0,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "verified_first_notice_dropped": true,
+        "dropped_before_draw_count": 0,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": null,
+        "audio_samples_under_held_write": null,
+        "audio_hz": null,
+        "operation_wait_pending": null,
+        "candidate_preparation_pending": null,
+        "handoff_gap_ms": {},
+        "changing_video_after_completion": 7,
+        "exact_revocation": true,
+        "signed_release_matches_durable_original": true,
+        "unrelated_session_advanced": true,
+        "original_commit_counts": {
+          "effects": 1,
+          "attempts": 1,
+          "confirmed": 1,
+          "activated_rows": 1
+        }
+      },
+      "receipt_sha256": "62ac6881188ec19dc8ac106e78054d92ce22c9e1d57baa3b50e7418a45cbd234",
+      "evidence_sha256": {
+        "first-release-dropped.json": "7170d59a7d6f6b32ee9cb040a4441fce7fd8d6d6fd4a570771c367695070ed89",
+        "exact-revocation.json": "842c3acabf4f818a0e5af1aad4ba5e97d44de3a36636373afb34163f60a0721f",
+        "capture.json": "4731baf154dc5cc463fc9e9559a7d46e6bf3a14e0318f8b1c6c0aa35e2d632b8",
+        "first-completion-held.json": "03e6d5ed92d105683be12c316a9b1e552f423762ba44388f6f13cd16f8bc1d57",
+        "withheld-releases.json": "368ed0ec7b0a20d8408af28e217eaa8caf512c515c586567eb33fc169a5c0f89",
+        "release-withholding-ended.ack.json": "f946994593b254160fee95b6ef594cfb87aecbad2d0087dcad7bb353f7f6d6f1",
+        "retired-native-fence.json": "9ec5f2b9e50bad6f82d434467444fe0076d5f8bc17be945f0160716d54e9197c",
+        "public-rendered.json": "c6e68249effd4fdf80795ea53dee091ddfbe275f3956a11d2d5b23c92c4e7f60",
+        "rtc-audio-closed.json": "0740e60940a730a91a839fab3c8591c25bc58fca170c5ceb503a70daa6cacaa8"
+      },
+      "wire": {
+        "sockets": 1,
+        "matching_endpoint": 1,
+        "messages": 123,
+        "ready": 4,
+        "release": 4,
+        "operation": 4,
+        "connection": 4,
+        "target": 4,
+        "first_verified": true
+      },
+      "withheld": {
+        "private_decoded_frames": 25,
+        "public_draws": 0,
+        "public_audio_samples": 0,
+        "two_distinct_envelopes": true,
+        "exclusion_ended_acknowledged": true
+      },
+      "source_note": "Verified against the checked-in Rust and browser fixtures.",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "404c201dd2d9e4b4a5827223a15df0dce0482e23fcc7724354c6b1709307a302"
+    },
+    {
+      "label": "COS05-release-firefox-structured-no-loss",
+      "selector": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::actual_firefox_public_av_advances_before_first_original_completed_and_activated",
+      "source": "50090f96af0fd1a2e48d32382dca637141206b87",
+      "source_manifest_sha256": "9b97083f122fceabe39b6d5940d316537a7082c3f76a9592f9d1a5f46e715523",
+      "profile": "Firefox 158.0.1 on the local Mac Studio, signed WebSocket and live WebRTC, with a real SQLite writer held after physical cut",
+      "result": "passed",
+      "observation": "Ordinary signed release delivery produced five video frames and 8,640 samples from the identified 660 Hz source under held terminal SQL. The gaps were 207.655 ms video and 57.474 ms audio. The target produced 23 changing frames after completion, the signed release matched the original persisted Activated record, exact revocation closed the target and unrelated peers continued. Workers joined. This selector reads the durable original and does not count its effect rows.",
+      "output_sha256": "f04b529b135450c11963c8f378f047ad4907eb413a56e68986d19fc93d87bcfc",
+      "run": {
+        "passed": true,
+        "wall_seconds": 14.711,
+        "exit_code": 0,
+        "binary_sha256": "b14ab99617f7819f413b9526614e3fe4a9fd7a6887c73abd51b632609930ec61",
+        "sdk_pump_sha256": "d4f017d9c5cb635739f3bb056f3c4074fc9590591bc30e9f48fe38da8e6df5bd",
+        "fixture_child_joined": true,
+        "outer_group_drained": true,
+        "timed_out": false
+      },
+      "proof": {
+        "write_held": true,
+        "dropped_before_draw_count": null,
+        "new_signed_envelope": null,
+        "same_release": null,
+        "early_publications": null,
+        "video_frames_under_held_write": 5,
+        "audio_samples_under_held_write": 8640,
+        "audio_hz": 660,
+        "operation_wait_pending": true,
+        "candidate_preparation_pending": true,
+        "handoff_gap_ms": {
+          "video": 207.655,
+          "audio": 57.474
+        },
+        "changing_video_after_completion": 23,
+        "exact_revocation": true,
+        "signed_release_matches_durable_original": true,
+        "unrelated_session_advanced": true
+      },
+      "receipt_sha256": "cbf1f6101f142549fecb5fde8cda6fa1789c4bd2810f0e50210b5ba2a051bb08",
+      "evidence_sha256": {
+        "public-rendered-before-terminal.json": "96e5be64f5debaaeb523c922932462f07b4b7eeebdd9b2d869ba6a78923ace43",
+        "first-public-continuity.json": "0b7157e932e34cb370484f1654fc24df40946b84ba183c80a99d3d72aaa9834e",
+        "exact-revocation.json": "3eaf4cc32503f20d9bc8bc433a745cba18b5f5a24f39af1c790bd35511063d44",
+        "capture.json": "3829bedde2fca621506baab002ac3550c1fc3f4d6cdc18d9c1637d5dadffc30c",
+        "first-completion-held.json": "ee5f0d5e86ab7ecf02ae49c2cedd7e64a8d2f7cf8ae2dabb8f1beaf74b8a033e",
+        "retired-native-fence.json": "429d3bb029a25f6e0fb86e7e3f98da1c9f9961f4b93c99885c1580963da12f52",
+        "public-rendered.json": "2fc2f88581b7635e3546beab9633e058064421a6204efd06a35fbf39290cf4c1",
+        "rtc-audio-closed.json": "28979430ff3e203813d97cd0c0b8201267da1e74e8803e8c70db22109d003335"
+      },
+      "wire": {},
+      "source_note": "Verified against the checked-in Rust and browser fixtures.",
+      "rust_fixture_sha256": "c1165e55e58747fce21f88646a484c0a4953998e31f363dd8ab3195c8e4cac4d",
+      "browser_fixture_sha256": "404c201dd2d9e4b4a5827223a15df0dce0482e23fcc7724354c6b1709307a302"
     }
   ],
   "candidate": "dfe5cf07eafe8cc6913f69941d479f4cbd74dd3e",
@@ -298,6 +966,43 @@
         "green/result.log": "cde769b68da570ea0568a650eba453b6518e610abf9f402ea8c7bdd040b38d85",
         "green/wrapper-result.log": "25e1919a0c7910e72ebfdeadc733122ff5ffcc681539ce0e7bd334b0283f40b0"
       }
+    },
+    "retired-native-pli": {
+      "scope": "Mac SDK test with a real local UDP socket",
+      "selector": "sdk::worker::native_retirement_tests::completed_movement_fences_captured_pli_and_keeps_neighbor_on_wire",
+      "observed": "The public keyframe request for the retired original returned ResyncRequired/NotSubmitted. It enqueued zero commands and sent zero UDP packets. The same socket received the current neighboring handle 8. This isolates the native SDK refusal and current-route positive control.",
+      "passed": 1,
+      "failed": 0,
+      "test_source_sha256": "66b714771af92cd2227469d85c77eec915cdcf5d32406c350c364a728dd159b6",
+      "fingerprint_sha256": "c14b51c8ae21d9789273f3ff6212be478a249153f83209672cb4abf611c74f3c",
+      "binary_sha256": "b8cfad838d37c710371eb436e8c736ace1113ac12ad5ada8b2cf46960341f61e",
+      "output_sha256": "8aa085ef43cec74cf24c1c1a0b3d94870b8b9bec52ca5436f086ee5eef9118db",
+      "receipt_sha256": "c11c511ceb57bd9897393d944901cd77483232d68eb92ae762a8e5ba2fa2a5b3",
+      "checked_in_source": "50090f96af0fd1a2e48d32382dca637141206b87"
+    },
+    "early-durable-release-equality": {
+      "scope": "Local Node receiver-release suite; the live browser fixture imports the same canonical JSON comparator.",
+      "source": "50090f96af0fd1a2e48d32382dca637141206b87",
+      "selector": "node --test sdk/tests/browser_receiver_video_release.test.mjs",
+      "passed": 6,
+      "failed": 0,
+      "observed": "All six receiver-release tests passed. Reordering keys in the outer release, its floor and its original frame preserved equality. Changing the first public RTP timestamp by one caused inequality.",
+      "browser_fixture_sha256": "404c201dd2d9e4b4a5827223a15df0dce0482e23fcc7724354c6b1709307a302",
+      "test_source_sha256": "17effc8e2d7013df6e087229caccf98a59697657ad8d505a212e6a89da834f86",
+      "output_sha256": "8dba20a02a12d6a7b7d3f3592f29a852dfb1aea4f59243bbce30e284c46a2bcd"
     }
+  },
+  "focused_mac_verification": {
+    "source": "50090f96af0fd1a2e48d32382dca637141206b87",
+    "source_lock_sha256": "8027dbba220ee09bf4cfbeb64bbaa30666510e37958c2dd1c732231af1e19fde",
+    "scope": "Current signed WebRTC connection.ready delivery to a physical Firefox receiver while terminal SQLite is held.",
+    "passed": 3,
+    "failed": 0,
+    "matrix_run": false,
+    "historical_attempts": "Earlier component, live and diagnostic runs retain their original outcomes.",
+    "summary_sha256": "87b7706c7ff8627a07b1ede55b0c05711d0011b0b24d59f4b2fa1cb61e7ae014",
+    "source_manifest_sha256": "9b97083f122fceabe39b6d5940d316537a7082c3f76a9592f9d1a5f46e715523",
+    "tracked_source_files_verified_at_commit": 11,
+    "generated_upstream_sources_verified_in_prepared_checkout": 3
   }
 }
