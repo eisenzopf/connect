@@ -915,7 +915,7 @@
     },
     {
       "path": "orchestration-readiness/model-guide.md",
-      "sha256": "89f49ecb57a17c1ec407ea713f31ab75320440b2d7cc4f457b930447ca53b753"
+      "sha256": "04a159097c90a26171157646c02d30cac7baad1ef4677e0f88de3b965d5093cf"
     },
     {
       "path": "orchestration-readiness/model-traces.json",
