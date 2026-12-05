@@ -433,6 +433,9 @@ impl AuthenticatedHandler for CanonicalHandler {
     fn supports_publication_receipts(&self) -> bool {
         self.physical.as_ref().is_some_and(|p|p.binding.transport()==rvoip_core::Transport::WebSocket)
     }
+    fn supports_receiver_overlap(&self) -> bool {
+        self.supports_publication_receipts()
+    }
     async fn admit_peer(
         &self,
         credential: &rvoip_auth_core::bearer::ValidatedBearer,
@@ -464,9 +467,13 @@ impl AuthenticatedHandler for CanonicalHandler {
         .await
         .map_err(|_| DispatchError::Authority)?;
         if let Some(physical) = &self.physical {
+            let capabilities = envelope.original()["payload"].get("capabilities");
             physical.negotiated_receipts.admit(
                 envelope.kind(),
-                envelope.original()["payload"].get("capabilities").is_some(),
+                capabilities.is_some(),
+                capabilities
+                    .and_then(|c| c["handoff_profiles"].as_array())
+                    .is_some_and(|profiles| profiles.iter().any(|p| p == "connect/receiver-overlap/2")),
                 self.supports_publication_receipts(),
             )?;
         }

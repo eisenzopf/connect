@@ -10,6 +10,8 @@ export interface BrowserClientOptions {
     url: string;
     /** Require the negotiated, signed publication receipt profile on this physical peer. */
     publicationReceipts?: boolean;
+    /** Also offer connect/receiver-overlap/2. Requires publicationReceipts. */
+    receiverOverlap?: boolean;
     credential: string;
     identityId: string;
     device: {
@@ -67,6 +69,10 @@ export declare class BrowserClient {
     private constructor();
     static open(options: BrowserClientOptions, own?: (client: BrowserClient) => void): Promise<BrowserClient>;
     get negotiatedPublicationReceipts(): boolean;
+    get negotiatedReceiverOverlap(): boolean;
+    /** Send one signed handoff.presented for the accepted publication of this
+     * operation. Only ends the server's bounded old receive-only drain. */
+    reportHandoffPresented(operationId: string, trackIds: string[]): void;
     /** Actual physical control selected at construction; caller option edits cannot change it. */
     get controlTransport(): "webtransport" | "websocket";
     get identityId(): string;

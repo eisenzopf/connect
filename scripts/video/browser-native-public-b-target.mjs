@@ -117,6 +117,7 @@ try{
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
   const nativeSocket=globalThis.WebSocket;
   let firstLostRelease,firstDeliveredRelease,lossRecorded,receiptLoss,queuedReceipts,earlyPublications=0;
+  const overlapWire={offered:undefined,selected:undefined,published:[],presented:[]};
   let withholdReleases=Boolean(spec.withholdReleases),withheldProof;
   const releaseWire={sockets:0,matching_endpoint:0,messages:0,ready:0,release:0,operation:0,connection:0,target:0,first_verified:false,notices:[]};
   const {canonicalJson}=await import('/sdk/uctp_json.js');
@@ -335,7 +336,34 @@ try{
      enrollment,actor:a,verify:verifyEnvelope,canonical:canonicalJson});
     globalThis.WebSocket=queuedReceipts.Socket;
    }
-   client=await BrowserSdkClient.connect({...(spec.dropReceiverAck||spec.revokePendingAck?{publicationReceipts:true}:{}),tenantId:'tnt_default',identityId:a.identityId,deviceId:a.device.id,endpoints:{'wss-webrtc':a.url},preferredTransport:'wss-webrtc',allowFallback:false,timeoutMs:8000,attemptTimeoutMs:3000,media:spec.rtcConfiguration,resolveEnrollment:async()=>enrollment});
+   if(spec.receiverOverlap){
+    // CO-R043: observe the target's real signed takeover on its physical WSS.
+    // withholdPresented drops it so only the server's fixed deadline can end the drain.
+    const target=new URL(a.url).href;
+    globalThis.WebSocket=class extends nativeSocket{
+     constructor(...args){
+      super(...args);
+      if(this.url===target)this.addEventListener('message',event=>{
+       if(typeof event.data!=='string')return;
+       const frame=JSON.parse(event.data);
+       if(frame.type==='auth.session')overlapWire.selected=frame.payload?.capabilities?.handoff_profiles;
+       if(frame.type==='handoff.published'&&frame.operation_id===spec.operationId)overlapWire.published.push({id:frame.id,at:performance.timeOrigin+performance.now(),publication_id:frame.payload?.publication_id});
+      });
+     }
+     send(data){
+      if(this.url===target&&typeof data==='string'){
+       const frame=JSON.parse(data);
+       if(frame.type==='auth.hello')overlapWire.offered=frame.payload?.capabilities?.handoff_profiles;
+       if(frame.type==='handoff.presented'&&frame.operation_id===spec.operationId){
+        overlapWire.presented.push({id:frame.id,at:performance.timeOrigin+performance.now(),payload:frame.payload,withheld:!!spec.withholdPresented});
+        if(spec.withholdPresented)return;
+       }
+      }
+      return super.send(data);
+     }
+    };
+   }
+   client=await BrowserSdkClient.connect({...(spec.dropReceiverAck||spec.revokePendingAck?{publicationReceipts:true}:{}),...(spec.receiverOverlap?{publicationReceipts:true,receiverOverlap:true}:{}),tenantId:'tnt_default',identityId:a.identityId,deviceId:a.device.id,endpoints:{'wss-webrtc':a.url},preferredTransport:'wss-webrtc',allowFallback:false,timeoutMs:8000,attemptTimeoutMs:3000,media:spec.rtcConfiguration,resolveEnrollment:async()=>enrollment});
    const toneIndex=[440,660,880,1100].indexOf(spec.expectedAudioHz);check(toneIndex>=0&&spec.expectedAudioHz===660&&spec.expectedVideoLuma===115,'declared actual Native programme source3 media identity');
    // Mixed-local competitors include the ACTUAL original Native source0
    // programme at330Hz, not only the shared four-tone matrix bank. This is
@@ -553,6 +581,7 @@ try{
    check(client.transport.physicalEpoch===originalEpoch,'SAME original target control socket remains current');
    await client.conversations.byId(input.conversation_id).refresh(opts());
    const report={signed_receiver_video_release:latest.receiver_video_release,...(publicRelease?{receiver_release:{source_cut_id:publicRelease.source_cut_id,original_frame:publicRelease.original_frame,floor:publicRelease.floor,first_displayed_rtp:firstDisplayedRtp,last_displayed_rtp:lastDisplayedRtp}}:{}),...(spec.holdHandoffBoundaries?{isolation}:{}),operation_id:spec.operationId,target:prepared.connection.id,source:input.source,activated:latest.webrtc_public_video_phase,same_warmed_element:true,native_mid:warmed.transceiver.mid,decoded_callbacks:callbacks,public_draws:publicDraws,video_frames:videoFrames,changing_video_frames:changingVideo,audio_samples:audioSamples,audio_identity_hz:spec.expectedAudioHz,audio_source_identity_profile:'connect/decoded-tone-recognition/2',audio_sample_measurement:pcmLedger.report(),audio_min_explained_energy_fraction:minAudioExplainedEnergy,video_identity_luma:spec.expectedVideoLuma};
+   if(spec.receiverOverlap)report.receiver_overlap={...overlapWire};
    const renderedAck=await globalThis.mixedCheckpoint('public-rendered',report,opts().timeoutMs);
    if(spec.holdFirstCompletion){
     let resumed;

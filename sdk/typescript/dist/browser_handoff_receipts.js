@@ -2,10 +2,19 @@ import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject } from "./uctp_json.js";
 import { envelope, identifier } from "./uctp_wire.js";
 export const publicationProfile = "connect/publication-receipt/1";
-export function selectedPublicationProfile(value) {
-    return value !== undefined && jsonObject(value) &&
-        Array.isArray(value.handoff_profiles) && value.handoff_profiles.length === 1 &&
-        value.handoff_profiles[0] === publicationProfile;
+/** Bounded old receive-only drain ended by a signed handoff.presented takeover. */
+export const receiverOverlapProfile = "connect/receiver-overlap/2";
+export function handoffProfiles(overlap) {
+    return overlap ? [publicationProfile, receiverOverlapProfile] : [publicationProfile];
+}
+/** The peer must select exactly the requested intersection; it cannot add a profile. */
+export function selectedPublicationProfile(value, overlap = false) {
+    const expected = handoffProfiles(overlap);
+    if (value === undefined || !jsonObject(value))
+        return false;
+    const selected = value.handoff_profiles;
+    return Array.isArray(selected) && selected.length === expected.length &&
+        expected.every((profile, index) => selected[index] === profile);
 }
 export async function receiptTrackDigest(tracks) {
     const ids = tracks.map(track => track.stream_id);
@@ -23,6 +32,8 @@ export class BrowserHandoffReceipt {
     until;
     current;
     identity;
+    identityObject;
+    presentedSent = false;
     aliases = new Set();
     retired = false;
     constructor(scope, until, current) {
@@ -55,11 +66,24 @@ export class BrowserHandoffReceipt {
         if (this.aliases.has(frame.id) || this.aliases.size >= 6)
             return;
         this.identity = encoded;
+        this.identityObject = identity;
         this.until = Math.min(this.until, performance.now() + remaining_ms);
         this.aliases.add(frame.id);
         return envelope("handoff.received", { ...identity, status: "received" }, {
             cid: this.scope.conversationId, sid: this.scope.sessionId, connid: this.scope.targetConnectionId,
             operation_id: this.scope.operationId, in_reply_to: frame.id,
+        });
+    }
+    /** Signed takeover naming the accepted publication and every frozen track.
+     * Sent at most once. It only ends the server's bounded old receive drain. */
+    present(trackIds) {
+        if (!this.active() || !this.identityObject || this.presentedSent || trackIds.length < 1 || trackIds.length > 16 ||
+            !trackIds.every(identifier) || new Set(trackIds).size !== trackIds.length)
+            return;
+        this.presentedSent = true;
+        return envelope("handoff.presented", { ...this.identityObject, presented_track_ids: [...trackIds].sort() }, {
+            cid: this.scope.conversationId, sid: this.scope.sessionId, connid: this.scope.targetConnectionId,
+            operation_id: this.scope.operationId,
         });
     }
 }

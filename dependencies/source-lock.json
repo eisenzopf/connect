@@ -3944,6 +3944,18 @@
       "path": "patches/rvoip/connect-negotiated-publication-receipt-physical.patch",
       "sha256": "69ef80c01c3f70caa3dc504f0759a51195b8bcb59a04144abb6b8351676020b1",
       "source": "COS-05 negotiate publication-receipt/1 on the authenticated target WSS peer and check signed acknowledgments against the original installed publication."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-receiver-overlap-takeover-wire.patch",
+      "sha256": "e8b281df8a80ef160bdf53f730cd4c54bb6dfba134dd6a12303279a051706111",
+      "source": "COS-07A CO-R043 register signed handoff.presented takeover and connect/receiver-overlap/2 negotiation; verify the exact frozen track set, identity, signature and replay against the original receipt custody."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-bounded-old-receive-drain.patch",
+      "sha256": "e3c3cd7bd6cb28e8685b1f6f4021dfd586f6642ae1c8db0d5f5a7b8b6e36d0fc",
+      "source": "COS-07A CO-R043 bounded old receive-only drain primitive frozen in the original preparation, armed at the actual cut and ended by takeover, fixed deadline, grant cap, revocation or shutdown. The old receiver's media path is not yet held open; see the CO-R043 evidence summary."
     }
   ]
 }

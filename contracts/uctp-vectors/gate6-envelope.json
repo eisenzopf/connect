@@ -3414,6 +3414,64 @@
       }
     },
     {
+      "id": "schema-handoff.presented",
+      "scope": "schema-only",
+      "valid": true,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "schema-unsupported-version-handoff.presented",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 1,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
       "id": "handoff.published-refuses-missing-cid",
       "scope": "schema-only",
       "valid": false,
@@ -3788,6 +3846,290 @@
           "owner_incarnation": "example",
           "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
           "status": "received"
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-missing-cid",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-missing-sid",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-missing-connid",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-missing-operation_id",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        }
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-foreign-field",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ],
+          "presented": true
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-invalid-digest",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-reply",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b"
+          ]
+        },
+        "operation_id": "example",
+        "in_reply_to": "unrelated"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-empty-takeover",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": []
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-duplicate-track",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "presented_track_ids": [
+            "public-b",
+            "public-b"
+          ]
+        },
+        "operation_id": "example"
+      }
+    },
+    {
+      "id": "handoff.presented-refuses-missing-tracks",
+      "scope": "schema-only",
+      "valid": false,
+      "envelope": {
+        "v": 2,
+        "type": "handoff.presented",
+        "id": "env_vector_69",
+        "ts": "2026-10-15T12:00:00Z",
+        "cid": "conv_example",
+        "sid": "sess_example",
+        "connid": "example",
+        "payload": {
+          "profile": "connect/publication-receipt/1",
+          "operation_id": "example",
+          "effect_id": "example",
+          "publication_id": "example",
+          "notice_id": "example",
+          "target_connection_id": "example",
+          "target_generation": 1,
+          "owner_incarnation": "example",
+          "track_set_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
         },
         "operation_id": "example"
       }

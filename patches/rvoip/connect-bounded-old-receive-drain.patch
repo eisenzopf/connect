@@ -1,0 +1,631 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator.rs b/crates/foundation/rvoip-core/src/orchestrator.rs
+index 0476ca6..385a0d2 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator.rs
+@@ -604,6 +604,12 @@ impl ConnectionLifecycleTaskSupervisor {
+         Ok(())
+     }
+ 
++    /// Cancelled when lifecycle draining starts. Bounded terminal waits use it
++    /// so shutdown never waits out a receive drain.
++    pub(crate) fn shutdown_signal(&self) -> CancellationToken {
++        self.normalizer_stop.clone()
++    }
++
+     async fn join_terminals(&self) {
+         loop {
+             let next = std::future::poll_fn(|cx| {
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+index 6cabee1..4376304 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/handoff.rs
+@@ -504,7 +504,7 @@ impl super::ManagedAudiencePublication for PreparedHandoffGuard<'_, '_, '_> {
+         if *self.model_committed{return *self.post.take().expect("actual handoff commit retained its prebuilt post");}
+         super::ManagedCutPostPublication {cleanup:None,owner:Arc::downgrade(self.owner),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None,receive_drain:None}
+     }
+     fn check(&self,plan:&AudioAudiencePlan,routes:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->std::result::Result<(),StreamControlError> {
+         if !self.plan.media.audience().same_intent(plan){return Err(StreamControlError::Authority);}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+index 1719002..eac04e6 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -264,6 +264,10 @@ pub struct ManagedCutPostPublication {
+     pub(crate) events: Vec<(broadcast::Sender<ParticipantRuntimeEvent>, ParticipantRuntimeEvent)>,
+     pub(crate) audience: Option<crate::staged_streams::audience::AudiencePostPublication>,
+     pub(crate) failure_boundary: Option<&'static str>,
++    /// Armed only by an actual committed cut that negotiated a bounded old
++    /// receive-only drain. The old route's delivery permit is retired when
++    /// the drain ends, not at the cut.
++    pub(crate) receive_drain: Option<(crate::staged_streams::receive_drain::ReceiveDrainControl, Option<Arc<crate::peer_admission::PeerRoutePermit>>)>,
+ }
+ 
+ /// Cold templates are not observed facts until the actual model commit takes
+@@ -282,7 +286,7 @@ impl ManagedModelPostFacts {
+         // commit marks this SAME retained obligation under its final guards.
+         Box::new(ManagedCutPostPublication { cleanup:None, owner:self.owner,
+             #[cfg(feature = "vcon")] records:self.records,
+-            retiring:self.retiring, events:self.events, model_cleanup:None, audience:None, failure_boundary:None })
++            retiring:self.retiring, events:self.events, model_cleanup:None, audience:None, failure_boundary:None, receive_drain:None })
+     }
+ }
+ 
+@@ -410,7 +414,7 @@ impl ManagedCutPostPublication {
+     fn refused(model:PreparedManagedModel,audience:crate::staged_streams::audience::PreparedAudienceCut,cleanup:ManagedCleanupReservation,boundary:&'static str)->Self {
+         Self {cleanup:Some(cleanup),owner:Arc::downgrade(model.owner()),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:Some(model),audience:Some(audience.refusal_cleanup()),failure_boundary:Some(boundary)}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:Some(model),audience:Some(audience.refusal_cleanup()),failure_boundary:Some(boundary),receive_drain:None}
+     }
+ }
+ fn retryable_metadata(error:&StreamControlError)->bool {matches!(error,StreamControlError::MetadataBusy|StreamControlError::Backpressure)}
+@@ -584,6 +588,16 @@ impl Orchestrator {
+             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.capture_record_connection_fact(&session,fact))).is_err(){custody_error=Some(StreamControlError::CleanupUnconfirmed.into());}
+         }
+         for (sender,event) in std::mem::take(&mut post.events) {let _=sender.send(event);}
++        if let Some((drain,permit))=post.receive_drain.take() {
++            // The incumbent keeps only its permitted receive programme until
++            // the first end condition. Its source was fenced at the cut.
++            let shutdown=self.connection_lifecycle_tasks.shutdown_signal();
++            let end=drain.wait(&shutdown,permit.as_ref().map(|permit|permit.cancellation())).await;
++            tracing::info!(target:"rvoip_core::receive_drain",?end,
++               held_ms=drain.held_for().map_or(0,|d|d.as_millis() as u64),
++               limit_ms=drain.limit().duration.as_millis() as u64,"Old receive-only drain ended");
++            if let Some(permit)=permit {permit.retire_delivery();}
++        }
+         if let Some(audience)=post.audience.take(){if let Err(error)=audience.finish().await {custody_error=Some(error.into());}}
+         // Refusal cleanup drops inactive reservations here too. The protocol
+         // still owns its original F plan; a noncommitted audience never marks
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+index 8eb8056..aacedc5 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -266,6 +266,8 @@ pub struct DeviceReplacementPreparation {
+     // Historical cleanup context is issued once, independent of target expiry.
+     discard_context_issued: std::sync::OnceLock<()>,
+     public_video_reservation: crate::staged_streams::public_video_reservation::PublicVideoReservationSlot,
++    // Frozen once from the negotiated receiver-overlap profile.
++    receive_drain: std::sync::OnceLock<crate::staged_streams::receive_drain::ReceiveDrainControl>,
+ }
+ /// Lifetime of structural private route intent, minted only from the exact
+ /// owned Core preparation. It contains no MediaControl or authorization read.
+@@ -358,6 +360,29 @@ impl DeviceReplacementPreparation {
+     pub fn is_committed(&self) -> bool {
+         self.phase.load(Ordering::Acquire) == COMMITTED
+     }
++    /// Freeze the negotiated bounded old receive-only drain for this original
++    /// preparation. Exactly one limit may be frozen, before any commit. Every
++    /// later plan of this preparation shares the same drain and deadline.
++    pub fn freeze_receive_drain(
++        &self,
++        limit: crate::staged_streams::receive_drain::ReceiveDrainLimit,
++    ) -> ControlResult<crate::staged_streams::receive_drain::ReceiveDrainControl> {
++        if self.is_committed() || limit.duration.is_zero() {
++            return Err(ParticipantControlError::Authority);
++        }
++        let mut created = false;
++        let drain = self.receive_drain.get_or_init(|| {
++            created = true;
++            crate::staged_streams::receive_drain::ReceiveDrainControl::new(limit)
++        });
++        if !created && drain.limit() != limit {
++            return Err(ParticipantControlError::Authority);
++        }
++        Ok(drain.clone())
++    }
++    pub fn receive_drain(&self) -> Option<crate::staged_streams::receive_drain::ReceiveDrainControl> {
++        self.receive_drain.get().cloned()
++    }
+     pub fn cancellation(&self) -> CancellationToken {
+         self.cancellation.child_token()
+     }
+@@ -633,6 +658,7 @@ impl Orchestrator {
+                 owner: Arc::downgrade(self),
+                 discard_context_issued: std::sync::OnceLock::new(),
+                 public_video_reservation: Default::default(),
++                receive_drain: std::sync::OnceLock::new(),
+                 runtime: runtime.clone(),
+                 candidate: ConnectionLifecycleTicket {
+                     connection_id: intent.replacement.clone(),
+@@ -1218,7 +1244,8 @@ impl Orchestrator {
+                 video,
+             },
+         )?;
+-        let media=media.with_public_video_bridge_guard(p.public_video_reservation.bridge_guard());
++        let mut media=media.with_public_video_bridge_guard(p.public_video_reservation.bridge_guard());
++        if let Some(drain)=p.receive_drain.get() {media=media.with_receive_drain(drain.clone())?;}
+         Ok(ManagedAudioDeviceReplacementPlan {
+             media,
+             preparation: p.clone(),
+@@ -2403,7 +2430,7 @@ impl super::ManagedAudiencePublication for PreparedReplacementGuard<'_, '_, '_>
+         if *self.model_committed{return *self.post.take().expect("actual model commit retained its prebuilt post");}
+         super::ManagedCutPostPublication {cleanup:None,owner:Arc::downgrade(self.owner),
+             #[cfg(feature="vcon")] records:Vec::new(),
+-            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None}
++            retiring:Vec::new(),events:Vec::new(),model_cleanup:None,audience:None,failure_boundary:None,receive_drain:None}
+     }
+     fn check(&self,plan:&AudioAudiencePlan,routes:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->std::result::Result<(),StreamControlError> {
+         let p=&self.plan.preparation;
+@@ -2435,7 +2462,12 @@ impl super::ManagedAudiencePublication for PreparedReplacementGuard<'_, '_, '_>
+         self.removed_original.as_mut().expect("validated original route").publication.retire_held(routes);
+         #[cfg(test)] if matches!(self.model_panic,Some(super::managed_cut::ManagedModelPanicPoint::AfterOriginalRemoval)){panic!("controlled original route retained outside final guards");}
+         let old=&mut self.lifecycles[self.old_index];old.active=false;old.retired=true;
+-        if let Some(permit)=&old.peer_admission {permit.retire_delivery();}
++        // A negotiated drain starts at this actual cut. The incumbent is no
++        // longer a source, but its delivery stays open for the bounded drain.
++        if let Some(drain)=self.plan.media.receive_drain() {
++            drain.arm();
++            self.post.as_mut().expect("prevalidated cold post").receive_drain=Some((drain.clone(),old.peer_admission.clone()));
++        } else if let Some(permit)=&old.peer_admission {permit.retire_delivery();}
+         old.generation=old.generation.saturating_add(1);
+         self.session.connections.insert(observation.admitted.clone(),ConnectionRef{id:observation.admitted.clone(),participant_id:observation.participant.clone()});
+         // All invariant checks/ticket work precede the single infallible slot
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+index 35070e3..c0c61be 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -5619,6 +5619,7 @@ pub mod consultation;
+ pub mod handoff;
+ 
+ pub mod device_replacement;
++pub mod receive_drain;
+ // Shared nonblocking metadata classification; descendants retain the same error semantics.
+ use device_replacement::metadata_lock_error;
+ 
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
+index e9e08b5..b008db0 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
+@@ -41,6 +41,10 @@ pub(super) struct ReplacementIntent {
+     pub(super) pending: PreparedParticipantReplacement,
+     pub(super) restoration: Option<super::consultation::PrivateConsultationHandle>,
+     pub(super) video_freeze: Arc<super::old_video_freeze::OldVideoFreezeSlot>,
++    // The incumbent's saved receive programme, captured with the plan. Only a
++    // negotiated bounded drain may keep it after the cut.
++    pub(super) source_program: SavedAudioProgram,
++    pub(super) receive_drain: Option<super::receive_drain::ReceiveDrainControl>,
+ }
+ impl ReplacementIntent {
+ 
+@@ -269,6 +273,31 @@ impl AudioDeviceReplacementPlan {
+         self.audience.group = group;
+         Ok(self)
+     }
++    /// Keep the incumbent's permitted receive programme after the actual cut,
++    /// under one bounded drain shared by every plan of the same preparation.
++    /// The old connection is fenced as a source; it only keeps receiving.
++    pub fn with_receive_drain(
++        mut self,
++        drain: super::receive_drain::ReceiveDrainControl,
++    ) -> ControlResult<Self> {
++        let intent = self
++            .audience
++            .replacement
++            .as_mut()
++            .ok_or(StreamControlError::Authority)?;
++        let intent = Arc::make_mut(intent);
++        if intent.receive_drain.as_ref().is_some_and(|existing| existing != &drain) || drain.is_armed() {
++            return Err(StreamControlError::Authority);
++        }
++        let source = intent.request.source.clone();
++        let program = intent.source_program.clone();
++        intent.programs.insert(source, program);
++        intent.receive_drain = Some(drain);
++        Ok(self)
++    }
++    pub fn receive_drain(&self) -> Option<&super::receive_drain::ReceiveDrainControl> {
++        self.audience.replacement.as_ref().and_then(|intent| intent.receive_drain.as_ref())
++    }
+     pub fn audience(&self) -> &AudioAudiencePlan {
+         &self.audience
+     }
+@@ -640,6 +669,8 @@ impl GuardedMediaScene {
+             pending: pending.clone(),
+             restoration: None,
+             video_freeze: Arc::new(super::old_video_freeze::OldVideoFreezeSlot::default()),
++            source_program: original,
++            receive_drain: None,
+         });
+         Ok(AudioDeviceReplacementPlan {
+             audience: AudioAudiencePlan {
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs b/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs
+new file mode 100644
+index 0000000..1255edc
+--- /dev/null
++++ b/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs
+@@ -0,0 +1,255 @@
++//! Bounded old receive-only drain installed at the actual physical cut.
++//!
++//! A replaced device may keep its permitted receive programme for a fixed,
++//! bounded interval after the successor is published. The interval starts at
++//! the actual publication and ends on the FIRST of: authenticated successor
++//! takeover, the fixed local duration, the effective grant cap, revocation,
++//! End or shutdown. The deadline is computed exactly once. Retries, repeated
++//! status, receipts and replays can neither renew it nor end it before the
++//! publication that armed it.
++use std::sync::{Arc, OnceLock};
++use std::time::Duration;
++use tokio_util::sync::CancellationToken;
++
++/// Fixed limit frozen in the original preparation.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct ReceiveDrainLimit {
++    /// Local drain duration from the actual publication.
++    pub duration: Duration,
++    /// Effective grant/credential cap. The drain never outlives it.
++    pub not_after: tokio::time::Instant,
++}
++
++/// Why the old receiver stopped. The first recorded reason wins.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ReceiveDrainEnd {
++    /// Authenticated successor takeover evidence for every required track.
++    Takeover,
++    /// Fixed local duration or effective grant cap reached.
++    Expired,
++    /// Affected permission withdrawn.
++    Revoked,
++    /// Session or connection End.
++    Ended,
++    /// Runtime shutdown.
++    Shutdown,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ReceiveDrainError {
++    /// No actual publication has armed this drain. Nothing is retired.
++    NotPublished,
++    /// The drain already ended with the returned reason.
++    AlreadyEnded(ReceiveDrainEnd),
++}
++
++struct Inner {
++    limit: ReceiveDrainLimit,
++    deadline: OnceLock<tokio::time::Instant>,
++    armed_at: OnceLock<tokio::time::Instant>,
++    ended_at: OnceLock<tokio::time::Instant>,
++    reason: OnceLock<ReceiveDrainEnd>,
++    stop: CancellationToken,
++    finished: CancellationToken,
++}
++
++/// Shared by every plan of the same original preparation, so a retried final
++/// turn observes the same limit and, once published, the same deadline.
++#[derive(Clone)]
++pub struct ReceiveDrainControl {
++    inner: Arc<Inner>,
++}
++
++impl std::fmt::Debug for ReceiveDrainControl {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("ReceiveDrainControl")
++            .field("limit", &self.inner.limit)
++            .field("armed", &self.inner.deadline.get().is_some())
++            .field("end", &self.inner.reason.get())
++            .finish()
++    }
++}
++
++impl PartialEq for ReceiveDrainControl {
++    fn eq(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.inner, &other.inner)
++    }
++}
++impl Eq for ReceiveDrainControl {}
++
++impl ReceiveDrainControl {
++    pub fn new(limit: ReceiveDrainLimit) -> Self {
++        Self {
++            inner: Arc::new(Inner {
++                limit,
++                deadline: OnceLock::new(),
++                armed_at: OnceLock::new(),
++                ended_at: OnceLock::new(),
++                reason: OnceLock::new(),
++                stop: CancellationToken::new(),
++                finished: CancellationToken::new(),
++            }),
++        }
++    }
++    pub fn limit(&self) -> ReceiveDrainLimit {
++        self.inner.limit
++    }
++    /// Called once by the actual physical publication. A second call returns
++    /// the original deadline unchanged.
++    pub(crate) fn arm(&self) -> tokio::time::Instant {
++        *self.inner.deadline.get_or_init(|| {
++            let now = *self.inner.armed_at.get_or_init(tokio::time::Instant::now);
++            (now + self.inner.limit.duration).min(self.inner.limit.not_after)
++        })
++    }
++    /// The fixed deadline, once an actual publication has armed it.
++    pub fn deadline(&self) -> Option<tokio::time::Instant> {
++        self.inner.deadline.get().copied()
++    }
++    pub fn is_armed(&self) -> bool {
++        self.inner.deadline.get().is_some()
++    }
++    /// How long the old receiver was held after the actual publication.
++    pub fn held_for(&self) -> Option<Duration> {
++        Some(self.inner.ended_at.get()?.saturating_duration_since(*self.inner.armed_at.get()?))
++    }
++    pub fn end(&self) -> Option<ReceiveDrainEnd> {
++        self.inner.reason.get().copied()
++    }
++    /// Stop an armed drain early. Before publication this has no effect and
++    /// cannot retire the incumbent. It never extends the deadline.
++    pub fn stop(&self, reason: ReceiveDrainEnd) -> Result<(), ReceiveDrainError> {
++        if !self.is_armed() {
++            return Err(ReceiveDrainError::NotPublished);
++        }
++        if let Some(existing) = self.end() {
++            return Err(ReceiveDrainError::AlreadyEnded(existing));
++        }
++        match self.inner.reason.set(reason) {
++            Ok(()) => {
++                self.inner.ended_at.get_or_init(tokio::time::Instant::now);
++                self.inner.stop.cancel();
++                Ok(())
++            }
++            Err(_) => Err(ReceiveDrainError::AlreadyEnded(
++                self.end().expect("reason recorded"),
++            )),
++        }
++    }
++    /// Wait for the first end condition after the actual publication. Returns
++    /// immediately with `Expired` if called on an unarmed drain, so committed
++    /// cleanup can never wait on a drain that never started.
++    pub(crate) async fn wait(&self, shutdown: &CancellationToken, revoked: Option<CancellationToken>) -> ReceiveDrainEnd {
++        let Some(deadline) = self.deadline() else {
++            let _ = self.inner.reason.set(ReceiveDrainEnd::Expired);
++            self.inner.finished.cancel();
++            return self.end().expect("reason recorded");
++        };
++        let revoked = revoked.unwrap_or_default();
++        let observed = tokio::select! {
++            biased;
++            _ = self.inner.stop.cancelled() => None,
++            _ = shutdown.cancelled() => Some(ReceiveDrainEnd::Shutdown),
++            _ = revoked.cancelled() => Some(ReceiveDrainEnd::Revoked),
++            _ = tokio::time::sleep_until(deadline) => Some(ReceiveDrainEnd::Expired),
++        };
++        if let Some(reason) = observed {
++            if self.inner.reason.set(reason).is_ok() {
++                self.inner.ended_at.get_or_init(tokio::time::Instant::now);
++            }
++        }
++        self.inner.finished.cancel();
++        self.end().expect("reason recorded")
++    }
++    /// Resolves after the old receiver's cleanup has been released.
++    pub async fn finished(&self) {
++        self.inner.finished.cancelled().await
++    }
++    pub fn is_finished(&self) -> bool {
++        self.inner.finished.is_cancelled()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn limit(ms: u64) -> ReceiveDrainLimit {
++        ReceiveDrainLimit {
++            duration: Duration::from_millis(ms),
++            not_after: tokio::time::Instant::now() + Duration::from_secs(60),
++        }
++    }
++
++    #[tokio::test]
++    async fn drain_starts_only_at_publication_and_expires_at_fixed_deadline() {
++        let drain = ReceiveDrainControl::new(limit(80));
++        assert_eq!(drain.deadline(), None);
++        assert_eq!(drain.stop(ReceiveDrainEnd::Takeover), Err(ReceiveDrainError::NotPublished));
++        assert_eq!(drain.end(), None, "a pre-publication stop cannot retire the incumbent");
++        tokio::time::sleep(Duration::from_millis(30)).await;
++        let armed = tokio::time::Instant::now();
++        let deadline = drain.arm();
++        assert!(deadline >= armed + Duration::from_millis(80));
++        assert!(deadline <= tokio::time::Instant::now() + Duration::from_millis(80));
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        assert_eq!(drain.arm(), deadline, "a retried publication cannot renew the drain");
++        let end = drain.wait(&CancellationToken::new(), None).await;
++        assert_eq!(end, ReceiveDrainEnd::Expired);
++        assert!(tokio::time::Instant::now() >= deadline);
++        assert!(drain.is_finished());
++        assert!(drain.held_for().unwrap() >= Duration::from_millis(80));
++    }
++
++    #[tokio::test]
++    async fn grant_cap_bounds_the_drain() {
++        let not_after = tokio::time::Instant::now() + Duration::from_millis(40);
++        let drain = ReceiveDrainControl::new(ReceiveDrainLimit { duration: Duration::from_secs(30), not_after });
++        assert_eq!(drain.arm(), not_after);
++        assert_eq!(drain.wait(&CancellationToken::new(), None).await, ReceiveDrainEnd::Expired);
++        assert!(tokio::time::Instant::now() >= not_after);
++        assert!(tokio::time::Instant::now() < not_after + Duration::from_secs(5));
++    }
++
++    #[tokio::test]
++    async fn takeover_stops_early_and_first_reason_wins() {
++        let drain = ReceiveDrainControl::new(limit(30_000));
++        let deadline = drain.arm();
++        let waiter = {
++            let drain = drain.clone();
++            tokio::spawn(async move { drain.wait(&CancellationToken::new(), None).await })
++        };
++        tokio::time::sleep(Duration::from_millis(20)).await;
++        assert_eq!(drain.stop(ReceiveDrainEnd::Takeover), Ok(()));
++        assert_eq!(waiter.await.unwrap(), ReceiveDrainEnd::Takeover);
++        assert!(tokio::time::Instant::now() < deadline);
++        assert_eq!(
++            drain.stop(ReceiveDrainEnd::Revoked),
++            Err(ReceiveDrainError::AlreadyEnded(ReceiveDrainEnd::Takeover))
++        );
++        assert_eq!(drain.deadline(), Some(deadline), "stopping never moves the deadline");
++    }
++
++    #[tokio::test]
++    async fn revocation_and_shutdown_end_the_drain_immediately() {
++        let drain = ReceiveDrainControl::new(limit(30_000));
++        drain.arm();
++        let revoked = CancellationToken::new();
++        revoked.cancel();
++        assert_eq!(drain.wait(&CancellationToken::new(), Some(revoked)).await, ReceiveDrainEnd::Revoked);
++
++        let drain = ReceiveDrainControl::new(limit(30_000));
++        drain.arm();
++        let shutdown = CancellationToken::new();
++        shutdown.cancel();
++        assert_eq!(drain.wait(&shutdown, None).await, ReceiveDrainEnd::Shutdown);
++    }
++
++    #[tokio::test]
++    async fn unarmed_cleanup_never_waits() {
++        let drain = ReceiveDrainControl::new(limit(30_000));
++        let started = tokio::time::Instant::now();
++        assert_eq!(drain.wait(&CancellationToken::new(), None).await, ReceiveDrainEnd::Expired);
++        assert!(started.elapsed() < Duration::from_secs(1));
++    }
++}
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+index 778bb00..e00d993 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -1229,3 +1229,133 @@ async fn managed_cut_original_worker_distinguishes_first_fresh_ordinary_quantum_
+         );
+     }
+ }
++
++// CO-R043: bounded old receive-only drain installed at the actual cut.
++mod receive_drain_controls {
++    use super::*;
++    use crate::orchestrator::participant_control::ManagedCutPublished;
++    use crate::staged_streams::receive_drain::{ReceiveDrainEnd,ReceiveDrainError,ReceiveDrainLimit};
++
++    fn replan(room:&ManagedRoom,ready:ModelReady)->ModelReady {
++        let plan=room.orch.plan_staged_device_replacement(&ready.root,None).unwrap();
++        ModelReady {plan,..ready}
++    }
++    async fn publish(room:&ManagedRoom,ready:&ModelReady)->crate::orchestrator::participant_control::ManagedCutPostPublication {
++        let candidate=ready.grant.intent.replacement.clone();
++        let actual_candidate=room.world.owner(&candidate).unwrap();
++        let prepared=room.orch.prepare_staged_managed_cut(captured(room,ready).await).await.unwrap();
++        let ManagedCutPublished::Replacement {outcome,post,..}=publish_ready(room,ready,prepared).await else {panic!("wrong publication purpose")};
++        assert_eq!(outcome.replaced,ready.old);
++        // Controlled host projection of the ACTUAL public commit result, as in
++        // the original quantum adoption fixture. No second model stage.
++        room.world.resources.lock().unwrap().insert(candidate,Resource {owner:actual_candidate,proof:None,pending:None,probe_operation:None});
++        post
++    }
++    /// The incumbent stays a receiver only: its own uplink is no longer mixed
++    /// to the retained peer, which hears the successor alone.
++    async fn assert_receive_only(room:&mut ManagedRoom,ready:&ModelReady,sample:i16) {
++        let candidate=ready.grant.intent.replacement.clone();
++        for id in [&ready.old,&ready.retained,&candidate] {room.nodes.get_mut(id).unwrap().drain();}
++        room.nodes.get_mut(&ready.retained).unwrap().publish(sample).unwrap();
++        room.nodes.get_mut(&ready.old).unwrap().hear(sample).await;
++        room.nodes.get_mut(&candidate).unwrap().hear(sample).await;
++        let _=room.nodes.get_mut(&ready.old).unwrap().publish(900);
++        room.nodes.get_mut(&candidate).unwrap().publish(5300).unwrap();
++        room.nodes.get_mut(&ready.retained).unwrap().hear(5300).await;
++    }
++    async fn assert_old_silent(room:&mut ManagedRoom,ready:&ModelReady,sample:i16) {
++        let candidate=ready.grant.intent.replacement.clone();
++        for id in [&ready.old,&ready.retained,&candidate] {room.nodes.get_mut(id).unwrap().drain();}
++        room.nodes.get_mut(&ready.retained).unwrap().publish(sample).unwrap();
++        room.nodes.get_mut(&candidate).unwrap().hear(sample).await;
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        assert!(room.nodes.get_mut(&ready.old).unwrap().out.try_recv().is_err(),"a retired incumbent received after its drain ended");
++    }
++
++    #[tokio::test]
++    async fn co_r043_old_receiver_drains_until_takeover_then_retires() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            assert_eq!(ready.plan.media().receive_drain(),Some(&drain));
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Err(ReceiveDrainError::NotPublished),"no takeover before publication");
++            let post=publish(&room,&ready).await;
++            let deadline=drain.deadline().expect("actual publication arms the drain");
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            assert!(!drain.is_finished());
++            assert_eq!(room.orch.session_of(&ready.old),None,"the incumbent left the Session model at the cut");
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            completion.wait().await.unwrap();
++            assert!(tokio::time::Instant::now()<deadline);
++            assert_eq!(drain.end(),Some(ReceiveDrainEnd::Takeover));
++            assert_eq!(drain.stop(ReceiveDrainEnd::Revoked),Err(ReceiveDrainError::AlreadyEnded(ReceiveDrainEnd::Takeover)));
++            assert_old_silent(&mut room,&ready,6200).await;
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    #[tokio::test]
++    async fn co_r043_drain_expires_at_fixed_deadline_and_replay_cannot_renew() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let limit=ReceiveDrainLimit {duration:Duration::from_millis(600),not_after:ready.grant.until};
++            let drain=ready.root.freeze_receive_drain(limit).unwrap();
++            assert!(ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(5),..limit}).is_err(),"a second limit cannot replace the frozen one");
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let published=tokio::time::Instant::now();
++            let deadline=drain.deadline().unwrap();
++            assert!(deadline<=published+limit.duration);
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            // A replayed freeze and a retried plan neither renew nor end it.
++            assert!(matches!(ready.root.freeze_receive_drain(limit),Err(ParticipantControlError::Authority)),"committed preparation refuses a new freeze");
++            assert!(room.orch.plan_staged_device_replacement(&ready.root,None).is_err());
++            assert_eq!(drain.deadline(),Some(deadline));
++            completion.wait().await.unwrap();
++            assert!(tokio::time::Instant::now()>=deadline);
++            assert_eq!(drain.end(),Some(ReceiveDrainEnd::Expired));
++            assert_old_silent(&mut room,&ready,6200).await;
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    #[tokio::test]
++    async fn co_r043_revocation_ends_drain_immediately() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            let ready=replan(&room,ready);
++            let post=publish(&room,&ready).await;
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6100).await;
++            assert_eq!(drain.stop(ReceiveDrainEnd::Revoked),Ok(()));
++            completion.wait().await.unwrap();
++            assert_eq!(drain.end(),Some(ReceiveDrainEnd::Revoked));
++            assert_old_silent(&mut room,&ready,6200).await;
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    #[tokio::test]
++    async fn co_r043_without_negotiated_drain_the_incumbent_stops_at_the_cut() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            assert!(ready.plan.media().receive_drain().is_none());
++            let post=publish(&room,&ready).await;
++            room.orch.finish_managed_cut_publication(post).await.unwrap();
++            assert_old_silent(&mut room,&ready,6200).await;
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++}

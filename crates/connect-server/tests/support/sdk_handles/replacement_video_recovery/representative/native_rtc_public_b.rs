@@ -619,8 +619,22 @@ async fn co_r047_terminal_write_fails_after_physical_publication() {
     mixed_public_target("firefox", false, Boundary::TerminalWriteFailure).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "explicit local Firefox/WebRTC handoff: signed successor takeover ends the bounded old receive-only drain"]
+async fn co_r043_signed_takeover_ends_old_receive_drain() {
+    mixed_public_target("firefox", false, Boundary::ReceiverOverlapTakeover).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "explicit local Firefox/WebRTC handoff: withheld takeover leaves only the fixed drain deadline"]
+async fn co_r043_withheld_takeover_expires_at_fixed_drain_deadline() {
+    mixed_public_target("firefox", false, Boundary::ReceiverOverlapExpiry).await;
+}
+
 #[path = "receipt_publication_probe.rs"]
 mod receipt_publication_probe;
+#[path = "receive_drain_probe.rs"]
+mod receive_drain_probe;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Boundary {
@@ -634,6 +648,8 @@ enum Boundary {
     DelayedAudio,
     DelayedKeyframe,
     TerminalWriteFailure,
+    ReceiverOverlapTakeover,
+    ReceiverOverlapExpiry,
 }
 
 fn wall_millis() -> f64 {
@@ -669,12 +685,15 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     let drop_receiver_ack = boundary == Boundary::LostReceiverAck;
     let revoke_pending_ack = boundary == Boundary::RevokedReceiverAck;
     let fail_terminal_write = boundary == Boundary::TerminalWriteFailure;
+    let withhold_presented = boundary == Boundary::ReceiverOverlapExpiry;
+    let receiver_overlap = withhold_presented || boundary == Boundary::ReceiverOverlapTakeover;
     let held_track = match boundary {
         Boundary::DelayedAudio => Some("audio"),
         Boundary::DelayedKeyframe => Some("video"),
         _ => None,
     };
-    let count_original_switch = drop_receiver_ack || revoke_pending_ack || fail_terminal_write || held_track.is_some();
+    let count_original_switch = drop_receiver_ack || revoke_pending_ack || fail_terminal_write || held_track.is_some()
+        || receiver_overlap;
     let hold_first_completion = drop_receiver_ack || revoke_pending_ack || fail_terminal_write
         || drop_first_release || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
@@ -688,10 +707,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     use tracing_subscriber::prelude::*;
     let publications = receipt_publication_probe::CorePublications::default();
     let failed_updates = postcut_terminal_write::FailedUpdates::default();
+    let drains = receive_drain_probe::DrainEnds::default();
     let control_trace_installed =
         tracing_subscriber::registry()
             .with(fail_terminal_write.then(|| failed_updates.clone().with_filter(
                 tracing_subscriber::filter::filter_fn(|meta| meta.target() == postcut_terminal_write::TARGET),
+            )))
+            .with(receiver_overlap.then(|| drains.clone().with_filter(
+                tracing_subscriber::filter::filter_fn(|meta| meta.target() == receive_drain_probe::TARGET),
             )))
             .with(count_original_switch.then(|| publications.clone().with_filter(
                 tracing_subscriber::filter::filter_fn(|meta| meta.target() == "connect_service::core_replacement_publication"),
@@ -853,7 +876,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
         let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion && held_track.is_none();
-        let spec=json!({"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let spec=json!({"receiverOverlap":receiver_overlap,"withholdPresented":withhold_presented,"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -1272,6 +1295,44 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         let actual=f.server.store.execute_operation_action(&auth,OperationAction::Get{operation_id:MIXED.into()}).unwrap();assert_eq!(actual.state,OperationState::Completed);
         assert_eq!(actual.record_id,record.as_str());let db=rusqlite::Connection::open_with_flags(&f.config.database,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let activated:String=db.query_row("SELECT phase_json FROM native_replacement_public_video_phases WHERE operation_record_id=?1 AND phase='activated'",[record.as_str()],|r|r.get(0)).unwrap();
+        if receiver_overlap {
+            const PROFILES: [&str; 2] = ["connect/publication-receipt/1", "connect/receiver-overlap/2"];
+            let wire = &rendered["receiver_overlap"];
+            assert_eq!(wire["offered"], json!(PROFILES), "target offered receiver overlap with receipts");
+            assert_eq!(wire["selected"], json!(PROFILES), "server selected receiver overlap on the same WSS");
+            let published = wire["published"].as_array().unwrap();
+            let presented = wire["presented"].as_array().unwrap();
+            assert!(!published.is_empty(), "actual publication notice reached the target");
+            assert_eq!(presented.len(), 1, "exactly one signed takeover per publication");
+            let takeover = &presented[0];
+            assert_eq!(takeover["withheld"], withhold_presented);
+            assert_eq!(takeover["payload"]["publication_id"], published[0]["publication_id"]);
+            assert_eq!(takeover["payload"]["presented_track_ids"].as_array().unwrap().len(), 1);
+            assert!(takeover["at"].as_f64().unwrap() >= published[0]["at"].as_f64().unwrap(),
+                "takeover follows the actual publication");
+            let ends = timeout_at(cutoff, async { loop {
+                let ends = drains.ends();
+                if !ends.is_empty() { break ends; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }}).await.expect("Core reported the old receive-only drain end");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let ends = drains.ends();
+            assert_eq!(ends.len(), 1, "one drain per original publication: {ends:?}");
+            let end = &ends[0];
+            let held = end["held_ms"].as_u64().unwrap();
+            assert_eq!(end["limit_ms"], 500);
+            if withhold_presented {
+                assert_eq!(end["end"], "Expired", "{end}");
+                assert!((495..=750).contains(&held), "fixed 500 ms deadline from publication, held {held} ms");
+            } else {
+                assert_eq!(end["end"], "Takeover", "{end}");
+                assert!(held < 500, "takeover ends the drain before the deadline, held {held} ms");
+            }
+            assert_eq!(publications.for_record(record.as_str()), 1);
+            publish_file(&directory, "receiver-overlap-drain", &json!({"operation_id":MIXED,"record_id":record.as_str(),
+                "target":candidate,"withheld_takeover":withhold_presented,"core_drain":end,
+                "takeover":takeover,"publications":published,"core_publications":1}));
+        }
         if fail_terminal_write {
             let reconciled = postcut_terminal_write::projection(&db, record.as_str(), &candidate);
             assert_eq!(reconciled["state"],"completed");

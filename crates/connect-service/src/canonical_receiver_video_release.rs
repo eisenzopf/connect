@@ -18,19 +18,26 @@ pub(super) const DELIVERY_LIFETIME: Duration = Duration::from_secs(5);
 /// The negotiated application profile belongs to the physical WSS. Key and credential
 /// incarnations change independently and still fence every individual publication.
 #[derive(Default)]
-pub(crate) struct NegotiatedReceipt(std::sync::OnceLock<bool>);
+pub(crate) struct NegotiatedReceipt(std::sync::OnceLock<(bool, bool)>);
+/// connect/receiver-overlap/2 fixed local drain limit (profiles.json limits.drain_ms).
+pub(crate) const RECEIVER_OVERLAP_DRAIN: Duration = Duration::from_millis(500);
 impl NegotiatedReceipt {
-    pub(crate) fn admit(&self, kind: &str, requested: bool, supported: bool) -> Result<(), DispatchError> {
-        if let Some(selected) = self.0.get() {
-            return if requested && !*selected { Err(DispatchError::Authority) } else { Ok(()) };
+    /// `overlap` is the echoed receiver-overlap/2 selection. The peer protocol
+    /// already refused any echo other than the exact selected intersection.
+    pub(crate) fn admit(&self, kind: &str, requested: bool, overlap: bool, supported: bool) -> Result<(), DispatchError> {
+        if let Some((selected, selected_overlap)) = self.0.get() {
+            return if (requested && !*selected) || (overlap && !*selected_overlap) { Err(DispatchError::Authority) } else { Ok(()) };
         }
-        if kind != "auth.response" || (requested && !supported) {
+        if kind != "auth.response" || (requested && !supported) || (overlap && !requested) {
             return Err(DispatchError::Authority);
         }
-        self.0.set(requested).map_err(|_| DispatchError::Authority)
+        self.0.set((requested, overlap)).map_err(|_| DispatchError::Authority)
     }
     pub(crate) fn selected(&self) -> bool {
-        self.0.get().copied().unwrap_or(false)
+        self.0.get().is_some_and(|selected| selected.0)
+    }
+    pub(crate) fn overlap_selected(&self) -> bool {
+        self.0.get().is_some_and(|selected| selected.0 && selected.1)
     }
 }
 

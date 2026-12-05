@@ -4,7 +4,7 @@ import { type Envelope } from "./uctp_wire.js";
 /** The WSS label identifies a control/media path, never media readiness. */
 export type BrowserTransportPath = "webtransport" | "wss-webrtc";
 export type BrowserFallbackReason = "preferred-not-configured" | "preferred-unsupported" | "preferred-transport-timeout" | "preferred-transport-failed";
-export type BrowserEnrollment = Omit<BrowserClientOptions, "transport" | "publicationReceipts" | "url" | "timeoutMs" | "signal">;
+export type BrowserEnrollment = Omit<BrowserClientOptions, "transport" | "publicationReceipts" | "receiverOverlap" | "url" | "timeoutMs" | "signal">;
 export interface BrowserTransportClientOptions {
     identityId: string;
     deviceId: string;
@@ -13,6 +13,9 @@ export interface BrowserTransportClientOptions {
     allowFallback?: boolean;
     /** Require authenticated receipt recovery on the selected physical connection. */
     publicationReceipts?: boolean;
+    /** Also offer connect/receiver-overlap/2: a signed takeover ends the
+     * server's bounded old receive-only drain. Requires publicationReceipts. */
+    receiverOverlap?: boolean;
     /** Resolve current enrollment separately for each usable physical contact.
      * A credential approved for WT cannot authorize a WSS fallback. Persist
      * original enrollment intent; resolution must never invent a replacement
@@ -71,6 +74,7 @@ export declare class BrowserTransportClient {
     private readonly resolveEnrollment;
     private readonly allowFallback;
     private readonly publicationReceipts;
+    private readonly receiverOverlap;
     private readonly timeoutMs;
     private readonly attemptTimeoutMs;
     private preferred;

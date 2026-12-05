@@ -395,6 +395,11 @@ export class BrowserWebRtcReplacement {
         const raw=final?value.receiver_video_release:value.receiver_video_post_cut;return raw;
     }
     get requiresPublicationReceipt(): boolean { return this.client.negotiatedPublicationReceipts; }
+    /** The selected public renderer presented the published receiver track. */
+    reportPresented(): void {
+        if (this.receiptTrack && typeof this.receiptTrack.stream_id === "string")
+            this.client.reportHandoffPresented(this.root.operationId, [this.receiptTrack.stream_id]);
+    }
     async prepareReceipt(
         marker: WebRtcPublicVideoReadyMarker, receiverTrack: MediaStreamTrack,
         until: number, current: () => boolean,

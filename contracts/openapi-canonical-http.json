@@ -356,8 +356,10 @@
           "profile": "connect/publication-receipt/1",
           "physical_only": [
             "handoff.published",
-            "handoff.received"
+            "handoff.received",
+            "handoff.presented"
           ],
+          "receiver_overlap": "connect/receiver-overlap/2 is selected only with publication-receipt/1 on the actual target WSS peer. The incumbent keeps its permitted receive-only programme from the actual cut until the first of signed handoff.presented for every frozen track, the fixed 500 ms profile limit, effective grant expiry, revocation, End or shutdown. Receipts, retries and status reads never renew or end it.",
           "selection": "Mutual authenticated capability selection on the target WSS peer. The original installed public video output and receiver binding are frozen before publication.",
           "recovery": "A fresh notice envelope names the same original publication. The signed receiver reply names its notice envelope and confirms delivery. HTTP exposes authorized status of the original operation."
         },
@@ -5874,6 +5876,64 @@
         ],
         "additionalProperties": false
       },
+      "WireHandoffPresented": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "const": "connect/publication-receipt/1"
+          },
+          "operation_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "effect_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "publication_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "notice_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_connection_id": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "target_generation": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "owner_incarnation": {
+            "$ref": "#/components/schemas/WireIdentifier"
+          },
+          "track_set_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "maxLength": 64
+          },
+          "presented_track_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireIdentifier"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "profile",
+          "operation_id",
+          "effect_id",
+          "publication_id",
+          "notice_id",
+          "target_connection_id",
+          "target_generation",
+          "owner_incarnation",
+          "track_set_sha256",
+          "presented_track_ids"
+        ],
+        "additionalProperties": false
+      },
       "WireHandoffReceiptTrack": {
         "type": "object",
         "properties": {
@@ -5919,11 +5979,17 @@
           "handoff_profiles": {
             "type": "array",
             "items": {
-              "const": "connect/publication-receipt/1"
+              "enum": [
+                "connect/publication-receipt/1",
+                "connect/receiver-overlap/2"
+              ]
             },
             "minItems": 1,
-            "maxItems": 1,
-            "uniqueItems": true
+            "maxItems": 2,
+            "uniqueItems": true,
+            "contains": {
+              "const": "connect/publication-receipt/1"
+            }
           }
         },
         "required": [
@@ -6009,7 +6075,8 @@
               "session.consult.return",
               "stream.epoch",
               "handoff.published",
-              "handoff.received"
+              "handoff.received",
+              "handoff.presented"
             ]
           },
           "id": {
@@ -7764,6 +7831,42 @@
               "not": {
                 "required": [
                   "expected_revision"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "handoff.presented"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "$ref": "#/components/schemas/WireHandoffPresented"
+                }
+              },
+              "required": [
+                "cid",
+                "sid",
+                "connid",
+                "operation_id"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "in_reply_to"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "expected_revision"
+                    ]
+                  }
                 ]
               }
             }
