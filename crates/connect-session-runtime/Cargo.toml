@@ -1,0 +1,14 @@
+[package]
+name = "connect-session-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "In-memory owner of live Connect Sessions. No storage, clocks, I/O or packets."
+
+# Deliberately no storage dependency: an owner turn cannot reach SQL.
+[dependencies]
+
+[dev-dependencies]
+serde_json.workspace = true
