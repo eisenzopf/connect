@@ -98,7 +98,7 @@ td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-n
 <p class="legend">Numbers are the December 2026 native PCMU handoff comparison at commit 734c0330 (one run per arm, one Mac, fixed order). The target's zero-SQL status and settle steps are goals, not yet measured. Durable commits the contract promises are counted separately from owner work.</p>
 </div></header>
 
-<nav class="scroll" aria-label="Sections"><a href="#evidence">What the benchmarks showed</a><a href="#target">Target design</a><a href="#today">Code today</a><a href="#work">Workstreams</a><a href="#sequence">Sequence</a><a href="#proof">How each step is proved</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a></nav>
+<nav class="scroll" aria-label="Sections"><a href="#evidence">What the benchmarks showed</a><a href="#target">Target design</a><a href="#today">Code today</a><a href="#work">Workstreams</a><a href="#sequence">Sequence</a><a href="#rt6">Native replace map</a><a href="#proof">How each step is proved</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a></nav>
 
 <section class="band" id="evidence"><div class="wrap">
 <h2>The benchmarks support the direction but cover only one handoff profile</h2>
@@ -167,7 +167,42 @@ td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-n
 <div class="lanes" id="lanes"></div>
 </div></section>
 
-<section class="band top" id="proof"><div class="wrap">
+<section class="band top" id="rt6"><div class="wrap">
+<h2>Each native replace Store call has one new home</h2>
+<p>These are the 17 Store calls that native <code>connection.replace</code> makes today. Each one now carries an RT-0 SQL scope, so the baseline counts them by name. The table says where each one moves. Nothing in the Runtime column runs SQL. Store-worker writes happen after the owner turn, and none of them sits between the decision and the switch.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Scope</th><th>Store method</th><th>Called from (canonical_replacement/)</th><th>Moves to</th><th>How</th></tr></thead>
+<tbody>
+<tr><td><code>replace.prepare_snapshot</code></td><td><code>try_prepare_replacement_preparation</code></td><td>preparation.rs</td><td>Store worker</td><td>Becomes the durable <code>move.reserved</code> write (RecordIntent). It runs before preparation but outside the owner turn, and its reply comes back as <code>reserved</code>.</td></tr>
+<tr><td><code>replace.scene_snapshot</code></td><td><code>try_register_native_replacement_scene_snapshot</code></td><td>media/snapshots.rs</td><td>Runtime</td><td>The scene comes from the owner's attachments and edges, so no SQL snapshot is registered.</td></tr>
+<tr><td><code>replace.receiver_epoch_read</code></td><td><code>try_native_replacement_receiver_epoch_read</code></td><td>media.rs</td><td>Runtime</td><td>Read <code>epoch(participant)</code> from the owner.</td></tr>
+<tr><td><code>replace.scene_read</code></td><td><code>try_native_replacement_scene_read</code></td><td>preparation.rs</td><td>Runtime</td><td>Read edges and route generation from the owner.</td></tr>
+<tr><td><code>replace.scene_write</code></td><td><code>try_native_replacement_scene_write</code></td><td>preparation.rs</td><td>Runtime</td><td>Becomes part of the CutPlan.</td></tr>
+<tr><td><code>replace.commit_scene_write</code></td><td><code>try_native_replacement_commit_scene_write</code></td><td>preparation.rs</td><td>Runtime</td><td>Becomes part of the CutPlan.</td></tr>
+<tr><td><code>replace.begin_allocation</code></td><td><code>try_begin_native_replacement_allocation_validated</code></td><td>allocation.rs</td><td>Adapter + worker</td><td>The successor's resources are allocated by the rvoip adapter on <code>Prepare</code>. The journal line is written afterwards by the worker.</td></tr>
+<tr><td><code>replace.record_allocated</code></td><td><code>record_native_replacement_allocated</code></td><td>allocation.rs</td><td>Store worker</td><td>Asynchronous journal record.</td></tr>
+<tr><td><code>replace.begin_start</code></td><td><code>try_begin_native_replacement_start_with_read</code></td><td>start.rs, webrtc.rs</td><td>Adapter + runtime</td><td>The adapter starts the successor. The authority read it needs comes from the owner's generations.</td></tr>
+<tr><td><code>replace.record_started</code></td><td><code>record_native_replacement_started</code></td><td>start.rs, webrtc.rs</td><td>Store worker</td><td>Asynchronous journal record.</td></tr>
+<tr><td><code>replace.record_prepared</code></td><td><code>record_native_replacement_prepared</code></td><td>canonical_replacement.rs</td><td>Store worker</td><td>The receipt index answers status. The durable copy follows.</td></tr>
+<tr><td><code>replace.record_media_phase</code></td><td><code>record_native_replacement_media_phase</code></td><td>canonical_replacement.rs, preparation.rs</td><td>Runtime + worker</td><td>Each track readiness becomes <code>observe_ready</code>. The worker records the phase later.</td></tr>
+<tr><td><code>replace.revalidate_commit</code></td><td><code>revalidate_prepared_native_replacement_commit</code></td><td>movement/cold.rs</td><td>Runtime</td><td>Replaced by the generation compare inside <code>begin_cut</code>.</td></tr>
+<tr><td><code>replace.admit_commit</code></td><td><code>try_admit_and_begin_prepared_native_replacement_commit</code></td><td>movement/managed_final.rs</td><td>Runtime</td><td>Replaced by <code>begin_cut</code>. The durable intent already exists from the reservation.</td></tr>
+<tr><td><code>replace.physical_cut</code></td><td><code>try_native_replacement_commit_attempt_physical_cut_with_sip</code></td><td>movement/managed_final.rs</td><td>Adapter</td><td>rvoip applies the CutPlan. No SQL runs between the decision and the switch.</td></tr>
+<tr><td><code>replace.record_committed</code></td><td><code>record_native_replacement_committed</code></td><td>canonical_replacement.rs, movement.rs</td><td>Store worker</td><td>Recorded after <code>complete_cut</code> as Settle. A slow write leaves the receipt at Published and the old media keeps playing.</td></tr>
+<tr><td><code>replace.settle_cleanup</code></td><td><code>settle_native_replacement_cleanup</code></td><td>movement.rs, webrtc.rs</td><td>Store worker</td><td>Settle and ReleaseReservation effects.</td></tr>
+</tbody></table></div>
+<p>The hard part is not the calls themselves. The media path holds Store-issued authority snapshots (<code>NativeMediaRead</code>, backed by <code>AuthorityGuardSet</code> writer keys) and checks them with <code>current()</code>. RT-6 replaces those with route handles and generations published by the owner (RT-5). Until then, the runtime decides and the Store snapshot is only checked for agreement in tests.</p>
+<p>The order of work is:</p>
+<ol>
+<li>Host the runtime in <code>connect-service</code> as one module (<code>session_runtime</code>) that owns the directory, runs the effect loop and feeds replies back.</li>
+<li>Project attachments and edges into the owner from the existing connection registry.</li>
+<li>Mirror the replace lifecycle in tests and assert that the owner's CutPlan matches the Store scene for the same move.</li>
+<li>Switch the decision to <code>begin_cut</code>, delete the scene, admit and revalidate calls, and move the record calls to the worker.</li>
+<li>Replace the media read snapshots with owner generations, then run the held-Store and held-signaling continuity tests.</li>
+</ol>
+</div></section>
+
+<section class="band" id="proof"><div class="wrap">
 <h2>Every switch is proved on the real entry points with counters and a counter-test</h2>
 <ul>
 <li><b>Counters on the normal build.</b> SQL statements by phase, owner turns, changed route edges, owner messages per packet (must be zero), and time inside the publication guard. Durable commits are counted separately from owner work.</li>
@@ -180,14 +215,14 @@ td.num,th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-n
 </ul>
 </div></section>
 
-<section class="band" id="decisions"><div class="wrap">
+<section class="band top" id="decisions"><div class="wrap">
 <h2>Decisions</h2>
 <div class="dec"><h3>D1. Where the runtime lives</h3><p><b>Proceeding with:</b> a new workspace crate <code>connect-session-runtime</code> that depends only on <code>connect-protocol</code> and <code>connect-orchestration</code>. The Store loses its live owner and pre-commit invalidation; the service wires runtime, Store worker and rvoip adapter. This keeps the "one responsibility per crate" rule and makes "no SQL in an owner turn" a compile-time fact, since the crate cannot reach <code>rusqlite</code>. The alternative is a module inside <code>connect-service</code>, which is less churn but lets SQL creep back in.</p></div>
 <div class="dec"><h3>D2. How families switch</h3><p><b>Proceeding with:</b> one family at a time (native replace, native handoff, WebRTC, public video, telephone, end). When a family qualifies, its old Store decision path is deleted in the same change. AGENTS.md allows breaking pre-alpha changes, so there is no long dual-run; the design's shadow comparison runs inside tests only. A guard prevents old and new paths from publishing the same route during the switch.</p></div>
 <div class="dec"><h3>D3. Clients without the overlap profile (already agreed)</h3><p>A device that does not negotiate <code>connect/receiver-overlap/2</code> stops receiving at the cut rather than being refused the move.</p></div>
 </div></section>
 
-<section class="band top" id="risks"><div class="wrap">
+<section class="band" id="risks"><div class="wrap">
 <h2>Risks I'm tracking</h2>
 <div class="scroll"><table class="stack">
 <thead><tr><th>Risk</th><th>Effect</th><th>Response</th></tr></thead>

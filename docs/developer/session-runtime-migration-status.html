@@ -85,20 +85,21 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 5, 2026, 21:55 UTC",
-commit:"4d5bcd9b",
+updated:"December 5, 2026, 22:15 UTC",
+commit:"44062d97",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The plan is written and the first workstream on the list, the CO-R043 audio receive drain, works in Core. Its two Firefox checks are next, then the baseline counters for connection.replace and the runtime crate.",
-figs:[["0 / 14","workstreams done"],["3","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["Rebuilding the integrated server test binary with the receive-only drain (Core patch 20a0623a), then running the two CO-R043 Firefox checks on the Mac Studio.","Writing the evidence record and ledger bindings for CO-R043 once those runs finish."],
+summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. The CO-R043 Firefox checks run once the test binary finishes building.",
+
+figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
+now:["Building the integrated server test binary with the receive-only drain. When it is archived, the two CO-R043 Firefox checks run on the Mac Studio.","Next, the signed SDK replace SQL baseline (RT-0), then the session_runtime host in connect-service (RT-6 step 1)."],
 ws:[
-["RT-0","Baseline counters","idle","Native handoff measured at 734c0330 (279→63 ms; reserve SQL 1,197→82).","Add replace, status, settle and end counters on the normal build."],
-["RT-1","Session runtime crate","idle","Owner exists only inside connect-store for native PCMU handoff.","Create connect-session-runtime and lift NativeSessionOwner decisions."],
-["RT-2","Typed move plan","idle","Reducer runs 16 traces (COS-02 accepted for component scope).","Add ReplaceAttachment / TransferResponsibility and the five transfer traces."],
-["RT-3","Readiness slots and cut","idle","Core prepared cut distinguishes published from unpublished.","Owner-side per-track slots driving one guarded publish."],
+["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
+["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
+["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
+["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
 ["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
 ["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
-["RT-6","connection.replace on the owner","idle","Entirely on the Store path today.","Native PCMU ReplaceAttachment after RT-1 to RT-3."],
+["RT-6","connection.replace on the owner","prog","Mapped all 17 Store calls: 8 to the owner, 6 to the Store worker, 3 to the adapter (plan section \u201cNative replace map\u201d).","Host module, topology projection, then the test-only parity check."],
 ["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
 ["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read.","Receipt index in the owner."],
 ["RT-9","Old-receiver retirement","prog","Core: old device hears during the drain, its uplink is fenced; drain ends on takeover, deadline or revocation; 21 of 21 targeted tests pass. Full Core suite 1,050 pass, 1 unresolved.","Two Firefox checks, evidence record, ledger bindings."],
@@ -111,9 +112,15 @@ issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Decoded Observer gap was worse with the Rust owner in both benchmark pairs (17→37 ms and 23→60 ms). Must be traced before native replace switches.",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
+"Found, not yet fixed: public video ready.rs caps the drain at the preparation deadline instead of the grant expiry. Needs a rebuild and rerun after the CO-R043 checks.",
+"The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 5","Added the native replace call map to the plan: each of the 17 Store calls and where it moves."],
+["Dec 5","Committed 44062d97: named SQL scopes on the 17 replace Store calls."],
+["Dec 5","Committed 322da063: the model checker reads the production chart; corrected model-guide.md and the ledger digest."],
+["Dec 5","Committed 8d6980c9: connect-session-runtime crate and the plan's governing rule that operations never block established media."],
 ["Dec 5","Wrote the migration plan and this status page."],
 ["Dec 5","Store Session-owner suite: 20 of 20 pass on 4d5bcd9b (log .local/cos-04/4d5bcd9b-session-owner-store.log, sha 703f4ef6…)."],
 ["Dec 5","Committed 4d5bcd9b: replaced device stays a receive-only member during the bounded drain."],
