@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 5, 2026, 22:15 UTC",
-commit:"44062d97",
+updated:"December 5, 2026, 23:05 UTC",
+commit:"9b381613",
 pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. The CO-R043 Firefox checks run once the test binary finishes building.",
 
 figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["Building the integrated server test binary with the receive-only drain. When it is archived, the two CO-R043 Firefox checks run on the Mac Studio.","Next, the signed SDK replace SQL baseline (RT-0), then the session_runtime host in connect-service (RT-6 step 1)."],
+now:["Rebuilding the integrated test binary (r044) with the receiver-overlap fix and the drain bound, then rerunning both CO-R043 Firefox checks."],
 ws:[
 ["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -112,11 +112,15 @@ issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Decoded Observer gap was worse with the Rust owner in both benchmark pairs (17→37 ms and 23→60 ms). Must be traced before native replace switches.",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
-"Found, not yet fixed: public video ready.rs caps the drain at the preparation deadline instead of the grant expiry. Needs a rebuild and rerun after the CO-R043 checks.",
+"Fixed in 9b381613, not yet re-run: both CO-R043 Firefox checks failed at sign-in on r043 (3 runs). The server offered only connect/publication-receipt/1 because rvoip's DataHandler wrapper did not forward supports_receiver_overlap. The same commit bounds the public video drain by the grant expiry instead of the preparation deadline.",
+"Unresolved: on r043 the sibling controls co_r041_handoff_waits_for_candidate_audio and co_r046_lost_receiver_ack_recovers_one_original_physical_switch fail later with an SDK deadline (IPC cutoff private-decoder-held / before-public-ready). Not counted as passes; not yet traced.",
 "The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 5","Committed 9b381613: receiver overlap forwarded through the staged data handler; drain bounded by the grant."],
+["Dec 5","r043 binary sealed (sha f4dc40e2…). Both CO-R043 checks failed at sign-in; a diagnostic run showed the challenge without connect/receiver-overlap/2."],
+["Dec 5","Committed 1327819a: effect routing in the runtime crate, media before durable work; 27 tests pass."],
 ["Dec 5","Added the native replace call map to the plan: each of the 17 Store calls and where it moves."],
 ["Dec 5","Committed 44062d97: named SQL scopes on the 17 replace Store calls."],
 ["Dec 5","Committed 322da063: the model checker reads the production chart; corrected model-guide.md and the ledger digest."],
