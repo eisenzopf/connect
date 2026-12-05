@@ -10,9 +10,11 @@
 //! It has no storage, clock, network or media dependency. Callers supply
 //! monotonic ticks, dispatch the returned [`Effect`]s (durable writes go to the
 //! Store worker, media work to the rvoip adapter) and feed completions back in
-//! a later turn. Packets never enter this crate.
+//! a later turn. Packets never enter this crate. [`Host`] routes effects so
+//! that media work never waits behind a durable write.
 
 mod directory;
+mod host;
 mod ids;
 mod moves;
 mod receipts;
@@ -20,6 +22,7 @@ mod session;
 mod slab;
 
 pub use directory::{Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef};
+pub use host::{route, Dispatch, Host, Lane};
 pub use ids::{ConnectionId, InvalidId, OriginalId, ParticipantId, SessionId, TenantId, TrackId};
 pub use moves::{
     CutOutcome, CutPlan, CutRefusal, Disposition, DrainPolicy, MovePhase, MoveRequest, MoveVariant,
