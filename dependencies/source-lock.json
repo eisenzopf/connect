@@ -3954,8 +3954,8 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-bounded-old-receive-drain.patch",
-      "sha256": "e3c3cd7bd6cb28e8685b1f6f4021dfd586f6642ae1c8db0d5f5a7b8b6e36d0fc",
-      "source": "COS-07A CO-R043 bounded old receive-only drain primitive frozen in the original preparation, armed at the actual cut and ended by takeover, fixed deadline, grant cap, revocation or shutdown. The old receiver's media path is not yet held open; see the CO-R043 evidence summary."
+      "sha256": "20a0623a0805c51c6503c9ac06f2740fc2d375db5e7e196a6b4280590978bcac",
+      "source": "COS-07A CO-R043 bounded old receive-only drain frozen in the original preparation and armed at the actual cut. A negotiated drain keeps the replaced device as a receive-only member (sending fenced by its role commit) and retires it on takeover, fixed deadline, grant cap, revocation or shutdown."
     }
   ]
 }
