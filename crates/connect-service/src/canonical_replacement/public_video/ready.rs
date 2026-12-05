@@ -170,13 +170,18 @@ impl Runtime {
                     // bounded old receive-only drain in this original preparation.
                     let stream=track.and_then(|track|track["stream_id"].as_str()).ok_or_else(Error::forbidden)?;
                     dispatch.bind_presented_tracks(vec![stream.to_owned()]).map_err(admission::authority_error)?;
-                    // The original preparation deadline is already capped by the principal's grant.
-                    let not_after=root.deadline;
+                    // The drain runs after publication, so it is bounded by the signing
+                    // grant's expiry, not by the preparation deadline: capping it at the
+                    // deadline would shorten or erase the drain of a late but valid cut.
+                    let grant_left=u64::try_from(current.expires_at.saturating_sub(chrono::Utc::now().timestamp())).unwrap_or(0);
+                    let not_after=tokio::time::Instant::now()+std::time::Duration::from_secs(grant_left);
                     let drain=root.handle.freeze_receive_drain(rvoip_core::staged_streams::receive_drain::ReceiveDrainLimit{
                         duration:crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN,not_after,
                     }).map_err(|_|Error::forbidden())?;
                     let presented=dispatch.receipt().ok_or_else(Error::forbidden)?.presented_signal();
-                    let until=not_after+crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN;
+                    // Publication cannot follow the preparation deadline, so no drain
+                    // outlives deadline+DRAIN; the watcher ends there or at the grant.
+                    let until=not_after.min(root.deadline+crate::canonical_receiver_video_release::RECEIVER_OVERLAP_DRAIN);
                     // Bounded watcher: a verified takeover ends only an ARMED drain.
                     // Before publication stop() refuses, so the incumbent stays.
                     tokio::spawn(async move {

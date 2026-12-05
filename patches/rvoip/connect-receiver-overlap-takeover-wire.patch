@@ -1,3 +1,17 @@
+diff --git a/crates/uctp/rvoip-uctp/src/staged_data.rs b/crates/uctp/rvoip-uctp/src/staged_data.rs
+index 26f72d0..a63425b 100644
+--- a/crates/uctp/rvoip-uctp/src/staged_data.rs
++++ b/crates/uctp/rvoip-uctp/src/staged_data.rs
+@@ -103,6 +103,9 @@ struct DataHandler {
+ #[async_trait]
+ impl AuthenticatedHandler for DataHandler {
+     fn supports_publication_receipts(&self) -> bool { self.app.supports_publication_receipts() }
++    // The staged data wrapper must forward every negotiated profile; a
++    // missing forward silently downgrades connect/receiver-overlap/2.
++    fn supports_receiver_overlap(&self) -> bool { self.app.supports_receiver_overlap() }
+     async fn admit_peer(
+         &self,
+         credential: &rvoip_auth_core::bearer::ValidatedBearer,
 diff --git a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs b/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs
 index 181a1f4..e7bdb1c 100644
 --- a/crates/uctp/rvoip-uctp/src/v2/auth_dispatch.rs

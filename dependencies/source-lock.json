@@ -3948,7 +3948,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-receiver-overlap-takeover-wire.patch",
-      "sha256": "e8b281df8a80ef160bdf53f730cd4c54bb6dfba134dd6a12303279a051706111",
+      "sha256": "397bd508e12ccf27f2860dd168477726875be6cac788240c56a7c83366e2ca6b",
       "source": "COS-07A CO-R043 register signed handoff.presented takeover and connect/receiver-overlap/2 negotiation; verify the exact frozen track set, identity, signature and replay against the original receipt custody."
     },
     {
