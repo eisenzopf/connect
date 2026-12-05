@@ -150,6 +150,7 @@ impl Store {
         origin: &NativeMediaOrigin,
         absent: &dyn crate::NativeOfferRuntimeObservation,
     ) -> Result<()> {
+        let _sql = crate::sql_scope("replace.settle_cleanup");
         let NativeMediaAdmission::Replacement { runtime, .. } = &origin.attempt else {
             return Err(Error::forbidden());
         };

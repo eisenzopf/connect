@@ -250,6 +250,7 @@ impl Store {
         &self,
         captured: &NativeReplacementMediaCapture,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_media_phase");
         let a = &captured.attempt;
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         local_owner(self, &p.owner, &p.runtime)?;

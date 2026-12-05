@@ -1222,3 +1222,12 @@ mod scoped_phase_timing;
 
 #[cfg(feature = "test-support")]
 pub use media_authorization::MediaAuthorizationWatcherPause;
+
+/// Attribute the SQL of a Store method to a named phase in a pilot run.
+#[cfg(feature = "test-support")]
+pub(crate) use native_handoff_pilot_for_test::enter as sql_scope;
+
+/// Without test support the phase label compiles away.
+#[cfg(not(feature = "test-support"))]
+#[inline(always)]
+pub(crate) fn sql_scope(_phase: &'static str) {}

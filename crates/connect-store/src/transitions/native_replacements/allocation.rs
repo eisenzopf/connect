@@ -379,6 +379,7 @@ impl Store {
             T,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.begin_allocation");
         let mut c = match self.try_connection() {
             Err(error)
                 if error.code == "authority-busy" && error.message == "Current state is busy" =>
@@ -532,6 +533,7 @@ impl Store {
         &self,
         receipt: &NativeReplacementAllocated,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_allocated");
         self.record_replacement_allocation(&receipt.attempt, Some(&receipt.observation), None)
     }
     /// Reuse an already held target interval for historical capture. The owned

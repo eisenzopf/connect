@@ -306,6 +306,7 @@ impl Store {
             Arc<NativeReplacementStartOrigin>,
         )>,
     > {
+        let _sql = crate::sql_scope("replace.begin_start");
         let prepared = &allocated.attempt.prepared;
         if !read.current() || read.source.selection().origin.record != prepared.record {
             return Err(Error::forbidden());
@@ -421,6 +422,7 @@ impl Store {
         &self,
         captured: &NativeReplacementStarted,
     ) -> Result<OperationRecord> {
+        let _sql = crate::sql_scope("replace.record_started");
         self.record_replacement_start(&captured.attempt, Some(&captured.observation), None)
     }
     pub fn native_replacement_start_uncertain_with_peer(
@@ -553,6 +555,7 @@ impl Store {
         &self,
         origin: &NativeReplacementMediaOrigin,
     ) -> Result<NativeReplacementMediaRead> {
+        let _sql = crate::sql_scope("replace.receiver_epoch_read");
         self.replacement_media_read(origin, true)
     }
 
@@ -778,6 +781,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.scene_read");
         self.native_replacement_scene_read_with_custody(origin, sources, None)
     }
     /// The live source-generation cut is a mutation. Release the complete
@@ -788,6 +792,7 @@ impl Store {
         origin: &NativeReplacementMediaOrigin,
         sources: &[Arc<crate::NativeMediaOrigin>],
     ) -> Result<NativeReplacementSceneRead> {
+        let _sql = crate::sql_scope("replace.scene_write");
         let provisional = self.try_native_replacement_scene_read(origin, sources)?;
         let mut scopes = provisional.media.interval.mutation_scopes();
         scopes.push(AuthorityScope::record(
