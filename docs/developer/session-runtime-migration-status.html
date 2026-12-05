@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session runtime status</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work status board, read in a minute, updated at every checkpoint
+   IDEA a departures board for workstreams: one row each, state, last proven result, next move
+   PICTURE a progress strip of the 14 workstreams coloured by state, with the active one marked
+   COLOUR ice ground, ink, pink for in-progress, green for done, grey for not started
+   TYPE Space Grotesk headings + Inter text
+   LAYOUT finding and strip across the top, then now-running, then the board; phone stacks rows */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#06222e);--ice:light-dark(#dff1f7,#0b3243);--ink:light-dark(#06222e,#e8f4f8);--soft:light-dark(#3f5d69,#a9c6d1);--rule:light-dark(#b9d7e2,#1f4a5b);--hot:#ff2e7e;--ok:light-dark(#00795a,#4fd6a8);--idle:light-dark(#c9dbe2,#24495a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(30px,4.2vw,46px);margin:0 0 12px}
+h2{font-size:26px;margin:0 0 12px}
+p{max-width:72ch}
+a{color:inherit;text-decoration-color:var(--hot);text-underline-offset:3px}
+code{font:14px/1.4 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.band{padding:clamp(26px,4vw,52px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--ice)}
+.meta{font-size:14px;color:var(--soft)}
+.strip{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:4px;margin-top:22px}
+.cell{height:64px;display:flex;align-items:flex-end;padding:6px;font:600 13px Inter,sans-serif;text-decoration:none;color:var(--ink);background:var(--idle)}
+.cell.done{background:var(--ok);color:#fff}
+.cell.prog{background:var(--hot);color:#fff}
+.key{display:flex;flex-wrap:wrap;gap:16px;font-size:14px;margin-top:10px}
+.key i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px;margin-top:20px}
+.fig b{display:block;font:500 clamp(26px,3vw,34px)/1.1 "Space Grotesk",sans-serif}
+.fig span{font-size:14px;color:var(--soft)}
+.now{border-left:4px solid var(--hot);padding:4px 0 4px 16px}
+.now li{margin-bottom:6px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+.scroll{overflow-x:auto}
+.st{white-space:nowrap;font-weight:600}
+.st.done{color:var(--ok)}.st.prog{color:var(--hot)}.st.idle{color:var(--soft)}
+.log li{margin-bottom:8px}
+.log time{font-variant-numeric:tabular-nums;color:var(--soft);margin-right:8px;white-space:nowrap}
+@media(max-width:700px){.strip{grid-template-columns:repeat(7,minmax(0,1fr))}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--soft)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top"><div class="wrap">
+<h1 id="headline">Session runtime migration status</h1>
+<p id="summary"></p>
+<p class="meta" id="meta"></p>
+<div class="strip" id="strip" aria-label="Workstream states"></div>
+<div class="key"><span><i style="background:var(--ok)"></i>Done</span><span><i style="background:var(--hot)"></i>In progress</span><span><i style="background:var(--idle)"></i>Not started</span></div>
+<div class="figs" id="figs"></div>
+</div></header>
+
+<section class="band"><div class="wrap">
+<h2>Running now</h2>
+<ul class="now" id="now"></ul>
+</div></section>
+
+<section class="band top"><div class="wrap">
+<h2>Workstreams</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>ID</th><th>Workstream</th><th>State</th><th>Last proven result</th><th>Next</th></tr></thead>
+<tbody id="board"></tbody>
+</table></div>
+<p class="meta">State follows the plan's rules: "done" means implemented and evidenced by me; requirements become verified in the ledger only after independent review. Unresolved checks are listed as unresolved.</p>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Open issues</h2>
+<ul id="issues"></ul>
+<h2 style="margin-top:28px">Checkpoint log</h2>
+<ul class="log" id="log"></ul>
+</div></section>
+
+<script>
+{
+const S={
+updated:"December 5, 2026, 21:55 UTC",
+commit:"4d5bcd9b",
+pr:"https://github.com/eisenzopf/connect/pull/6",
+summary:"The plan is written and the first workstream on the list, the CO-R043 audio receive drain, works in Core. Its two Firefox checks are next, then the baseline counters for connection.replace and the runtime crate.",
+figs:[["0 / 14","workstreams done"],["3","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
+now:["Rebuilding the integrated server test binary with the receive-only drain (Core patch 20a0623a), then running the two CO-R043 Firefox checks on the Mac Studio.","Writing the evidence record and ledger bindings for CO-R043 once those runs finish."],
+ws:[
+["RT-0","Baseline counters","idle","Native handoff measured at 734c0330 (279→63 ms; reserve SQL 1,197→82).","Add replace, status, settle and end counters on the normal build."],
+["RT-1","Session runtime crate","idle","Owner exists only inside connect-store for native PCMU handoff.","Create connect-session-runtime and lift NativeSessionOwner decisions."],
+["RT-2","Typed move plan","idle","Reducer runs 16 traces (COS-02 accepted for component scope).","Add ReplaceAttachment / TransferResponsibility and the five transfer traces."],
+["RT-3","Readiness slots and cut","idle","Core prepared cut distinguishes published from unpublished.","Owner-side per-track slots driving one guarded publish."],
+["RT-4","Durable Store worker","idle","Store writes and decisions share transactions.","Ordered async writer on existing tables."],
+["RT-5","Exact authority fences","prog","20 of 20 Store Session-owner tests pass on 4d5bcd9b, including successive-handoff incarnation fences.","Port CO-R025/026/042/053 cases into the qualification target."],
+["RT-6","connection.replace on the owner","idle","Entirely on the Store path today.","Native PCMU ReplaceAttachment after RT-1 to RT-3."],
+["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
+["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read.","Receipt index in the owner."],
+["RT-9","Old-receiver retirement","prog","Core: old device hears during the drain, its uplink is fenced; drain ends on takeover, deadline or revocation; 21 of 21 targeted tests pass. Full Core suite 1,050 pass, 1 unresolved.","Two Firefox checks, evidence record, ledger bindings."],
+["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
+["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
+["RT-12","Remove duplicate authorities","idle","Not started.","After every family moves."],
+["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
+],
+issues:[
+"Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
+"Decoded Observer gap was worse with the Rust owner in both benchmark pairs (17→37 ms and 23→60 ms). Must be traced before native replace switches.",
+"Video stops at the cut on device replacement; the receive drain covers audio only.",
+"Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
+],
+log:[
+["Dec 5","Wrote the migration plan and this status page."],
+["Dec 5","Store Session-owner suite: 20 of 20 pass on 4d5bcd9b (log .local/cos-04/4d5bcd9b-session-owner-store.log, sha 703f4ef6…)."],
+["Dec 5","Committed 4d5bcd9b: replaced device stays a receive-only member during the bounded drain."],
+["Dec 4","Committed 83716f0a: CO-R043 signed takeover wire and bounded drain primitive; draft PR 6 opened."],
+["Dec 4","Reviewed the Codex benchmark receipts that selected the Rust-owner strategy."]
+]};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const label={done:"Done",prog:"In progress",idle:"Not started"};
+document.getElementById("summary").textContent=S.summary;
+document.getElementById("meta").innerHTML=`Updated ${esc(S.updated)} · branch claude/project-thread-fo8exl at ${esc(S.commit)} · <a href="${esc(S.pr)}">draft PR 6</a> · <a href="session-runtime-migration-plan.html">migration plan</a>`;
+document.getElementById("strip").innerHTML=S.ws.map(w=>`<a class="cell ${w[2]}" href="#row-${w[0]}" title="${esc(w[1])}">${esc(w[0])}</a>`).join("");
+document.getElementById("figs").innerHTML=S.figs.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("");
+document.getElementById("now").innerHTML=S.now.map(n=>`<li>${esc(n)}</li>`).join("");
+document.getElementById("board").innerHTML=S.ws.map(w=>`<tr id="row-${w[0]}"><td><b>${esc(w[0])}</b></td><td>${esc(w[1])}</td><td><span class="st ${w[2]}">${label[w[2]]}</span></td><td>${esc(w[3])}</td><td>${esc(w[4])}</td></tr>`).join("");
+document.getElementById("issues").innerHTML=S.issues.map(i=>`<li>${esc(i)}</li>`).join("");
+document.getElementById("log").innerHTML=S.log.map(l=>`<li><time>${esc(l[0])}</time>${esc(l[1])}</li>`).join("");
+}
+</script>
+</body>
+</html>
