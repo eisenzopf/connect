@@ -788,10 +788,14 @@ impl AuthenticatedHandler for CanonicalHandler {
                 Err(error) => HandlerReplies::new(vec![problem(a.envelope(), error)?]),
             };
         }
+        let executing = std::time::Instant::now();
         let mut frames = match self.execute(&authorized).await {
             Ok(frames) => frames,
             Err(error) => vec![problem(authorized.envelope(), error)?],
         };
+        tracing::debug!(target: "connect_service::handoff_timing",
+            command = authorized.envelope().payload().kind(),
+            execute_us = executing.elapsed().as_micros() as u64, "Signed command executed");
         // A successful application batch always has an explicit terminator.
         // This is local submission/response completion, never media readiness
         // or completion of an asynchronous logical operation.
