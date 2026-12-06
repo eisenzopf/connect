@@ -290,7 +290,9 @@ impl AuthorityTiming {
     fn capture(waited: bool) -> Option<Self> {
         let stacks =
             tracing::enabled!(target: "connect_store::authority_lifetime", tracing::Level::DEBUG);
-        if stacks || diagnostics::enabled_hold() {
+        let holds =
+            tracing::enabled!(target: "connect_store::authority_hold", tracing::Level::DEBUG);
+        if stacks || holds || diagnostics::enabled_hold() {
             Some(Self {
                 started: Instant::now(),
                 caller: std::panic::Location::caller(),
@@ -305,7 +307,12 @@ impl AuthorityTiming {
 impl Drop for AuthorityTiming {
     fn drop(&mut self) {
         diagnostics::released(self.started, self.caller);
-        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let elapsed_us = self.started.elapsed().as_micros() as u64;
+        if elapsed_us >= 1_000 {
+            tracing::debug!(target: "connect_store::authority_hold", elapsed_us,
+                file=self.caller.file(), line=self.caller.line(), "Authority interval released");
+        }
+        let elapsed_ms = elapsed_us / 1_000;
         if elapsed_ms >= 100 {
             tracing::debug!(target: "connect_store::authority_lifetime", elapsed_ms,
                 file=self.caller.file(), line=self.caller.line(),
@@ -691,6 +698,7 @@ impl Manager {
         let mut media_writers = Vec::new();
         let mut held = Vec::with_capacity(ordered.len());
         for (key, mode) in &ordered {
+            let scope_started = Instant::now();
             diagnostic.scope(key.0, *mode);
             if let Some(wait) = wait {
                 wait.check()?;
@@ -746,6 +754,12 @@ impl Manager {
                 held.push(Held::Read {
                     _resource: resource,
                 });
+            }
+            let scope_us = scope_started.elapsed().as_micros() as u64;
+            if scope_us >= 1_000 {
+                tracing::debug!(target: "connect_store::authority_hold", scope_us,
+                    kind = kind_label(key.0), write = *mode == AuthorityMode::Write,
+                    caller = %std::panic::Location::caller(), "Authority scope waited");
             }
             diagnostic.completed += 1;
         }
@@ -1125,6 +1139,14 @@ impl Manager {
             .map_err(|_| Error::new("authority-unavailable", "Authority access changed"))?;
         }
         Ok(identity)
+    }
+}
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Identity => "identity",
+        Kind::Conversation => "conversation",
+        Kind::Record => "record",
+        Kind::Connection => "connection",
     }
 }
 fn authority_busy() -> Error {
