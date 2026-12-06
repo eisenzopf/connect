@@ -21,6 +21,8 @@ pub(crate) struct Agreement {
     pub(crate) not_followed: AtomicU64,
     pub(crate) agreed: AtomicU64,
     pub(crate) disagreed: AtomicU64,
+    /// Store commits that did not pass the followed decision point.
+    pub(crate) unhooked: AtomicU64,
 }
 
 const TARGET: &str = "connect_service::session_runtime";
@@ -65,7 +67,10 @@ impl ShadowReplace {
         };
         counter.fetch_add(1, Ordering::Relaxed);
         match followed {
-            Ok(shadow) => Some(Arc::new(shadow)),
+            Ok(shadow) => {
+                tracing::debug!(target: TARGET, operation, "Shadow replace followed");
+                Some(Arc::new(shadow))
+            }
             Err(reason) => {
                 tracing::info!(target: TARGET, operation, reason, "Shadow replace not followed");
                 None
@@ -185,6 +190,16 @@ impl ShadowReplace {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
+        tracing::debug!(target: TARGET, original = %self.original, committed,
+            decided = self.decided.load(Ordering::Acquire), "Shadow replace settled");
+        if committed && !self.decided.load(Ordering::Acquire) {
+            // The Store committed without passing the followed decision point:
+            // a path this mode does not yet cover. Decide now and count it.
+            owner.agreement.unhooked.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(target: TARGET, original = %self.original,
+                "Shadow replace Store commit bypassed the decision point");
+            self.store_began_commit();
+        }
         if !committed && !self.decided.load(Ordering::Acquire) {
             // The Store never began a commit. The owner may have cut on its
             // own readiness; that is recorded, then the move is withdrawn.

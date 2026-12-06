@@ -489,4 +489,14 @@ mod shadow {
         );
         assert_eq!(counts(&owner), (0, 2, 0, 0));
     }
+
+    #[tokio::test]
+    async fn a_store_commit_outside_the_decision_point_is_counted() {
+        let (owner, _) = projected();
+        let shadow = follow(&owner);
+        shadow.ready();
+        shadow.settle(true);
+        assert_eq!(owner.agreement.unhooked.load(Ordering::Relaxed), 1);
+        assert_eq!(counts(&owner), (1, 0, 1, 0));
+    }
 }
