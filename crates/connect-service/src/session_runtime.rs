@@ -121,6 +121,8 @@ pub(crate) struct SessionRuntime {
     lanes: Lanes,
     clock: std::time::Instant,
     stop: CancellationToken,
+    /// Lane workers and the timer; joined at shutdown, never detached.
+    workers: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl SessionRuntime {
@@ -148,35 +150,50 @@ impl SessionRuntime {
             },
             clock: std::time::Instant::now(),
             stop: stop.clone(),
+            workers: std::sync::Mutex::new(Vec::new()),
         });
-        tokio::spawn(media_worker(
+        let mut handles = Vec::with_capacity(5);
+        handles.push(tokio::spawn(media_worker(
             media_rx,
             carriers.clone(),
             depths.clone(),
             stop.clone(),
-        ));
-        tokio::spawn(notice_worker(
+        )));
+        handles.push(tokio::spawn(notice_worker(
             notice_rx,
             carriers.clone(),
             depths.clone(),
             stop.clone(),
-        ));
-        tokio::spawn(owner_worker(
+        )));
+        handles.push(tokio::spawn(owner_worker(
             Arc::downgrade(&this),
             owner_rx,
             carriers.clone(),
             depths.clone(),
             stop.clone(),
-        ));
-        tokio::spawn(store_worker(
+        )));
+        handles.push(tokio::spawn(store_worker(
             Arc::downgrade(&this),
             store_rx,
             carriers,
             depths,
             stop.clone(),
-        ));
-        tokio::spawn(timer(Arc::downgrade(&this), stop));
+        )));
+        handles.push(tokio::spawn(timer(Arc::downgrade(&this), stop)));
+        *this.workers.lock().unwrap_or_else(|p| p.into_inner()) = handles;
         this
+    }
+
+    /// Stop every lane worker and the timer and join them by `deadline`.
+    /// Queued effects are dropped: the owner is going away with its Sessions.
+    pub(crate) async fn shutdown_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.stop.cancel();
+        let handles = std::mem::take(&mut *self.workers.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut joined = true;
+        for handle in handles {
+            joined &= matches!(tokio::time::timeout_at(deadline, handle).await, Ok(Ok(())));
+        }
+        joined
     }
 
     /// Monotonic owner ticks: milliseconds since this owner started.
@@ -507,6 +524,42 @@ async fn timer(owner: std::sync::Weak<SessionRuntime>, stop: CancellationToken) 
             return;
         }
     }
+}
+
+/// Observation-only carriers while the Store path still decides (RT-6 step
+/// 2). Projected Sessions never admit a move, so no plan or durable write is
+/// produced; any effect is counted and otherwise ignored.
+#[derive(Default)]
+pub(crate) struct ShadowCarriers {
+    pub(crate) media: AtomicU64,
+    pub(crate) cuts: AtomicU64,
+    pub(crate) durable: AtomicU64,
+    pub(crate) notices: AtomicU64,
+}
+
+impl Carriers for ShadowCarriers {
+    fn media(&self, _slot: SlotRef, _effect: Effect) {
+        self.media.fetch_add(1, Ordering::Relaxed);
+    }
+    fn cut(&self, _slot: SlotRef, _plan: CutPlan) {
+        self.cuts.fetch_add(1, Ordering::Relaxed);
+    }
+    fn durable(&self, _slot: SlotRef, _effect: &Effect) -> DurableOutcome {
+        self.durable.fetch_add(1, Ordering::Relaxed);
+        DurableOutcome::Refused
+    }
+    fn notice(&self, _slot: SlotRef, _effect: Effect) {
+        self.notices.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The owner's key for a registered native connection. The tenant comes from
+/// the authenticated principal; an untenanted principal shares one key space.
+pub(crate) fn session_key(tenant: Option<&str>, session: &str) -> Option<SessionKey> {
+    Some(SessionKey {
+        tenant: connect_session_runtime::TenantId::new(tenant.unwrap_or("default")).ok()?,
+        session: connect_session_runtime::SessionId::new(session).ok()?,
+    })
 }
 
 #[cfg(test)]

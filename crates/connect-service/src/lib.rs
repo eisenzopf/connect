@@ -69,7 +69,7 @@ mod session_init;
 pub use session_init::{SessionInitialization, SessionInitializer};
 mod canonical_invitations;
 pub(crate) mod orchestration_owner;
-// Hosted and tested; Service bindings follow in RT-6 steps 2 to 4.
+// Observation-only projection (RT-6 step 2); the decision moves in step 4.
 #[allow(dead_code)]
 mod session_runtime;
 #[cfg(test)]
@@ -1113,6 +1113,9 @@ impl Service {
                 .take();
             if let Some(native_egress) = native_egress {
                 incomplete |= native_egress.join().await.is_err();
+            }
+            if let Some(owner) = runtime.session_owner.get() {
+                incomplete |= !owner.shutdown_until(deadline).await;
             }
             // The periodic owner has joined and original physical/query users
             // are drained. At most four read-only closes, no query, no held

@@ -109,6 +109,8 @@ pub(crate) struct Policy {
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
     capacity: usize,
+    /// RT-6 shadow projection of registered attachments into the Session owner.
+    pub(crate) session_owner: std::sync::OnceLock<Weak<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -312,7 +314,6 @@ pub(crate) fn offer_plan(
     Ok((profile, plan))
 }
 impl Connection {
-
     /// Historical confirmed formats for existing packet IO. Current Store
     /// ceilings and the broker declaration still authorize future choices.
     pub(crate) fn remember_bindings(
@@ -925,6 +926,7 @@ impl Policy {
             telephone_targets: Published::new(BTreeMap::new()),
             initial_targets: Published::new(BTreeMap::new()),
             capacity,
+            session_owner: std::sync::OnceLock::new(),
             #[cfg(feature = "test-support")]
             route_enrollment_pauses: Default::default(),
             #[cfg(feature = "test-support")]
@@ -1004,7 +1006,48 @@ impl Policy {
             .prepare_snapshot_route(&self.store, None)
             .map_err(packet_authority_error)?;
         entries.insert(id, connection.clone());
+        drop(entries);
+        self.project_attach(&connection);
         Ok(connection)
+    }
+    /// Shadow projection only: the Store path still decides every move.
+    fn project_attach(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let origin = &connection.origin;
+        let (Some(key), Ok(id), Ok(participant)) = (
+            crate::session_runtime::session_key(
+                connection.principal.tenant.as_deref(),
+                origin.session_id(),
+            ),
+            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+            connect_session_runtime::ParticipantId::new(origin.participant_id()),
+        ) else {
+            return;
+        };
+        if let Err(error) = owner.project_attach(key, id, participant) {
+            tracing::debug!(target: "connect_service::session_runtime", ?error,
+                "Attachment projection refused");
+        }
+    }
+    fn project_detach(&self, connection: &Connection) {
+        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let origin = &connection.origin;
+        let (Some(key), Ok(id)) = (
+            crate::session_runtime::session_key(
+                connection.principal.tenant.as_deref(),
+                origin.session_id(),
+            ),
+            connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
+        ) else {
+            return;
+        };
+        if let Ok(slot) = owner.resolve(&key) {
+            let _ = owner.project_detach(slot, &id);
+        }
     }
     pub(crate) fn origin(&self, id: &ConnectionId) -> Option<Arc<NativeMediaOrigin>> {
         self.entries
@@ -1048,9 +1091,12 @@ impl Policy {
         {
             binding.retire();
         }
-        entries.remove(id);
+        let removed = entries.remove(id);
         drop(entries);
         self.remove_private_rtp_member(id);
+        if let Some(connection) = removed {
+            self.project_detach(&connection);
+        }
     }
     pub(crate) fn assistant_source(
         &self,

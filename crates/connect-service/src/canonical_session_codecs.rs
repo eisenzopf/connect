@@ -216,12 +216,26 @@ impl NativeRequestPolicy for Policy {
     }
 }
 impl Runtime {
+    /// Start the observation-only Session owner once, on the current tokio
+    /// runtime, and point the media registry's projection at it.
+    pub(crate) fn ensure_session_owner(self: &Arc<Self>) {
+        let owner = self.session_owner.get_or_init(|| {
+            crate::session_runtime::SessionRuntime::start(
+                32,
+                1024,
+                Arc::new(crate::session_runtime::ShadowCarriers::default()),
+                self.stop.child_token(),
+            )
+        });
+        let _ = self.media.session_owner.set(Arc::downgrade(owner));
+    }
     pub(crate) fn ensure_session_codec_worker(self: &Arc<Self>) -> connect_protocol::Result<()> {
         if self.stop.is_cancelled() {
             return Err(Error::forbidden());
         }
         let handle = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::new("unavailable", "Session codec runtime is not running"))?;
+        self.ensure_session_owner();
         let mut worker = self
             .session_codec_worker
             .lock()
