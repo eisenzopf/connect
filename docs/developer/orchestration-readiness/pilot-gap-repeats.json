@@ -1,0 +1,215 @@
+{
+ "task": "COS-09",
+ "question": "Do the two open pilot gaps repeat: the longer continuing Observer audio gap with the Rust owner (+37.544 ms in the single December 3 pair) and its 39.821 ms ready interval against the proposed p99 25 ms warm target?",
+ "platform": "Local Mac Studio, Darwin arm64",
+ "source_identity": "40b03ba3fbf72ee3d01e19a3a69395204a4578e9",
+ "binary_sha256": "2eea6a836be0173a4f324177bd5c930d1d2e80470ea20ab2ce8414b5be4ee1b7",
+ "test": "canonical_native_connections::consultation::groups::handoff::signed_native_session_observe_owner_comparison",
+ "method": "Four pairs on one binary built on D2, alternating order (current first, Rust first, Rust first, current first). Same fixture, metrics and runner as the December 3 pair; the runner no longer requires current to run first. Eight runs are too few for percentiles.",
+ "results": {
+  "ready_interval": {
+   "rust-owner": {
+    "values": [
+     25.036,
+     25.626,
+     34.935,
+     35.976
+    ],
+    "median": 30.280500000000004
+   },
+   "current": {
+    "values": [
+     344.924,
+     417.258,
+     1087.11,
+     1195.873
+    ],
+    "median": 752.184
+   },
+   "finding": "The Rust owner took 25.0 to 36.0 ms from command ready to physical publication, so it missed the 25 ms warm target in all four runs (closest 25.04 ms). Two Store steps remain on that path before the cut: reserve_original (9 to 15 ms of SQL) and the durable begin (6 to 17 ms). The physical switch itself took about 1 ms. The SQLite path took 345 to 1,196 ms."
+  },
+  "continuing_leg_gap": {
+   "rust-owner": {
+    "values": [
+     17.017,
+     29.714,
+     33.409,
+     78.818
+    ],
+    "median": 31.5615
+   },
+   "current": {
+    "values": [
+     21.114,
+     26.611,
+     31.189,
+     38.219
+    ],
+    "median": 28.9
+   },
+   "finding": "Not a repeatable regression. Rust-owner gaps were 17.0, 29.7, 33.4 and 78.8 ms; SQLite-path gaps were 21.1, 26.6, 31.2 and 38.2 ms. Medians 31.6 and 28.9 ms. One Rust run had a 78.8 ms gap whose cause is not measured: the fixture records receiver dequeue only, not sender cadence or relay ingress on the same clock."
+  }
+ },
+ "next": [
+  "Move reserve_original into the Session owner (RT-6) and remeasure the ready interval.",
+  "Add sender-cadence and relay-ingress timestamps on the receiver clock before chasing the single 78.8 ms tail."
+ ],
+ "runs": [
+  {
+   "pair": 1,
+   "mode": "current",
+   "order": "current-first",
+   "passed": true,
+   "log_sha256": "f0cf8f0a86ef8b352d401caae866271a1df1b15121a98a034253fabff9950281",
+   "command_ready_to_physical_published_ms": 417.258,
+   "sdk_submit_to_physical_published_ms": 476.508,
+   "continuing_leg_gap_across_publication_ms": 38.219,
+   "continuing_leg_max_interarrival_ms": 49.176,
+   "continuing_leg_decoded": 87,
+   "rust_owner_marks_ms": {
+    "command_ready": 59.2,
+    "adapter_prepared": 149.8,
+    "durable_begin": 455.7,
+    "physical_enter": 475.4,
+    "physical_published": 476.5
+   }
+  },
+  {
+   "pair": 1,
+   "mode": "rust-owner",
+   "order": "current-first",
+   "passed": true,
+   "log_sha256": "b43feae3d926831e44a85c6db3cdf35039bbf5785356fc8814d0ecc322124a43",
+   "command_ready_to_physical_published_ms": 34.935,
+   "sdk_submit_to_physical_published_ms": 54.417,
+   "continuing_leg_gap_across_publication_ms": 29.714,
+   "continuing_leg_max_interarrival_ms": 49.182,
+   "continuing_leg_decoded": 51,
+   "rust_owner_marks_ms": {
+    "command_ready": 19.5,
+    "rust_session_owner_reserved": 29.3,
+    "adapter_prepared": 31.1,
+    "durable_begin": 52.1,
+    "physical_enter": 53.5,
+    "physical_published": 54.4
+   }
+  },
+  {
+   "pair": 2,
+   "mode": "current",
+   "order": "rust-first",
+   "passed": true,
+   "log_sha256": "5e17eff8d1ae912362dcd9a82279913f131b1d02b06fd02ecdc1f05a95e2271b",
+   "command_ready_to_physical_published_ms": 1087.11,
+   "sdk_submit_to_physical_published_ms": 1142.664,
+   "continuing_leg_gap_across_publication_ms": 21.114,
+   "continuing_leg_max_interarrival_ms": 55.575,
+   "continuing_leg_decoded": 117,
+   "rust_owner_marks_ms": {
+    "command_ready": 55.6,
+    "adapter_prepared": 146.1,
+    "durable_begin": 1123.5,
+    "physical_enter": 1141.6,
+    "physical_published": 1142.7
+   }
+  },
+  {
+   "pair": 2,
+   "mode": "rust-owner",
+   "order": "rust-first",
+   "passed": true,
+   "log_sha256": "a1eeee0006393a448abfbd4a70edc143e3c5239b139c25e471754fdf09778d41",
+   "command_ready_to_physical_published_ms": 35.976,
+   "sdk_submit_to_physical_published_ms": 54.648,
+   "continuing_leg_gap_across_publication_ms": 17.017,
+   "continuing_leg_max_interarrival_ms": 50.062,
+   "continuing_leg_decoded": 58,
+   "rust_owner_marks_ms": {
+    "command_ready": 18.7,
+    "rust_session_owner_reserved": 34.2,
+    "adapter_prepared": 35.9,
+    "durable_begin": 52.3,
+    "physical_enter": 53.6,
+    "physical_published": 54.6
+   }
+  },
+  {
+   "pair": 3,
+   "mode": "current",
+   "order": "rust-first",
+   "passed": true,
+   "log_sha256": "2f6d96f9bf603bc0fac5e817ed9648aee68bcbed4c23f6ccec26e447f8c8fb1b",
+   "command_ready_to_physical_published_ms": 344.924,
+   "sdk_submit_to_physical_published_ms": 404.637,
+   "continuing_leg_gap_across_publication_ms": 31.189,
+   "continuing_leg_max_interarrival_ms": 60.136,
+   "continuing_leg_decoded": 58,
+   "rust_owner_marks_ms": {
+    "command_ready": 59.7,
+    "adapter_prepared": 148.9,
+    "durable_begin": 385.6,
+    "physical_enter": 403.6,
+    "physical_published": 404.6
+   }
+  },
+  {
+   "pair": 3,
+   "mode": "rust-owner",
+   "order": "rust-first",
+   "passed": true,
+   "log_sha256": "3dd85cedb28e76635a049d6c1e730c913321740284c1e2765f1a05e87fa7f60a",
+   "command_ready_to_physical_published_ms": 25.626,
+   "sdk_submit_to_physical_published_ms": 44.427,
+   "continuing_leg_gap_across_publication_ms": 78.818,
+   "continuing_leg_max_interarrival_ms": 78.817,
+   "continuing_leg_decoded": 53,
+   "rust_owner_marks_ms": {
+    "command_ready": 18.8,
+    "rust_session_owner_reserved": 34.8,
+    "adapter_prepared": 36.5,
+    "durable_begin": 42.2,
+    "physical_enter": 43.5,
+    "physical_published": 44.4
+   }
+  },
+  {
+   "pair": 4,
+   "mode": "current",
+   "order": "current-first",
+   "passed": true,
+   "log_sha256": "803725a52dc77388608c28ee62d6c7de1791521b5cf6201fdff881cad742d674",
+   "command_ready_to_physical_published_ms": 1195.873,
+   "sdk_submit_to_physical_published_ms": 1253.962,
+   "continuing_leg_gap_across_publication_ms": 26.611,
+   "continuing_leg_max_interarrival_ms": 56.165,
+   "continuing_leg_decoded": 90,
+   "rust_owner_marks_ms": {
+    "command_ready": 58.1,
+    "adapter_prepared": 147.8,
+    "durable_begin": 1234.6,
+    "physical_enter": 1252.9,
+    "physical_published": 1254.0
+   }
+  },
+  {
+   "pair": 4,
+   "mode": "rust-owner",
+   "order": "current-first",
+   "passed": true,
+   "log_sha256": "c7ebb555cd1a173148360e3c56223c1dc956789adb73b429dbdba26469f3162e",
+   "command_ready_to_physical_published_ms": 25.036,
+   "sdk_submit_to_physical_published_ms": 43.657,
+   "continuing_leg_gap_across_publication_ms": 33.409,
+   "continuing_leg_max_interarrival_ms": 49.623,
+   "continuing_leg_decoded": 49,
+   "rust_owner_marks_ms": {
+    "command_ready": 18.6,
+    "rust_session_owner_reserved": 33.9,
+    "adapter_prepared": 35.8,
+    "durable_begin": 41.4,
+    "physical_enter": 42.7,
+    "physical_published": 43.7
+   }
+  }
+ ]
+}

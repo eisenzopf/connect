@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 6, 2026, 05:40 UTC",
+updated:"December 6, 2026, 07:30 UTC",
 commit:"b6590524",
 pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. In Firefox, the successor\u2019s signed takeover now ends the old receive-only drain within 40 ms, and without it the drain stops at its fixed 500 ms.",
 
 figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["Tracing the two pilot gaps: the longer audio gap on the continuing leg and the 25 ms warm target. Then RT-0\u2019s signed SDK baseline and RT-6 step 1."],
+now:["RT-6 step 1: move reserve_original into the Session owner, the larger of the two Store steps still before the cut, then remeasure the ready interval."],
 ws:[
 ["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -110,7 +110,8 @@ ws:[
 ],
 issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
-"Decoded Observer gap was worse with the Rust owner in both benchmark pairs (17→37 ms and 23→60 ms). Must be traced before native replace switches.",
+"Continuing Observer gap: not a repeatable regression over 4 alternating pairs (Rust 17\u201379 ms, median 31.6; SQLite 21\u201338 ms, median 28.9). One 78.8 ms Rust tail is unexplained until sender and relay timestamps are recorded.",
+"Ready interval with the Rust owner is 25.0\u201336.0 ms, so it misses the 25 ms warm target. reserve_original (9\u201315 ms) and the durable begin (6\u201317 ms) are still SQL before the cut.",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
 "Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
 "Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
@@ -119,6 +120,7 @@ issues:[
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","Pilot gaps re-measured: 4 alternating pairs on one D2-built binary (pilot-gap-repeats.json)."],
 ["Dec 6","Committed b6590524: permanent target loss after publication. On r049 the lost Firefox target was retired in 30\u201332 ms, 3 of 3; source stayed retired, one switch, original Completed (target-loss-after-publication.json)."],
 ["Dec 6","Committed 9fd5c972: CO-R043 evidence and ledger bindings. r048 (binary 51b5d6e2\u2026, built on D2): 9 of 9 runs pass."],
 ["Dec 6","Committed 13a17a05: the test page renders at publication (it had waited for the operation to settle, so the takeover left 680 ms late); incumbent deltas are reported signed."],

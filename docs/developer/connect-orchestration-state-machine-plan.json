@@ -324,7 +324,9 @@
         "RA-F11",
         "RA-F12"
       ],
-      "evidence": [],
+      "evidence": [
+        "docs/developer/orchestration-readiness/pilot-gap-repeats.json"
+      ],
       "review_status": "pending-implementation",
       "vision_requirements": [
         "VC-P01–12 conformance scenarios qualified in supported profiles alongside causal failure closure",
