@@ -175,5 +175,156 @@
     "begin_drain_timeouts": 1
    }
   ]
+ },
+ "observer_gap": {
+  "question": "Does the unexplained 78.8 ms continuing Observer gap tail relate to Begin refusals?",
+  "traced_runs": [
+   {
+    "run": "hold-3",
+    "continuing_gap_ms": 79.364,
+    "begin_retries": 5
+   },
+   {
+    "run": "hold-4",
+    "continuing_gap_ms": 71.594,
+    "begin_retries": 9
+   },
+   {
+    "run": "hold-5",
+    "continuing_gap_ms": 12.113,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-1",
+    "continuing_gap_ms": 43.77,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-2",
+    "continuing_gap_ms": 37.959,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-3",
+    "continuing_gap_ms": 58.608,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-4",
+    "continuing_gap_ms": 39.58,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-5",
+    "continuing_gap_ms": 16.782,
+    "begin_retries": 0
+   },
+   {
+    "run": "drain-6",
+    "continuing_gap_ms": 37.374,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-1",
+    "continuing_gap_ms": 40.133,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-2",
+    "continuing_gap_ms": 35.249,
+    "begin_retries": 0
+   },
+   {
+    "run": "status-3",
+    "continuing_gap_ms": 50.469,
+    "begin_retries": 1
+   }
+  ],
+  "traced_finding": "Among 12 traced runs where retries were counted, the only two gaps above 60 ms (79.4 and 71.6 ms) are the two runs with 5 and 9 Begin refusals. Each refusal withdrew the media snapshots of the Writer scopes, so the continuing leg was re-authorized repeatedly. Correlation only: no sender or relay timestamps were recorded.",
+  "fixed_pairs": [
+   {
+    "pair": 1,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "e4294ec7f5a64ad3580b70b8c707a7cc2430aa9be932ead6f16abed09b182d80",
+    "continuing_gap_ms": 35.637,
+    "command_ready_to_physical_published_ms": 172.3
+   },
+   {
+    "pair": 1,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "df593de0505ad0777b870ac2c0cb46a655d9e69ced1d4175faf45a002daabdb0",
+    "continuing_gap_ms": 37.66,
+    "command_ready_to_physical_published_ms": 22.2
+   },
+   {
+    "pair": 2,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "232cf9026faf7f73999cf11c26543e42e5f7b75be3fecca76e08afa7c6ee4e01",
+    "continuing_gap_ms": 75.866,
+    "command_ready_to_physical_published_ms": 171.3
+   },
+   {
+    "pair": 2,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "623023e93c03cbbcbe423a35430ba9e31feca8d5fd1ea60d87add185eeca897b",
+    "continuing_gap_ms": 37.047,
+    "command_ready_to_physical_published_ms": 21.7
+   },
+   {
+    "pair": 3,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "cce89624abf9c499a2fbe5515c3d9e355a63878377e2c716bf21ae74902ca0d6",
+    "continuing_gap_ms": 51.873,
+    "command_ready_to_physical_published_ms": 173.4
+   },
+   {
+    "pair": 3,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "6e451ac0fc462df8a0d6d82ea3989debac38b42058784a72af8b07dcdfe61a4e",
+    "continuing_gap_ms": 43.778,
+    "command_ready_to_physical_published_ms": 32.1
+   },
+   {
+    "pair": 4,
+    "mode": "current",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "2355de43d7db62e5314093acc74709ed7c061f580768ecfda13eefa3e27c0e1d",
+    "continuing_gap_ms": 33.818,
+    "command_ready_to_physical_published_ms": 174.6
+   },
+   {
+    "pair": 4,
+    "mode": "rust-owner",
+    "passed": true,
+    "revision": "d6a843e5c05f353b26e5a5f10cea83aae88305aa",
+    "binary_sha256": "9a61bb256682b1014b4dd6a2b10d539d1820404fa365c163ce46595dc55e7bf1",
+    "log_sha256": "b07fa078c2085129b2b7fbded23e7e5688eefd6f08be14e6236bf227e7a4824b",
+    "continuing_gap_ms": 19.055,
+    "command_ready_to_physical_published_ms": 31.1
+   }
+  ],
+  "fixed_method": "Four alternating pairs (current, Rust; Rust, current; Rust, current; current, Rust) on the fixed binary at the original log level (warn plus connect_service::canonical_handoff=debug), as in pilot-gap-repeats.json.",
+  "fixed_result": "Rust owner continuing gap 37.66, 37.047, 43.778, 19.055 ms (median 37.4); current path 35.637, 75.866, 51.873, 33.818 ms (median 43.8). No Rust gap above 60 ms in these 4 runs. Ready interval: Rust owner 22.2, 21.7, 32.1, 31.1 ms; current path about 172 ms, down from 345 to 1,196 ms, because the current path also uses the changed Begin.",
+  "open": "The ordinary 17 to 59 ms continuing gap is unchanged in size and still unexplained; four runs are too few to say the tail is gone."
  }
 }
