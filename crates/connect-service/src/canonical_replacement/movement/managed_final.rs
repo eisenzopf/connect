@@ -292,6 +292,9 @@ impl Runtime {
                         return Ok(Turn::BeforeEntryBusy);
                     };
                     attempt = Some(original);
+                    if let Some(shadow) = root.owner_shadow.get() {
+                        shadow.store_began_commit();
+                    }
                     let Some(read) = read else {
                         drop(roles);
                         return Ok(Turn::JournalBegun);

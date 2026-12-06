@@ -359,3 +359,123 @@ async fn registry_projection_attaches_replaces_programmes_and_detaches() {
     assert_eq!(owner.read(slot, |s| s.edges().count()).unwrap(), 0);
     stop.cancel();
 }
+
+mod shadow {
+    use super::super::shadow_replace::ShadowReplace;
+    use super::*;
+    use connect_session_runtime::MovePhase;
+
+    fn counts(owner: &SessionRuntime) -> (u64, u64, u64, u64) {
+        let a = &owner.agreement;
+        (
+            a.followed.load(Ordering::Relaxed),
+            a.not_followed.load(Ordering::Relaxed),
+            a.agreed.load(Ordering::Relaxed),
+            a.disagreed.load(Ordering::Relaxed),
+        )
+    }
+
+    fn projected() -> (Arc<SessionRuntime>, SlotRef) {
+        let owner = SessionRuntime::start(
+            4,
+            64,
+            Arc::new(ShadowCarriers::default()),
+            CancellationToken::new(),
+        );
+        let slot = owner
+            .project_attach(key("s"), c("laptop"), p("alice"))
+            .unwrap();
+        owner.project_attach(key("s"), c("bob"), p("bob")).unwrap();
+        let audio = TrackId::new("audio").unwrap();
+        owner
+            .project_programme(slot, &c("laptop"), &[(c("bob"), audio.clone())])
+            .unwrap()
+            .unwrap();
+        owner
+            .project_programme(slot, &c("bob"), &[(c("laptop"), audio)])
+            .unwrap()
+            .unwrap();
+        (owner, slot)
+    }
+
+    fn follow(owner: &Arc<SessionRuntime>) -> Arc<ShadowReplace> {
+        ShadowReplace::follow(owner, Some("tenant"), "s", "op1", "laptop", "phone").unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_committed_replacement_is_followed_to_the_same_cut() {
+        let (owner, slot) = projected();
+        let shadow = follow(&owner);
+        assert_eq!(
+            owner
+                .read(slot, |s| s
+                    .attachment(&c("phone"))
+                    .map(|a| a.participant.clone()))
+                .unwrap(),
+            Some(p("alice")),
+            "the candidate is attached for the incumbent's participant"
+        );
+        shadow.ready();
+        shadow.store_began_commit();
+        shadow.settle(true);
+        assert_eq!(counts(&owner), (1, 0, 1, 0));
+        assert!(matches!(
+            owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+            Some(MovePhase::Alone { .. })
+        ));
+        assert!(owner
+            .read(slot, |s| s
+                .edges()
+                .any(|e| e.source == c("bob") && e.receiver == c("phone")))
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_store_commit_before_owner_readiness_is_a_disagreement() {
+        let (owner, _) = projected();
+        let shadow = follow(&owner);
+        shadow.store_began_commit();
+        assert_eq!(counts(&owner), (1, 0, 0, 1));
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_replacement_agrees_only_if_the_owner_did_not_cut() {
+        let (owner, slot) = projected();
+        drop(follow(&owner));
+        assert_eq!(counts(&owner), (1, 0, 1, 0));
+        assert_eq!(
+            owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+            Some(MovePhase::Cancelled)
+        );
+
+        let (owner, slot) = projected();
+        let shadow = follow(&owner);
+        shadow.ready();
+        eventually("owner cut on its own readiness", || {
+            matches!(
+                owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+                Some(MovePhase::CutInFlight { .. })
+            )
+        })
+        .await;
+        drop(shadow);
+        assert_eq!(counts(&owner), (1, 0, 0, 1));
+        assert!(!matches!(
+            owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+            Some(MovePhase::Alone { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unprojected_session_is_counted_and_not_followed() {
+        let (owner, _) = projected();
+        assert!(
+            ShadowReplace::follow(&owner, Some("tenant"), "other", "op1", "laptop", "phone")
+                .is_none()
+        );
+        assert!(
+            ShadowReplace::follow(&owner, Some("tenant"), "s", "op2", "absent", "phone").is_none()
+        );
+        assert_eq!(counts(&owner), (0, 2, 0, 0));
+    }
+}

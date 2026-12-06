@@ -1,0 +1,239 @@
+//! RT-6 step 4a: the Session owner follows each live native device
+//! replacement and takes its own cut decision next to the Store's, without
+//! acting on it. Every terminal outcome is compared and counted; a
+//! disagreement is logged with both sides. The Store path still decides,
+//! allocates and publishes. Step 4b makes the owner's decision authoritative
+//! once live runs show no disagreement.
+use super::{session_key, Admitted, SessionRuntime};
+use connect_session_runtime::{
+    ConnectionId, CutOutcome, Direction, MovePhase, MoveRequest, MoveVariant, OriginalId, SlotRef,
+    TrackId, TrackKey,
+};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Weak,
+};
+
+/// Process-wide agreement counters, read by tests and diagnostics.
+#[derive(Default)]
+pub(crate) struct Agreement {
+    pub(crate) followed: AtomicU64,
+    pub(crate) not_followed: AtomicU64,
+    pub(crate) agreed: AtomicU64,
+    pub(crate) disagreed: AtomicU64,
+}
+
+const TARGET: &str = "connect_service::session_runtime";
+/// Shadow preparation outlives any Store replacement deadline; the Store's
+/// own terminal outcome settles the move.
+const SHADOW_DEADLINE_MS: u64 = 10 * 60 * 1000;
+
+fn audio(direction: Direction) -> TrackKey {
+    TrackKey {
+        track: TrackId::new("audio").expect("static id"),
+        direction,
+    }
+}
+
+/// One followed replacement. Dropping it without a Store outcome counts as a
+/// Store abandonment.
+pub(crate) struct ShadowReplace {
+    owner: Weak<SessionRuntime>,
+    slot: SlotRef,
+    original: OriginalId,
+    successor: ConnectionId,
+    decided: AtomicBool,
+    settled: AtomicBool,
+}
+
+impl ShadowReplace {
+    /// Admit the same move in the owner once the Store has reserved it.
+    /// `None` means the owner could not follow it (counted, logged).
+    pub(crate) fn follow(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+    ) -> Option<Arc<Self>> {
+        let followed = Self::try_follow(owner, tenant, session, operation, old, new);
+        let counter = if followed.is_ok() {
+            &owner.agreement.followed
+        } else {
+            &owner.agreement.not_followed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        match followed {
+            Ok(shadow) => Some(Arc::new(shadow)),
+            Err(reason) => {
+                tracing::info!(target: TARGET, operation, reason, "Shadow replace not followed");
+                None
+            }
+        }
+    }
+
+    fn try_follow(
+        owner: &Arc<SessionRuntime>,
+        tenant: Option<&str>,
+        session: &str,
+        operation: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<Self, &'static str> {
+        let key = session_key(tenant, session).ok_or("invalid-session-key")?;
+        let original = OriginalId::new(operation).map_err(|_| "invalid-original")?;
+        let old = ConnectionId::new(old).map_err(|_| "invalid-old")?;
+        let new = ConnectionId::new(new).map_err(|_| "invalid-new")?;
+        let slot = owner.resolve(&key).map_err(|_| "session-not-projected")?;
+        // The incumbent is projected from the registry. The candidate is
+        // attached for the same participant if the registry has not yet.
+        let participant = owner
+            .read(slot, |s| s.attachment(&old).map(|a| a.participant.clone()))
+            .map_err(|_| "stale-slot")?
+            .ok_or("incumbent-not-projected")?;
+        // Shadow grant: the incumbent's current sources. Per-pair permission
+        // parity is covered by the Store fixture tests, not by this mode.
+        let grant = owner
+            .turn(slot, |s| {
+                let _ = s.attach(new.clone(), participant.clone());
+                let grant = s
+                    .edges()
+                    .filter(|e| e.receiver == old && e.source != new)
+                    .map(|e| e.source.clone())
+                    .collect();
+                (grant, Vec::new())
+            })
+            .map_err(|_| "stale-slot")?;
+        let request = MoveRequest {
+            original: original.clone(),
+            digest: format!("shadow-replace:{old}:{new}"),
+            variant: MoveVariant::ReplaceAttachment {
+                participant,
+                old,
+                new: new.clone(),
+            },
+            required: vec![audio(Direction::Receive)],
+            deadline: owner.now() + SHADOW_DEADLINE_MS,
+            drain: None,
+            // The Store has already reserved the original; the owner's own
+            // durable copy belongs to step 4b.
+            durable: false,
+            successor_may_receive: grant,
+        };
+        match owner.admit(slot, request) {
+            Ok(Ok(Admitted::Accepted)) => {}
+            Ok(Ok(Admitted::Replay(_))) => return Err("replayed"),
+            Ok(Err(_)) => return Err("owner-refused-admission"),
+            Err(_) => return Err("stale-slot"),
+        }
+        Ok(Self {
+            owner: Arc::downgrade(owner),
+            slot,
+            original,
+            successor: new,
+            decided: AtomicBool::new(false),
+            settled: AtomicBool::new(false),
+        })
+    }
+
+    /// The Store recorded the candidate's readiness phase.
+    pub(crate) fn ready(&self) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let generation = owner.read(self.slot, |s| match s.phase(&self.original) {
+            Some(MovePhase::Preparing) => s.attachment(&self.successor).map(|a| a.generation),
+            _ => None,
+        });
+        if let Ok(Some(generation)) = generation {
+            let _ = owner.observe_ready(
+                self.slot,
+                &self.original,
+                &audio(Direction::Receive),
+                generation,
+            );
+        }
+    }
+
+    /// The Store admitted and began its commit: the owner must cut too. A
+    /// runnable move the owner worker has not reached yet takes its guarded
+    /// decision here; the worker's later attempt is then refused as in flight.
+    pub(crate) fn store_began_commit(&self) {
+        if self.decided.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(owner) = self.owner.upgrade() {
+            let now = owner.now();
+            let _ = owner.turn(self.slot, |s| {
+                if matches!(s.phase(&self.original), Some(MovePhase::Preparing)) {
+                    let _ = s.begin_cut(&self.original, now);
+                }
+                ((), Vec::new())
+            });
+        }
+        self.compare("store-began-commit", |phase| {
+            matches!(phase, Some(MovePhase::CutInFlight { .. }))
+        });
+    }
+
+    /// The Store's terminal outcome. `committed` is the Store's own record.
+    pub(crate) fn settle(&self, committed: bool) {
+        if self.settled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if !committed && !self.decided.load(Ordering::Acquire) {
+            // The Store never began a commit. The owner may have cut on its
+            // own readiness; that is recorded, then the move is withdrawn.
+            self.compare("store-abandoned", |phase| {
+                !matches!(phase, Some(MovePhase::CutInFlight { .. }))
+            });
+        }
+        let in_flight = owner
+            .read(self.slot, |s| {
+                matches!(s.phase(&self.original), Some(MovePhase::CutInFlight { .. }))
+            })
+            .unwrap_or(false);
+        if in_flight {
+            let outcome = if committed {
+                CutOutcome::Published
+            } else {
+                CutOutcome::Unpublished
+            };
+            let _ = owner.complete_cut(self.slot, &self.original, outcome);
+        } else {
+            let _ = owner.cancel(self.slot, &self.original);
+        }
+    }
+
+    fn compare(&self, point: &'static str, agrees: impl FnOnce(Option<&MovePhase>) -> bool) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let observed = owner.read(self.slot, |s| {
+            let phase = s.phase(&self.original);
+            (agrees(phase), format!("{phase:?}"))
+        });
+        let Ok((agreed, phase)) = observed else {
+            return;
+        };
+        if agreed {
+            owner.agreement.agreed.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(target: TARGET, original = %self.original, point, phase,
+                "Shadow replace agreed");
+        } else {
+            owner.agreement.disagreed.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(target: TARGET, original = %self.original, point, phase,
+                "Shadow replace disagreed");
+        }
+    }
+}
+
+impl Drop for ShadowReplace {
+    fn drop(&mut self) {
+        self.settle(false);
+    }
+}

@@ -732,6 +732,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                     .with_ansi(false)
                     .with_writer(std::io::stderr)
                     .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                        // RT-6 step 4a: the Session owner's decision beside the Store's.
+                        if meta.module_path() == Some("connect_service::session_runtime::shadow_replace") {
+                            return meta.target() == "connect_service::session_runtime";
+                        }
                         if matches!(meta.module_path(), Some("rvoip_core::staged_streams")
                             | Some("connect_service::canonical_replacement::public_video::installation")
                             | Some("connect_service::canonical_media::established_native")) {

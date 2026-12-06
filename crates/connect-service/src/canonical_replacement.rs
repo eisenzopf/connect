@@ -65,6 +65,9 @@ pub(crate) struct PreparedReplacement {
     public_video: Arc<public_video::Preparation>,
     failed_allocation:
         std::sync::OnceLock<Arc<connect_store::NativeReplacementAllocationUncertain>>,
+    /// RT-6 step 4a: the Session owner following this replacement.
+    pub(crate) owner_shadow:
+        std::sync::OnceLock<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
 }
 impl PreparedReplacement {
     pub(crate) fn operation_id(&self) -> &str {
@@ -73,6 +76,9 @@ impl PreparedReplacement {
 }
 impl Drop for PreparedReplacement {
     fn drop(&mut self) {
+        if let Some(shadow) = self.owner_shadow.get() {
+            shadow.settle(self.handle.is_committed());
+        }
         self.handle.cancel();
     }
 }
@@ -549,6 +555,7 @@ impl Runtime {
             telephone: std::sync::Mutex::new(None),
             allocated: std::sync::Mutex::new(None),
             failed_allocation: Default::default(),
+            owner_shadow: Default::default(),
             original_cleanup_facts,
             public_discard: Arc::new(tokio::sync::Mutex::new(discard::OwnedDiscard::Empty)),
             public_video: Arc::new(public_video),
@@ -1064,6 +1071,24 @@ impl Runtime {
 
 #[cfg(feature = "test-support")]
 impl Runtime {
+    /// RT-6 step 4a: once the Store has reserved this replacement, the Session
+    /// owner admits the same move and decides alongside, without acting.
+    pub(crate) fn follow_in_session_owner(&self, root: &PreparedReplacement) {
+        let Some(owner) = self.session_owner.get() else {
+            return;
+        };
+        let intent = root.handle.intent();
+        if let Some(shadow) = crate::session_runtime::shadow_replace::ShadowReplace::follow(
+            owner,
+            root.operator.tenant.as_deref(),
+            &root.origin.request().session_id,
+            root.operation_id(),
+            intent.source.as_str(),
+            intent.replacement.as_str(),
+        ) {
+            let _ = root.owner_shadow.set(shadow);
+        }
+    }
     pub(crate) fn replacement_audio_observer_for_test(
         &self,
         record: &str,
