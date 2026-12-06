@@ -318,3 +318,43 @@ async fn a_stopped_owner_refuses_turns() {
         Err(RuntimeError::Stale)
     );
 }
+
+#[tokio::test]
+async fn registry_projection_attaches_replaces_programmes_and_detaches() {
+    let fake = Arc::new(Fake::default());
+    let stop = CancellationToken::new();
+    let owner = SessionRuntime::start(4, 64, fake.clone(), stop.clone());
+    let slot = owner
+        .project_attach(key("s2"), c("laptop"), p("alice"))
+        .unwrap();
+    assert_eq!(
+        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        slot,
+        "one owner per Session"
+    );
+    assert_eq!(
+        owner.project_attach(key("s2"), c("bob"), p("bob")).unwrap(),
+        slot,
+        "re-projection is not an error"
+    );
+    let audio = TrackId::new("audio").unwrap();
+    owner
+        .project_programme(slot, &c("bob"), &[(c("laptop"), audio.clone())])
+        .unwrap()
+        .unwrap();
+    owner
+        .project_programme(slot, &c("laptop"), &[(c("bob"), audio.clone())])
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.read(slot, |s| s.edges().count()).unwrap(), 2);
+    owner.project_detach(slot, &c("laptop")).unwrap();
+    eventually("ended connection fenced", || {
+        fake.media().iter().any(|e| {
+            matches!(e, Effect::FenceRoutes { senders, removed, .. }
+                if senders == &vec![c("laptop")] && removed.len() == 2)
+        })
+    })
+    .await;
+    assert_eq!(owner.read(slot, |s| s.edges().count()).unwrap(), 0);
+    stop.cancel();
+}

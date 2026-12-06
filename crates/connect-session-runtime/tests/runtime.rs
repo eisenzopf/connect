@@ -568,3 +568,131 @@ fn receipt_index_evicts_only_terminal_receipts() {
     s.admit(req("m3")).unwrap();
     assert_eq!(s.receipt(&o("m3")).unwrap().state, ReceiptState::Preparing);
 }
+
+// ---- projection from the connection registry -------------------------
+
+#[test]
+fn a_receiver_programme_is_replaced_whole_and_only_removals_fence() {
+    let mut s = two_party();
+    // Bob now receives only Alice's laptop audio; his video leg is withdrawn.
+    let effects = s
+        .set_programme(&c("bob"), &[(c("laptop"), t("audio"))])
+        .unwrap();
+    let Effect::FenceRoutes {
+        removed, senders, ..
+    } = &effects[0]
+    else {
+        panic!("removed routes are fenced: {effects:?}")
+    };
+    assert_eq!(removed, &vec![e("laptop", "bob", "video")]);
+    assert!(senders.is_empty(), "a programme change fences no sender");
+    assert!(matches!(effects[1], Effect::Hint { .. }));
+    assert!(!edges(&s).contains(&trip("laptop", "bob", "video")));
+    assert!(edges(&s).contains(&trip("bob", "laptop", "video")));
+    // The same programme again is no work.
+    assert!(s
+        .set_programme(&c("bob"), &[(c("laptop"), t("audio"))])
+        .unwrap()
+        .is_empty());
+    // Adding the phone as a source installs a route and only hints.
+    let effects = s
+        .set_programme(
+            &c("bob"),
+            &[(c("laptop"), t("audio")), (c("phone"), t("audio"))],
+        )
+        .unwrap();
+    assert_eq!(effects.len(), 1);
+    assert!(matches!(effects[0], Effect::Hint { .. }));
+    assert_eq!(
+        s.set_programme(&c("bob"), &[(c("nobody"), t("audio"))]),
+        Err(MoveError::UnknownAttachment)
+    );
+    assert_eq!(
+        s.set_programme(&c("bob"), &[(c("bob"), t("audio"))]),
+        Err(MoveError::UnknownAttachment)
+    );
+}
+
+#[test]
+fn detaching_an_ended_connection_fences_its_routes_and_sending_at_once() {
+    let mut s = two_party();
+    let effects = s.detach(&c("laptop"));
+    let Effect::FenceRoutes {
+        removed, senders, ..
+    } = &effects[0]
+    else {
+        panic!("routes fenced: {effects:?}")
+    };
+    assert_eq!(removed.len(), 4);
+    assert_eq!(senders, &vec![c("laptop")]);
+    assert_eq!(
+        s.attachment(&c("laptop")).unwrap().state,
+        AttachmentState::Retired
+    );
+    assert!(edges(&s).is_empty());
+    assert!(s.detach(&c("laptop")).is_empty(), "detach is idempotent");
+    assert!(s.detach(&c("nobody")).is_empty());
+}
+
+#[test]
+fn detaching_a_candidate_before_the_cut_revokes_its_move() {
+    let mut s = two_party();
+    let mut request = replace("r9", Some(500));
+    request.durable = false;
+    let AdmitOutcome::Accepted(_) = s.admit(request).unwrap() else {
+        panic!("accepted")
+    };
+    let effects = s.detach(&c("phone"));
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, Effect::Discard { candidate, .. } if candidate == &c("phone"))));
+    assert_eq!(s.receipt(&o("r9")).unwrap().state, ReceiptState::Revoked);
+    assert_eq!(
+        s.attachment(&c("laptop")).unwrap().state,
+        AttachmentState::Active,
+        "the incumbent keeps serving"
+    );
+    assert_eq!(s.begin_cut(&o("r9"), 10), Err(CutRefusal::NotPreparing));
+}
+
+#[test]
+fn an_incumbent_lost_during_the_cut_is_fenced_now_and_detached_after_publication() {
+    let mut s = two_party();
+    prepared(&mut s, replace("r10", Some(500)));
+    let plan = s.begin_cut(&o("r10"), 10).unwrap();
+    let edges_before = s.edges().count();
+    let effects = s.detach(&c("laptop"));
+    assert_eq!(
+        effects,
+        vec![Effect::FenceSenders {
+            senders: vec![c("laptop")]
+        }],
+        "the plan in flight is untouched; only sending stops"
+    );
+    assert_eq!(s.edges().count(), edges_before);
+    assert_eq!(
+        s.set_programme(&c("bob"), &[]),
+        Err(MoveError::Busy),
+        "programmes wait for the cut outcome"
+    );
+    let effects = s
+        .complete_cut(&plan.original, CutOutcome::Published, 20)
+        .unwrap();
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::RetireReceiver {
+                reason: RetireReason::Ended,
+                ..
+            }
+        )),
+        "the draining old receiver retires as ended: {effects:?}"
+    );
+    assert_eq!(
+        s.attachment(&c("laptop")).unwrap().state,
+        AttachmentState::Retired
+    );
+    assert!(edges(&s)
+        .iter()
+        .all(|(a, b, _)| a != "laptop" && b != "laptop"));
+}

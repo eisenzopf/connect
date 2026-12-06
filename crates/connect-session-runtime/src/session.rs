@@ -185,6 +185,9 @@ pub struct Session {
     receipts: ReceiptIndex,
     work: SessionWork,
     scheduled: Vec<(OriginalId, u64, TimerKind)>,
+    /// Attachments whose connection ended while a cut that names them was in
+    /// flight. They are detached in the turn that learns the cut's outcome.
+    pending_detach: BTreeSet<ConnectionId>,
 }
 
 impl Session {
@@ -201,6 +204,7 @@ impl Session {
             receipts: ReceiptIndex::new(receipt_capacity),
             work: SessionWork::default(),
             scheduled: Vec::new(),
+            pending_detach: BTreeSet::new(),
         }
     }
 
@@ -253,6 +257,145 @@ impl Session {
             return Err(MoveError::Busy);
         }
         Ok(self.insert_edge(edge))
+    }
+
+    /// Replace one receiver's complete programme, as a media audience does:
+    /// `sources` is every (source, track) it may receive. Removed routes are
+    /// withdrawn in this turn; only affected participants get a hint.
+    pub fn set_programme(
+        &mut self,
+        receiver: &ConnectionId,
+        sources: &[(ConnectionId, TrackId)],
+    ) -> Result<Vec<Effect>, MoveError> {
+        let live = |c: &ConnectionId| {
+            self.attachments
+                .get(c)
+                .is_some_and(|a| a.state != AttachmentState::Retired)
+        };
+        if !live(receiver) || sources.iter().any(|(s, _)| s == receiver || !live(s)) {
+            return Err(MoveError::UnknownAttachment);
+        }
+        if self.cut_in_flight(receiver) || sources.iter().any(|(s, _)| self.cut_in_flight(s)) {
+            return Err(MoveError::Busy);
+        }
+        let wanted: BTreeSet<Edge> = sources
+            .iter()
+            .map(|(source, track)| Edge {
+                source: source.clone(),
+                receiver: receiver.clone(),
+                track: track.clone(),
+            })
+            .collect();
+        let current: BTreeSet<Edge> = self
+            .edges_of(receiver)
+            .into_iter()
+            .filter(|e| &e.receiver == receiver)
+            .collect();
+        let removed: Vec<Edge> = current.difference(&wanted).cloned().collect();
+        let added: Vec<Edge> = wanted.difference(&current).cloned().collect();
+        // A route that a cut in flight may switch stays until its outcome.
+        if removed.iter().any(|e| self.cut_in_flight(&e.source)) {
+            return Err(MoveError::Busy);
+        }
+        if removed.is_empty() && added.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut touched = BTreeSet::from([receiver.clone()]);
+        for edge in &removed {
+            self.remove_edge(edge);
+            touched.insert(edge.source.clone());
+        }
+        for edge in added {
+            touched.insert(edge.source.clone());
+            self.insert_edge(edge);
+        }
+        self.route_generation += 1;
+        let route_generation = self.route_generation;
+        let mut effects = Vec::new();
+        if !removed.is_empty() {
+            effects.push(Effect::FenceRoutes {
+                route_generation,
+                removed,
+                senders: Vec::new(),
+            });
+        }
+        effects.push(Effect::Hint {
+            route_generation,
+            participants: self.participants_of(&touched),
+        });
+        Ok(effects)
+    }
+
+    /// The attachment's connection ended. Its routes and sending stop in this
+    /// turn and a move that has not cut is revoked. A cut in flight keeps its
+    /// exact plan: sending is fenced now and the attachment is detached in
+    /// the turn that learns the cut's outcome. A draining receiver retires.
+    pub fn detach(&mut self, connection: &ConnectionId) -> Vec<Effect> {
+        match self.attachments.get(connection) {
+            None => return Vec::new(),
+            Some(a) if a.state == AttachmentState::Retired => return Vec::new(),
+            Some(_) => {}
+        }
+        let mut effects = Vec::new();
+        if let Some(original) = self.busy.get(connection).cloned() {
+            match self.moves.get(&original).map(|m| m.phase.clone()) {
+                Some(MovePhase::Reserving | MovePhase::Preparing) => effects.extend(self.abandon(
+                    &original,
+                    MovePhase::Revoked,
+                    ReceiptState::Revoked,
+                )),
+                Some(MovePhase::Draining { .. })
+                    if self.moves[&original].request.variant.incumbent() == connection =>
+                {
+                    effects.extend(self.retire(&original, RetireReason::Ended));
+                }
+                _ => {}
+            }
+        }
+        if self.cut_in_flight(connection) {
+            self.pending_detach.insert(connection.clone());
+            let g = self.generation();
+            if let Some(a) = self.attachments.get_mut(connection) {
+                a.generation = g;
+                if a.sends {
+                    a.sends = false;
+                    effects.push(Effect::FenceSenders {
+                        senders: vec![connection.clone()],
+                    });
+                }
+            }
+            return effects;
+        }
+        let removed = self.edges_of(connection);
+        let mut touched = BTreeSet::from([connection.clone()]);
+        for edge in &removed {
+            self.remove_edge(edge);
+            touched.insert(edge.source.clone());
+            touched.insert(edge.receiver.clone());
+        }
+        let sends = self.attachments.get(connection).is_some_and(|a| a.sends);
+        let g = self.generation();
+        self.set_attachment(connection, g, false, AttachmentState::Retired);
+        if removed.is_empty() && !sends {
+            return effects;
+        }
+        self.route_generation += 1;
+        let route_generation = self.route_generation;
+        let participants = self.participants_of(&touched);
+        effects.push(Effect::FenceRoutes {
+            route_generation,
+            removed,
+            senders: if sends {
+                vec![connection.clone()]
+            } else {
+                Vec::new()
+            },
+        });
+        effects.push(Effect::Hint {
+            route_generation,
+            participants,
+        });
+        effects
     }
 
     fn cut_in_flight(&self, connection: &ConnectionId) -> bool {
@@ -580,6 +723,26 @@ impl Session {
 
     /// Feed the adapter's physical publication result back to its original.
     pub fn complete_cut(
+        &mut self,
+        original: &OriginalId,
+        outcome: CutOutcome,
+        now: u64,
+    ) -> Result<Vec<Effect>, MoveError> {
+        let mut effects = self.complete_cut_inner(original, outcome, now)?;
+        let ready: Vec<ConnectionId> = self
+            .pending_detach
+            .iter()
+            .filter(|c| !self.cut_in_flight(c))
+            .cloned()
+            .collect();
+        for connection in ready {
+            self.pending_detach.remove(&connection);
+            effects.extend(self.detach(&connection));
+        }
+        Ok(effects)
+    }
+
+    fn complete_cut_inner(
         &mut self,
         original: &OriginalId,
         outcome: CutOutcome,

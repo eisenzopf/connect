@@ -16,8 +16,9 @@
 //! attachment); each turn returns a bounded number of effects. Lane depth is
 //! exposed in [`LaneDepths`] so an overloaded carrier is visible.
 use connect_session_runtime::{
-    route, AdmitOutcome, CutOutcome, CutPlan, CutRefusal, Dispatch, Effect, MoveError, MoveRequest,
-    OriginalId, Receipt, Runtime, RuntimeError, Session, SessionKey, SlotRef, TrackKey,
+    route, AdmitOutcome, ConnectionId, CutOutcome, CutPlan, CutRefusal, Dispatch, Effect,
+    MoveError, MoveRequest, OriginalId, ParticipantId, Receipt, Runtime, RuntimeError, Session,
+    SessionKey, SlotRef, TrackId, TrackKey,
 };
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -199,6 +200,53 @@ impl SessionRuntime {
 
     pub(crate) fn resolve(&self, key: &SessionKey) -> Result<SlotRef, RuntimeError> {
         self.runtime.resolve(key)
+    }
+
+    /// Projection from the connection registry: admit a device attachment,
+    /// opening the Session's owner on first use. Re-projecting the same
+    /// attachment is not an error.
+    pub(crate) fn project_attach(
+        &self,
+        key: SessionKey,
+        connection: ConnectionId,
+        participant: ParticipantId,
+    ) -> Result<SlotRef, RuntimeError> {
+        let slot = match self.runtime.resolve(&key) {
+            Ok(slot) => slot,
+            Err(RuntimeError::UnknownSession) => match self.runtime.open(key.clone()) {
+                Ok(slot) => slot,
+                Err(RuntimeError::AlreadyOpen) => self.runtime.resolve(&key)?,
+                Err(error) => return Err(error),
+            },
+            Err(error) => return Err(error),
+        };
+        self.turn(slot, |s| {
+            let _ = s.attach(connection, participant);
+            ((), Vec::new())
+        })?;
+        Ok(slot)
+    }
+
+    /// Projection: one receiver's complete programme.
+    pub(crate) fn project_programme(
+        &self,
+        slot: SlotRef,
+        receiver: &ConnectionId,
+        sources: &[(ConnectionId, TrackId)],
+    ) -> Result<Result<(), MoveError>, RuntimeError> {
+        self.turn(slot, |s| match s.set_programme(receiver, sources) {
+            Ok(effects) => (Ok(()), effects),
+            Err(error) => (Err(error), Vec::new()),
+        })
+    }
+
+    /// Projection: the attachment's connection ended.
+    pub(crate) fn project_detach(
+        &self,
+        slot: SlotRef,
+        connection: &ConnectionId,
+    ) -> Result<(), RuntimeError> {
+        self.turn(slot, |s| ((), s.detach(connection)))
     }
 
     /// One owner turn; its effects are routed after the shard lock is released.
