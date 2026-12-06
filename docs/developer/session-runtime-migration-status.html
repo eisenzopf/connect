@@ -91,7 +91,7 @@ pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. In Firefox, the successor\u2019s signed takeover now ends the old receive-only drain within 40 ms, and without it the drain stops at its fixed 500 ms.",
 
 figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["RT-6 step 1: move reserve_original into the Session owner, the larger of the two Store steps still before the cut, then remeasure the ready interval."],
+now:["RT-6 step 1: host the runtime in connect-service. For the handoff pilot, keep one durable commit before the cut (the reservation) and move the durable Begin after it (RT-7), then remeasure."],
 ws:[
 ["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -111,7 +111,7 @@ ws:[
 issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Continuing Observer gap: not a repeatable regression over 4 alternating pairs (Rust 17\u201379 ms, median 31.6; SQLite 21\u201338 ms, median 28.9). One 78.8 ms Rust tail is unexplained until sender and relay timestamps are recorded.",
-"Ready interval with the Rust owner is 25.0\u201336.0 ms, so it misses the 25 ms warm target. reserve_original (9\u201315 ms) and the durable begin (6\u201317 ms) are still SQL before the cut.",
+"Ready interval with the Rust owner is 25.0\u201336.0 ms, so it misses the 25 ms warm target. reserve_original (9\u201315 ms) and the durable begin (6\u201317 ms) are still SQL before the cut; each is one WAL commit with synchronous=FULL (110 and 139 statements, 6 and 4 writes).",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
 "Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
 "Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
