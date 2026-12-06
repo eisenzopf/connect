@@ -113,13 +113,14 @@ issues:[
 "Continuing Observer gap: not a repeatable regression over 4 alternating pairs (Rust 17\u201379 ms, median 31.6; SQLite 21\u201338 ms, median 28.9). One 78.8 ms Rust tail is unexplained until sender and relay timestamps are recorded.",
 "Ready interval with the Rust owner is now 19.2\u201330.7 ms (2 of 6 runs at or under 25 ms; before the Begin fix 26\u201375 ms). Remaining wait: a signed status read admitted behind the reservation holds the identity scope about 9 ms, and Begin waits for it; the reservation itself waits about 3 ms for media snapshot readers (begin-authority-drain.json). Fix is RT-8 (status from the owner) and RT-7 (one pre-cut commit).",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
-"Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
-"Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
+"Fixed by cause: the CO-R041 control Conflict (1 of 3 runs on r047) came from an SDK send racing connection end; with the route fix the control passes 6 of 6 on r050. Six clean runs do not rule out a rarer intermittent.",
+"co_r046_lost_receiver_ack_recovers_one_original_physical_switch passes 3 of 3 on r050 (it failed on r043 with an SDK deadline).",
 "The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
 "CO-R043 revocation ending is not exercised in Firefox: in this fixture revoking the old device\u2019s credential also ends its unrelated pooled connection. Core covers the Revoked ending.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","r050 (built on D2, route fix included): CO-R041 control 6 of 6, CO-R046 lost receiver ack 3 of 3 (route-fix-controls.json)."],
 ["Dec 6","Committed e687fa6f: handoff Begin waits one bounded 10 ms drain instead of retrying try-only admission. Traces showed 0\u20139 back-to-back Begin refusals (up to 35 ms), each failed try withdrawing the media snapshots that then blocked the next. After: no refusals in 6 runs; store handoff tests 109 of 109 single-threaded (the same 18\u201319 parallel failures occur on the unchanged baseline)."],
 ["Dec 6","Pilot gaps re-measured: 4 alternating pairs on one D2-built binary (pilot-gap-repeats.json)."],
 ["Dec 6","Committed b6590524: permanent target loss after publication. On r049 the lost Firefox target was retired in 30\u201332 ms, 3 of 3; source stayed retired, one switch, original Completed (target-loss-after-publication.json)."],
