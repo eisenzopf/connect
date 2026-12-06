@@ -25,7 +25,14 @@ impl Route {
             .filter(|active| **active)
             .ok_or_else(|| {
                 let ended = self.ended.load(std::sync::atomic::Ordering::Acquire);
-                Error::media(if ended { ErrorKind::ResyncRequired } else { ErrorKind::Conflict }, false)
+                Error::media(
+                    if ended {
+                        ErrorKind::ResyncRequired
+                    } else {
+                        ErrorKind::Conflict
+                    },
+                    false,
+                )
             })?;
         let result = send();
         drop(current);
@@ -129,7 +136,9 @@ impl Routes {
                     .is_some_and(|new| Arc::ptr_eq(new, route))
                 {
                     if entry.ended {
-                        route.ended.store(true, std::sync::atomic::Ordering::Release);
+                        route
+                            .ended
+                            .store(true, std::sync::atomic::Ordering::Release);
                     }
                     *route.active.write() = false;
                 }
@@ -180,20 +189,26 @@ mod tests {
         let retired = route();
         retired.ended.store(true, Ordering::Release);
         *retired.active.write() = false;
-        let error = retired.deliver(|| -> Result<()> { panic!("retired route reached enqueue") }).unwrap_err();
+        let error = retired
+            .deliver(|| -> Result<()> { panic!("retired route reached enqueue") })
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResyncRequired);
         assert_eq!(error.certainty, Certainty::NotSubmitted);
         // The same refusal while the retirement still holds the write lock.
         let racing = route();
         racing.ended.store(true, Ordering::Release);
         let guard = racing.active.write();
-        let error = racing.deliver(|| -> Result<()> { panic!("racing route reached enqueue") }).unwrap_err();
+        let error = racing
+            .deliver(|| -> Result<()> { panic!("racing route reached enqueue") })
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::ResyncRequired);
         drop(guard);
         // A replaced binding on a live connection stays a conflict.
         let replaced = route();
         *replaced.active.write() = false;
-        let error = replaced.deliver(|| -> Result<()> { panic!("replaced route reached enqueue") }).unwrap_err();
+        let error = replaced
+            .deliver(|| -> Result<()> { panic!("replaced route reached enqueue") })
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Conflict);
     }
 }
