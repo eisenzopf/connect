@@ -7,17 +7,26 @@ pub(in crate::sdk) struct Route {
     pub(super) binding: media::Binding,
     pub(super) generation: Option<(u64, Option<u64>)>,
     active: parking_lot::RwLock<bool>,
+    /// Set before `active` clears when the whole connection ended, so a send
+    /// that raced the retirement reports the same refusal as a fresh lookup.
+    ended: std::sync::atomic::AtomicBool,
 }
 
 impl Route {
     /// The local transport enqueue is synchronous. A cut drains submissions
     /// that already entered this generation before declaring it retired.
+    /// A send that loses the race with retirement is refused as
+    /// `ResyncRequired`, exactly like a lookup after the connection ended; a
+    /// replaced binding on a live connection stays a `Conflict`.
     pub(super) fn deliver<T>(&self, send: impl FnOnce() -> Result<T>) -> Result<T> {
         let current = self
             .active
             .try_read()
             .filter(|active| **active)
-            .ok_or_else(|| Error::media(ErrorKind::Conflict, false))?;
+            .ok_or_else(|| {
+                let ended = self.ended.load(std::sync::atomic::Ordering::Acquire);
+                Error::media(if ended { ErrorKind::ResyncRequired } else { ErrorKind::Conflict }, false)
+            })?;
         let result = send();
         drop(current);
         result
@@ -107,6 +116,7 @@ impl Routes {
                         binding,
                         generation,
                         active: parking_lot::RwLock::new(true),
+                        ended: std::sync::atomic::AtomicBool::new(false),
                     })
                 });
                 streams.insert(original.id.clone(), route);
@@ -118,6 +128,9 @@ impl Routes {
                     .get(stream)
                     .is_some_and(|new| Arc::ptr_eq(new, route))
                 {
+                    if entry.ended {
+                        route.ended.store(true, std::sync::atomic::Ordering::Release);
+                    }
                     *route.active.write() = false;
                 }
             }
@@ -133,5 +146,54 @@ impl Routes {
             }),
         );
         self.connections.store(Arc::new(next));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn route() -> Route {
+        Route {
+            binding: media::Binding {
+                stream: NegotiatedStream {
+                    id: "audio".parse().unwrap(),
+                    medium: Medium::Audio,
+                    direction: Direction::Sendrecv,
+                    codec: serde_json::json!({"name":"PCMU"}),
+                    stream_local_id: Some(1),
+                },
+                clock: false,
+            },
+            generation: None,
+            active: parking_lot::RwLock::new(true),
+            ended: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn a_send_that_races_connection_end_matches_the_ended_lookup_refusal() {
+        let live = route();
+        assert_eq!(live.deliver(|| Ok(7)).unwrap(), 7);
+        // Retirement: the connection ended while a sender held this route.
+        let retired = route();
+        retired.ended.store(true, Ordering::Release);
+        *retired.active.write() = false;
+        let error = retired.deliver(|| -> Result<()> { panic!("retired route reached enqueue") }).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResyncRequired);
+        assert_eq!(error.certainty, Certainty::NotSubmitted);
+        // The same refusal while the retirement still holds the write lock.
+        let racing = route();
+        racing.ended.store(true, Ordering::Release);
+        let guard = racing.active.write();
+        let error = racing.deliver(|| -> Result<()> { panic!("racing route reached enqueue") }).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ResyncRequired);
+        drop(guard);
+        // A replaced binding on a live connection stays a conflict.
+        let replaced = route();
+        *replaced.active.write() = false;
+        let error = replaced.deliver(|| -> Result<()> { panic!("replaced route reached enqueue") }).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
     }
 }
