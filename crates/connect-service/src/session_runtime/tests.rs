@@ -376,12 +376,11 @@ mod shadow {
     }
 
     fn projected() -> (Arc<SessionRuntime>, SlotRef) {
-        let owner = SessionRuntime::start(
-            4,
-            64,
-            Arc::new(ShadowCarriers::default()),
-            CancellationToken::new(),
-        );
+        projected_with(Arc::new(ShadowCarriers::default()))
+    }
+
+    fn projected_with(carriers: Arc<ShadowCarriers>) -> (Arc<SessionRuntime>, SlotRef) {
+        let owner = SessionRuntime::start(4, 64, carriers, CancellationToken::new());
         let slot = owner
             .project_attach(key("s"), c("laptop"), p("alice"))
             .unwrap();
@@ -404,8 +403,20 @@ mod shadow {
 
     #[tokio::test]
     async fn a_committed_replacement_is_followed_to_the_same_cut() {
-        let (owner, slot) = projected();
+        let carriers = Arc::new(ShadowCarriers::default());
+        let (owner, slot) = projected_with(carriers.clone());
         let shadow = follow(&owner);
+        // The owner's intent record reaches the Store worker before the
+        // Store commits; that reply must not withdraw the followed move.
+        eventually("intent record carried", || {
+            carriers.durable.load(Ordering::Relaxed) >= 1
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            owner.read(slot, |s| s.phase(&o("op1")).cloned()).unwrap(),
+            Some(MovePhase::Preparing)
+        );
         assert_eq!(
             owner
                 .read(slot, |s| s

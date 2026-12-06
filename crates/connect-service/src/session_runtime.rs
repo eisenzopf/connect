@@ -529,9 +529,9 @@ async fn timer(owner: std::sync::Weak<SessionRuntime>, stop: CancellationToken) 
     }
 }
 
-/// Observation-only carriers while the Store path still decides (RT-6 step
-/// 2). Projected Sessions never admit a move, so no plan or durable write is
-/// produced; any effect is counted and otherwise ignored.
+/// Observation-only carriers while the Store path still decides (RT-6 steps
+/// 2 and 4a). Effects are counted and otherwise ignored; the only owner moves
+/// are replacements the Store has already reserved (see `shadow_replace`).
 #[derive(Default)]
 pub(crate) struct ShadowCarriers {
     pub(crate) media: AtomicU64,
@@ -549,7 +549,9 @@ impl Carriers for ShadowCarriers {
     }
     fn durable(&self, _slot: SlotRef, _effect: &Effect) -> DurableOutcome {
         self.durable.fetch_add(1, Ordering::Relaxed);
-        DurableOutcome::Refused
+        // A followed move is admitted only after the Store path has recorded
+        // its reservation, so the owner's intent record is already durable.
+        DurableOutcome::Committed
     }
     fn notice(&self, _slot: SlotRef, _effect: Effect) {
         self.notices.fetch_add(1, Ordering::Relaxed);
