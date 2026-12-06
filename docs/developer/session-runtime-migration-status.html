@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 6, 2026, 02:40 UTC",
-commit:"9fd5c972",
+updated:"December 6, 2026, 05:40 UTC",
+commit:"b6590524",
 pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. In Firefox, the successor\u2019s signed takeover now ends the old receive-only drain within 40 ms, and without it the drain stops at its fixed 500 ms.",
 
 figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["Independent review of the CO-R043 evidence is next; then the signed SDK baseline test (RT-0) and RT-6 step 1. Builds now run on D2-2019."],
+now:["Tracing the two pilot gaps: the longer audio gap on the continuing leg and the 25 ms warm target. Then RT-0\u2019s signed SDK baseline and RT-6 step 1."],
 ws:[
 ["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -115,9 +115,11 @@ issues:[
 "Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
 "Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
 "The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
+"CO-R043 revocation ending is not exercised in Firefox: in this fixture revoking the old device\u2019s credential also ends its unrelated pooled connection. Core covers the Revoked ending.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","Committed b6590524: permanent target loss after publication. On r049 the lost Firefox target was retired in 30\u201332 ms, 3 of 3; source stayed retired, one switch, original Completed (target-loss-after-publication.json)."],
 ["Dec 6","Committed 9fd5c972: CO-R043 evidence and ledger bindings. r048 (binary 51b5d6e2\u2026, built on D2): 9 of 9 runs pass."],
 ["Dec 6","Committed 13a17a05: the test page renders at publication (it had waited for the operation to settle, so the takeover left 680 ms late); incumbent deltas are reported signed."],
 ["Dec 6","Committed 67d2dfdb: minimal overlap wire patch, and one drain slot shared by every plan of the preparation."],
