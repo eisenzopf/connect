@@ -631,6 +631,12 @@ async fn co_r043_withheld_takeover_expires_at_fixed_drain_deadline() {
     mixed_public_target("firefox", false, Boundary::ReceiverOverlapExpiry).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "explicit local Firefox/WebRTC handoff: the published target disappears without connection.end"]
+async fn co_r047_target_lost_permanently_after_publication() {
+    mixed_public_target("firefox", false, Boundary::TargetLostAfterPublication).await;
+}
+
 #[path = "receipt_publication_probe.rs"]
 mod receipt_publication_probe;
 #[path = "receive_drain_probe.rs"]
@@ -650,6 +656,7 @@ enum Boundary {
     TerminalWriteFailure,
     ReceiverOverlapTakeover,
     ReceiverOverlapExpiry,
+    TargetLostAfterPublication,
 }
 
 fn wall_millis() -> f64 {
@@ -687,13 +694,14 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
     let fail_terminal_write = boundary == Boundary::TerminalWriteFailure;
     let withhold_presented = boundary == Boundary::ReceiverOverlapExpiry;
     let receiver_overlap = withhold_presented || boundary == Boundary::ReceiverOverlapTakeover;
+    let lose_target = boundary == Boundary::TargetLostAfterPublication;
     let held_track = match boundary {
         Boundary::DelayedAudio => Some("audio"),
         Boundary::DelayedKeyframe => Some("video"),
         _ => None,
     };
     let count_original_switch = drop_receiver_ack || revoke_pending_ack || fail_terminal_write || held_track.is_some()
-        || receiver_overlap;
+        || receiver_overlap || lose_target;
     let hold_first_completion = drop_receiver_ack || revoke_pending_ack || fail_terminal_write
         || drop_first_release || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
@@ -876,7 +884,7 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
                 "SELECT id FROM endpoints WHERE device_id=?1 AND transport='quic'",[&configs[0].device_id],|row|row.get(0)).expect("original enrolled Rust device has a QUIC endpoint")
         });
         let held_boundaries = engine == "firefox" && !roundtrip && !hold_first_completion && held_track.is_none();
-        let spec=json!({"receiverOverlap":receiver_overlap,"withholdPresented":withhold_presented,"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
+        let spec=json!({"loseTargetAfterPublication":lose_target,"receiverOverlap":receiver_overlap,"withholdPresented":withhold_presented,"revokePendingAck":revoke_pending_ack,"failTerminalWrite":fail_terminal_write,"holdDecoderTrack":held_track,"dropReceiverAck":drop_receiver_ack,"withholdReleases":withhold_releases,"dropFirstRelease":drop_first_release,"holdFirstCompletion":hold_first_completion,"holdHandoffBoundaries":held_boundaries,"returnEndpoint":return_endpoint,"format":"connect/native-rtc-public-b-target/1","root":root,"directory":directory,"assetPort":asset_port,"debugPort":debug_port,"browser":engine,"operationId":MIXED,"expectedAudioHz":330+3*110,"expectedVideoLuma":marker(3),"actor":browser_fixture::target_actor(&f,&target)});
         let input=directory.join("input.json");init::private_write(&input,&serde_json::to_vec(&spec).unwrap()).unwrap();drop(assets);
         let child=tokio::process::Command::new(std::env::var_os("CONNECT_GATE6_NODE").expect("designated Node")).arg(root.join("scripts/video/browser-native-public-b-target.mjs")).stdin(std::fs::File::open(input).unwrap()).stdout(std::fs::File::create(directory.join("browser-result.json")).unwrap()).stderr(std::fs::File::create(directory.join("browser.log")).unwrap()).kill_on_drop(true).spawn().unwrap();runner=Some(child);
         read_browser_file(&directory,"browser-ready",runner.as_mut().unwrap(),Instant::now()+Duration::from_secs(12)).await;
@@ -1415,6 +1423,38 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         } else { None };
         let revocation_committed_ms = revocation_started_ms.map(|_|wall_millis());
         publish_file(&directory,"public-rendered.ack",&json!({"operation_id":MIXED,"revocation_started_ms":revocation_started_ms,"revocation_committed_ms":revocation_committed_ms}));
+        if lose_target {
+            // CO-R047 after the cut: the published target disappears without
+            // connection.end. The original stays published once; the retired
+            // source is never restored; the retained and unrelated peers continue.
+            let after = Instant::now() + Duration::from_secs(12);
+            let lost = read_browser_file(&directory, "target-lost", runner.as_mut().unwrap(), after).await;
+            assert_eq!(lost["target"], candidate);
+            assert_eq!(lost["rtc_state"], "closed");
+            let lost_at = Instant::now();
+            let state = |id: &str| -> String {
+                rusqlite::Connection::open_with_flags(&f.config.database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+                    .query_row("SELECT state FROM connections WHERE id=?1", [id], |r| r.get(0)).unwrap()
+            };
+            let (target_state, observed_ms) = timeout_at(after, async { loop {
+                let current = state(&candidate);
+                if current != "active" { break (current, lost_at.elapsed().as_millis() as u64); }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }}).await.expect("the server observed the lost published target");
+            assert!(["interrupted", "failed", "retired", "unknown"].contains(&target_state.as_str()), "lost target state {target_state}");
+            let source_state = state(connections[0].id().as_str());
+            assert_eq!(source_state, "retired", "a lost successor never restores the retired source");
+            let retained_state = state(connections[1].id().as_str());
+            assert_eq!(publications.for_record(record.as_str()), 1, "no second switch after the loss");
+            await_pooled_advancement(&progress[2..], after).await;
+            assert_eq!(pooled_bindings(&connections[2..], sessions[1].id(), after).await, pooled_original);
+            let auth = f.server.store.authenticate(&configs[0].credential).unwrap().credential_id;
+            let settled = f.server.store.execute_operation_action(&auth, OperationAction::Get{operation_id: MIXED.into()}).unwrap();
+            assert_eq!(settled.state, OperationState::Completed, "the published original stays Completed");
+            publish_file(&directory, "target-lost.ack", &json!({"operation_id":MIXED,"record_id":record.as_str(),"target":candidate,
+                "target_state":target_state,"observed_after_ms":observed_ms,"source_state":source_state,"retained_state":retained_state,
+                "core_publications":1,"operation_state":settled.state.as_str(),"browser":lost}));
+        }
         if hold_first_completion {
             let revoked = read_browser_file(&directory,"exact-revocation",runner.as_mut().unwrap(),cutoff).await;
             assert_eq!(revoked["target"],candidate);
