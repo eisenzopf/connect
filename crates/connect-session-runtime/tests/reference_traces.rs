@@ -104,6 +104,7 @@ fn replace(drain: u64) -> MoveRequest {
         deadline: 1_000,
         drain: Some(DrainPolicy { duration: drain }),
         durable: true,
+        successor_may_receive: [c("peer")].into(),
     }
 }
 
@@ -357,6 +358,7 @@ fn m04_definite_preparation_refusal_keeps_the_original_route() {
         deadline: 1_000,
         drain: None,
         durable: true,
+        successor_may_receive: [c("customer")].into(),
     };
     prepare(&mut s, request);
     // move.prepare-refused → adapter.discardCandidate + executor.releaseOriginalReservation

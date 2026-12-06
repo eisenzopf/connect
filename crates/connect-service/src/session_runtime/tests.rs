@@ -141,6 +141,7 @@ fn replace(original: &str, durable: bool) -> MoveRequest {
         deadline: 60_000,
         drain: Some(DrainPolicy { duration: 500 }),
         durable,
+        successor_may_receive: [c("bob")].into(),
     }
 }
 

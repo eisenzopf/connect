@@ -75,6 +75,7 @@ fn replace(original: &str, drain: Option<u64>) -> MoveRequest {
         deadline: 1_000,
         drain: drain.map(|duration| DrainPolicy { duration }),
         durable: false,
+        successor_may_receive: [c("bob")].into(),
     }
 }
 
@@ -289,6 +290,7 @@ fn transfer(disposition: Disposition) -> MoveRequest {
         deadline: 1_000,
         drain: None,
         durable: false,
+        successor_may_receive: [c("customer")].into(),
     }
 }
 
@@ -555,6 +557,7 @@ fn receipt_index_evicts_only_terminal_receipts() {
         deadline: 100,
         drain: None,
         durable: false,
+        successor_may_receive: [c("x")].into(),
     };
     s.admit(req("m1")).unwrap();
     s.cancel(&o("m1")).unwrap();
@@ -695,4 +698,31 @@ fn an_incumbent_lost_during_the_cut_is_fenced_now_and_detached_after_publication
     assert!(edges(&s)
         .iter()
         .all(|(a, b, _)| a != "laptop" && b != "laptop"));
+}
+
+#[test]
+fn the_successor_receives_only_the_sources_its_grant_names() {
+    let mut s = Session::new(64);
+    s.attach(c("laptop"), p("alice")).unwrap();
+    s.attach(c("bob"), p("bob")).unwrap();
+    s.attach(c("carol"), p("carol")).unwrap();
+    s.attach(c("phone"), p("alice")).unwrap();
+    for peer in ["bob", "carol"] {
+        s.subscribe(e(peer, "laptop", "audio")).unwrap();
+        s.subscribe(e("laptop", peer, "audio")).unwrap();
+    }
+    let mut request = replace("g1", None);
+    request.required = vec![rx("audio")];
+    request.successor_may_receive = [c("bob")].into();
+    prepared(&mut s, request);
+    let plan = s.begin_cut(&o("g1"), 10).unwrap();
+    assert_eq!(plan.add_receivers, vec![e("bob", "phone", "audio")]);
+    assert_eq!(
+        plan.switch_sources.len(),
+        2,
+        "sending still moves to both peers"
+    );
+    s.complete_cut(&o("g1"), CutOutcome::Published, 20).unwrap();
+    assert!(!edges(&s).contains(&trip("carol", "phone", "audio")));
+    assert!(edges(&s).contains(&trip("phone", "carol", "audio")));
 }

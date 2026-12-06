@@ -681,6 +681,7 @@ impl Session {
                 *disposition == Disposition::Observe
             }
         };
+        let may_receive = m.request.successor_may_receive.clone();
         let route_generation = self.route_generation + 1;
         let mut plan = CutPlan {
             original: original.clone(),
@@ -699,7 +700,7 @@ impl Session {
                     plan.switch_sources.push(edge);
                 }
             } else {
-                if edge.source != successor {
+                if edge.source != successor && may_receive.contains(&edge.source) {
                     let added = Edge {
                         source: edge.source.clone(),
                         receiver: successor.clone(),

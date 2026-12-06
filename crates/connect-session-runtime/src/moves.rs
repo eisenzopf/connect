@@ -88,6 +88,11 @@ pub struct MoveRequest {
     /// for the Store worker to confirm the original (`move.reserved`). An
     /// ephemeral profile prepares in the admitting turn.
     pub durable: bool,
+    /// Sources the successor is authorized to receive, as the policy owner
+    /// resolved them at admission (receiver and sender permission per pair).
+    /// The cut adds no receive edge from any other source; there is no
+    /// inherit-everything default.
+    pub successor_may_receive: std::collections::BTreeSet<ConnectionId>,
 }
 
 /// Each deadline carries its kind, so a preparation, drain or notice timer can
