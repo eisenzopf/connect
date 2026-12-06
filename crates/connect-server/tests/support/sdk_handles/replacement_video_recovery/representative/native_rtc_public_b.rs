@@ -1048,7 +1048,9 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             let after={let p=progress[0].lock().unwrap();(p.frames,p.audio_samples)};
             publish_file(&directory,"ready-reply-held.ack",&json!({"operation_id":MIXED,
                 "current_state":status.state.as_str(),"old_advanced_before_commit":old_advanced,"commit_observed":retirements[0].committed(),
-                "decoded_incumbent_frames":after.0-frames,"decoded_incumbent_audio_samples":after.1-samples}));
+                "decoded_incumbent_frames":after.0 as i64-frames as i64,
+                // The decoder sample count can step back across a reset; report it signed, never wrap.
+                "decoded_incumbent_audio_samples":after.1 as i64-samples as i64}));
         }
         let mut revoked_observer = None;
         let held_release = if let Some((release, projection)) = &paused_projection {

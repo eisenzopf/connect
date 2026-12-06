@@ -403,7 +403,10 @@ try{
      selectPublicRelease(latest.receiver_video_release,latest.webrtc_public_video_phase,input.source,prepared.connection.id);
     }
    };
-   if(!spec.holdFirstCompletion)await (decoderHold?Promise.race([checkTerminal(),decoderHold.failed]):checkTerminal());
+   // CO-R043: the takeover is the successor's first public presentation. An app
+   // renders at the signed publication, not after the operation settles, so the
+   // receiver-overlap cases render first and check the terminal result after.
+   if(!spec.holdFirstCompletion&&!spec.receiverOverlap)await (decoderHold?Promise.race([checkTerminal(),decoderHold.failed]):checkTerminal());
    publicCanvas=document.createElement('canvas');publicCanvas.width=640;publicCanvas.height=360;
    observer=browserMatrixRtcObservation(BrowserRtcConnection,{invalid(...args){if(failures.length<16)failures.push(String(args.at(-1)).slice(0,160));},measurementOrigin(id){return active&&id===peerId?pcmOrigins.get(id)?.started:null;},audio(id,ts,at,samples,clock){if(active&&id===prepared.connection.id){
     check(samples.length===960,'actual20ms PCM');const identity=pcmIdentity(samples,toneIndex,{competitors:[330]});
@@ -520,7 +523,9 @@ try{
     const rendering=prepared.connection.render(output,opts());
     markEarlyRender?.();
     renderer=await rendering;
-    if(spec.withholdReleases){
+    if(spec.receiverOverlap){
+     await checkTerminal();
+    }else if(spec.withholdReleases){
      await withheldProof;
      check(!withholdReleases,'controlled SQL exclusion ended before any allowed delivery');
      await checkTerminal();
