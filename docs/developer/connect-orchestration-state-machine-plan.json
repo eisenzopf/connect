@@ -192,7 +192,8 @@
         "docs/developer/orchestration-readiness/committed-observer-publishing.json",
         "docs/developer/orchestration-readiness/observer-publication-fence.json",
         "docs/developer/orchestration-readiness/negotiated-webrtc-receiver-ack.json",
-        "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+        "docs/developer/orchestration-readiness/receiver-overlap-drain.json",
+        "docs/developer/orchestration-readiness/target-loss-after-publication.json"
       ],
       "review_status": "pending-implementation"
     },
@@ -2937,7 +2938,12 @@
             "id": "CO-R047-P",
             "kind": "positive",
             "expectation": "Before cut retain valid incumbent; uncertain/after cut reconcile exact owner and join retired workers.",
-            "binding": null
+            "binding": {
+              "path": "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative/native_rtc_public_b.rs",
+              "selector": "async fn co_r047_target_lost_permanently_after_publication",
+              "assertion_id": "a lost successor never restores the retired source",
+              "command": "python3 .local/co-r043/integrated/run.py r049 co_r047_target_lost_permanently_after_publication <label>"
+            }
           },
           {
             "id": "CO-R047-N",
@@ -10205,6 +10211,51 @@
             "output_sha256": "071ad1cc46f47d4383f4da96e4c0c919fe1bb5aac9ee2da3b92875c5fdf3460e",
             "outcome": "pass",
             "evidence_reference": "docs/developer/orchestration-readiness/receiver-overlap-drain.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 32 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "7a99ea021fd2946d9c87b4bbdcf737432bfeeab338d5c7c0a40bbe363da5499c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-2",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 30 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "d4dcd8bfbb4a9caf292cd14568b5bb011971c8f58fe08538ed3437b36516451b",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-lost-r049-3",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r047_target_lost_permanently_after_publication",
+            "observed": "Passed. The lost target read retired 32 ms after the page closed it; the source stayed retired; 1 Core switch through shutdown; the original stayed completed.",
+            "output_sha256": "2255d22104f28681bd7e4f2767516ba576a08fff96c67d2be4a4ed89d981a28c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-takeover-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r043_signed_takeover_ends_old_receive_drain",
+            "observed": "Passed on r049. The drain ended Takeover after 38 ms.",
+            "output_sha256": "e0b3e568288fd964f9aec86d6b3055be623cb4088bb62ffbf240fb297580ed8a",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
+          },
+          {
+            "id": "COS05-target-loss-r049-control-r049-1",
+            "source_identity": "665507278df6c76b4ed2d6f89864f5b59bdad868",
+            "command": "sdk_handles::replacement_video_recovery::readiness::representative::native_rtc_public_b::co_r041_handoff_waits_for_candidate_audio",
+            "observed": "Passed on r049.",
+            "output_sha256": "059ad695d726abbec795d9d42b92fd8bc6af74a1b2c03f782f305e1cf36ad55c",
+            "outcome": "pass",
+            "evidence_reference": "docs/developer/orchestration-readiness/target-loss-after-publication.json"
           }
         ],
         "causal_experiments": [],
