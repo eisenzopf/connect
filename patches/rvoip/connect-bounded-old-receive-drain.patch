@@ -79,7 +79,7 @@ index 1719002..eac04e6 100644
          // Refusal cleanup drops inactive reservations here too. The protocol
          // still owns its original F plan; a noncommitted audience never marks
 diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
-index 8eb8056..aacedc5 100644
+index 8eb8056..bcf6a50 100644
 --- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
 +++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
 @@ -266,6 +266,8 @@ pub struct DeviceReplacementPreparation {
@@ -87,7 +87,7 @@ index 8eb8056..aacedc5 100644
      discard_context_issued: std::sync::OnceLock<()>,
      public_video_reservation: crate::staged_streams::public_video_reservation::PublicVideoReservationSlot,
 +    // Frozen once from the negotiated receiver-overlap profile.
-+    receive_drain: std::sync::OnceLock<crate::staged_streams::receive_drain::ReceiveDrainControl>,
++    receive_drain: crate::staged_streams::receive_drain::ReceiveDrainSlot,
  }
  /// Lifetime of structural private route intent, minted only from the exact
  /// owned Core preparation. It contains no MediaControl or authorization read.
@@ -125,7 +125,7 @@ index 8eb8056..aacedc5 100644
                  owner: Arc::downgrade(self),
                  discard_context_issued: std::sync::OnceLock::new(),
                  public_video_reservation: Default::default(),
-+                receive_drain: std::sync::OnceLock::new(),
++                receive_drain: Default::default(),
                  runtime: runtime.clone(),
                  candidate: ConnectionLifecycleTicket {
                      connection_id: intent.replacement.clone(),
@@ -135,7 +135,7 @@ index 8eb8056..aacedc5 100644
          )?;
 -        let media=media.with_public_video_bridge_guard(p.public_video_reservation.bridge_guard());
 +        let mut media=media.with_public_video_bridge_guard(p.public_video_reservation.bridge_guard());
-+        if let Some(drain)=p.receive_drain.get() {media=media.with_receive_drain(drain.clone())?;}
++        media=media.with_receive_drain(p.receive_drain.clone())?;
          Ok(ManagedAudioDeviceReplacementPlan {
              media,
              preparation: p.clone(),
@@ -175,7 +175,7 @@ index 35070e3..c0c61be 100644
  use device_replacement::metadata_lock_error;
  
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
-index 7d25c4e..ca2bb9f 100644
+index 7d25c4e..a1e1a83 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
 @@ -1783,7 +1783,11 @@ impl GuardedMediaScene {
@@ -187,26 +187,62 @@ index 7d25c4e..ca2bb9f 100644
 +                    // receive-only member: its role commit above fenced its
 +                    // sending, and post-publication cleanup retires it when the
 +                    // drain ends. Without a drain it leaves at the cut.
-+                    ||plan.replacement.as_ref().is_some_and(|replacement|target.controller.connection==replacement.request.source&&replacement.receive_drain.is_none());
++                    ||plan.replacement.as_ref().is_some_and(|replacement|target.controller.connection==replacement.request.source&&replacement.drain().is_none());
                  if leave {
                      target.controller.shutdown.cancel();state.closed=true;
                      for port in state.active.values() {ports.retire(port,&mut routes);}
+@@ -2269,7 +2273,7 @@ impl GuardedMediaScene {
+                 let saved = plan
+                     .replacement
+                     .as_ref()
+-                    .and_then(|r| r.programs.get(id))
++                    .and_then(|r| r.program(id))
+                     .or_else(|| {
+                         plan.restore.as_ref().and_then(|restore| {
+                             restore
+@@ -2811,7 +2815,7 @@ impl GuardedMediaScene {
+                 let saved = plan
+                     .replacement
+                     .as_ref()
+-                    .and_then(|r| r.programs.get(id))
++                    .and_then(|r| r.program(id))
+                     .or_else(|| {
+                         plan.restore.as_ref().and_then(|restore| {
+                             restore
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
-index e9e08b5..b008db0 100644
+index e9e08b5..b878fcf 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/device_replacement.rs
-@@ -41,6 +41,10 @@ pub(super) struct ReplacementIntent {
+@@ -41,8 +41,28 @@ pub(super) struct ReplacementIntent {
      pub(super) pending: PreparedParticipantReplacement,
      pub(super) restoration: Option<super::consultation::PrivateConsultationHandle>,
      pub(super) video_freeze: Arc<super::old_video_freeze::OldVideoFreezeSlot>,
 +    // The incumbent's saved receive programme, captured with the plan. Only a
 +    // negotiated bounded drain may keep it after the cut.
 +    pub(super) source_program: SavedAudioProgram,
-+    pub(super) receive_drain: Option<super::receive_drain::ReceiveDrainControl>,
++    // The preparation's drain slot, shared by every plan of it. A drain frozen
++    // after a plan was built (for example at the Ready marker, after the
++    // pre-cut bridge plan) still applies at that plan's cut.
++    pub(super) receive_drain: Option<super::receive_drain::ReceiveDrainSlot>,
  }
  impl ReplacementIntent {
++    pub(super) fn drain(&self) -> Option<&super::receive_drain::ReceiveDrainControl> {
++        self.receive_drain.as_ref().and_then(|slot| slot.get())
++    }
++    /// The saved receive programme for `id`; the incumbent keeps its own only
++    /// when a bounded drain was frozen before the cut.
++    pub(super) fn program(&self, id: &ConnectionId) -> Option<&SavedAudioProgram> {
++        // The plan saves an empty programme for the incumbent; a frozen drain
++        // substitutes its captured receive programme.
++        if id == &self.request.source && self.drain().is_some() {
++            return Some(&self.source_program);
++        }
++        self.programs.get(id)
++    }
  
-@@ -269,6 +273,31 @@ impl AudioDeviceReplacementPlan {
+     pub(super) fn cut_consumers(&self)->ControlResult<Vec<Arc<audio_consumer::AudioConsumer>>> {
+         let mut consumers=self.readiness.cut_consumers()?;consumers.push(self.old_role.cut_consumer()?);
+@@ -269,6 +289,28 @@ impl AudioDeviceReplacementPlan {
          self.audience.group = group;
          Ok(self)
      }
@@ -215,7 +251,7 @@ index e9e08b5..b008db0 100644
 +    /// The old connection is fenced as a source; it only keeps receiving.
 +    pub fn with_receive_drain(
 +        mut self,
-+        drain: super::receive_drain::ReceiveDrainControl,
++        slot: super::receive_drain::ReceiveDrainSlot,
 +    ) -> ControlResult<Self> {
 +        let intent = self
 +            .audience
@@ -223,22 +259,19 @@ index e9e08b5..b008db0 100644
 +            .as_mut()
 +            .ok_or(StreamControlError::Authority)?;
 +        let intent = Arc::make_mut(intent);
-+        if intent.receive_drain.as_ref().is_some_and(|existing| existing != &drain) || drain.is_armed() {
++        if intent.receive_drain.as_ref().is_some_and(|existing| !Arc::ptr_eq(existing, &slot)) {
 +            return Err(StreamControlError::Authority);
 +        }
-+        let source = intent.request.source.clone();
-+        let program = intent.source_program.clone();
-+        intent.programs.insert(source, program);
-+        intent.receive_drain = Some(drain);
++        intent.receive_drain = Some(slot);
 +        Ok(self)
 +    }
 +    pub fn receive_drain(&self) -> Option<&super::receive_drain::ReceiveDrainControl> {
-+        self.audience.replacement.as_ref().and_then(|intent| intent.receive_drain.as_ref())
++        self.audience.replacement.as_ref().and_then(|intent| intent.drain())
 +    }
      pub fn audience(&self) -> &AudioAudiencePlan {
          &self.audience
      }
-@@ -640,6 +669,8 @@ impl GuardedMediaScene {
+@@ -640,6 +682,8 @@ impl GuardedMediaScene {
              pending: pending.clone(),
              restoration: None,
              video_freeze: Arc::new(super::old_video_freeze::OldVideoFreezeSlot::default()),
@@ -249,10 +282,10 @@ index e9e08b5..b008db0 100644
              audience: AudioAudiencePlan {
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs b/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs
 new file mode 100644
-index 0000000..1255edc
+index 0000000..286eec4
 --- /dev/null
 +++ b/crates/foundation/rvoip-core/src/staged_streams/receive_drain.rs
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,259 @@
 +//! Bounded old receive-only drain installed at the actual physical cut.
 +//!
 +//! A replaced device may keep its permitted receive programme for a fixed,
@@ -265,6 +298,10 @@ index 0000000..1255edc
 +use std::sync::{Arc, OnceLock};
 +use std::time::Duration;
 +use tokio_util::sync::CancellationToken;
++
++/// One preparation's drain, shared by every plan built from it. Set at most
++/// once (when the profile is negotiated); read at the cut.
++pub type ReceiveDrainSlot = Arc<OnceLock<ReceiveDrainControl>>;
 +
 +/// Fixed limit frozen in the original preparation.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,10 +546,10 @@ index 0000000..1255edc
 +    }
 +}
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
-index 778bb00..e00d993 100644
+index 778bb00..c67bc09 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
-@@ -1229,3 +1229,133 @@ async fn managed_cut_original_worker_distinguishes_first_fresh_ordinary_quantum_
+@@ -1229,3 +1229,156 @@ async fn managed_cut_original_worker_distinguishes_first_fresh_ordinary_quantum_
          );
      }
  }
@@ -580,6 +617,29 @@ index 778bb00..e00d993 100644
 +            assert_eq!(drain.end(),Some(ReceiveDrainEnd::Takeover));
 +            assert_eq!(drain.stop(ReceiveDrainEnd::Revoked),Err(ReceiveDrainError::AlreadyEnded(ReceiveDrainEnd::Takeover)));
 +            assert_old_silent(&mut room,&ready,6200).await;
++        }).await;
++        let clean=room.close_originals().await.into_iter().all(|value|value);
++        if let Err(error)=work {resume_unwind(error)}assert!(clean);
++    }
++
++    /// The plan that reaches the cut may predate the freeze (the pre-cut
++    /// bridge plan is built before the target's Ready marker). The drain is
++    /// still the preparation's and applies without a new plan.
++    #[tokio::test]
++    async fn co_r043_drain_frozen_after_planning_applies_to_the_existing_plan() {
++        let mut room=ManagedRoom::new().await;
++        let work=catch_original(async {
++            let ready=model_ready(&mut room).await;
++            assert!(ready.plan.media().receive_drain().is_none());
++            let drain=ready.root.freeze_receive_drain(ReceiveDrainLimit {duration:Duration::from_secs(20),not_after:ready.grant.until}).unwrap();
++            assert_eq!(ready.plan.media().receive_drain(),Some(&drain),"the existing plan sees the late freeze");
++            let post=publish(&room,&ready).await;
++            drain.deadline().expect("actual publication arms the drain");
++            let completion=room.orch.start_managed_cut_publication(post).unwrap();
++            assert_receive_only(&mut room,&ready,6500).await;
++            assert_eq!(drain.stop(ReceiveDrainEnd::Takeover),Ok(()));
++            completion.wait().await.unwrap();
++            assert_old_silent(&mut room,&ready,6600).await;
 +        }).await;
 +        let clean=room.close_originals().await.into_iter().all(|value|value);
 +        if let Err(error)=work {resume_unwind(error)}assert!(clean);

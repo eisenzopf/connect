@@ -3948,13 +3948,13 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-receiver-overlap-takeover-wire.patch",
-      "sha256": "397bd508e12ccf27f2860dd168477726875be6cac788240c56a7c83366e2ca6b",
+      "sha256": "e56e15beae4900b65bef5417bdd04aa0d7f5f6ae71668df48fb9fe9155f63610",
       "source": "COS-07A CO-R043 register signed handoff.presented takeover and connect/receiver-overlap/2 negotiation; verify the exact frozen track set, identity, signature and replay against the original receipt custody."
     },
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-bounded-old-receive-drain.patch",
-      "sha256": "20a0623a0805c51c6503c9ac06f2740fc2d375db5e7e196a6b4280590978bcac",
+      "sha256": "988345142290701487b39392cebaa96e7df846a2b815d3b85daf4a78879129e5",
       "source": "COS-07A CO-R043 bounded old receive-only drain frozen in the original preparation and armed at the actual cut. A negotiated drain keeps the replaced device as a receive-only member (sending fenced by its role commit) and retires it on takeover, fixed deadline, grant cap, revocation or shutdown."
     }
   ]
