@@ -85,13 +85,13 @@ th{font-weight:600}
 <script>
 {
 const S={
-updated:"December 5, 2026, 23:05 UTC",
-commit:"9b381613",
+updated:"December 6, 2026, 02:40 UTC",
+commit:"9fd5c972",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. The CO-R043 Firefox checks run once the test binary finishes building.",
+summary:"The runtime crate exists and replays the six move traces from the reference model. connection.replace now counts its SQL by phase, and every one of its 17 Store calls has a mapped new home. In Firefox, the successor\u2019s signed takeover now ends the old receive-only drain within 40 ms, and without it the drain stops at its fixed 500 ms.",
 
 figs:[["0 / 14","workstreams done"],["6","in progress"],["0 SQL","owner-turn target"],["63 ms","pilot submit→publish"]],
-now:["Rebuilding the integrated test binary (r044) with the receiver-overlap fix and the drain bound, then rerunning both CO-R043 Firefox checks."],
+now:["Independent review of the CO-R043 evidence is next; then the signed SDK baseline test (RT-0) and RT-6 step 1. Builds now run on D2-2019."],
 ws:[
 ["RT-0","Baseline counters","prog","All 17 replace Store calls carry named SQL scopes (44062d97); they compile with and without test-support.","Signed SDK replace baseline test, after the binary archives."],
 ["RT-1","Session runtime crate","prog","connect-session-runtime added (8d6980c9): sharded directory, generational slots, receipt index, deadline queue. No dependencies. 23 tests pass, clippy clean.","Host it in connect-service."],
@@ -102,7 +102,7 @@ ws:[
 ["RT-6","connection.replace on the owner","prog","Mapped all 17 Store calls: 8 to the owner, 6 to the Store worker, 3 to the adapter (plan section \u201cNative replace map\u201d).","Host module, topology projection, then the test-only parity check."],
 ["RT-7","Handoff beyond the pilot","idle","Native PCMU Session/Observe only.","Conversation scope and Leave."],
 ["RT-8","Status and selective views","idle","Status and settle still ~600–800 SQL per read.","Receipt index in the owner."],
-["RT-9","Old-receiver retirement","prog","Core: old device hears during the drain, its uplink is fenced; drain ends on takeover, deadline or revocation; 21 of 21 targeted tests pass. Full Core suite 1,050 pass, 1 unresolved.","Two Firefox checks, evidence record, ledger bindings."],
+["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10","Session end","idle","SQL can say ended before Core teardown.","Fence-first end in the owner."],
 ["RT-11","Adapter parity","idle","Native PCMU only.","WebRTC first, after RT-6."],
 ["RT-12","Remove duplicate authorities","idle","Not started.","After every family moves."],
@@ -112,12 +112,15 @@ issues:[
 "Unresolved: conference::timing original_worker_reports_an_interrupted_registry_wait_through_the_enabled_filter fails once in the full Core suite and passes 3 of 3 alone. Likely a global tracing-filter interaction; not counted as a pass.",
 "Decoded Observer gap was worse with the Rust owner in both benchmark pairs (17→37 ms and 23→60 ms). Must be traced before native replace switches.",
 "Video stops at the cut on device replacement; the receive drain covers audio only.",
-"Fixed in 9b381613, not yet re-run: both CO-R043 Firefox checks failed at sign-in on r043 (3 runs). The server offered only connect/publication-receipt/1 because rvoip's DataHandler wrapper did not forward supports_receiver_overlap. The same commit bounds the public video drain by the grant expiry instead of the preparation deadline.",
-"Unresolved: on r043 the sibling controls co_r041_handoff_waits_for_candidate_audio and co_r046_lost_receiver_ack_recovers_one_original_physical_switch fail later with an SDK deadline (IPC cutoff private-decoder-held / before-public-ready). Not counted as passes; not yet traced.",
+"Unresolved intermittent: one of three CO-R041 control runs on r047 failed when an original native publisher\u2019s send got Conflict (NotSubmitted) at source retirement, a refusal the test does not classify. 0 of 3 on r048. Outside the overlap path; not counted as a pass.",
+"Not re-run since r043: co_r046_lost_receiver_ack_recovers_one_original_physical_switch failed there with an SDK deadline. co_r041_handoff_waits_for_candidate_audio has since passed 6 of 7 runs.",
 "The media path checks Store-issued authority snapshots (NativeMediaRead) with current(). RT-6 cannot finish until RT-5 replaces them with owner generations.",
 "Plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 6","Committed 9fd5c972: CO-R043 evidence and ledger bindings. r048 (binary 51b5d6e2\u2026, built on D2): 9 of 9 runs pass."],
+["Dec 6","Committed 13a17a05: the test page renders at publication (it had waited for the operation to settle, so the takeover left 680 ms late); incumbent deltas are reported signed."],
+["Dec 6","Committed 67d2dfdb: minimal overlap wire patch, and one drain slot shared by every plan of the preparation."],
 ["Dec 5","Committed 9b381613: receiver overlap forwarded through the staged data handler; drain bounded by the grant."],
 ["Dec 5","r043 binary sealed (sha 7ff0367e…). Both CO-R043 checks failed at sign-in; a diagnostic run showed the challenge without connect/receiver-overlap/2."],
 ["Dec 5","Committed 1327819a: effect routing in the runtime crate, media before durable work; 27 tests pass."],
