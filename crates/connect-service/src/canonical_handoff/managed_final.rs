@@ -185,6 +185,9 @@ struct CutTiming {
 
 impl CutTiming {
     fn note_wait(&mut self, phase: &'static str, reason: &'static str, started: bool) {
+        tracing::debug!(target: "connect_service::handoff_timing", phase, reason, started,
+            elapsed_us = self.entered.elapsed().as_micros() as u64,
+            "Final handoff turn retried");
         if started {
             self.first_wait_after_begin.get_or_insert(phase);
         }
